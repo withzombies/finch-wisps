@@ -7,6 +7,6 @@ cd "$(dirname "$0")"
 elm make src/Main.elm --optimize --output=public/elm.js
 {
   printf '(() => {\n"use strict";\n'
-  cat editor/content.js editor/draw.js editor/paste.js editor/editor.js editor/overlay.js
+  cat editor/content.js editor/grid.js editor/draw.js editor/images.js editor/paste.js editor/clipboard.js editor/editor.js editor/overlay.js
   printf '})();\n'
 } >> public/elm.js

@@ -28,6 +28,8 @@ addEventListener("beforeunload", (event) => { if (guarded) event.preventDefault(
 
 const commands = {
   focus: () => document.querySelector("folio-editor")?.focusText(),
+  image: () => document.querySelector("folio-editor")?.chooseImages(),
+  print: () => print(),
   dialog: (id) => { const dialog = document.getElementById(id); if (dialog && !dialog.open) dialog.showModal(); },
   reveal: (thread) => document.querySelector("folio-overlay")?.reveal(thread),
   copy: (text) => navigator.clipboard?.writeText(text),

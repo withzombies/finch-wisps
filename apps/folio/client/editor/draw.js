@@ -3,9 +3,32 @@
 
 const blockTags = { h1: "h1", h2: "h2", h3: "h3", quote: "blockquote", code: "pre" };
 
+const documentPath = () => `/api/documents/${location.pathname.split("/")[2]}`;
+
+const makePicture = ({ image, attributes }) => {
+  const picture = document.createElement("img");
+  const width = chosenWidth(attributes.width) ?? image.width;
+  picture.className = "picture";
+  picture.draggable = false;
+  picture.width = width;
+  picture.height = Math.max(1, Math.round(width * image.height / image.width));
+  picture.alt = attributes.alt ?? "";
+  picture.dataset.image = attributes.image;
+  const source = `${documentPath()}/images/${image.hash}`;
+  // It may have been uploaded to another server and be on its way here.
+  let tries = 0;
+  picture.onload = () => picture.classList.remove("missing");
+  picture.onerror = () => {
+    picture.classList.add("missing");
+    if (tries++ < 5) setTimeout(() => { if (picture.isConnected) picture.src = `${source}?try=${tries}`; }, 1000 * 2 ** tries);
+  };
+  picture.src = source;
+  return picture;
+};
+
 // One run as a node. Text is only ever set as text, never parsed.
 const makeRun = (run) => {
-  const text = document.createTextNode(run.text);
+  const text = run.image ? makePicture(run) : document.createTextNode(run.text);
   let node = text;
   const wrap = (tag, className) => {
     const element = document.createElement(tag);
@@ -57,83 +80,104 @@ const fillParagraph = (element, old, next) => {
   const after = tail ? old[old.length - tail].node : null;
   for (const { node } of middle) element.insertBefore(node, after);
   next.nodes = [...old.slice(0, head), ...middle, ...(tail ? old.slice(-tail) : [])];
-  next.nodes.forEach(({ text }, index) => { if (text.data !== runs[index].text) text.data = runs[index].text; });
+  next.nodes.forEach(({ text }, index) => { if (!runs[index].image && text.data !== runs[index].text) text.data = runs[index].text; });
   if (!runs.length) element.append(document.createElement("br"));
 };
 
-// `spoiled` holds the paragraphs whose elements the browser changed by itself.
-const drawContent = (root, old, next, spoiled) => {
-  const before = old ? old.paragraphs : [];
-  const after = next.paragraphs;
-  const same = (a, b) => a.key === b.key && !spoiled.has(a);
+// Draw blocks into the page or into a cell. `spoiled` holds the paragraphs and
+// tables whose elements the browser changed by itself.
+const drawBlocks = (root, before, after, spoiled) => {
+  const intact = (block) => !spoiled.size || !(spoiled.has(block) || paragraphsOf(block).some((each) => spoiled.has(each)));
+  const same = (a, b) => a.key === b.key && a.table === b.table && intact(a);
   let head = 0;
   while (head < before.length && head < after.length && same(before[head], after[head])) head++;
   let tail = 0;
   while (tail < before.length - head && tail < after.length - head && same(before[before.length - 1 - tail], after[after.length - 1 - tail])) tail++;
-  const keep = (a, b) => { b.element = a.element; b.nodes = a.nodes; b.element.paragraph = b; };
+  const keep = (a, b) => {
+    if (a.table) keepTable(a, b);
+    const old = paragraphsOf(a);
+    paragraphsOf(b).forEach((paragraph, index) => {
+      paragraph.element = old[index].element;
+      paragraph.nodes = old[index].nodes;
+      paragraph.element.paragraph = paragraph;
+    });
+  };
   for (let i = 0; i < head; i++) keep(before[i], after[i]);
   for (let i = 1; i <= tail; i++) keep(before[before.length - i], after[after.length - i]);
   const stale = before.slice(head, before.length - tail);
   const end = tail ? after[after.length - tail].element : null;
-  after.slice(head, after.length - tail).forEach((paragraph, index) => {
-    const tag = blockTags[paragraph.style.block] ?? "p";
+  after.slice(head, after.length - tail).forEach((block, index) => {
     const reuse = stale[index];
-    if (reuse && !spoiled.has(reuse) && reuse.element.localName === tag) {
-      paragraph.element = reuse.element;
-      fillParagraph(paragraph.element, reuse.nodes, paragraph);
-    } else {
-      paragraph.element = document.createElement(tag);
-      paragraph.element.dir = "auto";
-      fillParagraph(paragraph.element, [], paragraph);
-      if (reuse) reuse.element.replaceWith(paragraph.element);
-      if (!paragraph.element.isConnected || paragraph.element.parentNode !== root) root.insertBefore(paragraph.element, end);
+    const tag = block.table ? "div" : blockTags[block.style.block] ?? "p";
+    const old = reuse && !spoiled.has(reuse) && reuse.table === block.table && reuse.element.localName === tag ? reuse : null;
+    if (block.table) drawTable(block, old, spoiled);
+    else {
+      block.element = old?.element ?? document.createElement(tag);
+      block.element.dir = "auto";
+      fillParagraph(block.element, old?.nodes ?? [], block);
+      block.element.paragraph = block;
     }
-    paragraph.element.paragraph = paragraph;
+    if (reuse && !old) reuse.element.replaceWith(block.element);
+    if (block.element.parentNode !== root) root.insertBefore(block.element, end);
   });
-  for (const paragraph of stale.slice(after.length - tail - head)) paragraph.element.remove();
+  for (const block of stale.slice(after.length - tail - head)) block.element.remove();
 };
 
 // After the browser has rearranged the page itself, put back exactly the
 // elements that should be there.
 const restoreOrder = (root, content) => {
-  const wanted = content.paragraphs.map((paragraph) => paragraph.element);
+  const wanted = content.blocks.map((block) => block.element);
   if (wanted.length !== root.childNodes.length || wanted.some((element, index) => root.childNodes[index] !== element)) root.replaceChildren(...wanted);
 };
 
-const textNodes = (element) => {
-  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+// What counts towards a position: text, and pictures as one character each.
+const countable = (element) => {
+  const accept = (node) => (node.nodeType === Node.TEXT_NODE || node.localName === "img" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP);
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, accept);
   const found = [];
   while (walker.nextNode()) found.push(walker.currentNode);
   return found;
 };
+const textOf = (node) => (node.nodeType === Node.TEXT_NODE ? node.data : imageChar);
 
 // The document position of a DOM place, or null when it is outside the text.
 const positionOf = (root, content, node, offset) => {
-  if (node === root) return offset < root.childNodes.length ? root.childNodes[offset].paragraph?.start ?? 0 : content.size;
+  if (node === root && offset >= root.childNodes.length) return content.size;
   let element = node;
-  while (element && element.parentNode !== root) element = element.parentNode;
-  const paragraph = element?.paragraph;
-  if (!paragraph) return null;
-  let count = 0;
-  if (node.nodeType === Node.TEXT_NODE) {
-    for (const text of textNodes(element)) {
-      if (text === node) return paragraph.start + count + scalarCount(text.data.slice(0, offset));
-      count += scalarCount(text.data);
-    }
+  while (element && element !== root && !element.paragraph) element = element.parentNode;
+  if (!element) return null;
+  const { paragraph } = element;
+  const next = node.childNodes?.[offset];
+  if (!paragraph) {
+    // Between paragraphs, in a table or in the page.
+    const holders = (inside) => [inside, ...inside.querySelectorAll("*")].map((each) => each.paragraph).filter(Boolean);
+    if (next) return next.nodeType === Node.ELEMENT_NODE ? holders(next)[0]?.start ?? null : null;
+    const last = holders(node).pop();
+    return last ? last.start + last.size : null;
   }
-  const range = document.createRange();
-  range.setStart(element, 0);
-  range.setEnd(node, offset);
-  return paragraph.start + Math.min(paragraph.size, scalarCount(range.toString()));
+  let count = 0;
+  for (const each of countable(element)) {
+    if (each === node) { count += scalarCount(each.data?.slice(0, offset) ?? ""); break; }
+    const isBefore = next ? next.compareDocumentPosition(each) & Node.DOCUMENT_POSITION_PRECEDING
+      : node.contains(each) || node.compareDocumentPosition(each) & Node.DOCUMENT_POSITION_PRECEDING;
+    if (!isBefore) break;
+    count += scalarCount(textOf(each));
+  }
+  return paragraph.start + Math.min(paragraph.size, count);
 };
 
-// The DOM place for a position, inside a text node when there is one.
+// The DOM place for a position, inside a text node when there is one. A place
+// in a removed row is at the end of the last text before it.
 const pointAt = (content, position) => {
-  const paragraph = content.paragraphs[content.indexAt(position)];
-  let left = Math.min(position - paragraph.start, paragraph.size);
-  for (const [index, { text }] of paragraph.nodes.entries()) {
-    const size = scalarCount(text.data);
-    if (left <= size && (left > 0 || index === 0)) return [text, unitsFor(text.data, left)];
+  let index = content.indexAt(position);
+  const wanted = content.paragraphs[index];
+  while (index > 0 && !content.paragraphs[index].element) index--;
+  const paragraph = content.paragraphs[index].element ? content.paragraphs[index] : content.visible[0];
+  let left = paragraph === wanted ? Math.min(position - paragraph.start, paragraph.size) : paragraph === content.visible[0] && index === 0 ? 0 : paragraph.size;
+  for (const [place, { text }] of paragraph.nodes.entries()) {
+    const isImage = text.nodeType !== Node.TEXT_NODE;
+    const size = isImage ? 1 : scalarCount(text.data);
+    if (left <= size && (left > 0 || place === 0)) return isImage ? [text.parentNode, [...text.parentNode.childNodes].indexOf(text) + left] : [text, unitsFor(text.data, left)];
     left -= size;
   }
   return [paragraph.element, 0];
@@ -146,12 +190,32 @@ const rangeBetween = (content, from, to) => {
   return range;
 };
 
+// The boxes to colour for a selection: whole cells when it covers several, and
+// otherwise the text itself, at most `most` of them.
+const boxesBetween = (content, from, to, most) => {
+  const cells = pickedCells(content, from, to).flat();
+  if (cells.length) return cells.slice(0, most).map((cell) => cell.element.getBoundingClientRect());
+  const boxes = [];
+  for (let index = content.indexAt(from); index < content.paragraphs.length && boxes.length < most; index++) {
+    const { element, start, size } = content.paragraphs[index];
+    if (start > to) break;
+    if (element) boxes.push(...rangeBetween(content, Math.max(from, start), Math.min(to, start + size)).getClientRects());
+  }
+  return boxes.slice(0, most);
+};
+
 // Where a caret at a position would be on the screen.
 const caretBox = (content, position) => {
-  const range = rangeBetween(content, position, position);
-  const box = range.getClientRects()[0];
+  const [node, offset] = pointAt(content, position);
+  const box = rangeBetween(content, position, position).getClientRects()[0];
   if (box && box.height) return box;
-  const element = content.paragraphs[content.indexAt(position)].element;
+  const beside = [node.childNodes[offset - 1], node.childNodes[offset]].findIndex((each) => each?.localName === "img");
+  if (beside >= 0) {
+    const picture = node.childNodes[offset - 1 + beside].getBoundingClientRect();
+    return new DOMRect(beside ? picture.left : picture.right, picture.top, 0, picture.height);
+  }
+  let element = node;
+  while (!element.paragraph) element = element.parentNode;
   const around = element.getBoundingClientRect();
   const style = getComputedStyle(element);
   const height = Math.min(parseFloat(style.lineHeight) || around.height, around.height);

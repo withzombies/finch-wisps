@@ -189,8 +189,8 @@ actionDecoder kind =
         "drop" ->
             Decode.map Drop pastedDecoder
 
-        "row-below" ->
-            Decode.succeed (Table RowBelow)
+        "next-row" ->
+            Decode.succeed (Table NextRow)
 
         "fill-cell" ->
             Decode.map FillCell (Decode.field "value" Decode.string)

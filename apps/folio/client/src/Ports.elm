@@ -1,4 +1,4 @@
-port module Ports exposing (Socket(..), closeSocket, copy, focusEditor, guard, openSocket, reveal, send, showDialog, socket)
+port module Ports exposing (Socket(..), chooseImage, closeSocket, copy, focusEditor, guard, openSocket, print, reveal, send, showDialog, socket)
 
 {-| What only JavaScript can do. The other half is public/folio.js.
 -}
@@ -55,6 +55,18 @@ run name value =
 focusEditor : Cmd msg
 focusEditor =
     run "focus" Encode.null
+
+
+{-| Ask for a picture file, which goes in at the caret.
+-}
+chooseImage : Cmd msg
+chooseImage =
+    run "image" Encode.null
+
+
+print : Cmd msg
+print =
+    run "print" Encode.null
 
 
 {-| Open a `dialog` element, by id, so that the rest of the page is inert.

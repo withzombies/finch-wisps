@@ -99,7 +99,8 @@ page clock model =
                 Nothing
 
         frame =
-            { title = Maybe.withDefault (title model) model.titleDraft
+            { document = model.id
+            , title = Maybe.withDefault (title model) model.titleDraft
             , canRename = editing
             , status = session.status
             , started = session.identity /= Nothing

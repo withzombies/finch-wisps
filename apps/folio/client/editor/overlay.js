@@ -1,5 +1,6 @@
 // Other people's carets and the marks for open comments, laid over the editor
-// that comes just before this element. `state` is { peers, threads, active }.
+// that comes just before this element, and the handle on a selected picture.
+// `state` is { peers, threads, active }.
 
 class FolioOverlay extends HTMLElement {
   connectedCallback() {
@@ -22,7 +23,7 @@ class FolioOverlay extends HTMLElement {
 
   // At most once a frame, however many edits arrive.
   paint() {
-    if (this.planned || !this.isConnected) return;
+    if (this.planned || this.dragging || !this.isConnected) return;
     this.planned = true;
     requestAnimationFrame(() => { this.planned = false; if (this.isConnected && this.value && this.editor.shown && !this.editor.composing) this.draw(); });
   }
@@ -45,11 +46,14 @@ class FolioOverlay extends HTMLElement {
       if (width !== undefined) element.style.width = `${width}px`;
       return element;
     };
-    this.replaceChildren(...peers.flatMap(({ name, colour, anchor, head }) => {
+    const picture = this.editor.kind === "edit" && this.editor.pickedImage();
+    const frame = picture && box("frame", picture.getBoundingClientRect());
+    if (frame) frame.append(this.grip(picture, frame));
+    this.replaceChildren(...(frame ? [frame] : []), ...peers.flatMap(({ name, colour, anchor, head }) => {
       const at = (position) => Math.min(position, shown.size);
       const from = at(Math.min(anchor, head));
       const to = at(Math.max(anchor, head));
-      const boxes = from === to ? [] : [...rangeBetween(shown, from, to).getClientRects()].slice(0, 300);
+      const boxes = from === to ? [] : boxesBetween(shown, from, to, 300);
       const place = caretBox(shown, at(head));
       const caret = box(`caret peer-${colour}`, { left: place.left, top: place.top, height: place.height });
       const label = document.createElement("span");
@@ -58,6 +62,35 @@ class FolioOverlay extends HTMLElement {
       if (place.left - origin.left > origin.width - 120) caret.classList.add("flip");
       return [...boxes.map((each) => box(`selection peer-${colour}`, each)), caret];
     }));
+  }
+
+  // Drag the corner to make a picture wider or narrower. The menu in the toolbar
+  // does the same from the keyboard.
+  grip(picture, frame) {
+    const grip = document.createElement("div");
+    grip.className = "grip";
+    grip.onpointerdown = (event) => {
+      event.preventDefault();
+      grip.setPointerCapture(event.pointerId);
+      this.dragging = true;
+      const from = picture.getBoundingClientRect().width;
+      const most = Math.min(4000, picture.closest("p, h1, h2, h3, blockquote, pre").getBoundingClientRect().width);
+      let width = null;
+      grip.onpointermove = ({ clientX }) => {
+        width = Math.round(Math.max(24, Math.min(most, from + clientX - event.clientX)));
+        picture.height = Math.max(1, Math.round(width * picture.naturalHeight / (picture.naturalWidth || 1)));
+        picture.width = width;
+        const now = picture.getBoundingClientRect();
+        Object.assign(frame.style, { width: `${now.width}px`, height: `${now.height}px` });
+      };
+      grip.onpointerup = grip.onpointercancel = () => {
+        grip.onpointermove = grip.onpointerup = grip.onpointercancel = null;
+        this.dragging = false;
+        if (width !== null && this.editor.pickedImage()) this.editor.intend("width", this.editor.range(), { value: String(width) });
+        this.paint();
+      };
+    };
+    return grip;
   }
 
   reveal(thread) {

@@ -260,7 +260,7 @@ change site range grid rectangle wanted doc =
     in
     case wanted of
         RowAbove ->
-            addRow site grid (Grid.rowStart (first rectangle.rows) grid) (first rectangle.rows) doc
+            addRow site range grid (Grid.rowStart (first rectangle.rows) grid) (first rectangle.rows) doc
 
         RowBelow ->
             let
@@ -269,7 +269,10 @@ change site range grid rectangle wanted doc =
                         |> Maybe.map (\row -> Grid.rowStart row grid)
                         |> Maybe.withDefault grid.end
             in
-            addRow site grid position "" doc
+            addRow site range grid position "" doc
+
+        NextRow ->
+            addRow site { from = grid.start, to = grid.start } grid grid.end "" doc
 
         ColumnLeft ->
             let
@@ -350,8 +353,8 @@ before name list =
 
 {-| `below` is the row that will follow. If it was the header, the new row is.
 -}
-addRow : String -> Grid -> Int -> String -> Text -> Edit
-addRow site grid position below doc =
+addRow : String -> Range -> Grid -> Int -> String -> Text -> Edit
+addRow site range grid position below doc =
     let
         row =
             (names site doc).row 0
@@ -388,8 +391,17 @@ addRow site grid position below doc =
 
         ( done_, adding ) =
             addBreaks site breaks demoted
+
+        -- The caret stays in its column. The new cells are one break each.
+        caret =
+            case Grid.cellAt range.from grid of
+                Just { column } ->
+                    position + List.length (List.filter (\name -> name < column) grid.columns)
+
+                Nothing ->
+                    position
     in
-    { doc = done_, operations = demoting ++ adding, selection = Just { from = position, to = position } }
+    { doc = done_, operations = demoting ++ adding, selection = Just { from = caret, to = caret } }
 
 
 addColumn : String -> Range -> Grid -> String -> Maybe String -> Text -> Edit

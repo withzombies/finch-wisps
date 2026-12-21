@@ -21,7 +21,16 @@ const unitsFor = (text, scalars) => {
 // and no control characters.
 const cleanText = (text) => text.replace(/\r\n?|[\u2028\u2029]/g, "\n")
   .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "")
-  .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
+  .replace(/[\u0000-\u0008\u000b-\u001f\u007f\ufffc]/g, "");
+
+// The character that stands for a picture, and what its `image` attribute says.
+const imageChar = "\ufffc";
+const readImage = (value) => {
+  const found = /^([0-9a-f]{64})-(\d{1,5})x(\d{1,5})$/.exec(value ?? "");
+  const [width, height] = [Number(found?.[2]), Number(found?.[3])];
+  return found && width >= 1 && height >= 1 && width <= 12000 && height <= 12000 ? { hash: found[1], width, height } : null;
+};
+const chosenWidth = (value) => (/^\d{2,4}$/.test(value ?? "") && value >= 16 && value <= 4000 ? Number(value) : null);
 
 // Other people write the document, so an address is checked each time it is
 // drawn, whatever the document says.
@@ -34,11 +43,14 @@ const safeLink = (address) => {
 
 const colours = ["red", "orange", "green", "blue", "purple", "gray"];
 
-// `content` is { revision, pieces, ending, placed }. A piece is { site,
+// `content` is { revision, pieces, ending, gone, placed }. `gone` has the keys
+// of the records about removed rows and columns. A piece is { site,
 // counter, size, text, attributes }: neighbouring characters by one site that
 // look the same, numbered on from `counter`.
 class Content {
-  constructor({ revision, pieces, ending, placed }) {
+  constructor(raw) {
+    const { revision, pieces, ending, gone, placed } = raw;
+    this.raw = raw;
     this.revision = revision;
     this.placed = placed;
     this.pieces = pieces;
@@ -50,11 +62,14 @@ class Content {
       if (!text) return;
       size += scalarCount(text);
       const last = runs[runs.length - 1];
-      if (last && last.key === key) last.text += text;
+      const image = text.includes(imageChar) && readImage(attributes.image);
+      // Each picture is a run of its own.
+      if (image) for (const part of text.split(/(\ufffc)/)) { if (part) runs.push({ text: part, key: part === imageChar ? `image ${key}` : key, attributes, image: part === imageChar && image }); }
+      else if (last && last.key === key) last.text += text;
       else runs.push({ text, key, attributes });
     };
     const end = (attributes) => {
-      const style = { block: attributes.block, align: attributes.align, indent: attributes.indent };
+      const style = { block: attributes.block, align: attributes.align, indent: attributes.indent, cell: attributes.cell, head: attributes.head };
       const key = JSON.stringify(style) + runs.map((run) => `\u0001${run.key}\u0002${run.text}`).join("");
       this.paragraphs.push({ start, size, runs, style, key, element: null, nodes: [] });
       start += size + 1;
@@ -66,11 +81,12 @@ class Content {
       const lines = text.split("\n");
       lines.forEach((line, index) => { add(line, key, attributes); if (index < lines.length - 1) end(attributes); });
     }
-    end(ending);
+    end({ ...ending, cell: undefined, head: undefined });
     this.size = start - 1;
+    this.blocks = layOut(this.paragraphs, new Set(gone));
+    // In the order of the page.
+    this.visible = this.blocks.flatMap(paragraphsOf);
   }
-
-  text() { return this.paragraphs.map(paragraphText).join("\n"); }
 
   // The index of the paragraph holding a position.
   indexAt(position) {

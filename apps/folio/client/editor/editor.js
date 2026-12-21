@@ -26,6 +26,12 @@ class FolioEditor extends HTMLElement {
     this.observer = new MutationObserver((records) => this.spoil(records));
     this.spoiled = new Set();
     this.scrambled = false;
+    this.leaving = false;
+    this.picked = [];
+    this.uploads = new Uploads(this);
+    this.spoken = document.createElement("div");
+    this.spoken.className = "hidden";
+    this.spoken.setAttribute("aria-live", "polite");
     for (const name of ["beforeinput", "keydown", "compositionstart", "compositionend", "paste", "copy", "cut", "click", "focus", "dragstart", "dragover", "drop"]) {
       this.root.addEventListener(name, (event) => this[`on${name}`](event));
     }
@@ -33,7 +39,7 @@ class FolioEditor extends HTMLElement {
   }
 
   connectedCallback() {
-    if (!this.root.isConnected) this.append(this.root);
+    if (!this.root.isConnected) this.append(this.root, this.uploads.list, this.spoken);
     document.addEventListener("selectionchange", this.onselection);
     this.observer.observe(this.root, { childList: true, characterData: true, subtree: true });
   }
@@ -51,6 +57,7 @@ class FolioEditor extends HTMLElement {
     root.contentEditable = kind === "read" ? "false" : "true";
     root.setAttribute("role", kind === "read" ? "document" : "textbox");
     if (kind === "read") root.removeAttribute("aria-multiline"); else root.setAttribute("aria-multiline", "true");
+    if (kind === "edit") root.setAttribute("aria-description", "In a table, Tab goes to the next cell. Press Escape and then Tab to leave the text."); else root.removeAttribute("aria-description");
     if (kind === "comment") root.setAttribute("aria-readonly", "true"); else root.removeAttribute("aria-readonly");
     root.inputMode = kind === "comment" ? "none" : "";
     root.tabIndex = 0;
@@ -74,13 +81,17 @@ class FolioEditor extends HTMLElement {
     } else if (this.selection && old) {
       this.selection = { anchor: old.follow(this.selection.anchor, next), head: old.follow(this.selection.head, next) };
     }
-    drawContent(this.root, old, next, this.spoiled);
+    if (old) this.uploads.follow(old, next);
+    // A table that lost a row or a cell is drawn afresh.
+    if (this.scrambled) for (const block of old.blocks) if (block.table) this.spoiled.add(block);
+    drawBlocks(this.root, old?.blocks ?? [], next.blocks, this.spoiled);
     if (this.scrambled) restoreOrder(this.root, next);
     this.spoiled.clear();
     this.scrambled = false;
     this.shown = next;
     this.root.classList.toggle("empty", next.size === 0 && !next.paragraphs[0].style.block);
     this.observer.takeRecords();
+    this.markPicked();
     if (focused) this.placeSelection();
     if (focused && moved) this.keepInView();
     // Not now: Elm may be in the middle of drawing.
@@ -96,8 +107,14 @@ class FolioEditor extends HTMLElement {
     if (!selection.rangeCount || !this.root.contains(selection.anchorNode) || !this.root.contains(selection.focusNode)) return;
     const anchor = positionOf(this.root, this.shown, selection.anchorNode, selection.anchorOffset);
     const head = positionOf(this.root, this.shown, selection.focusNode, selection.focusOffset);
-    if (anchor === null || head === null) return;
+    if (anchor === null || head === null) {
+      const node = selection.focusNode;
+      const blank = (node.closest ? node : node.parentElement).closest("[data-cell]");
+      if (blank && selection.isCollapsed && !quietly) this.intend("fill-cell", { from: 0, to: 0 }, { value: blank.dataset.cell });
+      return;
+    }
     this.selection = { anchor, head };
+    this.markPicked();
     if (!quietly) this.report();
   }
 
@@ -108,7 +125,32 @@ class FolioEditor extends HTMLElement {
     const { reported } = this;
     if (now.revision === reported.revision && now.anchor === reported.anchor && now.head === reported.head) return;
     this.reported = now;
+    this.ondraw?.();
     this.dispatchEvent(new CustomEvent("select-text", { detail: now }));
+  }
+
+  // Colour the cells that are selected. The browser's own colouring would run
+  // through every cell in between.
+  markPicked() {
+    const { from, to } = this.range();
+    const cells = pickedCells(this.shown, from, to).flat().map((cell) => cell.element);
+    for (const element of this.picked) if (!cells.includes(element)) element.classList.remove("picked");
+    for (const element of cells) element.classList.add("picked");
+    this.picked = cells;
+    this.root.classList.toggle("picking", cells.length > 0);
+  }
+
+  // The picture that is selected by itself, if one is.
+  pickedImage() {
+    const { from, to } = this.range();
+    if (!this.selection || to - from !== 1) return null;
+    const paragraph = this.shown.paragraphs[this.shown.indexAt(from)];
+    let at = paragraph.start;
+    for (const [index, run] of paragraph.runs.entries()) {
+      if (at === from && run.image) return paragraph.nodes[index]?.text ?? null;
+      at += scalarCount(run.text);
+    }
+    return null;
   }
 
   placeSelection() {
@@ -149,6 +191,38 @@ class FolioEditor extends HTMLElement {
   intend(kind, { from, to }, more) {
     if (this.kind !== "edit" || !this.shown) return;
     this.dispatchEvent(new CustomEvent("intent", { bubbles: true, detail: { kind, from, to, revision: this.shown.revision, time: performance.now(), ...more } }));
+  }
+
+  // Put something in where it was meant to go. The caret comes along only if it
+  // is still there.
+  insertAt(at, pasted) {
+    if (this.kind !== "edit" || !this.shown) return false;
+    const { from, to } = this.range();
+    this.intend(from === at && to === at ? "paste" : "drop", { from: at, to: at }, pasted);
+    return true;
+  }
+
+  chooseImages() { this.uploads.choose(this.range().to); }
+
+  // Go to the next or the previous cell, or on to a new row after the last.
+  moveCell(step) {
+    const here = placeInTable(this.shown, this.selection?.head ?? 0);
+    const { block, at } = here;
+    const next = block.cells[at + step];
+    if (!next && step < 0) return;
+    if (!next) this.intend("next-row", this.range());
+    else if (!next.paragraphs.length) this.intend("fill-cell", { from: 0, to: 0 }, { value: next.address });
+    else {
+      const last = next.paragraphs[next.paragraphs.length - 1];
+      const position = last.start + last.size;
+      this.selection = { anchor: position, head: position };
+      this.markPicked();
+      this.placeSelection();
+      this.keepInView();
+      this.report();
+    }
+    const now = placeInTable(this.shown, this.selection.head);
+    if (now) this.spoken.textContent = `Row ${now.row + 1} of ${now.block.rows.length}, column ${now.column + 1} of ${now.block.rows[0].cells.length}`;
   }
 
   ask(name) { this.dispatchEvent(new CustomEvent("ask", { detail: { name } })); }
@@ -209,7 +283,12 @@ class FolioEditor extends HTMLElement {
     const mod = isMac ? event.metaKey : event.ctrlKey;
     const done = (act) => { event.preventDefault(); this.readSelection(true); act(); };
     const key = event.key.toLowerCase();
+    if (event.key === "Escape") { this.leaving = true; return; }
+    if (event.key === "Tab" && this.leaving) return;
+    if (event.key !== "Shift") this.leaving = false;
     if (event.key === "Tab" && this.kind === "edit") {
+      this.readSelection(true);
+      if (placeInTable(this.shown, this.range().from)) return done(() => this.moveCell(event.shiftKey ? -1 : 1));
       const { block, indent } = this.shown.paragraphs[this.shown.indexAt(this.range().from)].style;
       // Elsewhere Tab leaves the text, so nobody is trapped in it.
       if (block === "bullet" || block === "number" || indent) done(() => this.intend("indent", this.range(), { value: event.shiftKey ? -1 : 1 }));
@@ -247,35 +326,50 @@ class FolioEditor extends HTMLElement {
   // Note which paragraphs the browser touched, then make sense of the result.
   spoil(records, ended) {
     for (const { target, addedNodes, removedNodes } of records) {
-      if (target === this.root) this.scrambled = true;
       let node = target;
-      while (node && node.parentNode && node.parentNode !== this.root) node = node.parentNode;
+      while (node && node !== this.root && !node.paragraph) node = node.parentNode;
+      // Between paragraphs only elements can have come or gone.
+      if (!node?.paragraph) this.scrambled = true;
       for (const each of [node, ...addedNodes, ...removedNodes]) if (each?.paragraph) this.spoiled.add(each.paragraph);
     }
     if (this.composing || !(ended || records.length)) return;
     this.reconcile();
   }
 
+  // Every line that is on the page now, whether we drew it or the browser did.
+  lines(inside = this.root) {
+    return [...inside.children].flatMap((element) => (!element.paragraph && element.querySelector("td, th")
+      ? [...element.querySelectorAll("td, th")].flatMap((cell) => (cell.dataset.cell ? [] : this.lines(cell)))
+      : [countable(element).map(textOf).join("").replaceAll("\n", "")]));
+  }
+
   // Work out the edit from what is on the page now. This is the only place the
   // DOM is read for its text.
   reconcile() {
-    const lines = [...this.root.childNodes].map((node) => node.textContent.replaceAll("\n", ""));
-    const { from, to, text } = spliceBetween(this.shown.text(), lines.join("\n"), this.range().from);
+    const { visible } = this.shown;
+    // Positions in the text on the page, which leaves out removed rows.
+    const starts = [];
+    let size = 0;
+    for (const paragraph of visible) { starts.push(size); size += paragraph.size + 1; }
+    const caret = this.range().from;
+    const here = Math.max(0, visible.findIndex((paragraph) => caret >= paragraph.start && caret <= paragraph.start + paragraph.size));
+    const place = (offset) => {
+      let index = starts.length - 1;
+      while (index > 0 && starts[index] > offset) index--;
+      return visible[index].start + offset - starts[index];
+    };
+    const splice = spliceBetween(visible.map(paragraphText).join("\n"), this.lines().join("\n"), starts[here] + Math.max(0, caret - visible[here].start));
+    const from = place(splice.from);
+    const to = Math.max(from, place(splice.to));
     const waiting = this.waiting;
-    if (from !== to || text) {
-      const clean = cleanText(text);
+    if (splice.from !== splice.to || splice.text) {
+      const clean = cleanText(splice.text);
       if (clean) this.intend("insert", { from, to }, { text: clean }); else this.intend("remove", { from, to });
     }
     if (waiting && waiting.revision > this.shown.revision) this.show(waiting);
     // Nothing came back, so put the page as it was.
-    if (this.spoiled.size || this.scrambled) this.redraw();
+    if (this.spoiled.size || this.scrambled) this.show(new Content(this.shown.raw));
     this.readSelection();
-  }
-
-  redraw() {
-    const { shown } = this;
-    const again = Object.assign(Object.create(Content.prototype), shown, { paragraphs: shown.paragraphs.map((each) => ({ ...each, nodes: [] })) });
-    this.show(again);
   }
 
   // --- The clipboard, dragging and links
@@ -289,10 +383,18 @@ class FolioEditor extends HTMLElement {
   take(data, range) {
     const html = data.getData("text/html");
     const paragraphs = html ? fromHtml(html) : [];
-    if (paragraphs.length) this.intend("paste", range, toRuns(paragraphs));
+    const pasted = toRuns(paragraphs);
+    const files = [...data.files].filter((file) => file.type.startsWith("image/"));
+    // Copying a picture gives both the file and some HTML around its address.
+    const isPicture = files.length && !pasted.runs.some((run) => (run.text !== imageChar || run.attributes.image) && run.text.trim());
+    if (isPicture || pasted.runs.some((run) => run.source)) {
+      if (range.to > range.from) this.intend("remove", range);
+      if (isPicture) this.uploads.addFiles(files, range.from); else this.uploads.addText(pasted, range.from);
+    } else if (paragraphs.length) this.intend("paste", range, pasted);
     else {
       const text = cleanText(data.getData("text/plain"));
       if (text) this.intend("insert", range, { text });
+      else if (data.files.length) this.uploads.tell("Only pictures can be added to a document.");
     }
   }
 
@@ -327,6 +429,12 @@ class FolioEditor extends HTMLElement {
   }
 
   onclick(event) {
+    const paragraph = event.target.localName === "img" && this.kind !== "read" && event.target.parentNode;
+    if (paragraph) {
+      const index = [...paragraph.childNodes].indexOf(event.target);
+      getSelection().setBaseAndExtent(paragraph, index, paragraph, index + 1);
+      if (this.kind === "edit") return event.preventDefault();
+    }
     const link = event.target.closest("a");
     if (link) {
       event.preventDefault();

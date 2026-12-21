@@ -34,6 +34,7 @@ type Action
     | SetBlock String (Maybe String)
     | Indent Int
     | SetLink (Maybe String)
+    | SetPicture { alt : Maybe String, width : Maybe String }
     | InsertTable { rows : Int, columns : Int }
     | Table Command
     | FillCell String
@@ -41,6 +42,7 @@ type Action
 
 
 {-| What the table menu offers. These go by the cells that are selected.
+`NextRow` is Tab in the last cell, which goes on to the start of a new row.
 -}
 type Command
     = RowAbove
@@ -51,6 +53,7 @@ type Command
     | DeleteColumns
     | DeleteTable
     | HeaderRow
+    | NextRow
 
 
 {-| The document afterwards and what should be selected in it.
@@ -115,6 +118,16 @@ perform site typing range action doc =
 
         SetLink address ->
             setLink site range address doc
+
+        SetPicture { alt, width } ->
+            let
+                described =
+                    setInline site range "alt" alt doc
+
+                sized =
+                    setInline site range "width" width described.doc
+            in
+            { sized | operations = described.operations ++ sized.operations }
 
         -- The rest is up to Tables.
         _ ->
