@@ -91,12 +91,16 @@ impl Document {
         let at = now()
         for op in operations {
             if next.version.includes(op) { continue }
-            if !permits(role, op.change, ownSites: ownSites) { return .err(.forbidden) }
             next = next.admit(op, from: site).mapError { e in EditError.refused(e) }?
             fresh = fresh.appending(Saved(operation: op, at: at))
             if case let .put(_, "title", value) = op.change { title = .some((value ?? "Untitled").prefix(200)) }
         }
         if fresh.isEmpty { return .ok(()) }
+        let history = if role == .commenter { self.history() } else { [] }
+        // Together, since a suggestion is an insertion and the mark that says so.
+        if !permitsBatch(role, fresh.map { saved in saved.operation }, after: history, ownSites: ownSites) {
+            return .err(.forbidden)
+        }
         self.store.append(fresh, to: self.id).mapError { e in EditError.unsaved(e) }?
         self.text = next
         self.log = self.log.appending(contentsOf: fresh)
@@ -129,16 +133,23 @@ impl Document {
         for seat in gone { self.tell(.departed(site: seat.peer.identity.site), except: seat.peer.connection) }
     }
 
+    /// Everything ever written, proposed text included.
     pub func contents() -> String { self.text.toString() }
+
+    func history() -> [wisp_crdt.Operation] { self.log.map { saved in saved.operation } }
 
     pub func revisions() -> [Revision] { revisions(self.log, self.people) }
 
-    /// The document as it was after its first `position` operations.
+    /// The document as it was after its first `position` operations. Text that
+    /// was only proposed carries a `suggest-insert` attribute.
     pub func rendered(at position: Int) -> wisp_crdt.Rendered {
-        let operations = self.log.prefix(position.max(0)).map { saved in saved.operation }
-        return wisp_crdt.Text.empty(site: "server")
-            .apply(all: operations)
-            .rendered()
+        let end = position.max(0).min(self.log.count)
+        // A position inside a batch must not show its text as if accepted.
+        var known = end
+        while known > 0 && known < self.log.count && self.log[known].at == self.log[known - 1].at { known += 1 }
+        let operations = self.log.prefix(known).map { saved in saved.operation }
+        let text = wisp_crdt.Text.empty(site: "server").apply(all: operations.prefix(end))
+        return rendered(text, claims(operations))
     }
 
     pub func activity() -> Result<[Event], StoreError> {
@@ -167,7 +178,9 @@ func inParts(_ operations: [wisp_crdt.Operation], limit: Int = 2_097_152) -> [[w
     var size = 0
     for (index, op) in operations.enumerated() {
         let bytes = weight(op.change)
-        if size + bytes > limit && index > start {
+        // Marks stay with the text before them, which may be only proposed.
+        let isMark = if case .mark(_, _, _, _, _) = op.change { true } else { false }
+        if index > start && size + bytes > (if isMark { 2 * limit } else { limit }) {
             parts = parts.appending(operations.prefix(index).dropFirst(start))
             start = index
             size = 0

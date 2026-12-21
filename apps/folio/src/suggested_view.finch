@@ -1,0 +1,103 @@
+// Documents with suggestions, as the server hands them out: every run says
+// whether it is only proposed, and `withoutSuggestions` leaves proposals out.
+
+import wisp_crdt
+
+/// `text.rendered()` with the suggestion marks put on exactly the characters
+/// they speak about, which are not always the ones they now surround.
+func rendered(_ text: wisp_crdt.Text, _ claims: [Claim]) -> wisp_crdt.Rendered {
+    let plain = text.rendered()
+    if claims.isEmpty { return plain }
+    var sites: [String: [Segment]] = [:]
+    for segment in segments(claims) {
+        let site = segment.stretch.site
+        sites[site] = (sites[site] ?? []).appending(segment)
+    }
+    // Deleting everything, in a copy that is thrown away, names every character.
+    let (_, naming) = text.delete(at: 0, count: text.count())
+    guard case let .delete(spans) = naming.change else { return plain }
+    var runs: [wisp_crdt.Run] = []
+    var span = 0
+    var used = 0
+    for run in plain.runs {
+        let chars = run.text.scalars.toArray()
+        let attributes = unmarked(run.attributes)
+        var at = 0
+        while at < chars.count && span < spans.count {
+            let first = spans[span].start.counter + used
+            let count = (chars.count - at).min(spans[span].length - used)
+            for part in cut(Stretch(site: run.site, low: first, high: first + count - 1), sites[run.site] ?? []) {
+                let from = at + part.stretch.low - first
+                let to = at + part.stretch.high - first + 1
+                let text = String.fromScalars(chars.prefix(to).dropFirst(from))
+                runs = adding(wisp_crdt.Run(text: text, site: run.site, attributes: merged(attributes, part.values)), to: runs)
+            }
+            at += count
+            used += count
+            if used == spans[span].length {
+                span += 1
+                used = 0
+            }
+        }
+    }
+    let ending = newest(claims.filter { claim in claim.isEnding })
+    return wisp_crdt.Rendered(runs: runs, ending: merged(unmarked(plain.ending), ending))
+}
+
+/// The accepted text alone: nothing proposed is in it, and text proposed for
+/// removal is still there. Use this for anything that leaves the editor.
+pub func withoutSuggestions(_ document: wisp_crdt.Rendered) -> wisp_crdt.Rendered {
+    var runs: [wisp_crdt.Run] = []
+    for run in document.runs {
+        if run.attributes.keys()
+            .contains(where: { name in name.hasPrefix(insertPrefix) }) { continue }
+        runs = adding(run.copy(attributes: unmarked(run.attributes)), to: runs)
+    }
+    return wisp_crdt.Rendered(runs: runs, ending: unmarked(document.ending))
+}
+
+func unmarked(_ attributes: [String: String]) -> [String: String] {
+    var kept: [String: String] = [:]
+    for name in attributes.keys() {
+        if !isSuggestion(name), let value = attributes[name] { kept[name] = value }
+    }
+    return kept
+}
+
+func merged(_ attributes: [String: String], _ more: [String: String]) -> [String: String] {
+    var all = attributes
+    for name in more.keys() {
+        if let value = more[name] { all[name] = value }
+    }
+    return all
+}
+
+// The stretch in parts, each with the claims in force there. `segments` are of
+// the same site and in order.
+func cut(_ stretch: Stretch, _ segments: [Segment]) -> [Segment] {
+    var parts: [Segment] = []
+    var at = stretch.low
+    for segment in segments {
+        if segment.stretch.high < at { continue }
+        if segment.stretch.low > stretch.high { break }
+        if segment.stretch.low > at {
+            parts = parts.appending(Segment(stretch: stretch.copy(low: at, high: segment.stretch.low - 1), values: [:]))
+            at = segment.stretch.low
+        }
+        let high = segment.stretch.high.min(stretch.high)
+        parts = parts.appending(Segment(stretch: stretch.copy(low: at, high: high), values: segment.values))
+        at = high + 1
+    }
+    return if at <= stretch.high {
+        parts.appending(Segment(stretch: stretch.copy(low: at), values: [:]))
+    } else {
+        parts
+    }
+}
+
+func adding(_ run: wisp_crdt.Run, to runs: [wisp_crdt.Run]) -> [wisp_crdt.Run] {
+    guard let last = runs.last, last.site == run.site, last.attributes == run.attributes else {
+        return runs.appending(run)
+    }
+    return runs.replacing(at: runs.count - 1, with: last.copy(text: last.text + run.text))
+}

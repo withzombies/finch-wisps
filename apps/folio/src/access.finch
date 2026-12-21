@@ -150,8 +150,8 @@ impl Store {
     }
 }
 
-/// Whether someone with `role`, writing as `site`, may make this change.
-/// `ownSites` are all the sites of the same person.
+/// Whether someone with `role` may make this change on its own. `ownSites` are
+/// all the sites of the same person. `permitsBatch` also allows suggestions.
 pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -> Bool {
     match change {
         case .insert(_, _, _) => role.includes(.editor)
@@ -159,6 +159,8 @@ pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -
         case let .mark(_, _, _, name, value) => {
             // Anchoring a comment is commenting. Removing an anchor is editing.
             if name.hasPrefix("comment:") { return role.includes(if value.isSome { .commenter } else { .editor }) }
+            // What a commenter may do with these depends on the whole batch.
+            if isSuggestion(name) { return role.includes(.editor) && claim(change).isSome }
             return role.includes(.editor) && isFormat(name)
         }
         case let .put(_, key, value) => {
@@ -166,12 +168,25 @@ pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -
             if (value ?? "").utf8.count > 16_384 { return false }
             if key == "title" { return role.includes(.editor) }
             if key.hasPrefix("resolved/") { return role.includes(.commenter) }
-            // comment/<thread>/<site>/<number>: only its author may change it.
             let parts = key.split(separator: "/")
+            if key.hasPrefix("suggestion/") { return permitsSuggestionRecord(role, parts, value, ownSites) }
+            // comment/<thread>/<site>/<number>: only its author may change it.
             if parts.count != 4 || parts[0] != "comment" { return false }
             return role.includes(.commenter) && ownSites.contains(parts[2])
         }
     }
+}
+
+// suggestion/<name>/reply/<site>/<number> is a message, and only its author may
+// change it. suggestion/<name>/decision says how a suggestion ended, for the
+// list of activity. Nothing else reads it: marks alone decide what is accepted.
+func permitsSuggestionRecord(_ role: Role, _ parts: [String], _ value: String?, _ ownSites: [String]) -> Bool {
+    if parts.count < 3 || !role.includes(.commenter) { return false }
+    guard let site = suggester(parts[1]) else { return false }
+    if parts.count == 5 && parts[2] == "reply" { return ownSites.contains(parts[3]) }
+    if parts.count != 3 || parts[2] != "decision" { return false }
+    if value == .some("withdrawn") { return ownSites.contains(site) }
+    return role.includes(.editor) && (value == .some("accepted") || value == .some("rejected"))
 }
 
 /// Attributes the editor understands. Others are refused.

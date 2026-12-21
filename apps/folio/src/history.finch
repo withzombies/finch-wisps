@@ -11,8 +11,9 @@ pub struct Revision: Encode, Decode, Equatable, Debug {
     pub let people: [Person]
 }
 
-/// One line of the activity panel. `kind` is edited, commented, resolved,
-/// renamed, created, shared, unshared or link.
+/// One line of the activity panel. `kind` is edited, suggested, accepted,
+/// rejected, withdrawn, commented, resolved, reopened, renamed, created, shared,
+/// unshared or link.
 pub struct Event: Encode, Decode, Equatable, Debug {
     pub let person: Person
     pub let kind: String
@@ -49,10 +50,11 @@ func revisions(_ log: [Saved], _ people: [String: Person]) -> [Revision] {
 
 func activity(_ log: [Saved], _ people: [String: Person], _ others: [Event]) -> [Event] {
     var result: [Event] = []
+    let proposals = suggestedText(log)
     for saved in log {
-        let (kind, detail) = summary(saved.operation.change)
+        let (kind, detail) = summary(saved.operation.change, proposals)
         let event = Event(person: author(saved.operation.site, people), kind: kind, detail: detail, at: saved.at)
-        if let last = result.last, last.kind == kind, last.person == event.person, event.at - last.at < pauseMs, kind == "edited" {
+        if let last = result.last, last.kind == kind, last.person == event.person, event.at - last.at < pauseMs, kind == "edited" || kind == "suggested" {
             result = result.replacing(at: result.count - 1, with: event)
         } else if !kind.isEmpty {
             result = result.appending(event)
@@ -61,12 +63,37 @@ func activity(_ log: [Saved], _ people: [String: Person], _ others: [Event]) -> 
     return result.appending(contentsOf: others).sorted(by: { a, b in a.at < b.at })
 }
 
-func summary(_ change: wisp_crdt.Change) -> (String, String) {
+// Text that began as a proposal, and the part of it that was ever accepted.
+struct Proposals {
+    let made: [Stretch]
+    let accepted: [Stretch]
+}
+
+func suggestedText(_ log: [Saved]) -> Proposals {
+    let insertions = claims(log.map { saved in saved.operation }).filter { claim in claim.name.hasPrefix(insertPrefix) }
+    let stretches = { (all: [Claim]) -> [Stretch] in joined(all.map { claim in Stretch(site: claim.site, low: claim.low, high: claim.high) }) }
+    return Proposals(
+        made: stretches(insertions.filter { claim in claim.value.isSome }),
+        accepted: stretches(insertions.filter { claim in claim.value.isNone })
+    )
+}
+
+func summary(_ change: wisp_crdt.Change, _ proposals: Proposals) -> (String, String) {
     match change {
+        case let .insert(id, _, _) if isWithin(Stretch(site: id.site, low: id.counter, high: id.counter), proposals.made) => ("suggested", "")
+        // Taking back what was never accepted leaves the text as it was.
+        case let .delete(spans) if spans.allSatisfy({ span in
+            let stretch = Stretch(site: span.start.site, low: span.start.counter, high: span.start.counter + span.length - 1)
+            return isWithin(stretch, proposals.made) && !proposals.accepted.contains(where: { each in
+                each.site == stretch.site && each.low <= stretch.high && each.high >= stretch.low
+            })
+        }) => ("", "")
+        case let .mark(_, _, _, name, value) if isSuggestion(name) => (if value.isSome { "suggested" } else { "" }, "")
         case let .mark(_, _, _, name, _) if name.hasPrefix("comment:") => ("", "")
         case let .put(_, key, value) => {
             if key == "title" { return ("renamed", value ?? "") }
             if key.hasPrefix("resolved/") { return (if value.isSome { "resolved" } else { "reopened" }, "") }
+            if key.hasSuffix("/decision") { return (value ?? "", "") }
             // Deleting a comment is not news.
             return (if value.isSome { "commented" } else { "" }, value ?? "")
         }
