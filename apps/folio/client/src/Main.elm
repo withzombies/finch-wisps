@@ -1,131 +1,204 @@
-port module Main exposing (main)
+module Main exposing (main)
 
-import Browser
-import Html exposing (Html, div, h1, header, node, p, text)
-import Html.Attributes exposing (attribute, property)
-import Html.Events exposing (on)
-import Json.Decode as Decode
-import Json.Encode as Encode
-import Protocol
-import Session exposing (Session, Status(..))
+{-| Folio in the browser. This picks the page for the address.
+-}
+
+import Browser exposing (UrlRequest(..))
+import Browser.Navigation as Nav
+import Editor.Frame as Frame
+import Editor.Layout as Layout
+import Html
+import Page.Documents as Documents
+import Page.Editor as Editor
+import Page.Login as Login
+import Route exposing (Route(..))
+import Task
+import Time
+import Url exposing (Url)
+import When exposing (Clock)
 
 
-port send : String -> Cmd msg
-
-
-port connected : (() -> msg) -> Sub msg
-
-
-port disconnected : (() -> msg) -> Sub msg
-
-
-port received : (String -> msg) -> Sub msg
+type alias Flags =
+    { now : Int, mac : Bool }
 
 
 type alias Model =
-    { name : String, session : Session }
+    { key : Nav.Key, url : Url, mac : Bool, clock : Clock, page : Page }
+
+
+type Page
+    = LoginPage Login.Model
+    | DocumentsPage Documents.Model
+    | EditorPage Layout.Model
+    | MissingPage
 
 
 type Msg
-    = Connected
-    | Disconnected
-    | Received String
-    | Typed Int String
+    = LinkPressed UrlRequest
+    | UrlChanged Url
+    | Tick Time.Posix
+    | GotZone Time.Zone
+    | LoginSaid Login.Msg
+    | DocumentsSaid Documents.Msg
+    | EditorSaid Layout.Msg
 
 
-main : Program String Model Msg
+main : Program Flags Model Msg
 main =
-    Browser.element
-        { init = \name -> ( { name = name, session = Session.init }, Cmd.none )
+    Browser.application
+        { init = init
         , update = update
-        , subscriptions =
-            \_ -> Sub.batch [ connected (\_ -> Connected), disconnected (\_ -> Disconnected), received Received ]
+        , subscriptions = subscriptions
         , view = view
+        , onUrlRequest = LinkPressed
+        , onUrlChange = UrlChanged
         }
+
+
+init : Flags -> Url -> Nav.Key -> ( Model, Cmd Msg )
+init flags url key =
+    let
+        ( model, cmd ) =
+            open { key = key, url = url, mac = flags.mac, clock = When.clock flags.now, page = MissingPage }
+    in
+    ( model, Cmd.batch [ cmd, Task.perform GotZone Time.here ] )
+
+
+{-| Start the page that the address names.
+-}
+open : Model -> ( Model, Cmd Msg )
+open model =
+    case Route.fromUrl model.url of
+        Login next ->
+            ( { model | page = LoginPage (Login.init model.key next) }, Cmd.none )
+
+        Documents ->
+            let
+                ( page, cmd ) =
+                    Documents.init model.key
+            in
+            ( { model | page = DocumentsPage page }, Cmd.map DocumentsSaid cmd )
+
+        Document id ->
+            let
+                url =
+                    model.url
+
+                ( page, cmd ) =
+                    Editor.init
+                        { key = model.key
+                        , origin = Url.toString { url | path = "", query = Nothing, fragment = Nothing }
+                        , mac = model.mac
+                        }
+                        id
+            in
+            ( { model | page = EditorPage page }, Cmd.map EditorSaid cmd )
+
+        Missing ->
+            ( { model | page = MissingPage }, Cmd.none )
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
-    let
-        ( session, messages ) =
-            step msg model.session
-    in
-    ( { model | session = session }
-    , Cmd.batch (List.map (Protocol.encodeClientMessage >> Encode.encode 0 >> send) messages)
-    )
+    case ( msg, model.page ) of
+        ( LinkPressed (Internal url), page ) ->
+            ( model
+            , if holdsWork page then
+                -- A full load, so the browser asks before work is lost.
+                Nav.load (Url.toString url)
 
+              else
+                Nav.pushUrl model.key (Url.toString url)
+            )
 
-step : Msg -> Session -> ( Session, List Protocol.ClientMessage )
-step msg session =
-    case msg of
-        Connected ->
-            Session.opened session
+        ( LinkPressed (External address), _ ) ->
+            ( model, Nav.load address )
 
-        Disconnected ->
-            ( Session.disconnected session, [] )
+        ( UrlChanged url, page ) ->
+            if Route.fromUrl url == Route.fromUrl model.url then
+                ( { model | url = url }, Cmd.none )
 
-        Received raw ->
-            case Decode.decodeString Protocol.serverMessageDecoder raw of
-                Ok message ->
-                    Session.received message session
+            else
+                let
+                    ( next, cmd ) =
+                        open { model | url = url }
+                in
+                ( next
+                , case page of
+                    EditorPage left ->
+                        Cmd.batch [ Editor.leave left, cmd ]
 
-                Err _ ->
-                    ( { session | status = Stopped "The server sent something this page cannot read." }, [] )
-
-        Typed revision content ->
-            Session.typed revision content session
-
-
-view : Model -> Html Msg
-view { name, session } =
-    let
-        content =
-            Session.content session
-    in
-    div []
-        [ header []
-            [ h1 [] [ text name ]
-            , p [ attribute "role" "status" ] [ text (describe session) ]
-            ]
-        , node "folio-editor"
-            [ property "content"
-                (Encode.object [ ( "revision", Encode.int content.revision ), ( "text", Encode.string content.text ) ])
-            , property "enabled" (Encode.bool (canType session))
-            , on "edit"
-                (Decode.map2 Typed
-                    (Decode.at [ "detail", "revision" ] Decode.int)
-                    (Decode.at [ "detail", "text" ] Decode.string)
+                    _ ->
+                        cmd
                 )
-            ]
-            []
+
+        ( Tick now, _ ) ->
+            let
+                clock =
+                    model.clock
+            in
+            ( { model | clock = { clock | now = Time.posixToMillis now } }, Cmd.none )
+
+        ( GotZone zone, _ ) ->
+            let
+                clock =
+                    model.clock
+            in
+            ( { model | clock = { clock | zone = zone } }, Cmd.none )
+
+        ( LoginSaid inner, LoginPage page ) ->
+            Login.update inner page |> on model LoginPage LoginSaid
+
+        ( DocumentsSaid inner, DocumentsPage page ) ->
+            Documents.update inner page |> on model DocumentsPage DocumentsSaid
+
+        ( EditorSaid inner, EditorPage page ) ->
+            Editor.update model.clock inner page |> on model EditorPage EditorSaid
+
+        _ ->
+            -- An answer for a page that has been left.
+            ( model, Cmd.none )
+
+
+on : Model -> (page -> Page) -> (msg -> Msg) -> ( page, Cmd msg ) -> ( Model, Cmd Msg )
+on model toPage toMsg ( page, cmd ) =
+    ( { model | page = toPage page }, Cmd.map toMsg cmd )
+
+
+holdsWork : Page -> Bool
+holdsWork page =
+    case page of
+        EditorPage editor ->
+            Editor.unsaved editor
+
+        _ ->
+            False
+
+
+subscriptions : Model -> Sub Msg
+subscriptions model =
+    Sub.batch
+        [ Time.every 10000 Tick
+        , case model.page of
+            EditorPage page ->
+                Sub.map EditorSaid (Editor.subscriptions page)
+
+            _ ->
+                Sub.none
         ]
 
 
-canType : Session -> Bool
-canType session =
-    case session.status of
-        Stopped _ ->
-            False
+view : Model -> Browser.Document Msg
+view model =
+    case model.page of
+        LoginPage page ->
+            { title = "Sign in to Folio", body = [ Html.map LoginSaid (Login.view page) ] }
 
-        _ ->
-            session.identity /= Nothing
+        DocumentsPage page ->
+            { title = "Documents, Folio", body = [ Html.map DocumentsSaid (Documents.view model.clock page) ] }
 
+        EditorPage page ->
+            { title = Layout.title page ++ ", Folio", body = [ Html.map EditorSaid (Layout.view model.clock page) ] }
 
-describe : Session -> String
-describe session =
-    case session.status of
-        Connecting ->
-            "Connecting…"
-
-        Live ->
-            "Connected"
-
-        Offline ->
-            if session.identity == Nothing then
-                "Cannot reach the server. Retrying…"
-
-            else
-                "Offline. Your edits will be sent when you reconnect."
-
-        Stopped reason ->
-            "Editing stopped: " ++ reason ++ ". Copy anything you need, then reload."
+        MissingPage ->
+            { title = "Not found, Folio", body = [ Frame.missing ] }

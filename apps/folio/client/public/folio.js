@@ -1,77 +1,40 @@
-// The two things Elm cannot do itself: hold a WebSocket and keep the caret in
-// place while other people edit. All decisions about the text are made in Elm.
+// Starts the Elm program and does what it cannot do itself: hold a WebSocket,
+// open dialogs, move the focus and copy. The editor element is in ../editor.
 
-const toUtf16Splice = (before, after) => {
-  const max = Math.min(before.length, after.length);
-  let start = 0;
-  while (start < max && before[start] === after[start]) start++;
-  let end = 0;
-  while (end < max - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
-  return { start, removed: before.length - start - end, inserted: after.length - start - end };
-};
+const app = Elm.Main.init({ flags: { now: Date.now(), mac: /Mac|iPhone|iPad/.test(navigator.platform) } });
 
-const moved = (offset, { start, removed, inserted }) =>
-  offset <= start ? offset : offset >= start + removed ? offset + inserted - removed : start + inserted;
-
-// `content` is { revision, text }. Each `edit` event names the revision the
-// user was looking at, because Elm may already hold newer text not yet drawn.
-class FolioEditor extends HTMLElement {
-  constructor() {
-    super();
-    this.area = document.createElement("textarea");
-    this.area.setAttribute("aria-label", "Document text");
-    this.area.disabled = true;
-    this.revision = -1;
-    this.waiting = null;
-    this.composing = false;
-    this.area.addEventListener("compositionstart", () => { this.composing = true; });
-    this.area.addEventListener("compositionend", () => {
-      this.composing = false;
-      this.report();
-      if (this.waiting) this.show(this.waiting);
-    });
-    this.area.addEventListener("input", () => { if (!this.composing) this.report(); });
-  }
-
-  connectedCallback() { if (!this.area.isConnected) this.append(this.area); }
-
-  report() {
-    this.dispatchEvent(new CustomEvent("edit", { detail: { revision: this.revision, text: this.area.value } }));
-  }
-
-  set enabled(value) { this.area.disabled = !value; }
-
-  set content(next) { if (this.composing) this.waiting = next; else this.show(next); }
-
-  show({ revision, text }) {
-    this.waiting = null;
-    if (revision === this.revision) return;
-    this.revision = revision;
-    if (text === this.area.value) return;
-    const { selectionStart, selectionEnd, selectionDirection, scrollTop } = this.area;
-    const splice = toUtf16Splice(this.area.value, text);
-    this.area.value = text;
-    this.area.setSelectionRange(moved(selectionStart, splice), moved(selectionEnd, splice), selectionDirection);
-    this.area.scrollTop = scrollTop;
-  }
-}
-customElements.define("folio-editor", FolioEditor);
-
-const name = location.pathname.split("/").pop();
-const app = Elm.Main.init({ node: document.getElementById("app"), flags: name });
-
-let socket = null;
-let delay = 500;
-const connect = () => {
+// One socket at a time, reopened after a growing pause until Elm closes it.
+let link = null;
+const connect = (mine) => {
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  socket = new WebSocket(`${scheme}//${location.host}${location.pathname}/socket`);
-  socket.onopen = () => app.ports.connected.send(null);
-  socket.onmessage = (event) => { delay = 500; app.ports.received.send(event.data); };
-  socket.onclose = () => {
-    app.ports.disconnected.send(null);
-    setTimeout(connect, delay * (0.5 + Math.random()));
-    delay = Math.min(delay * 2, 15000);
+  mine.socket = new WebSocket(`${scheme}//${location.host}${mine.path}`);
+  let opened = false;
+  mine.socket.onopen = () => { opened = true; if (mine === link) app.ports.socketEvents.send({}); };
+  mine.socket.onmessage = ({ data }) => { mine.delay = 500; if (mine === link) app.ports.socketEvents.send({ message: data }); };
+  mine.socket.onclose = () => {
+    if (mine !== link) return;
+    app.ports.socketEvents.send({ closed: opened });
+    mine.timer = setTimeout(() => connect(mine), mine.delay * (0.5 + Math.random()));
+    mine.delay = Math.min(mine.delay * 2, 15000);
   };
 };
-app.ports.send.subscribe((text) => { if (socket.readyState === WebSocket.OPEN) socket.send(text); });
-connect();
+const drop = () => { if (link) { clearTimeout(link.timer); const { socket } = link; link = null; socket.close(); } };
+app.ports.openSocket.subscribe((path) => { drop(); link = { path, delay: 500 }; connect(link); });
+app.ports.closeSocket.subscribe((path) => { if (link?.path === path) drop(); });
+app.ports.send.subscribe((text) => { if (link?.socket.readyState === WebSocket.OPEN) link.socket.send(text); });
+
+let guarded = false;
+addEventListener("beforeunload", (event) => { if (guarded) event.preventDefault(); });
+
+const commands = {
+  focus: () => document.querySelector("folio-editor")?.focusText(),
+  dialog: (id) => { const dialog = document.getElementById(id); if (dialog && !dialog.open) dialog.showModal(); },
+  reveal: (thread) => document.querySelector("folio-overlay")?.reveal(thread),
+  copy: (text) => navigator.clipboard?.writeText(text),
+  guard: (unsaved) => { guarded = unsaved; },
+};
+// A frame later, so that Elm has drawn what the command is about.
+app.ports.command.subscribe(({ name, value }) => {
+  if (name === "guard" || name === "copy") commands[name](value);
+  else requestAnimationFrame(() => requestAnimationFrame(() => commands[name](value)));
+});

@@ -1,0 +1,283 @@
+module Editor.Frame exposing (Msg(..), Panel(..), commentButton, header, limited, missing, side)
+
+{-| What surrounds the text: the title, who is here, and the panel buttons.
+-}
+
+import Access exposing (Person)
+import Html exposing (Attribute, Html, a, aside, button, div, h1, h2, input, li, main_, p, span, text, ul)
+import Html.Attributes exposing (attribute, class, classList, disabled, href, id, maxlength, title, type_, value)
+import Html.Events exposing (on, onBlur, onClick, onInput)
+import Icon
+import Json.Decode as Decode
+import Peers
+import Route
+import Session exposing (Session, Status(..))
+
+
+type Panel
+    = Remarks
+    | History
+    | Activity
+
+
+type Msg
+    = Toggled Panel
+    | CommentPressed
+    | SharePressed
+    | TitleTyped String
+    | TitleDone
+    | TitleEntered
+    | TitleLeft
+    | NoticeClosed
+
+
+type alias Frame =
+    { title : String
+    , canRename : Bool
+    , status : Status
+    , started : Bool
+    , notice : Maybe String
+    , me : Maybe Person
+    , others : List Person
+    , panel : Maybe Panel
+    , openComments : Int
+    }
+
+
+header : Frame -> Html Msg
+header frame =
+    div [ class "top" ]
+        [ Html.header []
+            [ a [ href Route.home, class "tool", attribute "aria-label" "Your documents", title "Your documents" ] [ Icon.view "back" ]
+            , div [ class "naming" ]
+                [ if frame.canRename then
+                    input
+                        [ id "title"
+                        , class "title"
+                        , type_ "text"
+                        , attribute "aria-label" "Title"
+                        , maxlength 200
+                        , value frame.title
+                        , onInput TitleTyped
+                        , onBlur TitleDone
+                        , on "keydown" titleKeys
+                        ]
+                        []
+
+                  else
+                    h1 [ class "title" ] [ text frame.title ]
+                , p [ class "status", classList [ ( "trouble", frame.status /= Live && frame.status /= Connecting ) ], attribute "role" "status" ]
+                    [ text (describe frame) ]
+                ]
+            , presence frame
+            , div [ class "panels" ]
+                [ panelButton frame
+                    Remarks
+                    "comment"
+                    (if frame.openComments == 0 then
+                        "Comments"
+
+                     else
+                        "Comments, " ++ String.fromInt frame.openComments ++ " open"
+                    )
+                    [ if frame.openComments == 0 then
+                        text ""
+
+                      else
+                        span [ class "count", attribute "aria-hidden" "true" ] [ text (String.fromInt frame.openComments) ]
+                    ]
+                , panelButton frame History "history" "Version history" []
+                , panelButton frame Activity "activity" "Activity" []
+                , button [ type_ "button", id "share-button", class "primary", onClick SharePressed, disabled (not frame.started) ] [ text "Share" ]
+                ]
+            ]
+        , case frame.notice of
+            Just notice ->
+                div [ class "notice", attribute "role" "alert" ]
+                    [ p [] [ text notice ]
+                    , button [ type_ "button", class "tool", attribute "aria-label" "Dismiss", onClick NoticeClosed ] [ Icon.view "close" ]
+                    ]
+
+            Nothing ->
+                text ""
+        ]
+
+
+titleKeys : Decode.Decoder Msg
+titleKeys =
+    Decode.field "key" Decode.string
+        |> Decode.andThen
+            (\key ->
+                case key of
+                    "Enter" ->
+                        Decode.succeed TitleEntered
+
+                    "Escape" ->
+                        Decode.succeed TitleLeft
+
+                    _ ->
+                        Decode.fail "just typing"
+            )
+
+
+describe : Frame -> String
+describe frame =
+    case frame.status of
+        Connecting ->
+            "Connecting…"
+
+        Live ->
+            "Connected"
+
+        Offline ->
+            if frame.started then
+                "Offline. Keep this page open and your edits will be sent when you reconnect."
+
+            else
+                "Cannot reach the server. Retrying…"
+
+        Stopped reason ->
+            "Editing stopped: " ++ reason ++ ". Copy anything you need, then reload."
+
+
+presence : Frame -> Html Msg
+presence frame =
+    let
+        everyone =
+            List.map (\person -> ( person, person.display )) frame.others
+                ++ (case ( frame.me, frame.status ) of
+                        ( Just person, Live ) ->
+                            [ ( person, person.display ++ " (you)" ) ]
+
+                        _ ->
+                            []
+                   )
+
+        face ( person, label ) =
+            li [ class ("face peer-" ++ String.fromInt (Peers.colour person)), title label ]
+                [ span [ attribute "aria-hidden" "true" ] [ text (Peers.initials person) ], span [ class "hidden" ] [ text label ] ]
+
+        extra =
+            List.length everyone - 5
+    in
+    ul [ class "faces", attribute "aria-label" "People here now" ]
+        (List.map face (List.take 5 everyone)
+            ++ (if extra > 0 then
+                    [ li [ class "face more" ] [ text ("+" ++ String.fromInt extra) ] ]
+
+                else
+                    []
+               )
+        )
+
+
+panelButton : Frame -> Panel -> String -> String -> List (Html Msg) -> Html Msg
+panelButton frame panel icon label extra =
+    button
+        [ type_ "button"
+        , class "tool"
+        , id (panelId panel)
+        , attribute "aria-label" label
+        , title label
+        , expanded (frame.panel == Just panel)
+        , onClick (Toggled panel)
+        ]
+        (Icon.view icon :: extra)
+
+
+expanded : Bool -> Attribute msg
+expanded open =
+    attribute "aria-expanded"
+        (if open then
+            "true"
+
+         else
+            "false"
+        )
+
+
+panelId : Panel -> String
+panelId panel =
+    case panel of
+        Remarks ->
+            "comments-button"
+
+        History ->
+            "history-button"
+
+        Activity ->
+            "activity-button"
+
+
+panelTitle : Panel -> String
+panelTitle panel =
+    case panel of
+        Remarks ->
+            "Comments"
+
+        History ->
+            "Version history"
+
+        Activity ->
+            "Activity"
+
+
+commentButton : Html Msg
+commentButton =
+    button
+        [ type_ "button"
+        , class "secondary comment-button"
+        , title "Comment on the selected text"
+        , onClick CommentPressed
+        ]
+        [ Icon.view "comment", span [] [ text "Comment" ] ]
+
+
+{-| Shown in place of the toolbar to someone who cannot edit.
+-}
+limited : Bool -> Session -> Html Msg
+limited canComment session =
+    div [ class "toolbar-row limited" ]
+        (if session.identity == Nothing || isStopped session.status then
+            [ p [] [ text "\u{00A0}" ] ]
+
+         else if canComment then
+            [ p [] [ text "You can read and comment. Select text to comment on it." ], commentButton ]
+
+         else
+            [ p [] [ text "You can read this document." ] ]
+        )
+
+
+isStopped : Status -> Bool
+isStopped status =
+    case status of
+        Stopped _ ->
+            True
+
+        _ ->
+            False
+
+
+{-| A panel beside the text.
+-}
+side : (Msg -> msg) -> Panel -> Html msg -> Html msg
+side toMsg panel content =
+    aside [ class "side", attribute "aria-labelledby" "side-title" ]
+        [ Html.map toMsg
+            (Html.header []
+                [ h2 [ id "side-title" ] [ text (panelTitle panel) ]
+                , button [ type_ "button", class "tool", attribute "aria-label" "Close panel", onClick (Toggled panel) ] [ Icon.view "close" ]
+                ]
+            )
+        , content
+        ]
+
+
+missing : Html msg
+missing =
+    main_ [ class "message" ]
+        [ h1 [] [ text "This document is not available" ]
+        , p [] [ text "It may have been removed, or nobody has shared it with you. Ask the person who sent the link to add you." ]
+        , a [ href Route.home, class "primary" ] [ text "Go to your documents" ]
+        ]
