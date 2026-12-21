@@ -4,6 +4,7 @@ module Style exposing (Attributes, Wanted, clean, colours, everyName, grows, inl
 from the attributes it has to the ones it should have.
 -}
 
+import Content
 import Dict exposing (Dict)
 import Link
 import Operation exposing (Operation)
@@ -22,14 +23,14 @@ type alias Wanted =
 
 inlineNames : List String
 inlineNames =
-    [ "bold", "italic", "underline", "strike", "code", "color", "highlight", "link" ]
+    [ "bold", "italic", "underline", "strike", "code", "color", "highlight", "link", "image", "alt", "width" ]
 
 
 {-| These count only on the line break that ends a paragraph.
 -}
 paragraphNames : List String
 paragraphNames =
-    [ "block", "align", "indent" ]
+    [ "block", "align", "indent", "cell", "head" ]
 
 
 everyName : List String
@@ -51,7 +52,7 @@ isComment =
 -}
 grows : String -> Bool
 grows name =
-    name /= "link" && not (List.member name paragraphNames) && not (isComment name)
+    not (List.member name [ "link", "image", "alt", "width" ]) && not (List.member name paragraphNames) && not (isComment name)
 
 
 {-| Drop everything the editor would not have produced itself.
@@ -79,8 +80,20 @@ clean =
                 "indent" ->
                     List.member value (List.map String.fromInt (List.range 1 8))
 
+                "image" ->
+                    Content.picture value /= Nothing
+
+                "alt" ->
+                    String.length value <= 500 && not (String.contains "\n" value)
+
+                "width" ->
+                    Content.isWidth value
+
+                "cell" ->
+                    Content.address value /= Nothing
+
                 _ ->
-                    List.member name inlineNames && value == "on"
+                    List.member name ("head" :: inlineNames) && value == "on"
         )
 
 

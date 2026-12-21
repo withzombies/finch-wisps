@@ -21,10 +21,11 @@ import Text exposing (Text)
 
 
 {-| To reverse a step, delete `erase`, bring back `return` and cancel `marks`,
-or revive them when redoing.
+or revive them when redoing. `flags` are records about removed rows, which are
+set or not, so the reverse of each is the other.
 -}
 type alias Step =
-    { erase : List Span, return : List Span, marks : List CharId, last : Last, at : Float }
+    { erase : List Span, return : List Span, marks : List CharId, flags : List ( String, Bool ), last : Last, at : Float }
 
 
 {-| What a following keystroke may be joined to.
@@ -103,7 +104,7 @@ record at operations (Undo state) =
 
 isEmpty : Step -> Bool
 isEmpty step =
-    List.isEmpty step.erase && List.isEmpty step.return && List.isEmpty step.marks
+    List.isEmpty step.erase && List.isEmpty step.return && List.isEmpty step.marks && List.isEmpty step.flags
 
 
 stepOf : Float -> List Operation -> Step
@@ -124,8 +125,12 @@ stepOf at operations =
                     else
                         { step | marks = mark.id :: step.marks }
 
-                Put _ _ _ ->
-                    step
+                Put _ name value ->
+                    if String.startsWith "table/" name then
+                        { step | flags = ( name, value /= Nothing ) :: step.flags }
+
+                    else
+                        step
 
         last =
             case operations of
@@ -147,7 +152,7 @@ stepOf at operations =
                 _ ->
                     Other
     in
-    List.foldl add { erase = [], return = [], marks = [], last = last, at = at } operations
+    List.foldl add { erase = [], return = [], marks = [], flags = [], last = last, at = at } operations
 
 
 joined : Step -> Step -> List Operation -> Maybe Step
@@ -158,6 +163,7 @@ joined previous step operations =
                 | erase = joinSpans step.erase previous.erase
                 , return = previous.return ++ step.return
                 , marks = step.marks ++ previous.marks
+                , flags = step.flags ++ previous.flags
             }
 
         follows =
@@ -265,12 +271,15 @@ reverse site step state doc =
             else
                 patch site returned.state returned.doc
 
+        ( flagged, flagging ) =
+            List.foldl (turn site) ( styled, [] ) step.flags
+
         next =
             returned.state
     in
-    ( { erase = step.return, return = gone, marks = step.marks, last = Other, at = 0 }
-    , { doc = styled
-      , operations = returned.operations ++ styling
+    ( { erase = step.return, return = gone, marks = step.marks, flags = List.map (Tuple.mapSecond not) step.flags, last = Other, at = 0 }
+    , { doc = flagged
+      , operations = returned.operations ++ styling ++ flagging
       , state = { next | patches = Set.union next.patches (ids (List.filterMap markOf styling)) }
       , selection =
             case ( returned.selection, gone ) of
@@ -285,6 +294,24 @@ reverse site step state doc =
                     returned.selection
       }
     )
+
+
+turn : String -> ( String, Bool ) -> ( Text, List Operation ) -> ( Text, List Operation )
+turn site ( name, wasSet ) ( doc, done ) =
+    if List.any (.key >> (==) name) (Text.entries name doc) == wasSet then
+        Text.put site
+            name
+            (if wasSet then
+                Nothing
+
+             else
+                Just "yes"
+            )
+            doc
+            |> Tuple.mapSecond (\operations -> done ++ operations)
+
+    else
+        ( doc, done )
 
 
 markOf : Operation -> Maybe CharId

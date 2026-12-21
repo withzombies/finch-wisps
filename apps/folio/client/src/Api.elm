@@ -133,7 +133,7 @@ revisions id =
 revision : String -> Int -> Reply Restore.Revision msg -> Cmd msg
 revision id position =
     get (document id "revisions/" ++ String.fromInt position)
-        (Decode.map2 Restore.Revision
+        (Decode.map3 Restore.Revision
             (Decode.field "runs"
                 (Decode.list
                     (Decode.map2 (\text attributes -> { text = text, attributes = attributes })
@@ -143,6 +143,7 @@ revision id position =
                 )
             )
             (Decode.field "ending" (Decode.dict Decode.string))
+            (Decode.field "gone" (Decode.list Decode.string))
         )
 
 

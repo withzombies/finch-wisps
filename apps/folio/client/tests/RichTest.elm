@@ -198,7 +198,7 @@ suite =
                         Text.rendered target
 
                     revision =
-                        { runs = List.map (\each -> { text = each.text, attributes = each.attributes }) runs, ending = ending }
+                        { runs = List.map (\each -> { text = each.text, attributes = each.attributes }) runs, ending = ending, gone = [] }
                 in
                 Restore.restore "you" revision (go late target)
                     |> Tuple.first
@@ -216,7 +216,7 @@ suite =
                     changed =
                         run [ ( Range 0 5, Insert "1st" ) ] commented
                 in
-                Restore.restore "me" { runs = [ { text = "first line\nsecond line", attributes = Dict.empty } ], ending = Dict.empty } changed
+                Restore.restore "me" { runs = [ { text = "first line\nsecond line", attributes = Dict.empty } ], ending = Dict.empty, gone = [] } changed
                     |> Tuple.first
                     |> looks
                     |> Expect.equal [ ( "first line\n", [] ), ( "second", [ "comment:t" ] ), ( " line", [] ) ]

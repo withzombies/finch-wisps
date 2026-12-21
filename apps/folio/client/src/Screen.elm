@@ -8,9 +8,13 @@ behind the one it was last given, and never more, so a page left in the
 background does not pile them up. While the editor has yet to report the latest
 one, newer text waits in `doc` and `behind` is set.
 
+`gone` names the table rows and columns that were removed, which the drawing
+does not say.
+
 -}
 
 import Dict exposing (Dict)
+import Grid
 import Operation exposing (Operation)
 import Text exposing (Drawing, Text)
 
@@ -22,6 +26,7 @@ type alias Screen =
     , behind : Bool
     , shown : Dict Int Text
     , drawing : Drawing
+    , gone : List String
     }
 
 
@@ -33,6 +38,7 @@ init =
     , behind = False
     , shown = Dict.singleton 0 Text.empty
     , drawing = Text.drawing Text.empty
+    , gone = []
     }
 
 
@@ -102,8 +108,11 @@ draw screen =
     let
         drawing =
             Text.drawing screen.doc
+
+        gone =
+            Grid.removed screen.doc
     in
-    if drawing == screen.drawing && not (Dict.isEmpty screen.shown) then
+    if drawing == screen.drawing && gone == screen.gone && not (Dict.isEmpty screen.shown) then
         { screen | behind = False, shown = Dict.insert screen.revision screen.doc screen.shown }
 
     else
@@ -115,6 +124,7 @@ draw screen =
                     |> Dict.filter (\shown _ -> shown == screen.reported)
                     |> Dict.insert (screen.revision + 1) screen.doc
             , drawing = drawing
+            , gone = gone
         }
 
 

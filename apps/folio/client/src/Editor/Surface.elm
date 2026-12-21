@@ -8,13 +8,13 @@ import Dict exposing (Dict)
 import Html exposing (Html, node)
 import Html.Attributes exposing (attribute, class, property)
 import Html.Events exposing (on, stopPropagationOn)
-import Html.Lazy exposing (lazy4)
+import Html.Lazy exposing (lazy5)
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode exposing (Value)
 import Look exposing (Range)
 import Peers exposing (Peer)
 import Restore
-import Rich exposing (Action(..))
+import Rich exposing (Action(..), Command(..), Pasted)
 import Session exposing (Session)
 import Text exposing (Drawing)
 
@@ -37,11 +37,11 @@ type Event
 
 view : Mode -> Session -> Html Event
 view mode session =
-    lazy4 surface mode session.screen.drawing session.screen.revision session.placed
+    lazy5 surface mode session.screen.drawing session.screen.gone session.screen.revision session.placed
 
 
-surface : Mode -> Drawing -> Int -> { serial : Int, anchor : Int, head : Int } -> Html Event
-surface mode drawing revision placed =
+surface : Mode -> Drawing -> List String -> Int -> { serial : Int, anchor : Int, head : Int } -> Html Event
+surface mode drawing gone revision placed =
     node "folio-editor"
         [ property "mode" (Encode.string (modeName mode))
         , property "content"
@@ -61,6 +61,7 @@ surface mode drawing revision placed =
                         drawing.pieces
                   )
                 , ( "ending", attributes drawing.ending )
+                , ( "gone", Encode.list Encode.string gone )
                 , ( "placed"
                   , Encode.object
                         [ ( "serial", Encode.int placed.serial )
@@ -98,6 +99,7 @@ preview =
                                 revision.runs
                           )
                         , ( "ending", attributes revision.ending )
+                        , ( "gone", Encode.list Encode.string revision.gone )
                         ]
                     )
                 ]
@@ -182,16 +184,19 @@ actionDecoder kind =
             Decode.map Insert (Decode.field "text" Decode.string)
 
         "paste" ->
-            Decode.map2 (\runs ending -> Paste { runs = runs, ending = ending })
-                (Decode.field "runs"
-                    (Decode.list
-                        (Decode.map2 (\text looks -> { text = text, attributes = looks })
-                            (Decode.field "text" Decode.string)
-                            (Decode.field "attributes" (Decode.dict Decode.string))
-                        )
-                    )
-                )
-                (Decode.field "ending" (Decode.dict Decode.string))
+            Decode.map Paste pastedDecoder
+
+        "drop" ->
+            Decode.map Drop pastedDecoder
+
+        "row-below" ->
+            Decode.succeed (Table RowBelow)
+
+        "fill-cell" ->
+            Decode.map FillCell (Decode.field "value" Decode.string)
+
+        "width" ->
+            Decode.map (Set "width") (Decode.field "value" (Decode.nullable Decode.string))
 
         "split" ->
             Decode.succeed Split
@@ -216,3 +221,17 @@ actionDecoder kind =
 
         _ ->
             Decode.fail ("unknown intent " ++ kind)
+
+
+pastedDecoder : Decoder Pasted
+pastedDecoder =
+    Decode.map2 (\runs ending -> { runs = runs, ending = ending })
+        (Decode.field "runs"
+            (Decode.list
+                (Decode.map2 (\text looks -> { text = text, attributes = looks })
+                    (Decode.field "text" Decode.string)
+                    (Decode.field "attributes" (Decode.dict Decode.string))
+                )
+            )
+        )
+        (Decode.field "ending" (Decode.dict Decode.string))

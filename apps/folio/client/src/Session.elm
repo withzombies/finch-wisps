@@ -18,6 +18,7 @@ import Protocol exposing (ClientMessage(..), Identity, ServerMessage(..), Welcom
 import Rich exposing (Action(..))
 import Screen exposing (Screen)
 import Style
+import Tables
 import Text exposing (Text)
 import Undo exposing (Undo)
 
@@ -71,7 +72,7 @@ init =
     , selection = Nothing
     , placed = { serial = 0, anchor = 0, head = 0 }
     , typing = Dict.empty
-    , look = { inline = Dict.empty, paragraph = Dict.empty }
+    , look = { inline = Dict.empty, paragraph = Dict.empty, table = Nothing }
     , undo = Undo.empty
     , unconfirmed = []
     , unsaved = False
@@ -304,7 +305,7 @@ toolbar session =
         choose name value =
             Dict.update name (always value)
     in
-    { inline = Dict.foldl choose session.look.inline session.typing, paragraph = session.look.paragraph }
+    { inline = Dict.foldl choose session.look.inline session.typing, paragraph = session.look.paragraph, table = session.look.table }
 
 
 {-| The editor shows `revision`, with this selected.
@@ -380,7 +381,7 @@ perform at place action session =
                 _ ->
                     let
                         edit =
-                            Rich.perform identity.site session.typing range action shown
+                            Tables.perform identity.site session.typing range action shown
 
                         select { from, to } =
                             ( Text.caretAt from edit.doc, Text.caretAt to edit.doc )
@@ -420,7 +421,7 @@ chosen action session =
                 )
 
         Set name value ->
-            if List.member name Style.inlineNames then
+            if Style.grows name then
                 Just ( name, value )
 
             else

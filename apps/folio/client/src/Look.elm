@@ -4,6 +4,7 @@ module Look exposing (Look, Paragraph, Range, attributesAt, inlineOnly, linkArou
 selection look like. Positions count Unicode scalars.
 -}
 
+import Content
 import Dict
 import Style exposing (Attributes)
 import Text exposing (Drawing)
@@ -16,10 +17,11 @@ type alias Range =
 
 
 {-| How the selection looks, for the toolbar. An attribute is present when all
-of the selection has it.
+of the selection has it. `table` is set when it is all in one table, and says
+whether that has a header row.
 -}
 type alias Look =
-    { inline : Attributes, paragraph : Attributes }
+    { inline : Attributes, paragraph : Attributes, table : Maybe { header : Bool } }
 
 
 {-| `end` is where the paragraph's line break is, or the end of the document.
@@ -70,7 +72,7 @@ paragraphs drawing =
                 ( 0, 0, [] )
                 drawing.pieces
     in
-    List.reverse ({ start = lastStart, end = size, attributes = paragraphOnly drawing.ending } :: found)
+    List.reverse ({ start = lastStart, end = size, attributes = paragraphOnly drawing.ending |> Dict.remove "cell" |> Dict.remove "head" } :: found)
 
 
 paragraphOnly : Attributes -> Attributes
@@ -146,9 +148,31 @@ look range drawing =
                 drawing.pieces
                 |> Tuple.second
     in
-    { inline = inlineOnly (shared covering)
+    { inline =
+        if range.to > range.from then
+            inlineOnly (shared covering)
+
+        else
+            -- Nothing typed here would be a picture.
+            List.foldl Dict.remove (inlineOnly (shared covering)) [ "image", "alt", "width" ]
     , paragraph = shared (List.map .attributes touched)
+    , table =
+        case List.map tableOf touched of
+            (Just table) :: rest ->
+                if List.all ((==) (Just table)) rest then
+                    Just { header = List.any (\each -> tableOf each == Just table && Dict.member "head" each.attributes) (paragraphs drawing) }
+
+                else
+                    Nothing
+
+            _ ->
+                Nothing
     }
+
+
+tableOf : Paragraph -> Maybe String
+tableOf paragraph =
+    Dict.get "cell" paragraph.attributes |> Maybe.andThen Content.address |> Maybe.map .table
 
 
 shared : List Attributes -> Attributes
