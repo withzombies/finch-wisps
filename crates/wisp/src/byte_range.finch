@@ -1,0 +1,58 @@
+// Reads a `Range` header, which lets a client resume a download or seek in a video.
+
+import strings
+
+enum ByteRange: Equatable, Debug {
+    // No usable range: send everything.
+    case whole
+    // First and last byte, both included.
+    case part(Int, Int)
+    // Well formed but outside the file.
+    case outside
+}
+
+// Several ranges at once are legal and rare. Answering with the whole file is
+// allowed, and avoids doing a lot of work for a request with many tiny ranges.
+func parseByteRange(_ header: String, size: Int) -> ByteRange {
+    guard let unit = strings.splitOnce(header, separator: "="), unit.0.trimmed().lowercased() == "bytes" else {
+        return .whole
+    }
+    guard let ends = strings.splitOnce(unit.1.trimmed(), separator: "-") else { return .whole }
+    let (from, to) = ends
+    if from.isEmpty {
+        // `-500` asks for the last 500 bytes.
+        guard let length = parseOffset(to) else { return .whole }
+        if length == 0 || size == 0 { return .outside }
+        return .part((size - length).max(0), size - 1)
+    }
+    guard let first = parseOffset(from) else { return .whole }
+    if to.isEmpty { return if first < size { .part(first, size - 1) } else { .outside } }
+    guard let last = parseOffset(to), last >= first else { return .whole }
+    return if first < size { .part(first, last.min(size - 1)) } else { .outside }
+}
+
+// A number too large to represent is still a valid offset, just past any end.
+func parseOffset(_ text: String) -> Int? {
+    if !isDigits(text) { return nil }
+    return .some(strings.parseInt(text).unwrapOr(Int.max))
+}
+
+@Test(arguments: [
+    ("bytes=0-3", ByteRange.part(0, 3)),
+    ("bytes=4-", ByteRange.part(4, 9)),
+    ("bytes=-3", ByteRange.part(7, 9)),
+    ("bytes=-99", ByteRange.part(0, 9)),
+    ("Bytes=8-99999999999999999999999", ByteRange.part(8, 9)),
+    ("bytes=10-", ByteRange.outside),
+    ("bytes=-0", ByteRange.outside),
+    ("bytes=5-2", ByteRange.whole),
+    ("bytes=0-1,4-5", ByteRange.whole),
+    ("bytes=+1-2", ByteRange.whole),
+    ("bytes=--2", ByteRange.whole),
+    ("bytes=-", ByteRange.whole),
+    ("lines=1-2", ByteRange.whole),
+    ("nonsense", ByteRange.whole),
+])
+func readsByteRanges(_ header: String, _ expected: ByteRange) {
+    #expect(parseByteRange(header, size: 10) == expected)
+}

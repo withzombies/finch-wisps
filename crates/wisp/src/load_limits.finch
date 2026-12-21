@@ -1,0 +1,110 @@
+// Middleware that protects the server from too much work at once: too many
+// requests, requests that take too long and bodies that are too large.
+
+import tasks
+
+/// Lets at most `limit` requests into the wrapped routes at a time and answers
+/// 503 to the rest. Requests are not queued: under overload a queue only makes
+/// every client wait, and most give up before their turn.
+///
+/// A WebSocket counts only while its opening request is checked, not while it
+/// stays connected.
+pub struct ConcurrencyLimit {
+    let gate: Gate
+    let retryAfterSeconds: Int
+}
+
+// A struct cannot hold a semaphore directly, and every copy must share it.
+class Gate {
+    let permits: Semaphore
+}
+
+impl ConcurrencyLimit {
+    pub static func new(_ limit: Int) -> ConcurrencyLimit {
+        precondition(limit > 0)
+        return ConcurrencyLimit(gate: Gate(permits: Semaphore(limit)), retryAfterSeconds: 1)
+    }
+
+    /// The delay suggested to refused clients, one second by default.
+    pub func retryAfter(seconds: Int) -> ConcurrencyLimit {
+        precondition(seconds >= 0)
+        return self.copy(retryAfterSeconds: seconds)
+    }
+}
+
+impl Middleware for ConcurrencyLimit {
+    func handle(_ req: Request, next: Next) -> Reply {
+        // The permit goes back on every way out, including cancellation.
+        let admitted = self.gate.permits.tryWithPermit { next.call(req) }
+        return admitted ?? .err(Abort.unavailable("the server is busy")
+                .withHeader("Retry-After", "\(self.retryAfterSeconds)"))
+    }
+
+    func name() -> String { "concurrency-limit" }
+}
+
+/// Stops a handler that takes longer than its deadline and answers 503.
+///
+/// Stopping is cooperative. The handler ends at its next wait or loop
+/// iteration, its cleanup runs, and only then is the reply sent. A single long
+/// call into native code delays the reply until it returns. Work already done
+/// is not undone, so put changes that belong together in a transaction.
+/// Handlers can read the time left with `tasks.remainingMilliseconds()`.
+pub struct Timeout {
+    let milliseconds: Int
+}
+
+impl Timeout {
+    pub static func seconds(_ seconds: Int) -> Timeout { Timeout.milliseconds(seconds * 1000) }
+
+    pub static func milliseconds(_ milliseconds: Int) -> Timeout {
+        precondition(milliseconds > 0)
+        return Timeout(milliseconds: milliseconds)
+    }
+}
+
+impl Middleware for Timeout {
+    func handle(_ req: Request, next: Next) -> Reply {
+        // The body runs on this same task, so the handler needs nothing extra
+        // to be shareable and task-local values stay visible to it.
+        match tasks.withTimeout(milliseconds: self.milliseconds, { next.call(req) }) {
+            case let .ok(response) => .ok(response)
+            case let .err(.operation(abort)) => .err(abort)
+            case .err(.expired) => .err(Abort.unavailable("the request took too long"))
+        }
+    }
+
+    func name() -> String { "timeout" }
+}
+
+/// Refuses request bodies above a size with 413.
+///
+/// The server has read the body by the time middleware runs, so this protects
+/// handlers and not the connection. `http.Server.bind(maxBodyBytes:)` is the
+/// limit on what is read, 16 MiB by default. Set that to the largest body any
+/// route accepts and use this to hold the other routes to less.
+pub struct BodyLimit {
+    let maxBytes: Int
+}
+
+impl BodyLimit {
+    pub static func bytes(_ maxBytes: Int) -> BodyLimit {
+        precondition(maxBytes >= 0)
+        return BodyLimit(maxBytes: maxBytes)
+    }
+
+    pub static func kilobytes(_ count: Int) -> BodyLimit { BodyLimit.bytes(count * 1024) }
+}
+
+impl Middleware for BodyLimit {
+    func handle(_ req: Request, next: Next) -> Reply {
+        // A declared length is checked too, for a server that streams bodies.
+        let declared = req.raw.headers.contentLength() ?? 0
+        if req.raw.body.count > self.maxBytes || declared > self.maxBytes {
+            return .err(Abort.payloadTooLarge(limit: self.maxBytes))
+        }
+        return next.call(req)
+    }
+
+    func name() -> String { "body-limit" }
+}

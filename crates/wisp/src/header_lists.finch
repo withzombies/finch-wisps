@@ -1,0 +1,83 @@
+// Small readers for the list-shaped headers that content middleware shares.
+
+import http
+import strings
+
+// The lowercase members of a comma-separated header, over all its lines.
+func headerTokens(_ headers: http.Headers, _ name: String) -> [String] {
+    headers.getAll(name)
+        .flatMap { line in line.split(separator: ",") }
+        .map { item in item.trimmed().lowercased() }
+        .filter { item in !item.isEmpty }
+}
+
+// Say that the reply depends on the request header `name`, so a cache keeps one
+// copy per value.
+func addingVary(_ headers: http.Headers, _ name: String) -> http.Headers {
+    let present = headerTokens(headers, "Vary")
+    if present.contains("*") || present.contains(name.lowercased()) { return headers }
+    let combined = headers.getAll("Vary").filter { line in !line.trimmed().isEmpty }.appending(name)
+    return headers.set("Vary", combined.join(", "))
+}
+
+struct Preference: Equatable, Debug {
+    let name: String
+    // Thousandths, which is the most precision a q-value can have.
+    let weight: Int
+}
+
+// Read a header such as `gzip, br;q=0.5`. A malformed weight counts as a refusal.
+func preferences(_ headers: http.Headers, _ name: String) -> [Preference] {
+    headerTokens(headers, name).map { item in
+        let parts = item.split(separator: ";").map { part in part.trimmed() }
+        var weight = 1000
+        for part in parts.dropFirst(1) {
+            guard let pair = strings.splitOnce(part, separator: "=") else { continue }
+            if pair.0.trimmed() == "q" { weight = parseWeight(pair.1.trimmed()) ?? 0 }
+        }
+        return Preference(name: parts[0], weight: weight)
+    }
+}
+
+func parseWeight(_ text: String) -> Int? {
+    let (whole, fraction) = strings.splitOnce(text, separator: ".") ?? (text, "")
+    if (whole != "0" && whole != "1") || fraction.utf8.count > 3 || !isDigits(fraction + "0") { return nil }
+    let thousandths = strings.parseInt(fraction + "0".repeating(3 - fraction.utf8.count))
+        .unwrapOr(0)
+    let weight = (if whole == "1" { 1000 } else { 0 }) + thousandths
+    if weight > 1000 { return nil }
+    return .some(weight)
+}
+
+func isDigits(_ text: String) -> Bool {
+    if text.isEmpty { return false }
+    for byte in text.utf8 {
+        if byte < 48 || byte > 57 { return false }
+    }
+    return true
+}
+
+@Test(arguments: [
+    ("1", 1000),
+    ("0", 0),
+    ("0.5", 500),
+    ("0.125", 125),
+    ("1.000", 1000),
+    ("1.001", -1),
+    ("0.1234", -1),
+    ("0.-1", -1),
+    ("2", -1),
+    ("", -1),
+])
+func readsWeights(_ text: String, _ expected: Int) {
+    #expect((parseWeight(text) ?? -1) == expected)
+}
+
+@Test
+func varyIsExtendedOnce() {
+    let first = addingVary(http.Headers.of([("Vary", "Origin")]), "Accept-Encoding")
+    #expect(first.getAll("Vary") == ["Origin, Accept-Encoding"])
+    #expect(addingVary(first, "accept-encoding") == first)
+    let everything = http.Headers.of([("Vary", "*")])
+    #expect(addingVary(everything, "Accept-Encoding") == everything)
+}

@@ -1,0 +1,167 @@
+// Tests for replaying, refusing and forgetting repeated writes.
+
+// Signs in whoever the X-User header names.
+struct SignIn {}
+
+impl Middleware for SignIn {
+    func handle(_ req: Request, next: Next) -> Reply {
+        guard let name = req.header("X-User") else { return next.call(req) }
+        return next.call(req.withPrincipal(Principal(id: name, name: name)))
+    }
+}
+
+func shop(_ layer: Idempotency, _ orders: Tally, _ handler: (Int) -> Reply) -> http.Router {
+    Routes.new()
+        .use(SignIn())
+        .use(layer)
+        .post("/orders") { _ in handler(orders.count.add(1)) }.build().ok()!
+}
+
+func order(_ key: String, _ body: String = "tea", user: String = "ada") -> http.Request {
+    http.Request.post("/orders")
+        .withText(body)
+        .withHeader("Idempotency-Key", key)
+        .withHeader("X-User", user)
+}
+
+func counted(_ n: Int) -> Reply { withCookie(text("order \(n)", status: 201), Cookie(name: "seen", value: "1")) }
+
+@Test
+func repeatsGetTheFirstReply() {
+    let orders = Tally()
+    let router = shop(Idempotency.new(), orders, counted)
+    let first = router.handle(order("k1"))
+    let second = router.handle(order("k1"))
+    #expect(first.status == 201 && second.status == 201)
+    #expect(second.text() == .ok("order 1") && orders.count.read() == 1)
+    #expect(first.headers.get("Idempotency-Replayed").isNone)
+    #expect(second.headers.get("Idempotency-Replayed") == .some("true"))
+    #expect(first.headers.contains("Set-Cookie") && !second.headers.contains("Set-Cookie"))
+    #expect(router.handle(order("k2")).text() == .ok("order 2"))
+}
+
+@Test
+func keysBelongToOneCallerAndOneRequest() {
+    let orders = Tally()
+    let router = shop(Idempotency.new(), orders, counted)
+    #expect(router.handle(order("k")).text() == .ok("order 1"))
+    #expect(router.handle(order("k", user: "bob")).text() == .ok("order 2"))
+    #expect(router.handle(order("k", "coffee")).status == 422)
+    // Without a caller nothing is remembered.
+    let anonymous = http.Request.post("/orders").withHeader("Idempotency-Key", "k")
+    #expect(router.handle(anonymous).text() == .ok("order 3"))
+    #expect(router.handle(anonymous).text() == .ok("order 4"))
+}
+
+@Test
+func ofTwoAtOnceOnlyOneRuns() {
+    let orders = Tally()
+    let router = shop(Idempotency.new(), orders) { n in
+        tasks.sleep(milliseconds: 500)
+        return counted(n)
+    }
+    let codes = [1, 2, 3].parMap(limit: 3) { _ in router.handle(order("k")).status }
+    #expect(codes.sorted() == [201, 409, 409])
+    #expect(orders.count.read() == 1)
+    #expect(router.handle(order("k")).text() == .ok("order 1"))
+}
+
+@Test
+func failuresReleaseTheKey() {
+    let orders = Tally()
+    let router = shop(Idempotency.new(), orders) { n in
+        if n == 1 { return .err(Abort.conflict("sold out")) }
+        if n == 2 { return text("oops", status: 500) }
+        return counted(n)
+    }
+    #expect(router.handle(order("k")).status == 409)
+    #expect(router.handle(order("k")).status == 500)
+    #expect(router.handle(order("k")).text() == .ok("order 3"))
+    #expect(router.handle(order("k")).text() == .ok("order 3"))
+}
+
+@Test
+func cancelledRequestsReleaseTheKey() {
+    let orders = Tally()
+    let router = Routes.new()
+        .use(SignIn())
+        .use(Timeout.milliseconds(100))
+        .use(Idempotency.new())
+        .post("/orders") { _ in
+            if orders.count.add(1) == 1 { tasks.sleep(milliseconds: 60_000) }
+            return text("done")
+        }
+        .build().ok()!
+    #expect(router.handle(order("k")).status == 503)
+    #expect(router.handle(order("k")).text() == .ok("done"))
+}
+
+@Test
+func keysExpire() {
+    let orders = Tally()
+    let clock = TestClock()
+    let router = shop(Idempotency.new().keeping(seconds: 60).withClock(clock), orders, counted)
+    #expect(router.handle(order("k")).text() == .ok("order 1"))
+    clock.advance(milliseconds: 59_000)
+    #expect(router.handle(order("k")).text() == .ok("order 1"))
+    clock.advance(milliseconds: 1000)
+    #expect(router.handle(order("k")).text() == .ok("order 2"))
+}
+
+@Test
+func badAndMissingKeysAreReported() {
+    let router = shop(Idempotency.new().requiringKey(), Tally(), counted)
+    #expect(router.handle(http.Request.post("/orders")).status == 400)
+    #expect(router.handle(order(" ")).status == 400)
+    #expect(router.handle(order("k".repeating(256))).status == 400)
+    #expect(router.handle(order("a").addingHeader("Idempotency-Key", "b")).status == 400)
+    #expect(router.handle(order("k".repeating(255))).status == 201)
+}
+
+@Test
+func repliesTooLargeToKeepStillStopARepeat() {
+    let orders = Tally()
+    let router = shop(Idempotency.new(), orders) { _ in text("x".repeating(1_048_577)) }
+    #expect(router.handle(order("k")).status == 200)
+    #expect(router.handle(order("k")).status == 409)
+    #expect(orders.count.read() == 1)
+}
+
+@Test
+func memoryIsBoundedAndCancelledClaimsAreSwept() {
+    let memory = ReplyMemory.new(bytes: 10_000)
+    for n in 0..<1000 {
+        guard case let .run(claim) = memory.begin("done\(n)", "p", now: 0) else {
+            #expect(false)
+            return
+        }
+        memory.finish("done\(n)", claim, .some(http.Response.ok("x")), expires: 10)
+        // Cancelled: ended without a call to finish.
+        guard case let .run(lost) = memory.begin("lost\(n)", "p", now: 0) else {
+            #expect(false)
+            return
+        }
+        _ = lost.ended.add(1)
+    }
+    #expect(memory.runningCount() <= 256)
+    #expect(memory.finishedCount() <= 20)
+}
+
+@Test
+func keysCanBeKeptForever() {
+    let orders = Tally()
+    let router = shop(Idempotency.new().keeping(seconds: Int.max), orders, counted)
+    #expect(router.handle(order("k")).status == 201)
+    #expect(router.handle(order("k")).text() == .ok("order 1"))
+}
+
+@Test
+func oneReplyCannotExceedTheMemoryBudget() {
+    let orders = Tally()
+    let layer = Idempotency.new().withMemory(bytes: 10_000)
+    let router = shop(layer, orders) { n in text("x".repeating(if n == 1 { 100_000 } else { 1000 })) }
+    #expect(router.handle(order("large")).status == 200)
+    #expect(router.handle(order("large")).status == 409)
+    #expect(router.handle(order("small")).status == 200)
+    #expect(router.handle(order("small")).headers.contains("Idempotency-Replayed"))
+}
