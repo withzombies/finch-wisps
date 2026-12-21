@@ -1,0 +1,119 @@
+// Pictures, kept as files beside the database and named after their content.
+// The same picture is stored once however often it is used, a file never
+// changes, and any server can copy one from another and check that it is whole.
+//
+// Which documents a picture belongs to is a fact (see facts.finch), so every
+// server knows it. The files themselves do not travel with the facts. `hashes`,
+// `read` and `write` are there for whatever copies them.
+
+import fs
+import hash
+import strings
+
+pub enum ImageError: Equatable, Debug {
+    /// Not a PNG, JPEG, GIF or WebP picture.
+    case unknownFormat
+    case tooLarge
+    case tooManyPixels
+    case storage(fs.FsError)
+}
+
+pub let maxImageBytes = 10_485_760
+
+/// A picture is unpacked in every reader's browser, where each pixel takes four
+/// bytes whatever the size of the file.
+let maxPixels = 40_000_000
+let maxSide = 12_000
+
+pub struct StoredImage: Equatable, Debug {
+    /// SHA-256 of the file, in lower-case hexadecimal.
+    pub let hash: String
+    pub let shape: ImageShape
+}
+
+pub struct Images {
+    let root: fs.Root
+}
+
+impl Images {
+    /// Keep pictures in `directory`, which is created if needed.
+    pub static func open(_ directory: String) -> Result<Images, fs.FsError> {
+        fs.createDirAll(directory)?
+        return .ok(Images(root: fs.openRoot(directory)?))
+    }
+
+    /// Pictures that last as long as this value, for tests.
+    pub static func inMemory() -> Result<Images, fs.FsError> {
+        let files = fs.MemFs.empty()
+        files.createDirAll("/images")?
+        return .ok(Images(root: files.openRoot("/images")?))
+    }
+
+    /// Check and keep a picture. Writing one that is already here is fine.
+    pub func write(_ data: [UInt8]) -> Result<StoredImage, ImageError> {
+        if data.count > maxImageBytes { return .err(.tooLarge) }
+        guard let shape = imageShape(data) else { return .err(.unknownFormat) }
+        if shape.width > maxSide || shape.height > maxSide || shape.width * shape.height > maxPixels {
+            return .err(.tooManyPixels)
+        }
+        let name = hash.sha256Hex(data)
+        self.root.atomicWriteBytes(name, data).mapError { e in ImageError.storage(e) }?
+        return .ok(StoredImage(hash: name, shape: shape))
+    }
+
+    /// The bytes of a picture, or nil when this server does not have it.
+    pub func read(_ hash: String) -> Result<[UInt8]?, ImageError> {
+        if !isHash(hash) { return .ok(nil) }
+        return match self.root.readBytes(hash) {
+            case let .ok(data) => .ok(.some(data))
+            case .err(.notFound(_)) => .ok(nil)
+            case let .err(e) => .err(.storage(e))
+        }
+    }
+
+    /// Every picture this server has.
+    pub func hashes() -> Result<[String], ImageError> {
+        let found = self.root.readDir(".").mapError { e in ImageError.storage(e) }?
+        // Anything else is a write that never finished.
+        return .ok(found.map { entry in entry.name }.filter { name in isHash(name) }.sorted())
+    }
+}
+
+/// Whether `text` could be the name of a picture. It is part of a file name, so
+/// nothing but the 64 digits is let through.
+pub func isHash(_ text: String) -> Bool {
+    if text.utf8.count != 64 { return false }
+    for byte in text.utf8 {
+        let isDigit = byte >= 48 && byte <= 57
+        let isLetter = byte >= 97 && byte <= 102
+        if !isDigit && !isLetter { return false }
+    }
+    return true
+}
+
+let imageFact = "image"
+
+/// A document may show at most this many different pictures.
+let maxImagesPerDocument = 1000
+
+impl Store {
+    /// Note that `document` contains a picture, which lets its readers see it.
+    pub func attach(_ image: StoredImage, to document: String, by person: Person) -> Result<Void, StoreError> {
+        let shape = image.shape
+        let about = "\(shape.format.contentType()) \(shape.width)x\(shape.height) \(person.id)"
+        return self.setFact(imageFact, "\(document)/\(image.hash)", .some(about))
+    }
+
+    /// Pictures that belong to a document, by hash. A server that lacks the
+    /// file of one can ask the others for it.
+    pub func images(of document: String) -> Result<[String], StoreError> {
+        let known = self.facts(imageFact, prefix: "\(document)/")?
+        return .ok(known.filter { fact in fact.value.isSome }.compactMap { fact in
+            strings.splitLast(fact.key, separator: "/").map { parts in parts.1 }
+        })
+    }
+
+    pub func isAttached(_ hash: String, to document: String) -> Result<Bool, StoreError> {
+        .ok((self.fact(imageFact, "\(document)/\(hash)")?).isSome)
+    }
+}

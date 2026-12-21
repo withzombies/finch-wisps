@@ -1,0 +1,120 @@
+// Which bytes are an image, and how large a picture they hold. The answer comes
+// from the bytes alone. What a browser calls a file is a claim by a stranger.
+//
+// Only formats that cannot carry a script are known here. SVG is left out on
+// purpose: it is a document with scripts and links of its own.
+
+pub enum ImageFormat: Equatable, Debug {
+    case png
+    case jpeg
+    case gif
+    case webp
+}
+
+impl ImageFormat {
+    pub func contentType() -> String { "image/" + self.name() }
+
+    pub func name() -> String {
+        match self {
+            case .png => "png"
+            case .jpeg => "jpeg"
+            case .gif => "gif"
+            case .webp => "webp"
+        }
+    }
+}
+
+pub struct ImageShape: Equatable, Debug {
+    pub let format: ImageFormat
+    pub let width: Int
+    pub let height: Int
+}
+
+/// The format and size in pixels, or nil when the bytes are none of the four
+/// formats or their header makes no sense.
+pub func imageShape(_ data: [UInt8]) -> ImageShape? {
+    let found = if data.hasPrefix([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        pngShape(data)
+    } else if data.hasPrefix([0xFF, 0xD8, 0xFF]) {
+        jpegShape(data)
+    } else if data.hasPrefix("GIF87a".utf8.toArray()) || data.hasPrefix("GIF89a".utf8.toArray()) {
+        shape(.gif, little(data, 6, 2), little(data, 8, 2))
+    } else if data.hasPrefix("RIFF".utf8.toArray()) && tag(data, 8) == "WEBP" {
+        webpShape(data)
+    } else {
+        nil
+    }
+    return found
+}
+
+func shape(_ format: ImageFormat, _ width: Int, _ height: Int) -> ImageShape? {
+    if width < 1 || height < 1 { return nil }
+    return .some(ImageShape(format: format, width: width, height: height))
+}
+
+// Reading past the end gives zero, which no valid header has where it matters.
+func at(_ data: [UInt8], _ index: Int) -> Int {
+    if index >= 0 && index < data.count {
+        Int(data[index])
+    } else {
+        0
+    }
+}
+
+func big(_ data: [UInt8], _ start: Int, _ size: Int) -> Int {
+    var value = 0
+    for offset in 0..<size { value = value * 256 + at(data, start + offset) }
+    return value
+}
+
+func little(_ data: [UInt8], _ start: Int, _ size: Int) -> Int {
+    var value = 0
+    for offset in 0..<size { value = value * 256 + at(data, start + size - 1 - offset) }
+    return value
+}
+
+func tag(_ data: [UInt8], _ start: Int) -> String {
+    if start + 4 > data.count { return "" }
+    return String.fromUtf8(data.slice(start..<(start + 4))) ?? ""
+}
+
+func pngShape(_ data: [UInt8]) -> ImageShape? {
+    if tag(data, 12) != "IHDR" { return nil }
+    return shape(.png, big(data, 16, 4), big(data, 20, 4))
+}
+
+// A JPEG is a chain of segments. The size is in the one that starts a frame.
+func jpegShape(_ data: [UInt8]) -> ImageShape? {
+    var place = 2
+    while place + 4 <= data.count {
+        if at(data, place) != 0xFF { return nil }
+        let marker = at(data, place + 1)
+        if marker == 0xFF {
+            place += 1
+            continue
+        }
+        let startsFrame = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC
+        if startsFrame { return shape(.jpeg, big(data, place + 7, 2), big(data, place + 5, 2)) }
+        let length = big(data, place + 2, 2)
+        // Picture data follows 0xDA, so a frame should have come before it.
+        if marker == 0xDA || marker == 0xD9 || length < 2 { return nil }
+        place += 2 + length
+    }
+    return nil
+}
+
+func webpShape(_ data: [UInt8]) -> ImageShape? {
+    match tag(data, 12) {
+        case "VP8X" => shape(.webp, little(data, 24, 3) + 1, little(data, 27, 3) + 1)
+        case "VP8L" => {
+            if at(data, 20) != 0x2F { return nil }
+            let bits = little(data, 21, 4)
+            return shape(.webp, bits % 16_384 + 1, bits / 16_384 % 16_384 + 1)
+        }
+        case "VP8 " => {
+            if big(data, 23, 3) != 0x9D012A { return nil }
+            return shape(.webp, little(data, 26, 2) % 16_384, little(data, 28, 2) % 16_384)
+        }
+        case _ => nil
+    }
+}

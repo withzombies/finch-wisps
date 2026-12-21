@@ -1,0 +1,91 @@
+// Tables out of whatever the marks say.
+
+func run(_ text: String) -> wisp_crdt.Run { run(text, [:]) }
+
+func run(_ text: String, _ attributes: [String: String]) -> wisp_crdt.Run {
+    wisp_crdt.Run(text: text, site: "s", attributes: attributes)
+}
+
+func cell(_ text: String, _ row: String, _ column: String) -> [wisp_crdt.Run] { cell(text, row, column, [:]) }
+
+func cell(_ text: String, _ row: String, _ column: String, _ more: [String: String]) -> [wisp_crdt.Run] {
+    [run(text), run("\n", more.inserting("t/\(row)/\(column)", forKey: "cell"))]
+}
+
+func shown(_ runs: [[wisp_crdt.Run]], gone: [String] = []) -> [Block] { shown(runs, gone: gone, ending: [:]) }
+
+func shown(_ runs: [[wisp_crdt.Run]], gone: [String], ending: [String: String]) -> [Block] {
+    layout(wisp_crdt.Rendered(runs: runs.flatMap { part in part }, ending: ending), gone: gone.map { name in "table/t/gone/" + name })
+}
+
+// Cells as text, with "+" between the paragraphs of one.
+func sketch(_ blocks: [Block]) -> String {
+    blocks.map { block in
+        match block {
+            case let .paragraph(paragraph) => plainInline(paragraph.content)
+            case let .table(table) => (if table.hasHeader { "#" } else { "" }) + table.rows.map { row in
+                row.map { cell in cell.map { paragraph in plainInline(paragraph.content) }.join("+") }.join("|")
+            }.join("/")
+        }
+    }.join(";")
+}
+
+@Test
+func tablesFollowTheirMarks() {
+    let whole = [cell("a", "r1", "c1", ["head": "on"]), cell("b", "r1", "c2"), cell("c", "r2", "c1"), cell("d", "r2", "c1"), cell("", "r2", "c2")]
+    #expect(sketch(shown([[run("x\n")]].appending(contentsOf: whole).appending([run("y")]))) == "x;#a|b/c+d|;y")
+    // Columns go by name, rows by where they begin, and gaps are blank.
+    #expect(sketch(shown([cell("b", "r2", "c2"), cell("a", "r1", "c1"), cell("e", "r2", "c3")])) == "|b|e/a||;")
+    // Anything between two parts of a table makes two tables.
+    #expect(sketch(shown([cell("a", "r1", "c1"), [run("mid\n")], cell("b", "r1", "c1")])) == "a;mid;b;")
+    // The last paragraph is never a cell, whatever it says.
+    #expect(sketch(shown([[run("z")]], gone: [], ending: ["cell": "t/r/c"])) == "z")
+}
+
+@Test
+func removedPartsStayHiddenUnlessWrittenIn() {
+    let runs = [cell("a", "r1", "c1"), cell("", "r1", "c2"), cell("", "r2", "c1"), cell("", "r2", "c2")]
+    #expect(sketch(shown(runs)) == "a|/|;")
+    #expect(sketch(shown(runs, gone: ["c2"])) == "a/;")
+    #expect(sketch(shown(runs, gone: ["r2"])) == "a|;")
+    #expect(sketch(shown(runs, gone: ["c1", "r1"])) == "a|/|;")
+    #expect(sketch(shown(runs, gone: ["t"])) == "a|/|;")
+    let blank = [cell("", "r1", "c1")]
+    #expect(sketch(shown(blank, gone: ["t"])) == "" && sketch(shown(blank, gone: ["r1"])) == "")
+}
+
+@Test
+func badMarksAreOrdinaryParagraphs() {
+    for value in ["", "t", "t/r", "t/r/c/x", "t//c", "T/r/c", "t/r/" + "c".repeating(41), "t/r/<b>"] {
+        #expect(sketch(shown([[run("a"), run("\n", ["cell": value])]])) == "a;")
+    }
+    var wide: [[wisp_crdt.Run]] = []
+    for n in 100..<200 { wide = wide.appending(cell("\(n)", "r", "c\(n)")) }
+    guard case let .some(.table(table)) = shown(wide).first else {
+        #expect(false)
+        return
+    }
+    #expect(table.rows.map { row in row.count } == [maxColumns])
+    #expect(table.rows[0].last?.count == .some(51))
+}
+
+@Test
+func editorsMaySetOnlySensibleValues() {
+    let hash = "0123456789abcdef".repeating(4)
+    let good = [("image", hash + "-800x600"), ("alt", "A bird"), ("alt", ""), ("width", "320"), ("cell", "t-1/r/c"), ("head", "on")]
+    let bad = [
+        ("image", hash), ("image", hash + "-0x600"), ("image", hash + "-800x99999999999999999999"), ("image", hash + "-800x600x2"), ("image", hash.uppercased() + "-8x6"),
+        ("alt", "x".repeating(2001)), ("width", "0"), ("width", "-5"), ("width", "9999999999999999999999"), ("width", "+100"), ("cell", "t/r"), ("cell", "t/../c"), ("head", "yes"),
+    ]
+    let id = wisp_crdt.CharId(counter: 1, site: "s1")
+    for (name, value) in good {
+        #expect(permits(.editor, .mark(id: id, from: .end, to: .end, name: name, value: .some(value)), ownSites: []))
+        #expect(permits(.editor, .mark(id: id, from: .end, to: .end, name: name, value: nil), ownSites: []))
+        #expect(!permits(.commenter, .mark(id: id, from: .end, to: .end, name: name, value: .some(value)), ownSites: []))
+    }
+    for (name, value) in bad { #expect(!permits(.owner, .mark(id: id, from: .end, to: .end, name: name, value: .some(value)), ownSites: [])) }
+    let gone = wisp_crdt.Change.put(id: id, key: "table/t/gone/r1", value: .some("yes"))
+    #expect(permits(.editor, gone, ownSites: []) && !permits(.commenter, gone, ownSites: []))
+    #expect(!permits(.owner, .put(id: id, key: "table/t/gone/r1", value: .some("no")), ownSites: []))
+    #expect(!permits(.owner, .put(id: id, key: "table/t/color/r1", value: .some("yes")), ownSites: []))
+}

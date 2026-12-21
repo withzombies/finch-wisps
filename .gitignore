@@ -8,3 +8,4 @@ apps/folio/client/public/elm.js
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+*.sqlite.images/

@@ -65,6 +65,7 @@ func summary(_ change: wisp_crdt.Change) -> (String, String) {
     match change {
         case let .mark(_, _, _, name, _) if name.hasPrefix("comment:") => ("", "")
         case let .put(_, key, value) => {
+            if key.hasPrefix("table/") { return ("edited", "") }
             if key == "title" { return ("renamed", value ?? "") }
             if key.hasPrefix("resolved/") { return (if value.isSome { "resolved" } else { "reopened" }, "") }
             // Deleting a comment is not news.
