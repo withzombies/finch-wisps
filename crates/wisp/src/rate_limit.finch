@@ -127,10 +127,20 @@ impl Middleware for RateLimit {
             .map { reply in
                 reply.copy(headers: reply.headers.append("RateLimit", state).append("RateLimit-Policy", policy))
             }
-            .mapError { abort in abort.withHeader("RateLimit", state).withHeader("RateLimit-Policy", policy) }
+            .mapError { abort in
+                addingToList(addingToList(abort, "RateLimit", state), "RateLimit-Policy", policy)
+            }
     }
 
     func name() -> String { "rate-limit" }
+}
+
+// Rendering keeps one line per header, so an inner limit's report has to share
+// a line with this one or it would be lost.
+func addingToList(_ abort: Abort, _ name: String, _ value: String) -> Abort {
+    let earlier = abort.headers.filter { field in field.name == name }.map { field in field.value }
+    let others = abort.headers.filter { field in field.name != name }
+    return abort.copy(headers: others).withHeader(name, earlier.appending(value).join(", "))
 }
 
 // Keys come from requests and are stored, so their length needs a bound too.

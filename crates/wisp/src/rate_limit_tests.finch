@@ -112,3 +112,18 @@ func concurrentRequestsNeverExceedTheLimit() {
     }
     #expect(allowed.count.read() == 10)
 }
+
+@Test
+func nestedLimitsBothReportOnFailures() {
+    let router = Routes.new()
+        .use(RateLimit.new(limit: 5, perSeconds: 5, by: Everyone.new()).named("outer"))
+        .use(RateLimit.new(limit: 1, perSeconds: 60, by: Everyone.new()).named("inner"))
+        .get("/x") { _ in text("ok") }
+        .build().ok()!
+    #expect(router.handle(http.Request.get("/x")).status == 200)
+    let refused = router.handle(http.Request.get("/x"))
+    #expect(refused.status == 429 && refused.headers.contains("Retry-After"))
+    let state = refused.headers.getAll("RateLimit").join(", ")
+    #expect(state.contains("\"inner\";r=0") && state.contains("\"outer\";r=3"))
+    #expect(refused.headers.getAll("RateLimit-Policy").join(", ").contains("\"inner\";q=1;w=60"))
+}

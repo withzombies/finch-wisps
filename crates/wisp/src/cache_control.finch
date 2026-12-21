@@ -6,7 +6,11 @@
 /// 404 long after the page exists. A `public` policy becomes `private` for a
 /// reply that belongs to one person: one that sets a cookie, or that answers a
 /// request with a principal or an `Authorization` header. A page that varies by
-/// cookie shows none of these signs, so give it a private policy.
+/// cookie shows none of these signs, so give it a private policy. Register this
+/// after the authentication middleware, or it cannot see the principal.
+///
+/// Temporary redirects get `no-store` too. Otherwise a visitor who was sent to
+/// sign in would be sent there again after doing so.
 pub struct CacheControl {
     let shared: Bool
     let directives: String
@@ -58,13 +62,18 @@ impl Middleware for CacheControl {
                 return .err(abort.withHeader("Cache-Control", "no-store"))
             }
             case let .ok(response) => {
-                if response.headers.contains("Cache-Control") { return .ok(response) }
-                if response.status >= 400 { return .ok(response.withHeader("Cache-Control", "no-store")) }
+                // `uncompressed` says nothing about who may keep the reply.
+                let given = headerTokens(response.headers, "Cache-Control")
+                if given.contains(where: { directive in directive != "no-transform" }) { return .ok(response) }
+                let suffix = if given.isEmpty { "" } else { ", no-transform" }
+                if response.status >= 400 || [302, 303, 307].contains(response.status) {
+                    return .ok(response.withHeader("Cache-Control", "no-store" + suffix))
+                }
                 // Replies to writes are not cached unless they ask to be.
                 if !isRead(req) { return .ok(response) }
                 let personal = req.principal.isSome || req.header("Authorization").isSome ||
                     response.headers.contains("Set-Cookie")
-                return .ok(response.withHeader("Cache-Control", self.value(personal: personal)))
+                return .ok(response.withHeader("Cache-Control", self.value(personal: personal) + suffix))
             }
         }
     }

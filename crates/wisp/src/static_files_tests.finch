@@ -60,6 +60,8 @@ func servesFilesWithTypeAndTag() {
     ("/assets/index.html%00.png", 404),
     ("/assets/index.html%0a", 404),
     ("/assets/%ff", 404),
+    ("/assets/css%2f%cc%81app.css", 404),
+    ("/assets/%c0%ae%c0%ae/secret.txt", 404),
     ("/assets/%zz", 404),
     ("/assets/%252e%252e/secret.txt", 299),
 ])
@@ -114,11 +116,10 @@ func resumesOnlyTheSameVersion() {
 }
 
 @Test
-func headDescribesTheFileWithoutSendingIt() {
+func headIgnoresRangesAndDescribesTheWholeFile() {
     let reply = fetch(http.Request.head("/assets/css/app.css").withHeader("Range", "bytes=0-1"), assets())
-    #expect(reply.status == 200 && reply.body.isEmpty)
-    #expect(reply.headers.contentLength() == .some(10))
-    #expect(reply.headers.contains("ETag"))
+    // The server drops the body and writes its length. See `traffic_wire_tests`.
+    #expect(reply == fetch(http.Request.get("/assets/css/app.css"), assets()))
 }
 
 @Test

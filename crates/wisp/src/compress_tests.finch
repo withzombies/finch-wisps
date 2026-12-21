@@ -65,7 +65,6 @@ func unsuitableRepliesAreLeftAlone() {
     #expect(untouched(long.map { reply in reply.withHeader("Content-Type", "text/event-stream") }))
     #expect(untouched(long.map { reply in reply.withHeader("Content-Encoding", "br") }))
     #expect(untouched(long.map { reply in reply.withHeader("Cache-Control", "public, No-Transform") }))
-    #expect(untouched(long.map { reply in reply.copy(status: 206) }))
     #expect(untouched(uncompressed(long)))
     #expect(untouched(noContent()))
 }
@@ -85,4 +84,41 @@ func headRepliesAgreeWithTheirGet() {
     #expect(head.headers.get("Vary") == .some("Accept-Encoding"))
     #expect(head.headers.get("ETag") == .some("W/\"v1\""))
     #expect(head.headers.get("Content-Encoding").isNone)
+}
+
+@Test
+func headDescribesTheSameReplyAsGet() {
+    let router = routerWith(Compress.new()) { _ in text(longText()).map { r in r.withHeader("ETag", "\"v1\"") } }
+    let get = router.handle(accepting("gzip"))
+    let head = router.handle(http.Request.head("/x").withHeader("Accept-Encoding", "gzip"))
+    #expect(get.headers.get("Content-Encoding") == .some("gzip"))
+    #expect(head.headers == get.headers && head.body.count == get.body.count)
+}
+
+// A part must vary like the whole it belongs to, or a cache may give it to a
+// client that asked for another coding.
+@Test
+func partsVaryButStayPlain() {
+    let part = text(longText()).map { r in
+        r.copy(status: 206)
+            .withHeader("Content-Range", "bytes 0-4199/9000")
+            .withHeader("ETag", "\"v1\"")
+    }
+    let reply = routerWith(Compress.new()) { _ in part }.handle(accepting("gzip"))
+    #expect(reply.text() == .ok(longText()) && reply.headers.get("Content-Encoding").isNone)
+    #expect(reply.headers.get("Vary") == .some("Accept-Encoding"))
+    #expect(reply.headers.get("ETag") == .some("\"v1\""))
+}
+
+@Test
+func notModifiedRepeatsTheTagOfTheFullReply() {
+    let router = Routes.new()
+        .use(Compress.new())
+        .use(ETag.new())
+        .get("/x") { _ in .ok(http.Response.bytes(200, longText().utf8.toArray(), contentType: "image/png")) }
+        .build().ok()!
+    let tag = router.handle(accepting("gzip")).headers.get("ETag") ?? ""
+    #expect(tag.hasPrefix("\""))
+    let again = router.handle(accepting("gzip").withHeader("If-None-Match", tag))
+    #expect(again.status == 304 && again.headers.get("ETag") == .some(tag))
 }

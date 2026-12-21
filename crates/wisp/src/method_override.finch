@@ -16,6 +16,9 @@ import http
 /// Only a POST changes, and only into another method that writes, so checks that
 /// treat reads as harmless cannot be bypassed. Other values are ignored. Only
 /// `application/x-www-form-urlencoded` bodies are read, not multipart ones.
+///
+/// Browsers let any website post a form here without asking first, which they do
+/// not allow for a real PUT or DELETE. So use `SameOrigin` along with this.
 pub struct MethodOverride {
     let field: String = "_method"
 }

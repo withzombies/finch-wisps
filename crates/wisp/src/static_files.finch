@@ -153,9 +153,9 @@ func serveFile(_ req: Request, _ name: String, _ data: [UInt8]) -> Reply {
         .withHeader("X-Content-Type-Options", "nosniff")
     let checked = notModifiedIfHeld(req, whole)
     if checked.status == 304 { return .ok(checked) }
-    if req.method() == .head {
-        return .ok(whole.withHeader("Content-Length", "\(data.count)").copy(body: []))
-    }
+    // The server sends only the headers of a reply to HEAD. The body stays until
+    // then, so that `Compress` describes the same reply as it does for GET.
+    if req.method() == .head { return .ok(whole) }
     guard let header = req.header("Range") else { return .ok(whole) }
     // `If-Range` carries the tag of the part the client already has. Joining
     // parts of two versions would corrupt the file, so only an exact match counts.

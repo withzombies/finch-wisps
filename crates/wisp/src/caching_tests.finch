@@ -100,3 +100,19 @@ func personalRepliesAndFailuresStayOutOfSharedCaches() {
     #expect(cacheHeader(shared, get, .err(Abort.notFound())) == "no-store")
     #expect(cacheHeader(shared, get, text("gone", status: 404)) == "no-store")
 }
+
+@Test
+func uncompressedRepliesStillGetAPolicy() {
+    let get = http.Request.get("/x")
+    let secret = uncompressed(text("token"))
+    #expect(cacheHeader(CacheControl.noStore(), get, secret) == "no-store, no-transform")
+    #expect(cacheHeader(CacheControl.browser(seconds: 5), get, secret) == "private, max-age=5, no-transform")
+    let chosen = uncompressed(text("x").map { r in r.withHeader("Cache-Control", "no-cache") })
+    #expect(cacheHeader(CacheControl.noStore(), get, chosen) == "no-cache, no-transform")
+}
+
+@Test(arguments: [(302, "no-store"), (303, "no-store"), (307, "no-store"), (301, "public, max-age=60"), (308, "public, max-age=60")])
+func temporaryRedirectsAreNotKept(_ status: Int, _ expected: String) {
+    let away = redirect(to: "/login", status: status)
+    #expect(cacheHeader(CacheControl.everyone(seconds: 60), http.Request.get("/x"), away) == expected)
+}

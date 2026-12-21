@@ -146,3 +146,22 @@ func memoryIsBoundedAndCancelledClaimsAreSwept() {
     #expect(memory.runningCount() <= 256)
     #expect(memory.finishedCount() <= 20)
 }
+
+@Test
+func keysCanBeKeptForever() {
+    let orders = Tally()
+    let router = shop(Idempotency.new().keeping(seconds: Int.max), orders, counted)
+    #expect(router.handle(order("k")).status == 201)
+    #expect(router.handle(order("k")).text() == .ok("order 1"))
+}
+
+@Test
+func oneReplyCannotExceedTheMemoryBudget() {
+    let orders = Tally()
+    let layer = Idempotency.new().withMemory(bytes: 10_000)
+    let router = shop(layer, orders) { n in text("x".repeating(if n == 1 { 100_000 } else { 1000 })) }
+    #expect(router.handle(order("large")).status == 200)
+    #expect(router.handle(order("large")).status == 409)
+    #expect(router.handle(order("small")).status == 200)
+    #expect(router.handle(order("small")).headers.contains("Idempotency-Replayed"))
+}
