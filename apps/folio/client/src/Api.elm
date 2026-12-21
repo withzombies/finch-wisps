@@ -1,4 +1,4 @@
-module Api exposing (Event, Listing, Member, Problem, Revision, Sharing, activity, createDocument, documents, isSignedOut, me, revision, revisions, setLink, share, sharing, signIn, signOut, signUp)
+module Api exposing (Event, Listing, Member, Problem, Reply, Revision, Sharing, activity, createDocument, documents, get, isSignedOut, me, revision, revisions, send, setLink, share, sharing, signIn, signOut, signUp)
 
 {-| Requests to the server for everything but live editing, as in src/api.finch.
 -}
@@ -58,7 +58,7 @@ signIn form =
         personDecoder
 
 
-signUp : { name : String, display : String, password : String } -> Reply Person msg -> Cmd msg
+signUp : { name : String, display : String, password : String, email : String } -> Reply Person msg -> Cmd msg
 signUp form =
     send "POST"
         "/api/signup"
@@ -66,6 +66,7 @@ signUp form =
             [ ( "name", Encode.string form.name )
             , ( "display", Encode.string form.display )
             , ( "password", Encode.string form.password )
+            , ( "email", Encode.string form.email )
             ]
         )
         personDecoder

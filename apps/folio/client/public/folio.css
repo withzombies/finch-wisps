@@ -52,6 +52,7 @@ label { font-weight: 550; }
 .primary:disabled { background: var(--line); color: var(--quiet); cursor: default; }
 .secondary { border: 1px solid var(--field); background: var(--page); }
 .secondary:hover, .quiet:hover { background: var(--act-soft); }
+.secondary:disabled { color: var(--quiet); border-color: var(--line); cursor: default; }
 .quiet { min-height: 1.875rem; padding: 0 0.5rem; margin-inline: -0.5rem; color: var(--act); }
 .link { color: var(--act); text-decoration: underline; text-underline-offset: 0.2em; }
 .hint { color: var(--quiet); }
@@ -64,7 +65,7 @@ label { font-weight: 550; }
 
 /* Sign in, and pages with one message */
 .login, .message { max-width: 23rem; margin: 0 auto; padding: 14vh 1.25rem 3rem; }
-.login form { background: var(--raised); border-radius: 10px; box-shadow: var(--shadow); padding: 1.75rem; margin: 1.5rem 0 1.25rem; }
+.login form, .card { background: var(--raised); border-radius: 10px; box-shadow: var(--shadow); padding: 1.75rem; margin: 1.5rem 0 1.25rem; }
 .login h1, .message h1 { font: 600 1.5rem/1.25 var(--serif); margin-bottom: 1.25rem; }
 .field { margin-bottom: 1rem; }
 .field input { width: 100%; margin-top: 0.25rem; }
@@ -72,6 +73,12 @@ label { font-weight: 550; }
 .login .problem { margin-bottom: 1rem; }
 .wide { width: 100%; }
 .switch { padding-left: 1.75rem; }
+.card p { margin-bottom: 1rem; }
+.choices { display: grid; gap: 0.625rem; } .choices p { margin-bottom: 0.25rem; }
+.settings .card { margin: 0 0 1.25rem; padding: 1.5rem 1.75rem; } .settings .field { max-width: 24rem; }
+.settings h2 { font: 600 1.25rem/1.3 var(--serif); margin-bottom: 0.875rem; }
+.settings .row { flex-wrap: wrap; } .settings .card > .problem, .settings .good { margin: 0.875rem 0 0; }
+.good { color: var(--act); }
 .message { max-width: 30rem; }
 .message p { margin-bottom: 1.5rem; }
 

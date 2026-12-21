@@ -91,6 +91,7 @@ view clock model =
             [ p [ class "wordmark" ] [ text "Folio" ]
             , div [ class "account" ]
                 [ span [] [ text (Maybe.withDefault "" (Maybe.map .display model.person)) ]
+                , a [ class "quiet", href (Route.toString Route.Account) ] [ text "Account" ]
                 , button [ type_ "button", class "quiet", onClick SignOutPressed ] [ text "Sign out" ]
                 ]
             ]

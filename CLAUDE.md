@@ -15,6 +15,7 @@ It is a Finch workspace (`finch.toml`):
 
 - `crates/wisp`: the web framework.
 - `crates/wisp_crdt`: mergeable text, usable without the framework.
+- `crates/wisp_mail`: writing and sending mail, usable without the framework.
 - `apps/folio`: the demo, a shared word processor. `apps/folio/client` is its browser side, written in Elm.
 
 The plan is to grow `folio` into a distributed server: several nodes that each accept edits and exchange what the others lack. Today it runs on one node, with accounts, sharing, rich text, comments, presence and revision history. Clustering does not exist yet.
@@ -40,6 +41,8 @@ To run `folio`, build the client first. The server reads it at startup.
 apps/folio/client/build.sh
 finch run -p folio --bin folio     # http://127.0.0.1:8080/, saves to ./folio.sqlite
 ```
+
+Without a mail server, letters are saved in `./folio.sqlite-mail/` and the log says so. `--mail-settings file.toml` or `FOLIO_MAIL_*` variables name a server, as listed at the top of `mail_settings.finch`. A mail server also needs `FOLIO_PUBLIC_ADDRESS`, which the links in letters start with. Behind a proxy, pass `--trusted-proxies`.
 
 Client tests:
 
@@ -73,7 +76,7 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 
 **Do not protect routes by testing `req.path` in global middleware.** The path is still percent-encoded and the router matches decoded segments, so `/%61dmin` slips past. Put the guard in the route's `group`.
 
-**The standard server exposes no client address yet**, so `TrustedProxies.networks` cannot match anything and `ByClientAddress` needs a proxy that sets `X-Forwarded-For`.
+**There is one idea of the client's address**, `req.clientIp()` in `client_address.finch`. It is what `TrustedProxies` accepted, or else the connection's own address, and nil if neither is known. `ByClientAddress` and `AccessLog` use it, so never read `X-Forwarded-For` yourself. The connection's address comes from `http.Request.peer`, which older toolchains lack. Until the toolchain has it, `connectedAddress` answers nil, and its comment has the one line to change. Without it `TrustedProxies.networks`, and so folio's `--trusted-proxies`, matches nothing. `sharedSecret` and `assumingOnlyProxiesConnect` still work.
 
 `Routes.socket` registers a WebSocket. The group's middleware runs on the opening request, so a guard covers sockets as well as pages. `runOpening` shows middleware an accepted socket as a 101 response, whose headers it may extend. `Outbox` is the bounded queue between many senders and one slow reader.
 
@@ -88,6 +91,9 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **`Document` is an actor** that checks, saves, then broadcasts in one turn. Broadcasting only pushes to outboxes. An editor that falls too far behind is disconnected and catches up when it returns.
 - **The page can be behind the document.** Each `intent` event names the revision the user was looking at, and `Session.perform` works out the edit against that screen. Working from the latest text instead would delete other people's edits. `Screen.elm` keeps at most two screens, because the editor reports each revision it shows and the next one waits for that.
 - **The server checks everything.** The client's `Access.elm` only avoids offering what `access.finch` would refuse.
+- **Sessions carry a seal** made from the password's hash and the `session-generation` fact, in `credentials.finch`. Changing either ends every session on every server that hears of it, in any order. `Library.disconnect` closes the open documents of someone whose sessions ended.
+- **`Registrar` is the actor for mailed links**: confirming an address, choosing a new password and invitations. Its state is in facts, listed at the top of `registrar.finch`. Only hashes of tokens are stored. A link carries its token after `#`, and the page sends it in a request body, so no log ever has it.
+- **Never let a reply depend on whether an address has an account.** `/password/forgot` only queues a `ResetLetter`, and the mail worker does the lookup. Titles and names in letters go through `quotable`, because strangers choose them.
 
 ### The client
 
