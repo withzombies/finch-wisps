@@ -143,3 +143,88 @@ func peersAreAddresses() {
     #expect(dialable("wss://south.example/") == .ok("wss://south.example/cluster"))
     for bad in ["", "ws://", "wss://a/b", "me@host:1", "host:1#x"] { #expect(dialable(bad).isErr) }
 }
+
+/// What happens to someone who opens a link to `station` and says `greeting`.
+func answerTo(_ greeting: String?, _ station: Station) -> String {
+    let server = listener()
+    let stop = tasks.Cancellation()
+    return withScope { scope in
+        scope.spawn { serve(server, station, stop) }
+        let outcome = websocket.connect("ws://\(addressOf(server))\(path)").map { socket in
+            socket.use { channel in
+                if let greeting { _ = channel.send(greeting) }
+                let reply = tasks.withTimeout(milliseconds: 5000) { channel.receive() }
+                return match reply {
+                    case let .ok(.text(text)) => text
+                    case .err(.expired) => "silence"
+                    case _ => "closed"
+                }
+            }
+        }.unwrapOr("no connection")
+        stop.cancel()
+        return outcome
+    }
+}
+
+@Test
+func strangersGetLittle() {
+    let north = station("north", [])
+    let hello = json.encode(must(member("south").hello().ok())).unwrapOr("")
+    #expect(answerTo(.some(hello), north).contains("north"))
+    // Only members may send much, and even they have no reason to.
+    #expect(answerTo(.some(" ".repeating(2 * maxPullBytes) + hello), north) == "closed")
+    // Someone who says nothing is not waited for.
+    #expect(answerTo(nil, north) == "closed")
+    let odd = ["", "[]", "{}", "\u{0}", hello.replacing("south", with: "north"), hello.replacing(":1,", with: ":-9223372036854775808,"), hello.replacing(":1,", with: ":99999999999999999999,")]
+    for text in odd { #expect(answerTo(.some(text), north) == "closed") }
+}
+
+@Test
+func membersCannotSendNumbersThatTrap() {
+    // Someone with the secret, or a bug, is the only one who gets this far.
+    let north = station("north", [])
+    _ = north.ledger.add("one")
+    for now in [-1, 0, 9223372036854775807, -9223372036854775808] { #expect(north.cluster.checkClock(now).isErr) }
+    for stamp in [-1, 9223372036854775807, -9223372036854775808] { #expect(north.cluster.checkStamp(stamp, "south").isErr) }
+    for number in [9223372036854775807, -9223372036854775808] {
+        let push = north.cluster.compose(Pull(version: Version(newest: ["north": number, "x": number]), heard: number))
+        #expect(push.isOk || push.isErr)
+    }
+}
+
+@Test
+func aRecordedProofOpensNothing() {
+    let north = station("north", [])
+    let server = listener()
+    let stop = tasks.Cancellation()
+    let south = member("south")
+    let hello = must(south.hello().ok())
+    // Says the same hello each time, and proves it as `prove` says.
+    let attempt = { (prove: (Exchange) -> Answer) -> Result<Answer, LinkError> in
+        websocket.connect("ws://\(addressOf(server))\(path)").mapError { e in LinkError.connection(e.description()) }.andThen { socket in
+            socket.use { channel in
+                say(channel, hello, timeoutMs: 3000)?
+                let theirs: Hello = hear(channel, timeoutMs: 3000)?
+                say(channel, prove(Exchange(dialer: hello, acceptor: theirs)), timeoutMs: 3000)?
+                let answer: Result<Answer, LinkError> = hear(channel, timeoutMs: 3000)
+                return answer
+            }
+        }
+    }
+    withScope { scope in
+        scope.spawn { serve(server, north, stop) }
+        let now = north.cluster.clock.now()
+        var recorded: Answer? = nil
+        let first = attempt { exchange in
+            let proof = south.prove(.dialer, exchange, now: now)
+            recorded = .some(proof)
+            return proof
+        }
+        #expect(first.isOk)
+        let old = must(recorded)
+        #expect((attempt { _ in old }).isErr)
+        #expect((attempt { exchange in south.prove(.acceptor, exchange, now: now) }).isErr)
+        #expect((attempt { exchange in member("south", "another secret of at least 32 bytes").prove(.dialer, exchange, now: now) }).isErr)
+        stop.cancel()
+    }
+}

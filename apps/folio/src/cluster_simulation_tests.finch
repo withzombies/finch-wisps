@@ -26,8 +26,8 @@ func agree(_ simulation: Simulation) {
     }
 }
 
-func run(_ seed: Int, skews: [Int], steps: Int) -> Simulation? {
-    guard let simulation = Simulation.new(seed, skews: skews) else { return nil }
+func run(_ seed: Int, skews: [Int], steps: Int, apart: Bool = false) -> Simulation? {
+    guard let simulation = Simulation.new(seed, skews: skews, apart: apart) else { return nil }
     var alone = -1
     for step in 0..<steps {
         if step % 60 == 0 { alone = simulation.chance.roll(4) }
@@ -61,6 +61,16 @@ func serversAgreeAndTheAccessRuleHolds(_ seed: Int) {
         #expect(document.version().seq(of: peer.identity.site) == tab.made)
         #expect(tab.unconfirmed.isEmpty)
     }
+}
+
+@Test(arguments: [201, 202, 203, 204, 205, 206, 207, 208])
+func serversThatNeverMeetAgreeThroughAnother(_ seed: Int) {
+    guard let simulation = run(seed, skews: [0, 0, 0], steps: 400, apart: true), let document = simulation.open(0) else {
+        #expect(false)
+        return
+    }
+    agree(simulation)
+    for saved in document.history() { #expect(simulation.expected[editId(saved)] == .some(!saved.operation.void)) }
 }
 
 @Test(arguments: [101, 102, 103, 104, 105, 106, 107, 108])

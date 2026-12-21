@@ -3,7 +3,7 @@
 
 /// How far a site's clock may be ahead of this replica's. A site that has seen
 /// edits this replica lacks is a little ahead. Far more than that would be an
-/// attempt to run the numbers out.
+/// attempt to run the numbers out, unless much text is still missing here.
 let maxLead = 1_000_000
 
 pub enum OperationError: Equatable, Debug {
@@ -35,9 +35,10 @@ impl Text {
             case let .delete(spans) => {
                 for span in spans {
                     if !self.isKnownCounter(span.start.counter) { return .err(.outOfOrder) }
-                    if span.length < 1 || span.length > self.clock - span.start.counter + 1 {
-                        return .err(.invalid("deletion length out of range"))
-                    }
+                    if span.length < 1 { return .err(.invalid("deletion length out of range")) }
+                    // One run can begin with text that is here and go on into
+                    // text that is not.
+                    if span.length > self.clock - span.start.counter + 1 { return .err(.outOfOrder) }
                 }
             }
             case let .mark(id, from, to, name, value) => {
@@ -67,9 +68,9 @@ impl Text {
     // Reusing an id would let replicas disagree about which change is newest.
     func checkId(_ id: CharId, _ site: String) -> Result<Void, OperationError> {
         if id.site != site { return .err(.wrongSite(id.site)) }
-        if id.counter <= (self.issued[site] ?? 0) || id.counter > self.clock + maxLead {
-            return .err(.invalid("id out of range"))
-        }
+        if id.counter <= (self.issued[site] ?? 0) { return .err(.invalid("id out of range")) }
+        // A long text that is missing here can explain even this.
+        if id.counter > self.clock + maxLead { return .err(.outOfOrder) }
         return .ok(())
     }
 }

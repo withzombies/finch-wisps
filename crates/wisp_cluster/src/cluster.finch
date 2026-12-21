@@ -76,8 +76,8 @@ impl Cluster {
         if request.headers.get("Origin").isSome || request.headers.get("Cookie").isSome {
             return .refused(http.Response.statusOnly(403))
         }
-        // The other end sends little. Only answers are large.
-        let options = websocket.AcceptOptions(maxMessageBytes: maxPushBytes)
+        // The other end sends little, and may turn out to be a stranger.
+        let options = websocket.AcceptOptions(maxMessageBytes: maxPullBytes)
         return websocket.accept(request, options: options) { channel in
             match self.welcome(channel) {
                 case let .err(error) => logger().warn("turned a node away: " + error.description())

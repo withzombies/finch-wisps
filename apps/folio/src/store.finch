@@ -158,11 +158,15 @@ impl Store {
     /// Note a change for people's document lists, which each server makes for itself.
     func touch(_ document: String, title: String?, at: Int) -> Result<Void, StoreError> {
         let value: sql.SqlValue = if let title { .text(title) } else { .nullValue }
-        _ = sql.exec(
-            self.pool,
-            "UPDATE documents SET changed = MAX(changed, ?), title = COALESCE(?, title) WHERE id = ?",
-            params: [.int(at), value, .text(document)]
-        ).mapError { e in StoreError.database(e) }?
+        // In turn with the rest. A transaction that has read something fails if
+        // anyone else writes before it does.
+        _ = self.journal.turn.withPermit {
+            sql.exec(
+                self.pool,
+                "UPDATE documents SET changed = MAX(changed, ?), title = COALESCE(?, title) WHERE id = ?",
+                params: [.int(at), value, .text(document)]
+            )
+        }.mapError { e in StoreError.database(e) }?
         return .ok(())
     }
 

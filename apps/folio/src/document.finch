@@ -97,7 +97,11 @@ impl Document {
         var waiting: [wisp_crdt.Operation] = []
         for op in self.held(by: peer).appending(contentsOf: operations) {
             if next.version.includes(op) { continue }
-            if !permits(role, op.change, ownSites: ownSites) { return .err(.forbidden) }
+            if !permits(role, op.change, ownSites: ownSites) {
+                if !self.mayBecomeAllowed(role, op.change) { return .err(.forbidden) }
+                waiting = waiting.appending(op)
+                continue
+            }
             match next.admit(op, from: site) {
                 case let .ok(applied) => {
                     next = applied
@@ -116,6 +120,8 @@ impl Document {
         self.retitle(saved)
         self.tell(.edit(operations: fresh), except: peer.connection)
         self.accepted(saved)
+        // A page may bring what edits from other pages are waiting for.
+        self.retry()
         return .ok(())
     }
 

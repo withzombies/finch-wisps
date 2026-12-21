@@ -78,15 +78,20 @@ class Simulation {
     var packets: [Packet]
     let document: String
     let owner: Person
-    // Who could edit, if news of a change travelled at once.
-    var editors: [String: Bool]
+    // What each could do, if news of a change travelled at once.
+    var roles: [String: Role]
     // For each edit, whether that access allowed it when first accepted.
     var expected: [EditId: Bool]
     var counted: [String: Int]
+    // Who each site belongs to, pages that are closed by now included.
+    var sites: [String: String]
+    // Whether the first and the last server can only hear of each other through
+    // the one between them.
+    let apart: Bool
 }
 
 impl Simulation {
-    static func new(_ seed: Int, skews: [Int]) -> Simulation? {
+    static func new(_ seed: Int, skews: [Int], apart: Bool = false) -> Simulation? {
         var machines: [Machine] = []
         for skew in skews {
             guard let pool = sqlite.openPool(":memory:", maxConnections: 1).ok(),
@@ -99,7 +104,7 @@ impl Simulation {
         let tabs = people.appending(people[1]).map { who in Tab(person: who, at: 0, text: wisp_crdt.Text.empty(site: "")) }
         let simulation = Simulation(
             chance: Chance(state: seed * 7919), machines: machines, tabs: tabs, packets: [],
-            document: document, owner: people[0], editors: [people[0].id: true], expected: [:], counted: [:]
+            document: document, owner: people[0], roles: [people[0].id: .owner], expected: [:], counted: [:], sites: [:], apart: apart
         )
         simulation.share(people[1], .some(.editor), at: 0)
         simulation.share(people[2], .some(.editor), at: 0)
@@ -111,7 +116,11 @@ impl Simulation {
 
     func share(_ who: Person, _ role: Role?, at index: Int) {
         _ = self.machines[index].store.share(self.document, with: who, as: role)
-        self.editors[who.id] = role.map { each in each.includes(.editor) } ?? false
+        self.roles = if let role {
+            self.roles.inserting(role, forKey: who.id)
+        } else {
+            self.roles.removing(who.id)
+        }
         self.open(index)?.recheck()
     }
 
@@ -127,8 +136,10 @@ impl Simulation {
             let known = self.counted[site] ?? 0
             let now = version.seq(of: site)
             if now <= known { continue }
-            for seq in (known + 1)...now {
-                self.expected[EditId(site: site, seq: seq)] = self.editors[tab.person.id] ?? false
+            for saved in document.history() {
+                let op = saved.operation
+                if op.site != site || op.seq <= known { continue }
+                self.expected[editId(saved)] = self.roles[tab.person.id].map { role in allows(role, op.change) } ?? false
             }
             self.counted[site] = now
         }
@@ -138,7 +149,7 @@ impl Simulation {
 
     func connect(_ index: Int, to machine: Int) {
         let tab = self.tabs[index]
-        guard let document = self.open(machine) else { return }
+        guard !tab.stopped, let document = self.open(machine) else { return }
         let store = self.machines[machine].store
         let fresh = store.newIdentity(for: tab.person).unwrapOr(Identity(site: "", key: ""))
         let identity = tab.identity ?? fresh
@@ -157,6 +168,7 @@ impl Simulation {
             self.tabs[index] = tab.copy(stopped: tab.identity.isSome)
             return
         }
+        self.sites[identity.site] = tab.person.id
         self.tabs[index] = tab.copy(at: machine, peer: .some(peer), identity: .some(identity), text: text)
         self.read(index)
     }
@@ -186,7 +198,12 @@ impl Simulation {
                 case let .ruled(operations, _) => { self.tabs[index] = tab.taking(operations) }
                 case let .kept(seq) => { self.tabs[index] = tab.copy(unconfirmed: tab.unconfirmed.filter { op in op.seq > seq }) }
                 case let .access(role) => { self.tabs[index] = tab.copy(role: .some(role)) }
-                case .refused(_) => { self.tabs[index] = tab.copy(peer: nil, stopped: true) }
+                case let .refused(reason) => {
+                    // Losing access is the only reason there is for an honest page.
+                    #expect(reason != describe(.refused(.outOfOrder)))
+                    self.disconnect(index)
+                    self.tabs[index] = self.tabs[index].copy(stopped: true)
+                }
                 case _ => {}
             }
         }
@@ -195,7 +212,8 @@ impl Simulation {
     func send(_ index: Int, _ operations: [wisp_crdt.Operation]) {
         let tab = self.tabs[index]
         guard !operations.isEmpty, let peer = tab.peer else { return }
-        if (self.open(tab.at)?.edit(operations, from: peer) ?? .ok(())).isErr {
+        if case let .err(error) = self.open(tab.at)?.edit(operations, from: peer) ?? .ok(()) {
+            if case .refused(_) = error { #expect(error == .forbidden) }
             self.disconnect(index)
             self.tabs[index] = self.tabs[index].copy(stopped: true)
         }
@@ -205,11 +223,19 @@ impl Simulation {
     func type(_ index: Int) {
         self.read(index)
         let tab = self.tabs[index]
+        if tab.stopped && self.chance.roll(3) == 0 {
+            // They open the document again in a new tab.
+            self.tabs[index] = Tab(person: tab.person, at: tab.at, text: wisp_crdt.Text.empty(site: ""))
+        }
         guard !tab.stopped, let role = tab.role, role.includes(.editor) else { return }
         let size = tab.text.count()
         let at = self.chance.roll(size + 1)
         let letter = ["a", "b", "\n", "🐦", "xyz"][self.chance.roll(5)]
-        let (text, op) = match self.chance.roll(8) {
+        // Their own comment, perhaps written in another tab.
+        let mine = self.sites.keys().filter { site in self.sites[site] == .some(tab.person.id) }.sorted()
+        let comment = "comment/t/\(mine.first ?? "")/1"
+        let (text, op) = match self.chance.roll(9) {
+            case 8 => tab.text.put(comment, .some("\(self.chance.roll(100))"))
             case 0 => tab.text.put("title", .some("Plan \(self.chance.roll(100))"))
             case 1 => tab.text.format(at: at, count: 3, "bold", .some("on"), grows: true)
             case 2 => tab.text.delete(at: at, count: 1 + self.chance.roll(4))
@@ -232,6 +258,7 @@ impl Simulation {
     }
 
     func pull(_ from: Int, _ to: Int) {
+        if self.apart && (from - to).abs() > 1 { return }
         let version = self.machines[from].node.version().unwrapOr(wisp_cluster.Version.empty())
         self.packets = self.packets.appending(.pull(from: from, to: to, version: version))
     }

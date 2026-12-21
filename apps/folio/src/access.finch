@@ -146,10 +146,9 @@ pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -
             if (value ?? "").utf8.count > 16_384 { return false }
             if key == "title" { return role.includes(.editor) }
             if key.hasPrefix("resolved/") { return role.includes(.commenter) }
-            // comment/<thread>/<site>/<number>: only its author may change it.
-            let parts = key.split(separator: "/")
-            if parts.count != 4 || parts[0] != "comment" { return false }
-            return role.includes(.commenter) && ownSites.contains(parts[2])
+            // Only its author may change a comment.
+            guard let site = commentSite(key) else { return false }
+            return role.includes(.commenter) && ownSites.contains(site)
         }
     }
 }
@@ -159,6 +158,12 @@ pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -
 func allows(_ role: Role, _ change: wisp_crdt.Change) -> Bool {
     let claimed = if case let .put(_, key, _) = change { key.split(separator: "/") } else { [] }
     return permits(role, change, ownSites: claimed)
+}
+
+/// Whose comment a record is: comment/<thread>/<site>/<number>.
+func commentSite(_ key: String) -> String? {
+    let parts = key.split(separator: "/")
+    return if parts.count == 4 && parts[0] == "comment" { .some(parts[2]) } else { nil }
 }
 
 /// Attributes the editor understands. Others are refused.

@@ -44,8 +44,9 @@ impl Document {
         }
         let judged = self.access.judged(fresh.sorted(by: { a, b in a.isBefore(b) }))
         var next = self.text
+        let later = self.textAfter(judged)
         for saved in judged {
-            if !next.fits(saved.operation) { return self.reload() }
+            if !next.fits(saved.operation) || later.isUsed(by: saved) { return self.reload() }
             next = next.apply(saved.operation)
         }
         if judged.isEmpty { return }
@@ -57,6 +58,18 @@ impl Document {
         self.tell(.edit(operations: judged.map { saved in saved.operation }), except: 0)
         self.confirm()
         self.retry()
+    }
+
+    /// The text of edits that come after any of `incoming` in the log.
+    func textAfter(_ incoming: [Saved]) -> LaterText {
+        guard let first = incoming.first else { return LaterText(runs: [:]) }
+        var runs: [String: [(Saved, Int)]] = [:]
+        for saved in self.log.reversed() {
+            if saved.isBefore(first) { break }
+            guard case let .insert(id, _, text) = saved.operation.change else { continue }
+            runs[id.site] = (runs[id.site] ?? []).appending((saved, text.scalars.toArray().count))
+        }
+        return LaterText(runs: runs)
     }
 
     /// Read everything again, for when adding to what is here will not do.
@@ -194,6 +207,13 @@ impl Document {
 
     // Edits that wait
 
+    /// Whether a change is to a comment whose author this server has not heard
+    /// of. It may be the same person in another tab, so the answer has to wait.
+    func mayBecomeAllowed(_ role: Role, _ change: wisp_crdt.Change) -> Bool {
+        guard self.store.journal.clustered, case let .put(_, key, _) = change, allows(role, change) else { return false }
+        return self.people[commentSite(key) ?? ""].isNone
+    }
+
     func held(by peer: Peer) -> [wisp_crdt.Operation] {
         self.seats.first(where: { seat in seat.peer.connection == peer.connection }).map { seat in seat.waiting } ?? []
     }
@@ -292,6 +312,46 @@ impl Document {
         if let anchor = visitor.anchor, let head = visitor.head {
             self.tell(.pointed(site: visitor.site, anchor: anchor, head: head), except: 0)
         }
+    }
+}
+
+/// Text that is here already but follows some edits that only now arrive. None
+/// of those can honestly refer to it. A dishonest editor who gave two servers
+/// different text under one number can make it look as if they did, and then
+/// the edit has to be repaired as on every other server.
+struct LaterText {
+    // By site, with the number of characters.
+    let runs: [String: [(Saved, Int)]]
+}
+
+impl LaterText {
+    func isUsed(by saved: Saved) -> Bool {
+        if self.runs.isEmpty { return false }
+        return match saved.operation.change {
+            case let .insert(_, after, _) => if let after {
+                self.holds(after, 1, saved)
+            } else {
+                false
+            }
+            case let .delete(spans) => spans.contains(where: { span in self.holds(span.start, span.length, saved) })
+            case let .mark(_, from, to, _, _) => self.holds(from, saved) || self.holds(to, saved)
+            case .put(_, _, _) => false
+        }
+    }
+
+    func holds(_ edge: wisp_crdt.Edge, _ saved: Saved) -> Bool {
+        match edge {
+            case .end => false
+            case let .before(id) => self.holds(id, 1, saved)
+            case let .after(id) => self.holds(id, 1, saved)
+        }
+    }
+
+    func holds(_ id: wisp_crdt.CharId, _ length: Int, _ saved: Saved) -> Bool {
+        (self.runs[id.site] ?? []).contains(where: { run in
+            guard case let .insert(start, _, _) = run.0.operation.change else { return false }
+            return saved.isBefore(run.0) && id.counter < start.counter + run.1 && start.counter < id.counter + length
+        })
     }
 }
 

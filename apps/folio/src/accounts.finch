@@ -2,6 +2,7 @@
 // session token is stored only as a hash, so a leaked database signs nobody in.
 
 import crypto
+import encoding
 import hash
 import sql
 
@@ -68,7 +69,8 @@ impl Store {
 
     /// Start a session and return the token for the browser's cookie.
     pub func startSession(for person: Person) -> Result<String, StoreError> {
-        let token = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
+        let random = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
+        let token = random + hash.hmacSha256Hex(key: self.keys[0], data: sessionData(random))
         let now = self.now()
         let session = SessionRecord(account: person.id, expires: now + sessionSeconds * 1000)
         self.write { db in
@@ -95,9 +97,24 @@ impl Store {
             let found = sql.queryOptional(db, "SELECT account, expires FROM sessions WHERE token = ?", params: [.text(key)]) { row in
                 .ok(SessionRecord(account: row.text("account")?, expires: row.int("expires")?, ended: true))
             }?
-            guard let session = found else { return .ok(()) }
+            // Another server may have started it, and not have told this one yet.
+            let unheard: SessionRecord? = if self.madeToken(token) {
+                .some(SessionRecord(account: "", expires: self.now() + sessionSeconds * 1000, ended: true))
+            } else {
+                nil
+            }
+            guard let session = if found.isSome { found } else { unheard } else { return .ok(()) }
             return self.put(db, "session", key, .some(encoded(session)?))
         }
+    }
+
+    /// Whether a server of this cluster made `token`. Without this, anyone could
+    /// fill the table by signing out of sessions that never were.
+    func madeToken(_ token: String) -> Bool {
+        if token.utf8.count != 128 { return false }
+        let random = token.prefix(64)
+        guard let tag = encoding.decodeHex(token.dropFirst(64)).ok() else { return false }
+        return self.keys.contains(where: { key in hash.verifyHmacSha256(key: key, data: sessionData(random), expectedTag: tag) })
     }
 
     pub func person(id: String) -> Result<Person?, StoreError> {
@@ -116,6 +133,8 @@ impl Store {
 func readPerson(_ row: sql.SqlRow) -> Result<Person, sql.SqlError> {
     .ok(Person(id: row.text("id")?, name: row.text("name")?, display: row.text("display")?))
 }
+
+func sessionData(_ random: String) -> [UInt8] { "session \(random)".utf8.toArray() }
 
 func tokenHash(_ token: String) -> String { hash.sha256Hex(token.utf8.toArray()) }
 
