@@ -86,3 +86,31 @@ func marksThatNoFileShowsCostNothing() {
     #expect(Shown.forExport(text).runs.count == 1)
     #expect(now() - began < 1_000)
 }
+
+@Test
+func picturesAndDownloadsAreLimited() {
+    guard let store = Store.open(":memory:").ok() else {
+        #expect(false)
+        return
+    }
+    // The same picture counts each time it is shown.
+    let large = store.images.write(png(4, 4).appending(contentsOf: words("x".repeating(9_000_000))))
+    guard case let .ok(picture) = large else {
+        #expect(false)
+        return
+    }
+    let show = { (times: Int) -> [Block] in shown([[run(imageScalar.repeating(times), ["image": picture.hash + "-4x4"])]]) }
+    #expect(picturesIn(show(7), allowed: [picture.hash], from: store.images).isOk)
+    #expect(picturesIn(show(8), allowed: [picture.hash], from: store.images) == .err(.tooLarge))
+    // One that belongs to another document is left out.
+    #expect(picturesIn(show(8), allowed: [], from: store.images) == .ok([:]))
+
+    guard let kernel = site() else {
+        #expect(false)
+        return
+    }
+    let ada = visitor(kernel, "ada")
+    let id = made(ada)
+    for _ in 0..<120 { #expect(ada.get("/api/documents/\(id)/export/text").status == 200) }
+    #expect(ada.get("/api/documents/\(id)/export/text").status == 429)
+}
