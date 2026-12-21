@@ -1,0 +1,55 @@
+// Header edits that treat a response and a failure alike. An `Abort` becomes a
+// response further out, so a layer that decorates only `.ok` would leave
+// every error reply bare.
+
+import http
+
+/// Set `name` on the reply, replacing any value an inner layer gave it.
+func settingHeader(_ reply: Reply, _ name: String, _ value: String) -> Reply {
+    match reply {
+        case let .ok(response) => .ok(response.withHeader(name, value))
+        case let .err(abort) => {
+            let headers = http.Headers(entries: abort.headers).set(name, value)
+            return .err(abort.copy(headers: headers.entries))
+        }
+    }
+}
+
+/// Set `name` only when no inner layer did, so a handler can make an exception for itself.
+func defaultingHeader(_ reply: Reply, _ name: String, _ value: String) -> Reply {
+    if replyHeaders(reply).contains(name) { return reply }
+    return settingHeader(reply, name, value)
+}
+
+/// Tell caches that the reply depends on the request header `field`.
+func varyingOn(_ reply: Reply, _ field: String) -> Reply {
+    var names: [String] = []
+    for line in replyHeaders(reply).getAll("Vary") {
+        for name in line.split(separator: ",") { names = names.appending(name.trimmed()) }
+    }
+    if names.contains("*") || names.map({ name in name.lowercased() })
+        .contains(field.lowercased()) { return reply }
+    return settingHeader(reply, "Vary", names.appending(field).join(", "))
+}
+
+func replyHeaders(_ reply: Reply) -> http.Headers {
+    match reply {
+        case let .ok(response) => response.headers
+        case let .err(abort) => http.Headers(entries: abort.headers)
+    }
+}
+
+@Test
+func varyKeepsWhatWasThere() {
+    let reply = settingHeader(noContent(), "Vary", "Accept")
+    let twice = varyingOn(varyingOn(reply, "Origin"), "origin")
+    #expect(replyHeaders(twice).getAll("Vary") == ["Accept, Origin"])
+    let failed = varyingOn(.err(Abort.forbidden().withHeader("Vary", "Accept")), "Origin")
+    #expect(replyHeaders(failed).getAll("Vary") == ["Accept, Origin"])
+}
+
+@Test
+func defaultsYieldToInnerLayers() {
+    let reply = settingHeader(noContent(), "X-A", "inner")
+    #expect(replyHeaders(defaultingHeader(reply, "x-a", "outer")).getAll("X-A") == ["inner"])
+}

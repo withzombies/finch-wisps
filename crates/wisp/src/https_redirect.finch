@@ -1,0 +1,82 @@
+// Sends visitors who arrived over plain HTTP to the HTTPS address.
+
+import http
+
+/// Redirects a request unless `Request.isSecure()` says it came over HTTPS.
+///
+/// Install it after `TrustedProxies`. Without that layer no request counts as
+/// secure, and a site behind a proxy would redirect forever. The target host
+/// comes from the `Host` header, so also install `TrustedHosts` or use `toHost`.
+pub struct HttpsRedirect {
+    let host: String = ""
+    let status: Int = 308
+    let exempt: [String] = []
+}
+
+impl HttpsRedirect {
+    pub static func new() -> HttpsRedirect { HttpsRedirect() }
+
+    /// Always redirect to `host`, which may include a port.
+    pub func toHost(_ host: String) -> Result<HttpsRedirect, SecurityConfigError> {
+        guard let parsed = HostPort.parse(host) else {
+            return .err(SecurityConfigError(setting: "host", problem: "'\(host)' is not a host"))
+        }
+        return .ok(self.copy(host: parsed.text()))
+    }
+
+    /// Answer 307, which browsers do not remember, while trying out a setup.
+    pub func temporary() -> HttpsRedirect { self.copy(status: 307) }
+
+    /// Serve `path` and everything below it over plain HTTP too, for health
+    /// checks or `/.well-known/acme-challenge`.
+    pub func except(_ path: String) -> HttpsRedirect { self.copy(exempt: self.exempt.appending(path)) }
+
+    func skips(_ path: String) -> Bool {
+        self.exempt.contains(where: { root in
+            path == root || path.hasPrefix(if root.hasSuffix("/") { root } else { root + "/" })
+        })
+    }
+}
+
+impl Middleware for HttpsRedirect {
+    func handle(_ req: Request, next: Next) -> Reply {
+        if req.isSecure() || self.skips(req.path) { return next.call(req) }
+        let target = originForm(req.raw.url)
+        if !self.host.isEmpty { return redirect(to: "https://" + self.host + target, status: self.status) }
+        // The port that served plain HTTP is not the one that serves HTTPS.
+        guard let host = HostPort.parse(req.header("Host") ?? "") else {
+            return .err(Abort.badRequest("missing or malformed host"))
+        }
+        return redirect(to: "https://" + host.host + target, status: self.status)
+    }
+
+    func name() -> String { "https-redirect" }
+}
+
+func redirecting(_ layer: HttpsRedirect, _ request: http.Request) -> http.Response {
+    guard let proxies = TrustedProxies.assumingOnlyProxiesConnect()
+        .ok() else { return http.Response.statusOnly(500) }
+    let built = Routes.new()
+        .use(proxies)
+        .use(layer)
+        .get("/a") { _ in noContent() }.build()
+    guard let router = built.ok() else { return http.Response.statusOnly(500) }
+    return router.handle(request)
+}
+
+@Test
+func plainRequestsMoveToHttps() {
+    let request = http.Request.get("/a?b=1").withHeader("Host", "site.test:8080")
+    let moved = redirecting(HttpsRedirect.new(), request)
+    #expect(moved.status == 308)
+    #expect(moved.headers.get("Location") == .some("https://site.test/a?b=1"))
+    #expect(redirecting(HttpsRedirect.new().temporary(), request).status == 307)
+    #expect(redirecting(HttpsRedirect.new(), request.withHeader("X-Forwarded-Proto", "https")).status == 204)
+    #expect(redirecting(HttpsRedirect.new().except("/a"), request).status == 204)
+    #expect(redirecting(HttpsRedirect.new().except("/"), request).status == 204)
+    #expect(redirecting(HttpsRedirect.new(), request.withHeader("Host", "a@b")).status == 400)
+    let pinned = HttpsRedirect.new()
+        .toHost("www.site.test:8443").map { layer in redirecting(layer, request) }
+    #expect(pinned.ok()?.headers?.get("Location") == .some("https://www.site.test:8443/a?b=1"))
+    #expect(HttpsRedirect.new().toHost("https://x").isErr)
+}

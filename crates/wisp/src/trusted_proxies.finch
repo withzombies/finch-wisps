@@ -1,0 +1,217 @@
+// Learns the visitor's address, scheme and host from a reverse proxy. Anyone can
+// send `X-Forwarded-*` headers, so they count only when a proxy is known to
+// have sent them, and they are removed from the request in every case.
+//
+// The standard `http.Server` does not tell a handler who connected:
+// `http.Request` has no peer address. So this layer needs other evidence,
+// and there are three kinds to choose from:
+//
+// - `sharedSecret`: the proxy adds a secret header. Works with any server.
+// - `assumingOnlyProxiesConnect`: you promise that nothing else can reach the
+//   port, for example because it is bound to 127.0.0.1 or firewalled.
+// - `networks`: compares the peer address with a list. Something that accepts
+//   the connections itself must supply it with `Request.withPeer`. Without a
+//   peer address nothing is trusted.
+
+import http
+import ip
+import mem
+
+enum ProxyEvidence {
+    case networks([ip.IpPrefix])
+    case secret(String, [UInt8])
+    case assumed
+}
+
+/// Fills in `Request.clientIp()` and `Request.isSecure()` from a proxy's
+/// headers. Install it before any layer that uses those.
+///
+/// The proxy must append to or overwrite `X-Forwarded-For` and overwrite
+/// `X-Forwarded-Proto`. One that passes them on unchanged passes on lies.
+pub struct TrustedProxies {
+    let evidence: ProxyEvidence
+    let hops: Int
+    let readsHost: Bool = false
+}
+
+impl TrustedProxies {
+    /// Trust a connection whose peer address lies in one of these networks,
+    /// such as `10.0.0.0/8` or `127.0.0.1`. Needs `Request.withPeer`.
+    pub static func networks(_ networks: [String]) -> Result<TrustedProxies, SecurityConfigError> {
+        var prefixes: [ip.IpPrefix] = []
+        for text in networks {
+            guard let prefix = parseNetwork(text) else {
+                return .err(SecurityConfigError(setting: "networks", problem: "'\(text)' is not a network"))
+            }
+            prefixes = prefixes.appending(prefix)
+        }
+        if prefixes.isEmpty { return .err(SecurityConfigError(setting: "networks", problem: "at least one is needed")) }
+        return .ok(TrustedProxies(evidence: .networks(prefixes), hops: 1))
+    }
+
+    /// Trust a request that carries `secret` in `header`. The proxy must
+    /// set that header itself. `hops` is how many proxies stand in a row.
+    pub static func sharedSecret(header: String, secret: String, hops: Int = 1) -> Result<TrustedProxies, SecurityConfigError> {
+        if !http.isToken(header) {
+            return .err(SecurityConfigError(setting: "header", problem: "not a header name"))
+        }
+        if secret.utf8.count < 16 {
+            return .err(SecurityConfigError(setting: "secret", problem: "needs at least 16 bytes"))
+        }
+        // Such as the line break at the end of a secret read from a file.
+        if secret != secret.trimmed() || secret.utf8.toArray().contains(where: { byte in byte < 32 || byte == 127 }) {
+            return .err(SecurityConfigError(setting: "secret", problem: "has characters a header cannot carry"))
+        }
+        return checkedHops(TrustedProxies(evidence: .secret(header, secret.utf8.toArray()), hops: hops))
+    }
+
+    /// Trust every request. This is safe only when nobody but the proxy can
+    /// connect: otherwise any visitor can claim any address.
+    pub static func assumingOnlyProxiesConnect(hops: Int = 1) -> Result<TrustedProxies, SecurityConfigError> {
+        checkedHops(TrustedProxies(evidence: .assumed, hops: hops))
+    }
+
+    /// Also replace `Host` with `X-Forwarded-Host`. Off by default, because many
+    /// proxies pass on whatever the visitor put there. Turn it on when yours
+    /// overwrites it, and check the result with `TrustedHosts`.
+    pub func readingForwardedHost() -> TrustedProxies { self.copy(readsHost: true) }
+
+    func trusts(_ req: Request, _ peer: ip.IpAddress?) -> Bool {
+        match self.evidence {
+            case .assumed => true
+            case let .networks(prefixes) => {
+                guard let peer else { return false }
+                return inNetworks(prefixes, peer)
+            }
+            case let .secret(header, secret) => {
+                let given = req.raw.headers.getAll(header)
+                guard given.count == 1, let value = given.first else { return false }
+                return mem.constantTimeEq(value.utf8.toArray(), secret)
+            }
+        }
+    }
+
+    // Each proxy appends the address it saw, so only entries on the right were
+    // written by a trusted one. Everything further left is the visitor's claim.
+    func trail(_ chain: [String], _ peer: ip.IpAddress?) -> Trail {
+        guard case let .networks(prefixes) = self.evidence else {
+            return Trail(client: entryFromRight(chain, self.hops).andThen { text in parseAddress(text) }, hops: self.hops)
+        }
+        var client = peer
+        var hops = 0
+        for text in chain.reversed() {
+            hops += 1
+            guard let address = parseAddress(text) else { break }
+            client = .some(address)
+            if !inNetworks(prefixes, address) { break }
+        }
+        return Trail(client: client, hops: if hops == 0 { 1 } else { hops })
+    }
+}
+
+struct Trail {
+    let client: ip.IpAddress?
+    let hops: Int
+}
+
+impl Middleware for TrustedProxies {
+    func handle(_ req: Request, next: Next) -> Reply {
+        let peer = req.local(peerKey).andThen { text in parseAddress(text) }
+        var headers = req.raw.headers
+        for name in ["Forwarded", "X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "X-Forwarded-Port", "X-Real-IP"] {
+            headers = headers.removing(name)
+        }
+        if case let .secret(name, _) = self.evidence { headers = headers.removing(name) }
+        if !self.trusts(req, peer) {
+            let address = peer.map { found in "\(found)" } ?? ""
+            return next.call(req.copy(raw: req.raw.copy(headers: headers)).withClient(address, "http"))
+        }
+
+        let trail = self.trail(forwardedEntries(req, "X-Forwarded-For"), peer)
+        let scheme = entryFromRight(forwardedEntries(req, "X-Forwarded-Proto"), trail.hops) ?? "http"
+        if self.readsHost {
+            if let text = entryFromRight(forwardedEntries(req, "X-Forwarded-Host"), trail.hops) {
+                guard let host = HostPort.parse(text) else { return .err(Abort.badRequest("malformed forwarded host")) }
+                headers = headers.removing("Host").set("Host", host.text())
+            }
+        }
+        let address = trail.client.map { found in "\(found)" } ?? ""
+        return next.call(req.copy(raw: req.raw.copy(headers: headers)).withClient(address, pageScheme(scheme.lowercased())))
+    }
+
+    func name() -> String { "trusted-proxies" }
+}
+
+let peerKey = "wisp.peer"
+let clientKey = "wisp.client-ip"
+let schemeKey = "wisp.scheme"
+
+impl Request {
+    /// Record who opened the connection, as `192.0.2.7` or `192.0.2.7:4711`.
+    /// Only the code that accepted the socket knows this.
+    pub func withPeer(_ address: String) -> Request { self.withLocal(peerKey, address) }
+
+    /// The visitor's address, or nil when no layer could establish it. It comes
+    /// from `TrustedProxies`, or from the connection when nothing is in between.
+    pub func clientIp() -> String? {
+        let known = self.local(clientKey) ?? self.local(peerKey).andThen { text in
+            parseAddress(text).map { address in "\(address)" }
+        } ?? ""
+        return if known.isEmpty { nil } else { .some(known) }
+    }
+
+    /// True when `TrustedProxies` learned that the visitor used HTTPS. The
+    /// standard server itself speaks only plain HTTP.
+    pub func isSecure() -> Bool { self.local(schemeKey) == .some("https") }
+
+    func withClient(_ address: String, _ scheme: String) -> Request {
+        self.withLocal(clientKey, address).withLocal(schemeKey, scheme)
+    }
+}
+
+// Some proxies, such as Traefik, report a WebSocket's own scheme.
+func pageScheme(_ scheme: String) -> String { if scheme == "wss" { "https" } else { scheme } }
+
+func checkedHops(_ layer: TrustedProxies) -> Result<TrustedProxies, SecurityConfigError> {
+    if layer.hops < 1 { return .err(SecurityConfigError(setting: "hops", problem: "must be at least 1")) }
+    return .ok(layer)
+}
+
+func forwardedEntries(_ req: Request, _ name: String) -> [String] {
+    var entries: [String] = []
+    for line in req.raw.headers.getAll(name) {
+        for entry in line.split(separator: ",") { entries = entries.appending(entry.trimmed()) }
+    }
+    return entries
+}
+
+// With fewer entries than proxies, trusted proxies wrote all of them.
+func entryFromRight(_ entries: [String], _ hops: Int) -> String? {
+    if entries.count <= hops { return entries.first }
+    return .some(entries[entries.count - hops])
+}
+
+func inNetworks(_ prefixes: [ip.IpPrefix], _ address: ip.IpAddress) -> Bool {
+    prefixes.contains(where: { prefix in prefix.contains(address) })
+}
+
+func parseNetwork(_ text: String) -> ip.IpPrefix? {
+    if text.contains("/") {
+        guard let prefix = ip.IpPrefix.parse(text).ok() else { return nil }
+        // Peers are compared unmapped, so a mapped network must be too.
+        let base = prefix.network().unmapped()
+        if base == prefix.network() || prefix.length() < 96 { return .some(prefix) }
+        return ip.IpPrefix.containing(base, length: prefix.length() - 96).ok()
+    }
+    guard let address = ip.IpAddress.parse(text)
+        .ok()
+        ?.unmapped() else { return nil }
+    return ip.IpPrefix.containing(address, length: address.bytes().count * 8).ok()
+}
+
+// Some proxies add the port. An IPv4 address seen through an IPv6 socket
+// must still match an IPv4 network.
+func parseAddress(_ text: String) -> ip.IpAddress? {
+    if let address = ip.IpAddress.parse(text).ok() { return .some(address.unmapped()) }
+    return ip.SocketAddress.parse(text).ok().map { endpoint in endpoint.address().unmapped() }
+}
