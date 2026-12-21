@@ -19,9 +19,15 @@ export const until = async (what, check, ms = 10000) => {
   }
 };
 
+// Thrown by a step that a browser gives tests no way to take.
+export class Unsupported extends Error {}
+
 export class World {
+  // How many scenarios may run at once.
+  static together = 4;
+
   static async start() {
-    const world = new World();
+    const world = new this();
     world.work = mkdtempSync(join(tmpdir(), "folio-"));
     world.port = 20000 + Math.floor(Math.random() * 20000);
     world.base = `http://127.0.0.1:${world.port}`;

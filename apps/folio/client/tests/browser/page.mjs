@@ -15,8 +15,19 @@ export class Page {
     return result.value;
   }
 
+  // The steps below, down to "The document", are all that differs in other
+  // browsers. See firefox.mjs, webkit.mjs and safari.mjs.
+  navigate(url) { return this.call("Page.navigate", { url }); }
+
+  // Text as if from a keyboard, all at once.
+  insert(text) { return this.call("Input.insertText", { text }); }
+
+  // What an input method does while it is still choosing, and "" to give up.
+  // `insert` then settles it.
+  compose(text) { return this.call("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length }); }
+
   async go(path) {
-    await this.call("Page.navigate", { url: this.world.base + path });
+    await this.navigate(this.world.base + path);
     await until("the page", () => this.run(`location.origin === ${JSON.stringify(this.world.base)} && document.readyState === "complete"`));
   }
 
@@ -144,7 +155,7 @@ export class Page {
 
   async fill(selector, text) {
     await until(selector, () => this.run(`(() => { const field = document.querySelector(${JSON.stringify(selector)}); if (!field) return false; field.focus(); field.select?.(); return document.activeElement === field; })()`));
-    await this.call("Input.insertText", { text });
+    await this.insert(text);
   }
 
   choose(selector, value) {

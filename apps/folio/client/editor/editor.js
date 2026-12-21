@@ -164,7 +164,11 @@ class FolioEditor extends HTMLElement {
     const range = this.range();
     const target = event.getTargetRanges?.()[0];
     const aimed = target && this.positions(target);
-    const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
+    let text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
+    // Firefox can deliver a character beyond the first 65,536 in two halves.
+    if (/[\ud800-\udbff]$/.test(text)) { this.half = text; return; }
+    if (/^[\udc00-\udfff]/.test(text)) text = (this.half ?? "") + text;
+    this.half = null;
     if (/^insert(Text|ReplacementText|FromYank|Transpose)$/.test(inputType)) {
       // Corrections name the word they replace, which is not the selection.
       const clean = cleanText(text);

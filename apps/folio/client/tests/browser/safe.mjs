@@ -141,7 +141,7 @@ export const leavingWarnsOnlyWhenWorkWouldBeLost = async (world) => {
   await stop(world, bare);
   await bare.type("lost!");
   await world.serve();
-  await bare.call("Page.navigate", { url: `${world.base}/login` });
+  await bare.navigate(`${world.base}/login`);
   await until("a warning", () => world.dialogs.length === 1);
   assert.deepEqual(world.dialogs, ["beforeunload"]);
   world.problems.length = 0;
