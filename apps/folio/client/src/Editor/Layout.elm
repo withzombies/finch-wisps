@@ -16,11 +16,12 @@ import Editor.Sharing as Sharing
 import Editor.Surface as Surface exposing (Mode(..))
 import Editor.Toolbar as Toolbar
 import Html exposing (Html, div, main_, text)
-import Html.Attributes exposing (class, classList, id)
+import Html.Attributes exposing (attribute, class, classList, id)
 import Past
 import Peers
 import Ports exposing (Socket)
 import Session exposing (Session)
+import Session.Stored as Stored
 import Text
 import Undo
 import When exposing (Clock)
@@ -119,7 +120,7 @@ page clock model =
             , canRename = editing
             , status = session.status
             , started = session.identity /= Nothing
-            , kept = not (Session.unsaved session)
+            , kept = not (Stored.unsaved session)
             , notice = session.notice
             , me = Peers.me session
             , others = Peers.others session
@@ -137,7 +138,7 @@ page clock model =
                 Html.map HistorySaid (History.bar clock editing model.history)
 
             ( False, True ) ->
-                div [ class "tools" ]
+                div [ class "tools", attribute "role" "region", attribute "aria-label" "Tools" ]
                     [ Html.map ToolbarSaid
                         (Toolbar.view
                             { look = Session.toolbar session

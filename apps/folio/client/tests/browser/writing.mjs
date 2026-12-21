@@ -96,7 +96,8 @@ export const composingACharacter = async (world) => {
   const compose = (text) => ada.compose(text);
   await compose("に");
   await compose("にほ");
-  assert.equal(await ada.text(), "aにほb");
+  // Firefox composes in another process, so the page hears of it a little later.
+  await becomes(ada, "aにほb");
   await ada.insert("日本");
   await becomes(ada, "a日本b");
   assert.equal(await ada.caret(), 3);

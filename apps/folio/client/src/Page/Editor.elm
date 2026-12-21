@@ -27,6 +27,7 @@ import Rewind
 import Route
 import Screen
 import Session exposing (Session, Status(..))
+import Session.Stored as Stored
 import Task
 import Text
 import When exposing (Clock)
@@ -76,7 +77,7 @@ leave model =
 
 unsaved : Model -> Bool
 unsaved model =
-    Session.unsaved model.session
+    Stored.unsaved model.session
 
 
 subscriptions : Model -> Sub Msg
@@ -242,10 +243,10 @@ onDevice : Device.Event -> Model -> Model
 onDevice event model =
     case event of
         Device.Kept site seq ->
-            { model | session = Session.kept site seq model.session }
+            { model | session = Stored.kept site seq model.session }
 
         Device.GotRecalled copy ->
-            { model | session = Session.recalled copy model.session, createdAs = Just copy.title }
+            { model | session = Stored.recalled copy model.session, createdAs = Just copy.title }
 
         Device.Leftover found ->
             { model | leftover = Just (Leftover.from found) }

@@ -244,7 +244,7 @@ commentButton =
 -}
 limited : Bool -> Session -> Html Msg
 limited canComment session =
-    div [ class "toolbar-row limited" ]
+    div [ class "toolbar-row limited", attribute "role" "region", attribute "aria-label" "What you can do" ]
         (if session.identity == Nothing || isStopped session.status then
             [ p [] [ text "\u{00A0}" ] ]
 

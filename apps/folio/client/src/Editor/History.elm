@@ -347,7 +347,7 @@ bar clock editing model =
     in
     case model.naming of
         Just words ->
-            form [ class "toolbar-row preview-bar", onSubmit NameDone ]
+            form [ class "toolbar-row preview-bar", attribute "aria-label" "Name this version", onSubmit NameDone ]
                 [ label [ for "version-name" ] [ text "Name" ]
                 , input [ id "version-name", type_ "text", maxlength 100, value words, onInput NameTyped ] []
                 , button [ type_ "submit", class "primary" ] [ text "Save name" ]
@@ -355,7 +355,7 @@ bar clock editing model =
                 ]
 
         Nothing ->
-            div [ class "toolbar-row preview-bar" ]
+            div [ class "toolbar-row preview-bar", attribute "role" "region", attribute "aria-label" "Old version" ]
                 [ p [] [ text title ]
                 , when comparing
                     (label [ class "tick" ]

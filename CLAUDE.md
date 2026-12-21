@@ -49,6 +49,8 @@ apps/folio/client/generate-vectors.sh                 # after changing either me
 finch build -p folio --bin folio && node apps/folio/client/tests/browser.mjs   # real Chrome tabs, from the root; add part of a scenario's name to run it alone
 ```
 
+The scenarios run in other browsers too, with `BROWSER=firefox`, `BROWSER=webkit` (`npx playwright-core install webkit` gets a matching build) or `BROWSER=safari` (after `sudo safaridriver --enable`, once). A step that a browser gives tests no way to take throws `Unsupported`, and its scenario is reported as skipped. `finch run -p folio --release --bin bench` times a long history.
+
 If the toolchain is missing or stale, rebuild it from `../finch-lang`:
 
 ```sh
@@ -89,10 +91,15 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **The page can be behind the document.** Each `intent` event names the revision the user was looking at, and `Session.perform` works out the edit against that screen. Working from the latest text instead would delete other people's edits. `Screen.elm` keeps at most two screens, because the editor reports each revision it shows and the next one waits for that.
 - **The server checks everything.** The client's `Access.elm` only avoids offering what `access.finch` would refuse.
 
+- **A version is named by a `Version` map, never by a place in the log**, since edits can reach a node late. `Chronicle` lays out every character ever written once, so any version is a filter over it instead of a replay. `Historian` keeps recent ones in memory, outside the `Document`'s turn. A named version is an ordinary record, `version/<id>`.
+- **Edits that outlived their page come back over HTTP**, to `POST /unsent` in `unsent_api.finch`, with the identity that made them. Sending one twice does no harm.
+
 ### The client
 
 - **JavaScript owns the caret, Elm owns the document.** `client/editor/*.js` is a `contenteditable` element that turns `beforeinput` into intents and draws what Elm sends back. It reads its own text back only after the browser changed it unasked, which means input method composition. Elm draws synchronously for `intent` because the listener stops propagation, so keep that. `build.sh` joins these files into `public/elm.js`, and `public/folio.js` holds the socket and other ports.
 - **`Rich.elm` says what a command means**, in operations. A paragraph's style is on the line break that ends it, so splitting and joining must decide which style survives. `Style.match` changes only the attributes that differ, and paste, undo and restore all end with it.
+- **`device/*.js` keeps unsent edits and copies of documents in IndexedDB**, by account. Any tab may hand over stored edits, but only the page that was given a site name writes new ones under it, and no site name outlives its page. An offline page claims a spare identity in one transaction, so two tabs never share one. Signing out clears everything. Never store a password or session there.
+- **`public/worker.js` serves the app's own files when the server is away**, and nothing else. The server puts a digest of the files into it, so a changed file makes a new worker. An added file has to be listed there and in `lib.finch`.
 - **Undo never takes an operation back.** `Undo.elm` reverses a step with new edits. Deleted characters return as copies, and `Copies.elm` works out how a copy should look. Its fuzz tests in `RichTest.elm` find mistakes quickly, so run them with `--fuzz 2000` after a change.
 - **Treat the document as hostile when drawing.** Text is set as text, colours and styles come from fixed lists, and links pass `safeLink` each time they are drawn. The page's security policy blocks inline styles and scripts, so set styles from script, not through a `style` attribute.
 - The names an attribute may have are in `access.finch`, `Style.elm` and `editor/draw.js`. Change them together.

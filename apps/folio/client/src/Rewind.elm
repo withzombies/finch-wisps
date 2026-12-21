@@ -5,8 +5,8 @@ it is new edits, sent like any others.
 -}
 
 import Dict
-import Protocol exposing (ClientMessage)
 import Past exposing (Comparison)
+import Protocol exposing (ClientMessage)
 import Restore
 import Screen
 import Session exposing (Session, canEdit, change, commit)

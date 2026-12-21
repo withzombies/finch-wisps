@@ -30,16 +30,19 @@ class FolioEditor extends HTMLElement {
       this.root.addEventListener(name, (event) => this[`on${name}`](event));
     }
     this.onselection = () => this.readSelection();
+    this.onkeyboard = () => { if (document.activeElement === this.root && this.selection && this.shown) this.keepInView(); };
   }
 
   connectedCallback() {
     if (!this.root.isConnected) this.append(this.root);
     document.addEventListener("selectionchange", this.onselection);
+    globalThis.visualViewport?.addEventListener("resize", this.onkeyboard);
     this.observer.observe(this.root, { childList: true, characterData: true, subtree: true });
   }
 
   disconnectedCallback() {
     document.removeEventListener("selectionchange", this.onselection);
+    globalThis.visualViewport?.removeEventListener("resize", this.onkeyboard);
     this.observer.disconnect();
   }
 
@@ -129,8 +132,10 @@ class FolioEditor extends HTMLElement {
   // Bring the caret out from under the toolbar or the edge of the window.
   keepInView() {
     const box = caretBox(this.shown, this.selection.head);
-    const top = (document.querySelector(".tools")?.getBoundingClientRect().bottom ?? 0) + 16;
-    const bottom = (globalThis.visualViewport?.height ?? innerHeight) - 32;
+    // An on-screen keyboard covers part of the page without resizing it.
+    const seen = globalThis.visualViewport ?? { offsetTop: 0, height: innerHeight };
+    const top = Math.max(document.querySelector(".tools")?.getBoundingClientRect().bottom ?? 0, seen.offsetTop) + 16;
+    const bottom = seen.offsetTop + seen.height - 32;
     if (box.top < top) scrollBy(0, box.top - top);
     else if (box.bottom > bottom) scrollBy(0, box.bottom - bottom);
   }

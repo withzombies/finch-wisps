@@ -119,7 +119,7 @@ export class FirefoxWorld extends World {
     });
     // One session serves both protocols, and Marionette has to begin it.
     this.marionette = new Marionette(profile);
-    const session = await this.marionette.start({ webSocketUrl: true, unhandledPromptBehavior: { beforeUnload: "accept", default: "accept" } });
+    const session = await this.marionette.start({ webSocketUrl: true, unhandledPromptBehavior: { beforeUnload: "ignore", default: "ignore" } });
     this.wire = new WebSocket(session);
     await new Promise((done, fail) => { this.wire.onopen = done; this.wire.onerror = () => fail(new Error("Firefox refused the connection")); });
     this.wire.onmessage = ({ data }) => this.heard(JSON.parse(data));
@@ -128,7 +128,11 @@ export class FirefoxWorld extends World {
 
   heard({ type, id, method, params, result, error, message }) {
     if (method === "log.entryAdded" && params.level === "error" && (params.type === "javascript" || params.method === "error")) this.problems.push(params.text);
-    if (method === "browsingContext.userPromptOpened") this.dialogs.push(params.type);
+    if (method === "browsingContext.userPromptOpened") {
+      this.dialogs.push(params.type);
+      // Left to itself, Firefox accepts but never answers the navigation.
+      this.call("browsingContext.handleUserPrompt", { context: params.context, accept: true }).catch(() => {});
+    }
     if (!id) return;
     const { done, fail } = this.waiting.get(id);
     this.waiting.delete(id);

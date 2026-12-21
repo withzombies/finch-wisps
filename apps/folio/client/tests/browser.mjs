@@ -10,15 +10,21 @@ import * as writing from "./browser/writing.mjs";
 import * as together from "./browser/together.mjs";
 import * as around from "./browser/around.mjs";
 import * as safe from "./browser/safe.mjs";
+import * as touch from "./browser/touch.mjs";
+import * as accessible from "./browser/accessible.mjs";
 
-const scenarios = [writing, together, around, safe].flatMap((module) => Object.entries(module));
+const scenarios = [writing, together, around, safe, touch, accessible].flatMap((module) => Object.entries(module));
 const World = await worldFor(process.env.BROWSER ?? "chrome");
+// Longer than any scenario needs, so one that hangs does not hold up the rest.
+const limit = 180_000;
 let failed = 0;
 const run = async ([name, scenario]) => {
   const title = name.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`);
   const world = await World.start();
+  let clock;
   try {
-    await scenario(world);
+    const late = new Promise((_, fail) => { clock = setTimeout(() => fail(new Error(`not finished after ${limit / 1000} seconds`)), limit); });
+    await Promise.race([scenario(world), late]);
     assert.deepEqual(world.problems, []);
     console.log(`ok      ${title}`);
   } catch (error) {
@@ -27,6 +33,7 @@ const run = async ([name, scenario]) => {
     failed++;
     console.log(`FAILED  ${title}\n${error.stack}\n${world.problems.join("\n")}`);
   } finally {
+    clearTimeout(clock);
     await world.end();
   }
 };

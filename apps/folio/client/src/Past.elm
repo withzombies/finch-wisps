@@ -149,11 +149,17 @@ summary comparison =
             else
                 " characters"
 
-        did index person =
+        did ( index, person ) =
             [ part "added" (count Added index), part "removed" (count Removed index), part "reformatted" (count Restyled index) ]
                 |> List.filterMap identity
                 |> String.join ", "
-                |> (\words -> person.display ++ " " ++ words)
+                |> (\words ->
+                        if words == "" then
+                            Nothing
+
+                        else
+                            Just (person.display ++ " " ++ words)
+                   )
 
         renamed =
             if comparison.title == comparison.formerTitle then
@@ -162,7 +168,7 @@ summary comparison =
             else
                 [ "Renamed from “" ++ Maybe.withDefault "Untitled" comparison.formerTitle ++ "” to “" ++ Maybe.withDefault "Untitled" comparison.title ++ "”" ]
     in
-    renamed ++ List.indexedMap did comparison.people
+    renamed ++ List.filterMap did (List.indexedMap Tuple.pair comparison.people)
 
 
 
