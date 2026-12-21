@@ -56,6 +56,7 @@ impl Document {
         self.introduce(judged)
         self.retitle(judged)
         self.tell(.edit(operations: judged.map { saved in saved.operation }), except: 0)
+        self.confirm()
         self.retry()
     }
 
@@ -84,6 +85,7 @@ impl Document {
         }
         if !changed.isEmpty { self.rule(changed) }
         if !fresh.isEmpty { self.tell(.edit(operations: fresh), except: 0) }
+        self.reassure()
         self.retry()
     }
 

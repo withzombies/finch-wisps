@@ -1,0 +1,52 @@
+module Notice exposing (demoted, lost, nowYouCan, offlineLost, or, waiting)
+
+{-| What an editing session tells the person about their access and their work.
+-}
+
+import Access exposing (Role(..))
+
+
+{-| Edits made after access was lost, before this server had heard of it.
+-}
+lost : String
+lost =
+    "Your access to this document changed before this page heard of it. What you wrote since then was not kept."
+
+
+demoted : String
+demoted =
+    "Your access changed, so your last edit was not saved."
+
+
+offlineLost : String
+offlineLost =
+    "your access changed while you were offline, so your latest edits could not be saved"
+
+
+waiting : String
+waiting =
+    "Your latest edits build on text that has not reached this server yet. They are safe on this page and will be saved when it arrives, so keep the page open."
+
+
+nowYouCan : Role -> String
+nowYouCan role =
+    case role of
+        Viewer ->
+            "You can now only read this document."
+
+        Commenter ->
+            "You can now read and comment, but not edit."
+
+        _ ->
+            "You can now edit this document."
+
+
+{-| The server's words, or what was there before if it has none.
+-}
+or : Maybe String -> String -> Maybe String
+or before words =
+    if words == "" then
+        before
+
+    else
+        Just words

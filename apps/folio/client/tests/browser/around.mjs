@@ -90,7 +90,7 @@ export const openingAHugeHistory = async (world) => {
   const result = await ada.call("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `new Promise((done) => {
     const socket = new WebSocket(location.href.replace("http", "ws") + "/socket");
     let sent = false;
-    socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} } } }));
+    socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} }, void: [] } }));
     socket.onclose = () => done("closed");
     socket.onmessage = ({ data }) => {
       const message = JSON.parse(data);

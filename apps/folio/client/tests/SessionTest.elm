@@ -1,4 +1,4 @@
-module SessionTest exposing (suite)
+module SessionTest exposing (begin, look, revision, suite, text, type_, welcome)
 
 import Access exposing (Role(..))
 import Dict
@@ -23,6 +23,7 @@ welcome role seen operations =
         { identity = { site = "me", key = "k" }
         , role = role
         , version = Dict.fromList seen
+        , kept = Dict.fromList seen |> Dict.get "me" |> Maybe.withDefault 0
         , operations = operations
         , people = Dict.empty
         , present = []

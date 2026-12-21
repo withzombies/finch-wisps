@@ -1,4 +1,4 @@
-module Rich exposing (Action(..), Edit, Pasted, perform)
+module Rich exposing (Action(..), Edit, Pasted, chosen, perform)
 
 {-| What each editing command means, as operations on the document. Every
 function works on the document the person was looking at.
@@ -10,7 +10,7 @@ that add or remove line breaks have to decide which paragraph keeps its look.
 -}
 
 import Dict exposing (Dict)
-import Look exposing (Range, attributesAt, inlineOnly, linkAround, look, paragraphAt, selected)
+import Look exposing (Look, Range, attributesAt, inlineOnly, linkAround, look, paragraphAt, selected)
 import Operation exposing (Operation)
 import Style exposing (Attributes)
 import Text exposing (Text)
@@ -427,3 +427,29 @@ setLink site range address doc =
 
             ( Nothing, Nothing ) ->
                 { doc = doc, operations = [], selection = Nothing }
+
+
+{-| With only a caret, inline formatting is a choice for the next characters.
+-}
+chosen : Look -> Action -> Maybe ( String, Maybe String )
+chosen current action =
+    case action of
+        Toggle name ->
+            Just
+                ( name
+                , if Dict.member name current.inline then
+                    Nothing
+
+                  else
+                    Just "on"
+                )
+
+        Set name value ->
+            if List.member name Style.inlineNames then
+                Just ( name, value )
+
+            else
+                Nothing
+
+        _ ->
+            Nothing

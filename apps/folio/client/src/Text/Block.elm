@@ -1,4 +1,4 @@
-module Text.Block exposing (Block, charBefore, edgeBefore, erase, holds, knows, offsetIn, placeAfter, settleBlock, spans)
+module Text.Block exposing (Block, charBefore, edgeBefore, erase, holds, knows, offsetIn, placeAfter, positionOf, settleBlock, spans)
 
 {-| The characters of a document, deleted ones included, as runs typed together.
 Positions count visible Unicode scalars.
@@ -213,3 +213,54 @@ erase span block =
 
     else
         piece 0 low False ++ piece low high True ++ piece high block.size False
+
+
+{-| The visible position of an edge. One beside a deleted character is where
+that character was.
+-}
+positionOf : Edge -> List Block -> Int
+positionOf edge blocks =
+    let
+        find id extra seen rest =
+            case rest of
+                [] ->
+                    seen
+
+                block :: later ->
+                    case offsetIn block id of
+                        Just offset ->
+                            if block.deleted then
+                                seen
+
+                            else
+                                seen + offset + extra
+
+                        Nothing ->
+                            find id
+                                extra
+                                (if block.deleted then
+                                    seen
+
+                                 else
+                                    seen + block.size
+                                )
+                                later
+    in
+    case edge of
+        Before id ->
+            find id 0 0 blocks
+
+        After id ->
+            find id 1 0 blocks
+
+        End ->
+            List.foldl
+                (\block total ->
+                    if block.deleted then
+                        total
+
+                    else
+                        total + block.size
+                )
+                0
+                blocks

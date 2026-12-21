@@ -75,7 +75,7 @@ export const linksAreSafe = async (world) => {
   // The rest is what another client might send, past every check of ours.
   await ada.run(`(async () => {
     const socket = new WebSocket(location.href.replace("http", "ws") + "/socket");
-    const welcome = await new Promise((done) => { socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} } } })); socket.onmessage = ({ data }) => done(JSON.parse(data).data._0); });
+    const welcome = await new Promise((done) => { socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} }, void: [] } })); socket.onmessage = ({ data }) => done(JSON.parse(data).data._0); });
     const { site } = welcome.identity;
     let counter = 1000000;
     const top = Math.max(...welcome.operations.map(({ change }) => (change.data.id?.counter ?? 0) + (change.data.text?.length ?? 0)));
