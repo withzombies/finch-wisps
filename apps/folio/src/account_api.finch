@@ -79,32 +79,34 @@ func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             let person = caller(req)?
             let form: NewPassword = req.json()?
             if !isStrong(form.password) { return .err(AccountError.weakPassword.abort()) }
-            prove(person, form.current, req, desk)?
-            desk.store.setPassword(of: person.id, hashed: hashed(form.password)?).orAbort()?
+            let seal = prove(person, form.current, req, desk)?
+            let session = desk.registrar.changePassword(of: person, hashed: hashed(form.password)?, proven: seal)
+                .orAbort()?
             tell(person, "The password was changed", desk)
-            return onlyHere(person, desk)
+            return onlyHere(person, session, desk)
         }
         .post("/account/sign-out-others") { req in
             let person = caller(req)?
-            desk.limits.changes.use(person.id, now: now())?
-            desk.store.endSessions(of: person.id).orAbort()?
-            return onlyHere(person, desk)
+            // Without a limit, since whoever is in another browser could use it up.
+            let session = desk.registrar.signOutOthers(person, session: req.cookie(sessionCookie) ?? "")
+                .orAbort()?
+            return onlyHere(person, session, desk)
         }
         .post("/account/email") { req in
             let person = caller(req)?
             let form: NewEmail = req.json()?
             let address = form.address.trimmed()
             if address.isEmpty {
-                prove(person, form.password, req, desk)?
-                if let previous = desk.registrar.removeEmail(of: person.id).orAbort()? {
-                    tell(person, at: previous, "This address was removed", desk)
+                let seal = prove(person, form.password, req, desk)?
+                if let previous = desk.registrar.removeEmail(of: person.id, proven: seal).orAbort()? {
+                    farewell(person, at: previous, "This address was removed", desk)
                 }
             } else {
                 let checked = mailable(address)?
                 // Before any mail, since an address can be used to reset a password.
-                prove(person, form.password, req, desk)?
+                let seal = prove(person, form.password, req, desk)?
                 desk.limits.letter(req, "confirm", by: person, to: checked)?
-                askToConfirm(person, checked, desk)?
+                askToConfirm(person, checked, seal, desk)?
             }
             return wisp.json(account(person, desk)?)
         }
@@ -113,7 +115,7 @@ func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             desk.limits.links.use(req)?
             let done = desk.registrar.confirm(form.token).orAbort()?
             if let previous = done.previous, previous != done.address {
-                tell(done.person, at: previous, "Mail now goes to another address", desk)
+                farewell(done.person, at: previous, "Mail now goes to another address", desk)
             }
             return wisp.json(Named(name: done.person.name, address: done.address))
         }
@@ -137,7 +139,7 @@ func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             _ = desk.registrar.resettable(form.token).orAbort()?
             let person = desk.registrar.reset(form.token, hashed: hashed(form.password)?).orAbort()?
             desk.library.disconnect(person.id)
-            desk.limits.passwords.reset(person.name)
+            desk.limits.signedIn(req, person.name)
             tell(person, "The password was changed", desk)
             return wisp.json(Named(name: person.name))
         }
@@ -193,14 +195,16 @@ func account(_ person: Person, _ desk: Desk) -> Result<Account, wisp.Abort> {
 }
 
 // The current password, before a change that could lock its owner out. Someone
-// may have found an open browser.
-func prove(_ person: Person, _ password: String, _ req: wisp.Request, _ desk: Desk) -> Result<Void, wisp.Abort> {
+// may have found an open browser. Answers with the seal that went with it.
+func prove(_ person: Person, _ password: String, _ req: wisp.Request, _ desk: Desk) -> Result<String, wisp.Abort> {
     desk.limits.signIns.use(req)?
-    desk.limits.passwords.use(person.name, now: now())?
-    match desk.store.checkLogin(name: person.name, password: password) {
-        case .ok(_) => {
-            desk.limits.passwords.reset(person.name)
-            return .ok(())
+    // By account, since a name can be changed. Apart from signing in, which
+    // strangers can try as well.
+    desk.limits.proofs.use(person.id, now: now())?
+    match desk.store.provenLogin(name: person.name, password: password) {
+        case let .ok(proven) => {
+            desk.limits.proofs.reset(person.id)
+            return .ok(proven.1)
         }
         // Not a 401, which would tell the page that the session is over.
         case .err(.wrongLogin) => { return .err(wisp.Abort.forbidden("that is not your current password")) }
@@ -212,18 +216,18 @@ func hashed(_ password: String) -> Result<String, wisp.Abort> {
     crypto.hashPassword(password).mapError { _ in wisp.Abort.internal("cannot hash a password") }
 }
 
-func askToConfirm(_ person: Person, _ address: wisp_mail.Address, _ desk: Desk) -> Result<Void, wisp.Abort> {
-    let issued = desk.registrar.askToConfirm(address.address(), for: person).orAbort()?
+func askToConfirm(_ person: Person, _ address: wisp_mail.Address, _ seal: String, _ desk: Desk) -> Result<Void, wisp.Abort> {
+    let issued = desk.registrar.askToConfirm(address.address(), for: person, proven: seal)
+        .orAbort()?
     let letter = desk.post.confirmation(issued).mapError { e in unwritable(e) }?
     return desk.post.send(letter, "confirmation")
 }
 
-// Everything else is signed out by now. Give this browser a session that counts,
+// Everything else is signed out by now. Give this browser the session that counts,
 // and end the open connections, which come back only with a valid one.
-func onlyHere(_ person: Person, _ desk: Desk) -> wisp.Reply {
-    let reply = signIn(person, desk.store.startSession(for: person).orAbort()?, desk.secure)
+func onlyHere(_ person: Person, _ session: String, _ desk: Desk) -> wisp.Reply {
     desk.library.disconnect(person.id)
-    return reply
+    return signIn(person, session, desk.secure)
 }
 
 func tell(_ person: Person, _ change: String, _ desk: Desk) {
@@ -237,11 +241,18 @@ func tell(_ person: Person, at address: String, _ change: String, _ desk: Desk) 
     _ = desk.post.queue.add(letter, kind: "notice")
 }
 
+// To an address that the account no longer has.
+func farewell(_ person: Person, at address: String, _ change: String, _ desk: Desk) {
+    guard let letter = desk.post.farewell(to: address, person, change).ok() else { return }
+    _ = desk.post.queue.add(letter, kind: "notice")
+}
+
 impl wisp.AbortError for TicketError {
     func abort() -> wisp.Abort {
         match self {
             case .expired => wisp.Abort.status(410, "this link has been used, was withdrawn or is too old")
             case .addressTaken => wisp.Abort.conflict("this address belongs to another account of yours. Sign in with that one, or reset its password")
+            case .outdated => wisp.Abort.conflict("this account was changed somewhere else a moment ago. Load the page again")
             case let .store(e) => e.abort()
         }
     }

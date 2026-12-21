@@ -12,14 +12,14 @@ struct Site {
 }
 
 impl Site {
-    static func new() -> Site? {
+    static func new(proxies: wisp.TrustedProxies? = nil) -> Site? {
         let mail = wisp_mail.MemoryMailer.new()
         let queue = wisp_mail.MailQueue.new(mail)
         let assets = Assets(page: "page", script: "", editor: "", style: "")
         guard let store = Store.open(":memory:").ok(),
         let from = wisp_mail.Address.new("folio@example.com").ok() else { return nil }
         let post = Post.new(queue, from: from, origin: "https://folio.example.com")
-        let kernel = app(Library.over(store), store: store, assets: assets, secure: false, post: post, proxies: nil)
+        let kernel = app(Library.over(store), store: store, assets: assets, secure: false, post: post, proxies: proxies)
         guard let kernel = kernel.ok() else { return nil }
         return .some(Site(kernel: kernel, store: store, mail: mail, queue: queue))
     }
@@ -37,8 +37,8 @@ impl Site {
     }
 
     // A site whose mail is being delivered while `body` runs.
-    static func open(_ body: (Site) -> Void) {
-        guard let site = Site.new() else {
+    static func open(proxies: wisp.TrustedProxies? = nil, _ body: (Site) -> Void) {
+        guard let site = Site.new(proxies: proxies) else {
             #expect(false)
             return
         }

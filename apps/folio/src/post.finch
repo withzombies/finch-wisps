@@ -39,7 +39,7 @@ impl Post {
 
     func confirmation(_ issued: Issued) -> Result<wisp_mail.Message, wisp_mail.MailError> {
         self.write(to: issued.address, "Confirm your address for Folio", [
-            .words("Someone, probably you, wants to use this address for the Folio account \(issued.person.name)."),
+            .words("Someone, probably you, wants to use this address for the Folio account \(unlinked(issued.person.name))."),
             .action("Confirm this address", self.link("confirm", issued.token)),
             .words("The link works for a day. If this was not you, ignore this message and nothing will happen."),
         ])
@@ -74,6 +74,16 @@ impl Post {
             .words("\(change) for the Folio account \(person.name)."),
             .words("If this was not you, choose a new password at once:"),
             .action("Choose a new password", self.origin + "/forgot"),
+        ])
+    }
+
+    /// The same for an address that the account has lost. It cannot be used for a
+    /// new password any more, so what is left is the old way in.
+    func farewell(to address: String, _ person: Person, _ change: String) -> Result<wisp_mail.Message, wisp_mail.MailError> {
+        self.write(to: address, "Your Folio account was changed", [
+            .words("\(change) for the Folio account \(person.name)."),
+            .words("If this was not you, somebody else knows your password. Sign in, then change the password and the address at once:"),
+            .action("Open your account", self.origin + "/account"),
         ])
     }
 }
@@ -117,6 +127,10 @@ func quotable(_ text: String) -> String? {
     if line.contains("\u{3002}") || line.contains("\u{ff0e}") || line.contains("\u{ff61}") { return nil }
     return .some(line)
 }
+
+// An account name for a letter to somebody who may never have heard of the
+// account. Names may look like domains, which mail programs turn into links.
+func unlinked(_ name: String) -> String { name.replacing(".", with: " (dot) ") }
 
 /// Written by the queue and not by the request. The request then takes as long
 /// for an address without an account as for one with.

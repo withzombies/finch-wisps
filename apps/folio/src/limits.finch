@@ -26,14 +26,22 @@ impl PerClient {
 }
 
 struct Limits {
-    /// Passwords tried for one account name.
+    /// Passwords tried for one account name, by one visitor and by all of them.
+    /// The second is higher than what one visitor may try, or anybody could keep
+    /// the owner out by guessing.
     let passwords: wisp.Throttle
+    let passwordsInAll: wisp.Throttle
+    /// Passwords tried by someone who is signed in already, for one account.
+    let proofs: wisp.Throttle
     let signIns: PerClient
     let signUps: PerClient
-    /// Letters asked for by one visitor, by one account and to one address.
+    /// Letters asked for by one visitor and by one account.
     let letters: PerClient
     let lettersBy: wisp.Throttle
+    /// Letters to one address, from one account and from all of them. One
+    /// account must not be able to use up what others may send there.
     let lettersTo: wisp.Throttle
+    let lettersToInAll: wisp.Throttle
     /// Links opened, and changes to an account.
     let links: PerClient
     let changes: wisp.Throttle
@@ -46,14 +54,30 @@ impl Limits {
     static func new() -> Limits {
         Limits(
             passwords: wisp.Throttle.new(limit: 10, windowMs: 5 * minutes),
+            passwordsInAll: wisp.Throttle.new(limit: 100, windowMs: 5 * minutes),
+            proofs: wisp.Throttle.new(limit: 10, windowMs: 5 * minutes),
             signIns: PerClient.new(limit: 60, windowMs: 5 * minutes),
             signUps: PerClient.new(limit: 20, windowMs: hours),
             letters: PerClient.new(limit: 40, windowMs: hours),
             lettersBy: wisp.Throttle.new(limit: 30, windowMs: hours),
             lettersTo: wisp.Throttle.new(limit: 5, windowMs: hours),
+            lettersToInAll: wisp.Throttle.new(limit: 20, windowMs: hours),
             links: PerClient.new(limit: 60, windowMs: 5 * minutes),
             changes: wisp.Throttle.new(limit: 30, windowMs: hours)
         )
+    }
+
+    /// Before a password is checked for `name`.
+    func signIn(_ req: wisp.Request, _ name: String) -> Result<Void, wisp.Abort> {
+        self.signIns.use(req)?
+        self.passwords.use(guesser(req, name), now: now())?
+        return self.passwordsInAll.use(name, now: now())
+    }
+
+    /// The right password was given for `name`, or a new one was set.
+    func signedIn(_ req: wisp.Request, _ name: String) {
+        self.passwords.reset(guesser(req, name))
+        self.passwordsInAll.reset(name)
     }
 
     /// Before a letter that a signed-in person asked for. Every kind of letter is
@@ -61,6 +85,10 @@ impl Limits {
     func letter(_ req: wisp.Request, _ kind: String, by person: Person, to address: wisp_mail.Address) -> Result<Void, wisp.Abort> {
         self.letters.use(req)?
         self.lettersBy.use(person.id, now: now())?
-        return self.lettersTo.use(kind + " " + address.key(), now: now())
+        self.lettersTo.use(kind + " " + person.id + " " + address.key(), now: now())?
+        return self.lettersToInAll.use(kind + " " + address.key(), now: now())
     }
 }
+
+// Visitors without a known address count as one.
+func guesser(_ req: wisp.Request, _ name: String) -> String { (wisp.ByClientAddress.new().key(req) ?? "") + " " + name }

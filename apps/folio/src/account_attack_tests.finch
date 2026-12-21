@@ -1,0 +1,277 @@
+// People who try to get into an account that is not theirs, to stay in one after
+// they were put out, or to keep its owner from using it.
+
+func cookieOf(_ reply: http.Response) -> String {
+    (reply.headers.get("Set-Cookie") ?? "").split(separator: ";").first ?? ""
+}
+
+func signedIn(_ site: Site, _ name: String, _ password: String) -> Browser {
+    let reply = site.stranger().post("/api/login", form(["name": name, "password": password]))
+    #expect(reply.status == 200)
+    return Browser(kernel: site.kernel, cookie: cookieOf(reply))
+}
+
+// Somebody whose address the proxy in front of the site has seen.
+func from(_ address: String, _ site: Site, _ path: String, _ fields: [String: String], cookie: String = "") -> Int {
+    site.kernel.handle(
+        http.Request.post(path)
+            .withText(form(fields))
+            .withHeader("X-Forwarded-For", address)
+            .withHeader("Cookie", cookie)
+    ).status
+}
+
+func behindProxy(_ body: (Site) -> Void) {
+    Site.open(proxies: wisp.TrustedProxies.assumingOnlyProxiesConnect().ok(), body)
+}
+
+// Ask for a reset and answer with its token.
+func resetToken(_ site: Site, _ address: String, letters: Int) -> String {
+    #expect(site.stranger().post("/api/password/forgot", form(["address": address])).status == 204)
+    return tokenIn(site.letter(to: address, count: letters))
+}
+
+@Test
+func aResetAlsoEndsConfirmationsAskedForBefore() {
+    Site.open { site in
+        let ada = site.confirmed("ada", "ada@example.com")
+        // Eve knows the old password, and has a link to move the account to herself.
+        let eve = signedIn(site, "ada", "correct horse")
+        #expect(eve.post("/api/account/email", form(["address": "eve@example.com", "password": "correct horse"])).status == 200)
+        let hers = form(["token": tokenIn(site.letter(to: "eve@example.com", count: 1))])
+        let token = resetToken(site, "ada@example.com", letters: 2)
+        #expect(site.stranger().post("/api/password/reset", form(["token": token, "password": "a new password"])).status == 200)
+        #expect(ada.get("/api/me").status == 401)
+        #expect(eve.post("/api/email/confirm", hers).status == 410)
+        #expect(body(signedIn(site, "ada", "a new password").get("/api/account")).contains(#""email":"ada@example.com","pending":null"#))
+    }
+}
+
+@Test
+func aChangeWithTheOldPasswordCannotOvertakeAReset() {
+    Site.open { site in
+        let ada = site.confirmed("ada", "ada@example.com")
+        let token = resetToken(site, "ada@example.com", letters: 2)
+        // The password is checked long before the change is made, as hashing is
+        // slow. The reset finishes in between.
+        par let changed = ada.post("/api/account/password", form(["current": "correct horse", "password": "eves password"]))
+        par let reset = site.stranger()
+            .post("/api/password/reset", form(["token": token, "password": "adas password"]))
+        let wins = [changed.status, reset.status].filter { status in status == 200 }
+        #expect(wins.count == 1)
+        #expect(signInWith(site, "ada", if reset.status == 200 { "adas password" } else { "eves password" }) == 200)
+    }
+}
+
+@Test
+func anAddressAskedForWithTheOldPasswordDoesNotSurviveAReset() {
+    Site.open { site in
+        let ada = site.confirmed("ada", "ada@example.com")
+        let token = resetToken(site, "ada@example.com", letters: 2)
+        guard let person = site.store.person(named: "ada").unwrapOr(nil),
+        let seal = site.store.seal(of: person.id).ok() else {
+            #expect(false)
+            return
+        }
+        #expect(site.stranger().post("/api/password/reset", form(["token": token, "password": "adas password"])).status == 200)
+        let registrar = Registrar.over(site.store)
+        #expect(registrar.askToConfirm("eve@example.com", for: person, proven: seal).isErr)
+        #expect(registrar.removeEmail(of: person.id, proven: seal).isErr)
+        #expect(ada.get("/api/me").status == 401)
+    }
+}
+
+@Test
+func ofTwoBrowsersThatSignEachOtherOutOneStays() {
+    Site.open { site in
+        for n in 0..<5 {
+            _ = visitor(site.kernel, "user\(n)")
+            guard let person = site.store.person(named: "user\(n)").unwrapOr(nil) else { continue }
+            for _ in 0..<14 {
+                let start = { () in
+                    Browser(kernel: site.kernel, cookie: sessionCookie + "=" + site.store.startSession(for: person).unwrapOr(""))
+                }
+                let one = start()
+                let two = start()
+                par let first = one.post("/api/account/sign-out-others", "")
+                par let second = two.post("/api/account/sign-out-others", "")
+                let left = [first, second].filter { reply in
+                    Browser(kernel: site.kernel, cookie: cookieOf(reply)).get("/api/me").status == 200
+                }
+                #expect(left.count == 1)
+            }
+        }
+    }
+}
+
+@Test
+func aStrangerCannotKeepSomeoneFromSigningIn() {
+    behindProxy { site in
+        _ = visitor(site.kernel, "ada")
+        let attempt = { (address: String, password: String) in
+            from(address, site, "/api/login", ["name": "ada", "password": password])
+        }
+        for _ in 0..<10 { #expect(attempt("203.0.113.9", "a wrong guess") == 401) }
+        #expect(attempt("203.0.113.9", "correct horse") == 429)
+        // Claiming to be somebody else changes nothing.
+        #expect(attempt("198.51.100.7, 203.0.113.9", "correct horse") == 429)
+        #expect(attempt("::ffff:203.0.113.9", "correct horse") == 429)
+        #expect(attempt("198.51.100.7", "correct horse") == 200)
+        // Many addresses together still have a limit.
+        for n in 1..<11 {
+            for _ in 0..<10 { _ = attempt("192.0.2.\(n)", "a wrong guess") }
+        }
+        #expect(attempt("192.0.2.99", "a wrong guess") == 429)
+    }
+}
+
+@Test
+func signInsAreLimitedForEachClient() {
+    behindProxy { site in
+        let attempt = { (address: String, name: String) in
+            from(address, site, "/api/login", ["name": name, "password": ""])
+        }
+        // One customer's whole network counts as one, whatever names it tries.
+        for n in 0..<60 { #expect(attempt("2001:db8:1:2::\(n)", "nobody\(n)") == 401) }
+        #expect(attempt("2001:db8:1:2:ffff::1", "nobody") == 429)
+        #expect(attempt("2001:db8:1:3::1", "nobody") == 401)
+    }
+}
+
+@Test
+func someoneAtAnOpenBrowserCannotGuessWithoutEnd() {
+    Site.open { site in
+        let ada = visitor(site.kernel, "ada")
+        let guess = { () in
+            ada.post("/api/account/password", form(["current": "a wrong guess", "password": "a new password"])).status
+        }
+        for _ in 0..<10 { #expect(guess() == 403) }
+        #expect(guess() == 429)
+        // Another name is no fresh start.
+        #expect(ada.put("/api/account", form(["name": "ada2", "display": ""])).status == 200)
+        #expect(guess() == 429)
+        // Neither guesses nor changes stop the owner from ending it.
+        for _ in 0..<40 { _ = ada.put("/api/account", form(["name": "ada2", "display": ""])) }
+        let owner = signedIn(site, "ada2", "correct horse")
+        #expect(owner.post("/api/account/sign-out-others", "").status == 200)
+        #expect(ada.get("/api/me").status == 401)
+    }
+}
+
+@Test
+func aStrangerCannotUseUpTheLettersToAnAddress() {
+    Site.open { site in
+        let eve = visitor(site.kernel, "eve")
+        let ask = { (who: Browser) in
+            who.post("/api/account/email", form(["address": "ada@example.com", "password": "correct horse"])).status
+        }
+        for _ in 0..<5 { #expect(ask(eve) == 200) }
+        #expect(ask(eve) == 429)
+        #expect(ask(visitor(site.kernel, "ada")) == 200)
+        // Nor can many accounts fill somebody's inbox.
+        for n in 0..<4 {
+            let more = visitor(site.kernel, "eve\(n)")
+            for _ in 0..<5 { _ = ask(more) }
+        }
+        #expect(ask(visitor(site.kernel, "late")) == 429)
+    }
+}
+
+@Test
+func anAccountNameCannotPutALinkInALetter() {
+    Site.open { site in
+        let eve = visitor(site.kernel, "www.evil.example")
+        #expect(eve.post("/api/account/email", form(["address": "ada@example.com", "password": "correct horse"])).status == 200)
+        let letter = site.letter(to: "ada@example.com", count: 1)
+        #expect(letter.contains("www (dot) evil (dot) example") && !letter.contains("evil.example"))
+    }
+}
+
+@Test
+func aLetterAboutALostAddressGivesAdviceThatWorks() {
+    Site.open { site in
+        let ada = site.confirmed("ada", "ada@example.com")
+        #expect(ada.post("/api/account/email", form(["address": "", "password": "correct horse"])).status == 200)
+        // The address cannot be used for a new password any more.
+        let letter = site.letter(to: "ada@example.com", count: 2)
+        #expect(letter.contains("removed") && letter.contains("/account") && !letter.contains("/forgot"))
+    }
+}
+
+@Test
+func oneInvitationServesOnePersonEvenAtTheSameMoment() {
+    Site.open { site in
+        let ada = visitor(site.kernel, "ada")
+        let id = newDocument(ada, "x")
+        #expect(ada.post("/api/documents/\(id)/invitations", inviteForm("lin@example.com", "viewer")).status == 200)
+        let token = form(["token": tokenIn(site.letter(to: "lin@example.com", count: 1))])
+        let lin = visitor(site.kernel, "lin")
+        let eve = visitor(site.kernel, "eve")
+        par let one = lin.post("/api/invitations/accept", token)
+        par let two = eve.post("/api/invitations/accept", token)
+        #expect([one.status, two.status].sorted(by: { a, b in a < b }) == [200, 410])
+        #expect(site.store.members(of: id).map { all in all.count } == .ok(2))
+    }
+}
+
+// Rewrite what was stored about links, as if they had been sent long ago.
+func age(_ site: Site, _ kind: String) {
+    for fact in site.store.facts(kind).unwrapOr([]) {
+        guard let value = fact.value, let parts = strings.splitOnce(value, separator: "\"expires\":") else { continue }
+        let digits = parts.1.prefix(13)
+        #expect(strings.parseInt(digits).unwrapOr(0) > now())
+        let old = parts.0 + "\"expires\":\(now() - 1)" + parts.1.dropFirst(13)
+        #expect(site.store.setFact(kind, fact.key, .some(old)).isOk)
+    }
+}
+
+@Test
+func oldLinksDoNotWork() {
+    Site.open { site in
+        let ada = site.confirmed("ada", "ada@example.com")
+        let id = newDocument(ada, "x")
+        #expect(ada.post("/api/account/email", form(["address": "new@example.com", "password": "correct horse"])).status == 200)
+        #expect(ada.post("/api/documents/\(id)/invitations", inviteForm("lin@example.com", "viewer")).status == 200)
+        let confirm = form(["token": tokenIn(site.letter(to: "new@example.com", count: 1))])
+        let invite = form(["token": tokenIn(site.letter(to: "lin@example.com", count: 1))])
+        let reset = form(["token": resetToken(site, "ada@example.com", letters: 2), "password": "a new password"])
+        for kind in ["email-pending", "invite", "reset"] { age(site, kind) }
+        let lin = visitor(site.kernel, "lin")
+        #expect(lin.post("/api/email/confirm", confirm).status == 410)
+        #expect(lin.post("/api/invitations/accept", invite).status == 410)
+        #expect(lin.post("/api/password/reset", reset).status == 410)
+        #expect(ada.get("/api/me").status == 200)
+    }
+}
+
+@Test
+func aNewPasswordOrAddressEndsResetLinks() {
+    Site.open { site in
+        let ada = site.confirmed("ada", "ada@example.com")
+        let first = resetToken(site, "ada@example.com", letters: 2)
+        let changed = ada.post("/api/account/password", form(["current": "correct horse", "password": "a new password"]))
+        let renewed = Browser(kernel: site.kernel, cookie: cookieOf(changed))
+        let use = { (token: String) in
+            site.stranger()
+                .post("/api/password/reset", form(["token": token, "password": "eves password"])).status
+        }
+        #expect(use(first) == 410)
+        let second = resetToken(site, "ada@example.com", letters: 4)
+        #expect(renewed.post("/api/account/email", form(["address": "", "password": "a new password"])).status == 200)
+        #expect(use(second) == 410)
+        #expect(signInWith(site, "ada", "a new password") == 200)
+    }
+}
+
+@Test
+func otherSitesCannotChangeAnAccount() {
+    Site.open { site in
+        let ada = visitor(site.kernel, "ada")
+        for path in ["/api/account/password", "/api/account/email", "/api/account/sign-out-others", "/api/email/confirm", "/api/password/forgot", "/api/invitations/accept"] {
+            let request = http.Request.post(path).withText("{}")
+                .withHeader("Host", "folio.example.com")
+                .withHeader("Origin", "https://evil.example")
+            #expect(ada.send(request).status == 403)
+        }
+    }
+}

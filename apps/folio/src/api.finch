@@ -67,17 +67,16 @@ func api(_ routes: wisp.Routes, _ library: Library, _ store: Store, _ desk: Desk
                 .orAbort()?
             // The account exists by now. Mail that cannot go out can be asked for again.
             if let address, desk.limits.letter(req, "confirm", by: person, to: address).isOk {
-                _ = askToConfirm(person, address, desk)
+                _ = askToConfirm(person, address, store.seal(of: person.id).orAbort()?, desk)
             }
             return signIn(person, store.startSession(for: person).orAbort()?, desk.secure)
         }
         .post("/login") { req in
             let form: SignIn = req.json()?
-            desk.limits.signIns.use(req)?
-            desk.limits.passwords.use(form.name, now: now())?
+            desk.limits.signIn(req, form.name)?
             let (person, seal) = store.provenLogin(name: form.name, password: form.password)
                 .orAbort()?
-            desk.limits.passwords.reset(form.name)
+            desk.limits.signedIn(req, form.name)
             return signIn(person, store.startSession(for: person, seal: seal).orAbort()?, desk.secure)
         }
         .post("/logout") { req in
