@@ -6,7 +6,6 @@ import json
 import sql
 import sqlite
 import wisp_cluster
-import wisp_crdt
 
 /// The body of a cluster entry.
 enum Shared: Encode, Decode {
@@ -35,11 +34,7 @@ impl Store {
                     lacking = lacking.appending(contentsOf: entries)
                     // Past the end of a cut list there may be gaps.
                     guard !complete, let last = entries.last else { continue }
-                    if let known = horizon {
-                        if last.isBefore(known) { horizon = .some(last) }
-                    } else {
-                        horizon = .some(last)
-                    }
+                    horizon = .some(earlier(last, horizon))
                 }
             }
             lacking = lacking.sorted(by: { a, b in a.isBefore(b) })
@@ -55,25 +50,21 @@ impl Store {
                 var edits: [String: [Saved]] = [:]
                 var access: [String] = []
                 for entry in batch.entries {
-                    let decoded: Result<Shared, JsonError> = json.decode(entry.body)
-                    let shared = decoded.mapError { _ in sql.SqlError.decode("an entry from another server") }?
+                    let shared: Shared = opened(entry.body)?
                     match shared {
                         case let .edit(document, author, body) => {
-                            let read: Result<wisp_crdt.Operation, JsonError> = json.decode(body)
-                            let operation = read.mapError { _ in sql.SqlError.decode("operation") }?
-                            let saved = Saved(operation: operation, at: wisp_cluster.millis(of: entry.stamp), stamp: entry.stamp, node: entry.node, author: author)
+                            let saved = Saved(operation: opened(body)?, at: wisp_cluster.millis(of: entry.stamp), stamp: entry.stamp, node: entry.node, author: author)
                             keepEdit(db, saved, in: document)?
                             edits[document] = (edits[document] ?? []).appending(saved)
                         }
                         case let .fact(kind, key, value) => {
                             let news = keep(db, Fact(kind: kind, key: key, value: value, stamp: entry.stamp, node: entry.node))?
-                            let document = key.split(separator: "/").first ?? ""
-                            if news && kind == "access" && !access.contains(document) { access = access.appending(document) }
+                            access = access.appending(contentsOf: shareOf(kind, key, news))
                         }
                     }
                 }
                 for (node, stamp) in batch.version.newest { saw(db, node, stamp)? }
-                return .ok(Received(edits: edits, access: access))
+                return .ok(Received(edits: edits, access: distinct(access)))
             })
         }.mapError { e in StoreError.database(e) }
     }
@@ -91,6 +82,26 @@ impl Store {
         }
         return .ok(total)
     }
+}
+
+func opened<T: Decode>(_ body: String) -> Result<T, sql.SqlError> {
+    let decoded: Result<T, JsonError> = json.decode(body)
+    return decoded.mapError { _ in sql.SqlError.decode("an entry from another server") }
+}
+
+func earlier(_ entry: wisp_cluster.Entry, _ other: wisp_cluster.Entry?) -> wisp_cluster.Entry {
+    guard let other, other.isBefore(entry) else { return entry }
+    return other
+}
+
+// The document that an access fact is about, unless it is old news.
+func shareOf(_ kind: String, _ key: String, _ news: Bool) -> [String] {
+    if !news || kind != "access" { return [] }
+    return key.split(separator: "/").prefix(1)
+}
+
+func distinct(_ names: [String]) -> [String] {
+    names.reduce([]) { found, name in if found.contains(name) { found } else { found.appending(name) } }
 }
 
 // Entries accepted by `node` after a stamp, cut to one batch by number and by

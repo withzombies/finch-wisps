@@ -8,7 +8,6 @@
 // a server that has not heard yet, and leaves what they did before.
 
 import json
-import wisp_crdt
 
 /// Stands for everyone who has the link, where an account id would be.
 let anyone = "*"

@@ -5,7 +5,7 @@ const mac = process.platform === "darwin";
 const special = { Enter: 13, Backspace: 8, Delete: 46, Tab: 9, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35 };
 
 export class Page {
-  constructor(world, sessionId, targetId) { Object.assign(this, { world, sessionId, targetId }); }
+  constructor(world, sessionId, targetId, base) { Object.assign(this, { world, sessionId, targetId, base }); }
 
   call(method, params) { return this.world.call(method, params, this.sessionId); }
 
@@ -16,8 +16,8 @@ export class Page {
   }
 
   async go(path) {
-    await this.call("Page.navigate", { url: this.world.base + path });
-    await until("the page", () => this.run(`location.origin === ${JSON.stringify(this.world.base)} && document.readyState === "complete"`));
+    await this.call("Page.navigate", { url: this.base + path });
+    await until("the page", () => this.run(`location.origin === ${JSON.stringify(this.base)} && document.readyState === "complete"`));
   }
 
   look({ width = 1280, height = 860, dark = false }) {

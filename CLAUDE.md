@@ -15,9 +15,10 @@ It is a Finch workspace (`finch.toml`):
 
 - `crates/wisp`: the web framework.
 - `crates/wisp_crdt`: mergeable text, usable without the framework.
+- `crates/wisp_cluster`: links between nodes that exchange what each lacks. It knows nothing about documents. Read its `README.md` before changing it.
 - `apps/folio`: the demo, a shared word processor. `apps/folio/client` is its browser side, written in Elm.
 
-The plan is to grow `folio` into a distributed server: several nodes that each accept edits and exchange what the others lack. Today it runs on one node, with accounts, sharing, rich text, comments, presence and revision history. Clustering does not exist yet.
+`folio` has accounts, sharing, rich text, comments, presence and revision history. It runs on one node, or on several that each accept edits, also while cut off, and exchange what the others lack.
 
 ## Commands
 
@@ -41,12 +42,22 @@ apps/folio/client/build.sh
 finch run -p folio --bin folio     # http://127.0.0.1:8080/, saves to ./folio.sqlite
 ```
 
+Several servers that share everything:
+
+```sh
+apps/folio/cluster.sh              # three on this machine, http://127.0.0.1:8081/ to 8083
+finch run -p folio --bin folio -- --node-address 10.0.0.1:7000 --peer 10.0.0.2:7000 --peer wss://south.example --cluster-secret-file secret
+```
+
+Each server lists all the others. The secret comes from that file or from `FOLIO_CLUSTER_SECRET`, never from an argument. The node address is not encrypted, so it needs a private network or a TLS proxy in front of it. It also serves `/livez`, `/readyz`, `/metrics` and `/peers`. Pass `--renamed` once after copying or restoring a database.
+
 Client tests:
 
 ```sh
 cd apps/folio/client && npm install && npx elm-test   # the pinned elm-test matches Elm 0.19.2
 apps/folio/client/generate-vectors.sh                 # after changing either merge implementation
 finch build -p folio --bin folio && node apps/folio/client/tests/browser.mjs   # real Chrome tabs, from the root; add part of a scenario's name to run it alone
+node apps/folio/client/tests/cluster.mjs              # three servers, cut links and crashes. Needs openssl
 ```
 
 If the toolchain is missing or stale, rebuild it from `../finch-lang`:
@@ -89,6 +100,16 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **The page can be behind the document.** Each `intent` event names the revision the user was looking at, and `Session.perform` works out the edit against that screen. Working from the latest text instead would delete other people's edits. `Screen.elm` keeps at most two screens, because the editor reports each revision it shows and the next one waits for that.
 - **The server checks everything.** The client's `Access.elm` only avoids offering what `access.finch` would refuse.
 
+### Several servers
+
+- **Two kinds of thing are shared: document edits and facts.** Everything another server needs goes through `store.append` or `setFact` in `facts.finch`, which save it with a stamp. The tables `accounts`, `sessions`, `documents` and `grants` are made from facts by `projections.finch`, so never write to them directly. `settings` and `seen` belong to one server.
+- **Whatever a server accepts goes through `Store.write`**, which hands out stamps and commits in the same order. A stamp taken outside it can be skipped by the other servers for ever.
+- **An edit counts if its author's role allowed it when a server first accepted it**, by stamp. `AccessHistory` holds every change of access and works this out anew, so the verdict is never saved or sent between servers. An edit that does not count is `void`: a void insertion is invisible but keeps its place, and other void changes do nothing. Its text can still be built on.
+- **The log is sorted by stamp, then server.** All servers have the same order, hence the same revisions. An edit that two servers accepted counts from the first time.
+- **A page keeps its own edits until every server has them** (`kept`), since the next one it connects to may lack them. One that builds on text a server has not received waits there (`waiting`).
+- **Nobody is locked out when a name is taken twice.** The older account keeps it and the other becomes `name~` and part of its id. See `settleName`.
+- **`cluster_simulation_tests.finch` runs three servers and four pages in random order.** After a change to any of this, run it with a few hundred more seeds.
+
 ### The client
 
 - **JavaScript owns the caret, Elm owns the document.** `client/editor/*.js` is a `contenteditable` element that turns `beforeinput` into intents and draws what Elm sends back. It reads its own text back only after the browser changed it unasked, which means input method composition. Elm draws synchronously for `intent` because the listener stops propagation, so keep that. `build.sh` joins these files into `public/elm.js`, and `public/folio.js` holds the socket and other ports.
@@ -104,6 +125,9 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - Interpolating a `UnicodeScalar` prints its type name. Use `String.fromScalars`.
 
 - A struct that stores a closure is not `Send`, so it cannot be shared with the server's tasks. The compiler exempts only the standard router's private `RouteAction`. This is why `Routes` registers handlers through `http.RouterBuilder` and why middleware is a trait instead of a stored closure.
+- An associated value of an enum cannot have a default, so a field added to a client message must be sent by every client and test.
+- `cli` keeps only the last value of a repeated option. `main.finch` reads `--peer` from `process.args()`.
+- `websocket` refuses a `tlsConfig` for `ws://`, and `Connection.sender()` does not work on a `wss://` client.
 - Module-level `let` accepts only constants, `Atomic` and `Service`. A `tasks.Scoped` key has to live in a value.
 - Field defaults must be compile-time constants. `[]` is accepted, `[:]` is not.
 - `guard let (a, b) = optionalTuple` does not work. Unwrap first, then destructure.

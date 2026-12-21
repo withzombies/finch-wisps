@@ -54,7 +54,7 @@ impl Roster {
     /// Changes after `serial`, and the serial to ask with next time. Begin with
     /// zero, which gives every current value. Nil means that some removals
     /// since `serial` are forgotten and the reader must begin again.
-    func changes(after serial: Int) -> ([Notice], Int)? {
+    pub func changes(after serial: Int) -> ([Notice], Int)? {
         let now = self.board.read()
         if serial > 0 && serial < now.trimmed { return nil }
         if serial >= now.serial { return .some(([], now.serial)) }

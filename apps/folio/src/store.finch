@@ -76,7 +76,7 @@ impl Store {
         let secret = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
         // Names this server among others, and stays the same when it restarts.
         let name = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
-        let settings = sql.withTransaction(pool, body: { db in
+        let (own, node) = sql.withTransaction(pool, body: { db in
             let old = isOld(db)?
             if old { setAside(db)? }
             _ = db.execBatch(schema + projectionSchema + factSchema + journalSchema)?
@@ -87,20 +87,20 @@ impl Store {
             let read = { (key: String) -> Result<String, sql.SqlError> in
                 sql.queryOne(db, "SELECT value FROM settings WHERE name = ?", params: [.text(key)]) { row in row.text("value") }
             }
-            let node = read("node")?
-            if old { importOld(db, clock, node)? }
+            let name = read("node")?
+            if old { importOld(db, clock, name)? }
             // A stamp must never be used twice, even if the clock went back.
             for (_, stamp) in (seenBy(db)?).newest { clock.observe(stamp) }
-            return .ok((read("secret")?, node))
+            return .ok((read("secret")?, name))
         }).mapError { e in StoreError.database(e) }?
-        var keys = [settings.0.utf8.toArray()]
+        var keys = [own.utf8.toArray()]
         if let shared = part.secret {
             // Any server must recognise a site that another one named.
             let key = crypto.hkdfSha256(ikm: shared.utf8.toArray(), info: "folio site identity v1".utf8.toArray(), outputLength: 32)
                 .mapError { _ in StoreError.entropy }?
             keys = [key].appending(contentsOf: keys)
         }
-        return .ok(Store(pool: pool, keys: keys, journal: Journal.new(node: settings.1, clock: clock, clustered: part.secret.isSome, others: part.others)))
+        return .ok(Store(pool: pool, keys: keys, journal: Journal.new(node: node, clock: clock, clustered: part.secret.isSome, others: part.others)))
     }
 
     /// Every operation of a document in the order of acceptance. None is marked

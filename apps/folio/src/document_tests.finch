@@ -94,6 +94,10 @@ func messagesKeepTheirWireFormat() {
     let hello = ClientMessage.hello(identity: nil, version: wisp_crdt.Version.empty(), void: [])
     #expect(json.encode(hello) == .ok(#"{"case":"hello","data":{"identity":null,"version":{"seen":{}},"void":[]}}"#))
     #expect(json.encode(ServerMessage.access(role: .viewer)) == .ok(#"{"case":"access","data":{"role":{"case":"viewer"}}}"#))
+    #expect(json.encode(ServerMessage.kept(seq: 3)) == .ok(#"{"case":"kept","data":{"seq":3}}"#))
+    #expect(json.encode(ServerMessage.waiting(true)) == .ok(#"{"case":"waiting","data":{"_0":true}}"#))
+    #expect(json.encode(ServerMessage.ruled(operations: [], notice: "x")) == .ok(#"{"case":"ruled","data":{"operations":[],"notice":"x"}}"#))
+    #expect(json.encode(ServerMessage.known(people: [:])) == .ok(#"{"case":"known","data":{"people":{}}}"#))
 }
 
 @Test

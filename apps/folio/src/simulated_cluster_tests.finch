@@ -3,8 +3,6 @@
 // reorders messages, servers crash, and people type, move to another server
 // and gain or lose access. One seed decides everything.
 
-@Test import sqlite
-
 /// A small fixed generator, so a failing seed fails again.
 class Chance { var state: Int }
 

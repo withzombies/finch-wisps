@@ -1,7 +1,6 @@
 // What a document does because there are other servers: taking in edits they
 // accepted, judging again when access changed elsewhere, telling editors which
-// of their edits every server has, and showing who is
-// connected to the others.
+// of their edits every server has, and showing who is connected to the others.
 
 import json
 import wisp_crdt
@@ -226,8 +225,9 @@ impl Document {
     // Edits that are safe
 
     func accepted(_ saved: [Saved]) {
-        self.alone = self.alone.appending(contentsOf: saved)
-        self.confirm()
+        // No other server can have these yet.
+        if self.store.journal.others > 0 { self.alone = self.alone.appending(contentsOf: saved) }
+        self.reassure()
     }
 
     /// The other servers may now hold more than they did.

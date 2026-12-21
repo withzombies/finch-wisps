@@ -127,7 +127,9 @@ impl Cluster {
 
     // Why the link ended, and whether there was one.
     func visit(_ address: String) -> (LinkError, Bool) {
-        let options = websocket.Options(tlsConfig: self.settings.tlsConfig, timeoutMs: self.settings.timeoutMs, maxMessageBytes: maxPushBytes)
+        // A mixed list is fine, but settings for TLS are refused without it.
+        let trust = if address.hasPrefix("wss://") { self.settings.tlsConfig } else { nil }
+        let options = websocket.Options(tlsConfig: trust, timeoutMs: self.settings.timeoutMs, maxMessageBytes: maxPushBytes)
         let opened = dialable(address).mapError { e in LinkError.refused(e) }.andThen { url in
             websocket.connect(url, options: options).mapError { e in LinkError.connection(e.description()) }
         }
