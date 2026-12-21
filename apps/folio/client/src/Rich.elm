@@ -1,4 +1,4 @@
-module Rich exposing (Action(..), Edit, Pasted, perform)
+module Rich exposing (Action(..), Edit, Pasted, indentedBy, perform)
 
 {-| What each editing command means, as operations on the document. Every
 function works on the document the person was looking at.
@@ -26,6 +26,7 @@ type Action
     | Split
     | Remove
     | Backspace
+    | RemoveForward
     | Toggle String
     | Set String (Maybe String)
     | ToggleBlock String
@@ -57,6 +58,9 @@ perform site typing range action doc =
 
         Backspace ->
             backspace site range doc
+
+        RemoveForward ->
+            remove site range doc
 
         Toggle name ->
             let
