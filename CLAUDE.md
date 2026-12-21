@@ -108,7 +108,7 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **The log is sorted by stamp, then server.** All servers have the same order, hence the same revisions. An edit that two servers accepted counts from the first time.
 - **A page keeps its own edits until every server has them** (`kept`), since the next one it connects to may lack them. One that builds on text a server has not received waits there (`waiting`). An edit is on one server's disk when it is accepted, and on the others moments later. If that disk is lost in between, only an open page still has it. Waiting for a second server before accepting was rejected, because a server that is cut off must go on working.
 - **Nobody is locked out when a name is taken twice.** The older account keeps it and the other becomes `name~` and part of its id. See `settleName`.
-- **`cluster_simulation_tests.finch` runs three servers and four pages in random order.** After a change to any of this, run it with a few hundred more seeds.
+- **`cluster_simulation_tests.finch` runs three servers and four pages in random order.** After a change to any of this, run it with a few hundred more seeds. `cluster_attack_tests.finch` holds the histories it seldom or never produces.
 
 ### The client
 

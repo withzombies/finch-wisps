@@ -231,9 +231,9 @@ impl Simulation {
         let size = tab.text.count()
         let at = self.chance.roll(size + 1)
         let letter = ["a", "b", "\n", "🐦", "xyz"][self.chance.roll(5)]
-        // Their own comment, perhaps written in another tab.
-        let mine = self.sites.keys().filter { site in self.sites[site] == .some(tab.person.id) }.sorted()
-        let comment = "comment/t/\(mine.first ?? "")/1"
+        // Their own comment, or a change to one from another of their tabs.
+        let mine = tab.text.entries(prefix: "comment/").filter { entry in self.sites[commentSite(entry.key) ?? ""] == .some(tab.person.id) }
+        let comment = mine.first.map { entry in entry.key } ?? "comment/t/\(tab.text.site)/1"
         let (text, op) = match self.chance.roll(9) {
             case 8 => tab.text.put(comment, .some("\(self.chance.roll(100))"))
             case 0 => tab.text.put("title", .some("Plan \(self.chance.roll(100))"))

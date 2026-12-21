@@ -72,6 +72,21 @@ suite =
                             )
                             all
                             |> Expect.equal all
+        , test "verdicts that arrive late lead to the same document" <|
+            \_ ->
+                let
+                    show doc =
+                        ( Text.toString doc, Text.rendered doc, Text.entries "" doc )
+
+                    late { operations } =
+                        List.foldl (\op doc -> Text.apply [ op ] doc)
+                            (Text.apply (List.map (\op -> { op | void = not op.void }) operations) Text.empty)
+                            (List.reverse operations)
+                in
+                Result.withDefault [] vectors
+                    |> List.map (\v -> ( show (late v), show (Text.apply v.operations Text.empty) ))
+                    |> List.filter (\( one, other ) -> one /= other)
+                    |> Expect.equal []
         , test "bold grows as you type and a link does not" <|
             \_ ->
                 let
