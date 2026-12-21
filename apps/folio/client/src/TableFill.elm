@@ -63,7 +63,7 @@ fillFrom site position pasted doc =
                     skipped grid.columns start.column
 
                 grow command field wanted ( current, done ) =
-                    case Grid.named grid.table current of
+                    case Grid.at grid.start current of
                         Just now ->
                             if List.length (field now) < wanted then
                                 let
@@ -88,9 +88,9 @@ fillFrom site position pasted doc =
                         |> grow Rich.RowBelow .rows (top + size.rows)
 
                 place cell ( current, done ) =
-                    case Grid.named grid.table current |> Maybe.andThen (cellAt (top + cell.row) (left + cell.column)) of
+                    case Grid.at grid.start current |> Maybe.andThen (cellAt (top + cell.row) (left + cell.column)) of
                         Just mark ->
-                            write site mark cell.content ( current, done )
+                            write site grid.start mark cell.content ( current, done )
 
                         Nothing ->
                             ( current, done )
@@ -122,29 +122,42 @@ cellAt row column grid =
         (List.head (List.drop column grid.columns))
 
 
-{-| Replace what is in a cell.
+{-| Replace what is in a cell of the table that starts at `near`. Its paragraphs
+need not be next to each other, so each goes by itself.
 -}
-write : String -> String -> Pasted -> ( Text, List Operation ) -> ( Text, List Operation )
-write site mark content ( doc, done ) =
+write : String -> Int -> String -> Pasted -> ( Text, List Operation ) -> ( Text, List Operation )
+write site near mark content ( doc, done ) =
     let
-        ranges current =
-            Look.paragraphs (Text.drawing current)
-                |> List.filter (\paragraph -> Dict.get "cell" paragraph.attributes == Just mark)
+        paragraphs current =
+            case Grid.at near current of
+                Just grid ->
+                    List.filter (\cell -> Content.encode { table = grid.table, row = cell.row, column = cell.column } == mark) grid.cells
+                        |> List.map .paragraph
+
+                Nothing ->
+                    []
 
         made =
-            if List.isEmpty (ranges doc) then
-                TableEdit.fill site mark doc
+            if List.isEmpty (paragraphs doc) then
+                TableEdit.fill site near mark doc
 
             else
                 { doc = doc, operations = [], selection = Nothing }
+
+        drop paragraph ( current, operations ) =
+            Text.splice site { position = paragraph.start, removed = paragraph.end + 1 - paragraph.start, inserted = "" } current
+                |> Tuple.mapSecond (\more -> operations ++ more)
     in
-    case ranges made.doc of
+    case paragraphs made.doc of
         first :: rest ->
             let
+                ( shorter, dropping ) =
+                    List.foldr drop ( made.doc, [] ) rest
+
                 edit =
-                    Rich.perform site Dict.empty (Range first.start (List.foldl (\each _ -> each.end) first.end rest)) (Paste content) made.doc
+                    Rich.perform site Dict.empty (Range first.start first.end) (Paste content) shorter
             in
-            ( edit.doc, done ++ made.operations ++ edit.operations )
+            ( edit.doc, done ++ made.operations ++ dropping ++ edit.operations )
 
         [] ->
             ( doc, done )

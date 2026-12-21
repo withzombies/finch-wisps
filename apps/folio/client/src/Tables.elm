@@ -26,7 +26,7 @@ perform site typing range action doc =
             TableEdit.command site range command doc
 
         FillCell mark ->
-            TableEdit.fill site mark doc
+            TableEdit.fill site range.from mark doc
 
         Drop pasted ->
             let

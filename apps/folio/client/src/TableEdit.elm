@@ -387,11 +387,12 @@ deleteTable site grid doc =
     { doc = cleared.doc, operations = cleared.operations, selection = Just { from = grid.start, to = grid.start } }
 
 
-{-| Make the missing cell that someone wants to write in.
+{-| Make the missing cell that someone wants to write in. The table is the one
+that `near` is in, because a table that was cut in two has its name twice.
 -}
-fill : String -> String -> Text -> Edit
-fill site mark doc =
-    case Content.address mark |> Maybe.andThen (\address -> Maybe.map (Tuple.pair address) (Grid.named address.table doc)) of
+fill : String -> Int -> String -> Text -> Edit
+fill site near mark doc =
+    case Maybe.map2 Tuple.pair (Content.address mark) (Grid.at near doc) of
         Just ( address, grid ) ->
             let
                 position =
@@ -400,7 +401,7 @@ fill site mark doc =
                 ( done, operations ) =
                     addBreaks site [ ( position, cellMark (grid.header && List.head grid.rows == Just address.row) address ) ] doc
             in
-            if List.member address.row grid.rows && List.member address.column grid.columns then
+            if address.table == grid.table && List.member address.row grid.rows && List.member address.column grid.columns then
                 { doc = done, operations = operations, selection = Just { from = position, to = position } }
 
             else

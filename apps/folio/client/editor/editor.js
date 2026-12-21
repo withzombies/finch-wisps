@@ -117,7 +117,14 @@ class FolioEditor extends HTMLElement {
   fillCell() {
     const { focusNode, isCollapsed } = getSelection();
     const blank = isCollapsed && (focusNode?.closest ? focusNode : focusNode?.parentElement)?.closest("[data-cell]");
-    if (blank && this.root.contains(blank)) this.intend("fill-cell", { from: 0, to: 0 }, { value: blank.dataset.cell });
+    const block = blank && this.shown.blocks.find((each) => each.table && each.element.contains(blank));
+    if (block) this.makeCell(block, blank.dataset.cell);
+  }
+
+  // The position says which table, since one that was cut in two has its name twice.
+  makeCell(block, address) {
+    const { start } = block.paragraphs[0];
+    this.intend("fill-cell", { from: start, to: start }, { value: address });
   }
 
   // Tell Elm which revision is on screen and what is selected in it.
@@ -213,7 +220,7 @@ class FolioEditor extends HTMLElement {
     const next = block.cells[at + step];
     if (!next && step < 0) return;
     if (!next) this.intend("next-row", this.range());
-    else if (!next.paragraphs.length) this.intend("fill-cell", { from: 0, to: 0 }, { value: next.address });
+    else if (!next.paragraphs.length) this.makeCell(block, next.address);
     else {
       const last = next.paragraphs[next.paragraphs.length - 1];
       const position = last.start + last.size;

@@ -55,7 +55,9 @@ export const strangeTables = async (world) => {
   const seed = Math.floor(Math.random() * 1e9);
   let state = seed;
   const pick = (count) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor((state / 2147483648) * count); };
-  const lines = Array.from({ length: 160 }, (_, index) => ({ words: pick(3) ? "" : `w${index}`, cell: pick(12) ? `${["t", "u"][Number(pick(20) === 0)]}/r${pick(9)}/${pick(4) ? `c${pick(4)}` : `x${pick(70)}`}` : null, head: pick(6) === 0 }));
+  // Short tables first, then one that is wider than the page will show.
+  const breaks = (index) => index < 100 && pick(12) === 0;
+  const lines = Array.from({ length: 300 }, (_, index) => ({ words: pick(3) ? "" : `w${index}`, cell: !breaks(index) ? `${["t", "u"][Number(breaks(index))]}/r${pick(9)}/${pick(2) ? `c${pick(4)}` : `x${pick(300)}`}` : null, head: pick(6) === 0 }));
   const gone = ["t", "u", ...Array.from({ length: 9 }, (_, n) => `r${n}`), "c0", "c1", "c2", "c3"].filter(() => pick(3) === 0).flatMap((name) => [`table/t/gone/${name}`, `table/u/gone/${name}`]);
   const refused = await ada.run(`(async () => {
     const lines = ${JSON.stringify(lines)}, gone = ${JSON.stringify(gone)};
@@ -75,6 +77,8 @@ export const strangeTables = async (world) => {
       at += line.words.length + 1;
       for (const [name, value] of [["cell", line.cell], ["head", line.head ? "on" : null]]) if (value) add({ case: "mark", data: { id: { counter: ++counter, site }, from: { case: "before", data: { id: { counter: at, site } } }, to: { case: "after", data: { id: { counter: at, site } } }, name, value } });
     }
+    // Not even the last paragraph, which has no line break, may join a table.
+    add({ case: "mark", data: { id: { counter: ++counter, site }, from: { case: "end" }, to: { case: "end" }, name: "cell", value: "t/r1/c1" } });
     for (const key of gone) add({ case: "put", data: { id: { counter: ++counter, site }, key, value: "yes" } });
     socket.send(JSON.stringify({ case: "edit", data: { operations } }));
     await new Promise((done) => setTimeout(done, 500));
@@ -96,6 +100,7 @@ export const strangeTables = async (world) => {
     return [...page.body.children].map((each) => each.localName === "table" ? table(each) : each.textContent).join(";");
   })()`);
   assert.equal(await outline(ada), there, `seed ${seed}`);
+  assert.equal(await ada.run(`Math.max(...[...document.querySelectorAll(".grid tr")].map((row) => row.children.length)) >= 45`), true, `seed ${seed}`);
   // And it can still be written in.
   await ada.clickOn(".grid td p, .grid th p");
   await ada.type("still here");

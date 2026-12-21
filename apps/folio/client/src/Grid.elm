@@ -1,4 +1,4 @@
-module Grid exposing (Cell, Grid, Rectangle, at, cellAt, grids, named, picked, recordKey, removed, rowStart, spot)
+module Grid exposing (Cell, Grid, Rectangle, at, cellAt, grids, picked, recordKey, removed, rowStart, spot)
 
 {-| Where the tables in a document are, worked out from what each paragraph says
 about itself. Nothing else is stored, so there is no history in which a table is
@@ -183,11 +183,6 @@ at position doc =
     grids doc
         |> List.filter (\grid -> grid.start <= position && position < grid.end)
         |> List.head
-
-
-named : String -> Text -> Maybe Grid
-named table doc =
-    List.head (List.filter (\grid -> grid.table == table) (grids doc))
 
 
 cellAt : Int -> Grid -> Maybe Cell

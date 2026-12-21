@@ -103,6 +103,31 @@ pastedTable rows =
     }
 
 
+{-| Lines that say which cell of a table they are in, as other people's edits may
+leave them. The last line says nothing.
+-}
+marked : List ( String, String ) -> Text
+marked lines =
+    let
+        mark ( words, cell ) ( doc, at_ ) =
+            let
+                end =
+                    at_ + String.length words
+            in
+            ( if cell == "" then
+                doc
+
+              else
+                Text.format "me" { position = end, count = 1, name = "cell", value = Just cell, grows = False } doc |> Tuple.first
+            , end + 1
+            )
+
+        blank =
+            Tuple.first (Text.edit "me" (String.concat (List.map (Tuple.first >> (\words -> words ++ "\n")) lines)) Text.empty)
+    in
+    List.foldl mark ( blank, 0 ) lines |> Tuple.first
+
+
 suite : Test
 suite =
     describe "Tables"
@@ -166,6 +191,25 @@ suite =
                         |> Set.fromList
                         |> Set.size
                         |> Expect.equal 3
+            ]
+        , describe "Tables that are cut up"
+            [ test "pasting over a cell in two places leaves what is between them" <|
+                \_ ->
+                    marked [ ( "a", "t/r/c1" ), ( "b", "t/r/c2" ), ( "c", "t/r/c1" ) ]
+                        |> do [ ( at 0, Paste (pastedTable [ [ "x" ] ]) ) ]
+                        |> sketch
+                        |> Expect.equal "x|b;"
+            , test "pasting into the second part of a table leaves the first" <|
+                \_ ->
+                    cutTable
+                        |> do [ ( at 8, Paste (pastedTable [ [ "x", "y" ] ]) ) ]
+                        |> sketch
+                        |> Expect.equal "a|b;mid;x|y/|d;"
+            , test "a cell nobody has made is made in the part it was drawn in" <|
+                \_ ->
+                    do [ ( at 8, FillCell "t/r/c2" ), ( at 10, Insert "x" ) ] cutTable
+                        |> sketch
+                        |> Expect.equal "a|b;mid;c|x/|d;"
             ]
         , describe "Together"
             [ merged "two rows at one place" ( at 4, Table RowBelow ) ( at 4, Table RowBelow ) "top;#a|b/|/|/c|d;end"
@@ -296,6 +340,13 @@ suite =
 letters : String -> List Char
 letters text =
     String.filter Char.isAlpha text |> String.toList |> List.sort
+
+
+{-| Two parts with the same names. The second has a cell that is missing.
+-}
+cutTable : Text
+cutTable =
+    marked [ ( "a", "t/r/c1" ), ( "b", "t/r/c2" ), ( "mid", "" ), ( "c", "t/r/c1" ), ( "d", "t/s/c2" ) ]
 
 
 merged : String -> ( Range, Action ) -> ( Range, Action ) -> String -> Test
