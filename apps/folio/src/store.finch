@@ -38,9 +38,13 @@ impl Store {
         // Each in-memory connection is a separate database.
         let connections = if path == ":memory:" { 1 } else { 4 }
         let pool = sqlite.openPool(path, maxConnections: connections).mapError { e in StoreError.database(e) }?
-        _ = pool.execBatch(schema + accountSchema + accessSchema).mapError { e in StoreError.database(e) }?
+        _ = pool.execBatch(schema + accountSchema + accessSchema + factSchema).mapError { e in StoreError.database(e) }?
         let fresh = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
         _ = sql.exec(pool, "INSERT OR IGNORE INTO settings (name, value) VALUES ('secret', ?)", params: [.text(fresh)])
+            .mapError { e in StoreError.database(e) }?
+        // Names this server among others, and stays the same when it restarts.
+        let node = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
+        _ = sql.exec(pool, "INSERT OR IGNORE INTO settings (name, value) VALUES ('node', ?)", params: [.text(node)])
             .mapError { e in StoreError.database(e) }?
         let secret = sql.queryOne(pool, "SELECT value FROM settings WHERE name = 'secret'") { row in row.text("value") }
             .mapError { e in StoreError.database(e) }?

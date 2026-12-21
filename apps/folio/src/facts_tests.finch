@@ -1,0 +1,19 @@
+@Test
+func serversAgreeWhateverOrderFactsArriveIn() {
+    guard let here = Store.open(":memory:").ok(), let there = Store.open(":memory:").ok() else {
+        #expect(false)
+        return
+    }
+    #expect(here.setFact("color", "a", .some("red")).isOk && here.setFact("color", "a", .some("blue")).isOk)
+    let old = Fact(kind: "color", key: "a", value: .some("green"), stamp: 5, node: "z")
+    #expect(here.learn(old) == .ok(false))
+    #expect(there.learn(old) == .ok(true) && there.learn(old) == .ok(false))
+    for fact in here.facts("color").unwrapOr([]) { #expect(there.learn(fact) == .ok(true)) }
+    #expect(there.fact("color", "a") == .ok(.some("blue")))
+    #expect(there.facts("color") == here.facts("color"))
+
+    #expect(here.setFact("color", "a", nil).isOk)
+    #expect(here.learn(old) == .ok(false) && here.fact("color", "a") == .ok(nil))
+    #expect(here.facts("color", prefix: "a").map { all in all.count } == .ok(1))
+    #expect(here.facts("color", prefix: "%") == .ok([]))
+}
