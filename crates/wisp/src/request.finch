@@ -34,6 +34,8 @@ pub struct Request {
     let params: [Pair] = []
     let queryPairs: [Pair] = []
     let locals: [Pair] = []
+    // Shared by every copy of this request. See trail.finch.
+    let trail: Trail? = nil
 }
 
 impl Request {
@@ -127,9 +129,17 @@ impl Request {
     /// A value an earlier middleware attached under `key`.
     pub func local(_ key: String) -> String? { lookup(self.locals, key) }
 
-    pub func withId(_ id: String) -> Request { self.copy(id: id) }
+    /// Also makes the id visible to outer layers through `facts`.
+    pub func withId(_ id: String) -> Request {
+        self.trail?.note { facts in facts.copy(id: id) }
+        return self.copy(id: id)
+    }
 
-    pub func withPrincipal(_ principal: Principal) -> Request { self.copy(principal: .some(principal)) }
+    /// Also makes the caller's id visible to outer layers through `facts`.
+    pub func withPrincipal(_ principal: Principal) -> Request {
+        self.trail?.note { facts in facts.copy(userId: .some(principal.id)) }
+        return self.copy(principal: .some(principal))
+    }
 
     pub func withLocal(_ key: String, _ value: String) -> Request {
         self.copy(locals: self.locals.appending(Pair(key: key, value: value)))

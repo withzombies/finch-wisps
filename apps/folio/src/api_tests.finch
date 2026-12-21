@@ -1,13 +1,13 @@
 // The API as a browser uses it, through the real routes and without a socket.
 
 struct Browser {
-    let router: http.Router
+    let kernel: wisp.Kernel
     let cookie: String
 }
 
 impl Browser {
     func send(_ request: http.Request) -> http.Response {
-        self.router.handle(request.withHeader("Cookie", self.cookie))
+        self.kernel.handle(request.withHeader("Cookie", self.cookie))
     }
 
     func get(_ path: String) -> http.Response { self.send(http.Request.get(path)) }
@@ -17,35 +17,33 @@ impl Browser {
     func put(_ path: String, _ body: String) -> http.Response { self.send(http.Request.new(.put, path).withText(body)) }
 }
 
-func site() -> http.Router? {
+func site() -> wisp.Kernel? {
     guard let store = Store.open(":memory:").ok() else { return nil }
     let assets = Assets(page: "page", script: "", editor: "", style: "")
-    return routes(Library.over(store), store: store, assets: assets, secure: false)
-        .build()
-        .ok()
+    return app(Library.over(store), store: store, assets: assets, secure: false).ok()
 }
 
-func visitor(_ router: http.Router, _ name: String) -> Browser {
+func visitor(_ kernel: wisp.Kernel, _ name: String) -> Browser {
     let body = #"{"name":"NAME","display":"","password":"correct horse"}"#.replacing("NAME", with: name)
-    let reply = router.handle(http.Request.post("/api/signup").withText(body))
+    let reply = kernel.handle(http.Request.post("/api/signup").withText(body))
     #expect(reply.status == 200)
     let header = reply.headers.get("Set-Cookie") ?? ""
     #expect(header.contains("HttpOnly"))
-    return Browser(router: router, cookie: header.split(separator: ";").first ?? "")
+    return Browser(kernel: kernel, cookie: header.split(separator: ";").first ?? "")
 }
 
 @Test
 func strangersSeeNothing() {
-    guard let router = site() else {
+    guard let kernel = site() else {
         #expect(false)
         return
     }
-    let ada = visitor(router, "ada")
-    let lin = visitor(router, "lin")
+    let ada = visitor(kernel, "ada")
+    let lin = visitor(kernel, "lin")
     let made: Result<Created, JsonError> = json.decode(ada.post("/api/documents", #"{"title":"Plan"}"#).text().unwrapOr(""))
     let id = made.map { m in m.id }.unwrapOr("")
     #expect(!id.isEmpty)
-    let stranger = Browser(router: router, cookie: "")
+    let stranger = Browser(kernel: kernel, cookie: "")
     for path in ["", "/sharing", "/revisions", "/revisions/1", "/activity"] {
         if path.isEmpty { continue }
         #expect(stranger.get("/api/documents/\(id)\(path)").status == 401)
@@ -62,20 +60,20 @@ func strangersSeeNothing() {
 
 @Test
 func signingInIsLimitedAndEnds() {
-    guard let router = site() else {
+    guard let kernel = site() else {
         #expect(false)
         return
     }
-    let ada = visitor(router, "ada")
+    let ada = visitor(kernel, "ada")
     #expect(ada.get("/api/me").status == 200)
     #expect(ada.post("/api/logout", "").status == 204)
     #expect(ada.get("/api/me").status == 401)
     let wrong = http.Request.post("/api/login")
         .withText(#"{"name":"bob","password":"not the one"}"#)
-    for _ in 0..<10 { #expect(router.handle(wrong).status == 401) }
-    #expect(router.handle(wrong).status == 429)
+    for _ in 0..<10 { #expect(kernel.handle(wrong).status == 401) }
+    #expect(kernel.handle(wrong).status == 429)
     let foreign = http.Request.post("/api/logout")
         .withHeader("Host", "folio.test")
         .withHeader("Origin", "https://evil.test")
-    #expect(router.handle(foreign).status == 403)
+    #expect(kernel.handle(foreign).status == 403)
 }

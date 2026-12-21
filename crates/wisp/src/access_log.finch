@@ -1,0 +1,102 @@
+// One log entry per request. Clients choose most of what is written, so
+// every value is made harmless first.
+
+import http
+import log
+
+/// Logs the method, path, status, duration, request id and signed-in user.
+/// It never logs query strings, headers or bodies, which often hold secrets.
+/// A 5xx is logged as an error with the reason that the client does not see.
+pub struct AccessLog<S: log.LogSink> {
+    let logger: log.Logger<S>
+    let skipped: [String]
+    let patternOnly: Bool
+}
+
+impl AccessLog<log.ConsoleSink<log.TextFormatter>> {
+    /// Write lines of text to standard output.
+    pub static func new() -> AccessLog<log.ConsoleSink<log.TextFormatter>> {
+        AccessLog.to(log.consoleLogger(target: "http"))
+    }
+}
+
+impl<S: log.LogSink> AccessLog<S> {
+    /// Write to `logger`, for example `log.jsonLogger(target: "http")`.
+    pub static func to(_ logger: log.Logger<S>) -> AccessLog<S> {
+        AccessLog<S>(logger: logger, skipped: [], patternOnly: false)
+    }
+
+    /// Say nothing about successful requests for these exact paths, such as
+    /// health checks. Failures are still logged.
+    pub func skipping(_ paths: [String]) -> AccessLog<S> {
+        self.copy(skipped: self.skipped.appending(contentsOf: paths))
+    }
+
+    /// Log the route pattern instead of the path, for applications whose paths
+    /// contain secrets such as password reset tokens.
+    pub func hidingPaths() -> AccessLog<S> { self.copy(patternOnly: true) }
+}
+
+impl<S: log.LogSink> Middleware for AccessLog<S> {
+    func handle(_ req: Request, next: Next) -> Reply {
+        let began = log.Instant.now()
+        let reply = next.call(req)
+        let micros = log.Instant.now().elapsedMicros(since: began)
+        let status = replyStatus(reply)
+        if status < 400 && self.skipped.contains(req.path) { return reply }
+
+        let facts = req.facts()
+        let path = if self.patternOnly { facts.route ?? "(unmatched)" } else { loggedPath(req) }
+        var attrs = [
+            log.Attr.str("method", req.method().asString()),
+            log.Attr.str("path", printable(path)),
+            log.Attr.int("status", status),
+            log.Attr.float("duration_ms", Float64(micros) / 1000.0),
+        ]
+        if !facts.id.isEmpty { attrs = attrs.appending(log.Attr.str("request_id", printable(facts.id))) }
+        if let user = facts.userId { attrs = attrs.appending(log.Attr.str("user_id", printable(user))) }
+        if case let .err(abort) = reply, abort.isServerFault() {
+            attrs = attrs.appending(log.Attr.str("reason", printable(abort.reason)))
+        }
+        self.logger.log(if status >= 500 { .error } else { .info }, "request", attrs: attrs)
+        return reply
+    }
+
+    func name() -> String { "access-log" }
+}
+
+func replyStatus(_ reply: Reply) -> Int {
+    match reply {
+        case let .ok(response) => response.status
+        case let .err(abort) => abort.status
+    }
+}
+
+// A target may be a whole URL, whose authority can hold a password.
+func loggedPath(_ req: Request) -> String {
+    if !req.path.hasPrefix("/") {
+        return match http.Url.parse(req.raw.url) {
+            case let .ok(url) => url.path
+            case .err(_) => "(invalid)"
+        }
+    }
+    return req.path.split(separator: "#").first ?? "/"
+}
+
+/// Escape characters that could end a line, drive a terminal or reorder what a
+/// reader sees, and shorten very long text.
+func printable(_ text: String) -> String {
+    let limit = 512
+    var safe = ""
+    var count = 0
+    for scalar in text.scalars.toArray() {
+        if count == limit { return safe + "..." }
+        count += 1
+        let code = scalar.value()
+        let control = code < 0x20 || (code >= 0x7f && code <= 0x9f)
+        let reorders = (code >= 0x200b && code <= 0x200f) || (code >= 0x2028 && code <= 0x202e) ||
+            (code >= 0x2060 && code <= 0x2069) || code == 0xfeff
+        safe = safe + if control || reorders { f"<U+{code:04X}>" } else { String.fromScalars([scalar]) }
+    }
+    return safe
+}

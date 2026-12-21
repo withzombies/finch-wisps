@@ -64,11 +64,12 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **Errors**: handlers and middleware return `Reply`, which is `Result<http.Response, Abort>`. A domain error implements `AbortError`, after which `result.orAbort()?` works in any handler. `optional.orNotFound("bird")?` does the same for lookups. `renderAbort` turns an `Abort` into JSON or HTML and hides 5xx reasons unless told otherwise.
 - **Pipeline**: `Middleware` is a trait. `Next` walks an array of `any Middleware & Send` and then calls the handler.
 - **Routing**: `Routes` is an immutable builder over the standard library's `http.RouterBuilder`. `group` scopes both prefix and middleware. `use` affects only routes registered after it.
-- **Exchange**: the standard router passes route closures only the wire request. `Routes.slot`, a `tasks.Scoped<Exchange?>`, is meant to carry the enriched `Request` in and an `Abort` back out. Without an exchange, a route closure renders its own errors.
+- **Kernel**: `Kernel.new(routes)` checks the table. `use` adds global middleware, which runs around everything, including 404 and 405 answers and opening WebSocket requests. It implements `http.HttpHandler`, renders the final `Abort` with the request id, and `run(on:)` or `serve(server)` stop cleanly on signals.
+- **Exchange**: the standard router passes route closures only the wire request. The kernel binds `Routes.slot`, a `tasks.Scoped<Exchange?>`, to carry the enriched `Request` in and an `Abort` back out. Without an exchange (a bare `routes.build()` in a test), a route closure renders its own errors.
+- **Trail**: a `Request` is a value, so outer middleware never sees what inner layers added. All copies of one request share a `Trail`. Outer middleware calls `req.facts()` after `next.call(req)` to learn the id, the route pattern and the user.
+- **Observability**: `RequestId`, `AccessLog`, `Metrics` and `ServerTiming` are middleware. `Health` adds `/livez` and `/readyz`. Label metrics by route pattern, never by path, and pass anything a client chose through `printable` before logging it.
 
-The kernel that would bind `slot`, run global middleware and serve requests does not exist yet. Comments mentioning `Kernel` or `RequestId` refer to planned code.
-
-`Routes.socket` registers a WebSocket. The group's middleware runs on the opening request, so a guard covers sockets as well as pages. `Outbox` is the bounded queue between many senders and one slow reader.
+`Routes.socket` registers a WebSocket. The group's middleware runs on the opening request, so a guard covers sockets as well as pages. `runOpening` shows middleware an accepted socket as a 101 response, whose headers it may extend. `Outbox` is the bounded queue between many senders and one slow reader.
 
 ## Architecture of `folio`
 

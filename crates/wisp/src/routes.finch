@@ -70,27 +70,8 @@ impl Routes {
         let slot = self.slot
         let next = self.builder.route(method, pattern) { routed in
             let exchange = slot.value()
-            var params: [Pair] = []
-            for name in names {
-                guard let value = routed.pathParam(name) else { continue }
-                params = params.appending(Pair(key: name, value: value))
-            }
-            guard let exchange else {
-                // Reached through the bare router, without a kernel around it.
-                let req = Request.from(routed.request).withParams(params)
-                return match runPipeline(chain, req, handler) {
-                    case let .ok(response) => response
-                    case let .err(abort) => renderAbort(abort, requestId: "", asHtml: false, exposeFaults: false)
-                }
-            }
-            _ = exchange.matched.add(1)
-            return match runPipeline(chain, exchange.request.withParams(params), handler) {
-                case let .ok(response) => response
-                case let .err(abort) => {
-                    _ = exchange.abort.update { _ in .some(abort) }
-                    http.Response.statusOnly(abort.status)
-                }
-            }
+            let req = enter(routed, exchange, pattern, names)
+            return answerRoute(exchange, req, runPipeline(chain, req, handler))
         }
         let info = RouteInfo(method: method.asString(), path: pattern, name: "", middleware: self.chainNames)
         return self.copy(builder: next, table: self.table.appending(info))
@@ -108,31 +89,20 @@ impl Routes {
 
     /// Register a WebSocket route. The group's middleware runs on the opening
     /// request, so a guard that protects pages protects the socket too. Then
-    /// `handler` accepts with `websocket.accept(req.raw)` or refuses with an `Abort`.
+    /// `handler` accepts with `websocket.accept(req.raw)` or refuses with an
+    /// `Abort`. Middleware sees an accepted socket as a response with status 101
+    /// and may add headers to it.
     pub func socket(_ path: String, _ handler: (Request) -> Result<http.UpgradeReply, Abort>) -> Routes {
         let pattern = joinPath(self.prefix, path)
         let names = parameterNames(pattern)
         let chain = self.chain
+        let slot = self.slot
         let next = self.builder.upgrade(pattern) { routed in
-            var params: [Pair] = []
-            for name in names {
-                guard let value = routed.pathParam(name) else { continue }
-                params = params.appending(Pair(key: name, value: value))
-            }
-            let admitted = Admission()
-            let reply = runPipeline(chain, Request.from(routed.request).withParams(params)) { req in
-                _ = admitted.request.update { _ in .some(req) }
-                return noContent()
-            }
-            match reply {
-                case let .err(abort) => { return .refused(renderPlain(abort)) }
-                case let .ok(response) => {
-                    guard let req = admitted.request.read() else { return .refused(response) }
-                    match handler(req) {
-                        case let .ok(accepted) => { return accepted }
-                        case let .err(abort) => { return .refused(renderPlain(abort)) }
-                    }
-                }
+            let exchange = slot.value()
+            let req = enter(routed, exchange, pattern, names)
+            return match runOpening(chain, req, handler) {
+                case let .ok(reply) => reply
+                case let .err(abort) => .refused(answerRoute(exchange, req, .err(abort)))
             }
         }
         let info = RouteInfo(method: "WS", path: pattern, name: "", middleware: self.chainNames)
@@ -170,22 +140,18 @@ impl Routes {
     pub func build() -> Result<http.Router, http.HttpError> { self.builder.build() }
 }
 
-// The request as it left the last middleware, when every layer let it through.
-class Admission {
-    let request: Mutex<Request?> = Mutex(nil)
-}
-
-func renderPlain(_ abort: Abort) -> http.Response {
-    renderAbort(abort, requestId: "", asHtml: false, exposeFaults: false)
-}
-
-// The kernel and a route closure are separated by the standard router, which
-// passes only the wire request. This carries the rest across: the request as
-// global middleware left it, and the failure a handler returned.
-class Exchange {
-    let request: Request
-    let abort: Mutex<Abort?>
-    let matched: Atomic<Int>
+// The request a route starts with. Without an exchange the route was reached
+// through the bare router, with no kernel around it.
+func enter(_ routed: http.RoutedRequest, _ exchange: Exchange?, _ pattern: String, _ names: [String]) -> Request {
+    var params: [Pair] = []
+    for name in names {
+        guard let value = routed.pathParam(name) else { continue }
+        params = params.appending(Pair(key: name, value: value))
+    }
+    if let exchange { _ = exchange.matched.add(1) }
+    let req = (exchange?.request ?? Request.from(routed.request)).tracked().withParams(params)
+    req.noteRoute(pattern)
+    return req
 }
 
 func joinPath(_ prefix: String, _ path: String) -> String {

@@ -25,6 +25,12 @@ impl Assets {
     }
 }
 
+/// The whole application: the routes with request ids and an access log.
+pub func app(_ library: Library, store: Store, assets: Assets, secure: Bool) -> Result<wisp.Kernel, http.HttpError> {
+    let kernel = wisp.Kernel.new(routes(library, store: store, assets: assets, secure: secure))?
+    return .ok(kernel.use(wisp.RequestId.new()).use(wisp.AccessLog.new()))
+}
+
 /// `secure` marks cookies for HTTPS only. Set it whenever a proxy adds TLS.
 pub func routes(_ library: Library, store: Store, assets: Assets, secure: Bool) -> wisp.Routes {
     return wisp.Routes.new()

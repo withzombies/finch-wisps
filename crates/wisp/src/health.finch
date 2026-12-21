@@ -1,0 +1,104 @@
+// Endpoints for load balancers and orchestrators. Liveness says the process can
+// answer at all. Readiness says it can do useful work.
+
+import tasks
+
+/// Something the application needs, such as its database.
+pub trait ReadinessCheck: Send {
+    /// Return `.err` with a reason when the dependency is unusable. The check
+    /// runs on every probe, so keep it cheap.
+    func check() -> Result<Void, String>
+}
+
+struct NamedCheck {
+    let name: String
+    let check: any ReadinessCheck & Send
+}
+
+/// The outcome of one readiness check.
+pub struct CheckResult: Encode, Decode, Equatable, Debug {
+    pub let name: String
+    pub let ok: Bool
+    /// Why it failed. Hidden unless `exposingReasons` was used.
+    pub let reason: String? = nil
+}
+
+/// The body of a readiness answer.
+pub struct HealthReport: Encode, Decode, Equatable, Debug {
+    pub let ready: Bool
+    pub let checks: [CheckResult]
+}
+
+/// Answers `/livez` and `/readyz`.
+///
+/// ```finch,ignore
+/// let routes = wisp.Health.new().checking("database", database).attached(to: routes)
+/// ```
+pub struct Health {
+    let checks: [NamedCheck] = []
+    let timeoutMs: Int = 2000
+    let expose: Bool = false
+}
+
+impl Health {
+    pub static func new() -> Health { Health() }
+
+    /// Require `check` to pass before the application counts as ready.
+    pub func checking<C: ReadinessCheck>(_ name: String, _ check: C) -> Health {
+        let boxed: any ReadinessCheck & Send = check
+        return self.copy(checks: self.checks.appending(NamedCheck(name: name, check: boxed)))
+    }
+
+    /// How long each check may take before it counts as failed. Two seconds by default.
+    pub func withTimeout(ms: Int) -> Health {
+        precondition(ms > 0)
+        return self.copy(timeoutMs: ms)
+    }
+
+    /// Include failure reasons in the answer. They can name internal hosts, so
+    /// use this only where strangers cannot ask.
+    pub func exposingReasons() -> Health { self.copy(expose: true) }
+
+    /// Add `GET /livez` and `GET /readyz` within the current group.
+    pub func attached(to routes: Routes) -> Routes {
+        routes
+            .get("/livez") { _ in self.live() }.named("health.live")
+            .get("/readyz") { _ in self.ready() }.named("health.ready")
+    }
+
+    /// 200 whenever the process can answer. A failing dependency must not
+    /// change this, or an orchestrator would restart a healthy process.
+    pub func live() -> Reply { text("ok").map { response in response.withHeader("Cache-Control", "no-store") } }
+
+    /// 200 when every check passes, otherwise 503.
+    pub func ready() -> Reply {
+        let report = self.report()
+        return json(report, status: if report.ready { 200 } else { 503 })
+            .map { response in response.withHeader("Cache-Control", "no-store") }
+    }
+
+    /// Run every check at once.
+    pub func report() -> HealthReport {
+        if self.checks.isEmpty { return HealthReport(ready: true, checks: []) }
+        let results = self.checks.parMapOrdered(limit: 16) { entry in self.run(entry) }
+        return HealthReport(ready: results.allSatisfy { result in result.ok }, checks: results)
+    }
+
+    func run(_ entry: NamedCheck) -> CheckResult {
+        let outcome = tasks.withTimeout(milliseconds: self.timeoutMs) { entry.check.check() }
+        return match outcome {
+            case .ok(_) => CheckResult(name: entry.name, ok: true)
+            case let .err(error) => {
+                let reason = match error {
+                    case .expired => "timed out"
+                    case let .operation(why) => why
+                }
+                CheckResult(name: entry.name, ok: false, reason: if self.expose {
+                    .some(reason)
+                } else {
+                    nil
+                })
+            }
+        }
+    }
+}

@@ -145,7 +145,7 @@ pub func renderAbort(_ abort: Abort, requestId: String, asHtml: Bool, exposeFaul
         abort.reason
     }
     var response = if asHtml {
-        http.Response.bytes(abort.status, errorPage(abort.status, reason).utf8.toArray(), contentType: "text/html; charset=utf-8")
+        http.Response.bytes(abort.status, errorPage(abort.status, reason, requestId).utf8.toArray(), contentType: "text/html; charset=utf-8")
     } else {
         let detail = ErrorDetail(status: abort.status, reason: reason, fields: abort.fields, requestId: requestId)
         let body = json.encode(ErrorBody(error: detail)).unwrapOr("{\"error\":{}}")
@@ -157,11 +157,16 @@ pub func renderAbort(_ abort: Abort, requestId: String, asHtml: Bool, exposeFaul
     return response
 }
 
-func errorPage(_ status: Int, _ reason: String) -> String {
+func errorPage(_ status: Int, _ reason: String, _ requestId: String) -> String {
     let safe = escapeHtml(reason)
+    let reference = if requestId.isEmpty {
+        ""
+    } else {
+        "<p><small>Request \(escapeHtml(requestId))</small></p>"
+    }
     return "<!doctype html><html><head><meta charset=\"utf-8\"><title>\(status)</title></head>" +
         "<body style=\"font-family:system-ui;margin:4rem auto;max-width:32rem\">" +
-        "<h1>\(status)</h1><p>\(safe)</p></body></html>"
+        "<h1>\(status)</h1><p>\(safe)</p>\(reference)</body></html>"
 }
 
 /// Escape text for an HTML body or a double-quoted attribute.
