@@ -1,8 +1,11 @@
+// Starts folio with the options it was given.
+
 import cli
 import folio
 import fs
 import http
 import process
+import wisp
 
 func main() -> Result<Void, String> {
     let options = cli.Command.new("folio")
@@ -16,6 +19,9 @@ func main() -> Result<Void, String> {
         .option(cli.Opt.string("cluster-secret-file", default: "", help: "file with the secret all servers share, instead of FOLIO_CLUSTER_SECRET"))
         .option(cli.Opt.string("peer-ca-file", default: "", help: "certificate authority to trust for wss:// peers"))
         .flag(cli.Flag.bool("renamed", help: "take a new name in the cluster, once, after copying or restoring the database"))
+        .option(cli.Opt.string("mail-settings", default: "", help: "a TOML file, see mail_settings.finch"))
+        .option(cli.Opt.string("mail-folder", default: "", help: "where letters go without a mail server"))
+        .option(cli.Opt.string("trusted-proxies", default: "", help: "networks of your proxies, as in 10.0.0.0/8,127.0.0.1"))
         .parseProcess()
         .mapError { e in e.message() }?
     let address = options.string("node-address")
@@ -28,15 +34,28 @@ func main() -> Result<Void, String> {
     let app = folio.Folio.open(options.string("database"), cluster, renamed: options.bool("renamed"))?
     let assets = folio.Assets.load(from: options.string("assets"))
         .mapError { e in f"cannot read the client files, run client/build.sh first: {e!r}" }?
-    let kernel = folio.app(app.library, store: app.store, assets: assets, secure: options.bool("secure-cookies"))
-        .mapError { e in e.description() }?
+    let settings = folio.MailSettings.load(file: options.string("mail-settings"), environment: process.envMap())?
     // Every open editor holds a slot for as long as it stays connected.
     let server = http.Server.bind(options.string("listen"), maxInFlight: 1024).mapError { e in e.description() }?
     var nodes: http.Server? = nil
     if let address = cluster.address { nodes = .some(http.Server.bind(address, maxInFlight: 128).mapError { e in e.description() }?) }
-    print("folio is at http://127.0.0.1:\(server.localPort())/")
+    let here = "http://127.0.0.1:\(server.localPort())"
+    let named = options.string("mail-folder")
+    let folder = if named.isEmpty { options.string("database") + "-mail" } else { named }
+    let post = settings.post(folder: folder, fallback: here)?
+    let kernel = folio.app(
+        app.library, store: app.store, assets: assets, secure: options.bool("secure-cookies"),
+        post: post, proxies: proxies(options.string("trusted-proxies"))?
+    ).mapError { e in e.description() }?
+    print("folio is at \(here)/")
+    if !settings.hasServer() { print("no mail server is configured, so letters are saved in \(folder) and not sent") }
     if let address = cluster.address { print("other servers reach \(app.store.journal.node) at \(address)") }
-    return app.serve(kernel, on: server, nodes: nodes)
+    return withScope { scope in
+        scope.spawn { post.queue.run() }
+        let result = app.serve(kernel, on: server, nodes: nodes)
+        post.queue.close()
+        return result
+    }
 }
 
 // The parser keeps only the last value of an option.
@@ -59,4 +78,10 @@ func contents(_ path: String) -> Result<String?, String> {
 func secret(_ path: String) -> Result<String?, String> {
     if path.isEmpty { return .ok(process.envVar("FOLIO_CLUSTER_SECRET").map { text in text.trimmed() }) }
     return contents(path)
+}
+
+func proxies(_ list: String) -> Result<wisp.TrustedProxies?, String> {
+    if list.isEmpty { return .ok(nil) }
+    let networks = list.split(separator: ",").map { each in each.trimmed() }
+    return .ok(.some(wisp.TrustedProxies.networks(networks).mapError { e in "trusted proxies: " + e.description() }?))
 }

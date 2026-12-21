@@ -17,6 +17,11 @@ impl Node {
     func deliver(_ received: Received) {
         for (id, edits) in received.edits { self.library.opened(id)?.learn(edits) }
         for id in received.access { self.library.opened(id)?.recheck() }
+        for account in received.signedOut { self.library.disconnect(account) }
+        for account in received.renamed {
+            if let person = self.store.person(id: account)
+                .unwrapOr(nil) { self.library.rename(person) }
+        }
         var stale = received.access
         for (id, edits) in received.edits {
             if self.library.opened(id).isSome || stale.contains(id) { continue }

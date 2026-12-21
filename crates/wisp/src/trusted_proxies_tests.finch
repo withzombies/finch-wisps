@@ -1,5 +1,6 @@
 // What `TrustedProxies` believes, and what it refuses to believe.
 
+// Stands in for the server, which knows who connected.
 struct PeerStub {
     let address: String
 }

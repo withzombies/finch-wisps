@@ -3,7 +3,8 @@
 
 import log
 
-/// Logs the method, path, status, duration, request id and signed-in user.
+/// Logs the method, path, status, duration, request id, client address and
+/// signed-in user.
 /// It never logs query strings, headers or bodies, which often hold secrets.
 /// A 5xx is logged as an error with the reason that the client does not see.
 pub struct AccessLog<S: log.LogSink> {
@@ -53,6 +54,7 @@ impl<S: log.LogSink> Middleware for AccessLog<S> {
             log.Attr.float("duration_ms", Float64(micros) / 1000.0),
         ]
         if !facts.id.isEmpty { attrs = attrs.appending(log.Attr.str("request_id", printable(facts.id))) }
+        if let address = facts.clientIp { attrs = attrs.appending(log.Attr.str("client", printable(address))) }
         if let user = facts.userId { attrs = attrs.appending(log.Attr.str("user_id", printable(user))) }
         if case let .err(abort) = reply, abort.isServerFault() {
             attrs = attrs.appending(log.Attr.str("reason", printable(abort.reason)))

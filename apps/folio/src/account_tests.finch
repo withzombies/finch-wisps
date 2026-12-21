@@ -1,0 +1,212 @@
+// Addresses, mailed links and passwords, through the API as a browser uses it.
+// The mail is kept in memory, and the tests follow the links they find in it.
+
+import tasks
+@Test import tempfile
+
+struct Site {
+    let kernel: wisp.Kernel
+    let store: Store
+    let library: Library
+    let mail: wisp_mail.MemoryMailer
+    let queue: wisp_mail.MailQueue
+}
+
+impl Site {
+    static func new(proxies: wisp.TrustedProxies? = nil) -> Site? {
+        let mail = wisp_mail.MemoryMailer.new()
+        let queue = wisp_mail.MailQueue.new(mail)
+        let assets = Assets(page: "page", script: "", editor: "", style: "")
+        guard let store = Store.open(":memory:").ok(),
+        let from = wisp_mail.Address.new("folio@example.com").ok() else { return nil }
+        let post = Post.new(queue, from: from, origin: "https://folio.example.com")
+        let library = Library.over(store)
+        let kernel = app(library, store: store, assets: assets, secure: false, post: post, proxies: proxies)
+        guard let kernel = kernel.ok() else { return nil }
+        return .some(Site(kernel: kernel, store: store, library: library, mail: mail, queue: queue))
+    }
+
+    func stranger() -> Browser { Browser(kernel: self.kernel, cookie: "") }
+
+    // Send what waits, and return the newest letter to `address`.
+    func letter(to address: String, count: Int) -> String {
+        for _ in 0..<1000 {
+            let all = self.mail.sent().filter { each in each.to.contains(where: { to in to.address() == address }) }
+            if all.count >= count { return all.last.map { each in each.subject + "\n" + each.text } ?? "" }
+            tasks.sleep(milliseconds: 5)
+        }
+        return ""
+    }
+
+    // A site whose mail is being delivered while `body` runs.
+    static func open(proxies: wisp.TrustedProxies? = nil, _ body: (Site) -> Void) {
+        guard let site = Site.new(proxies: proxies) else {
+            #expect(false)
+            return
+        }
+        par let running = site.queue.run()
+        body(site)
+        site.queue.close()
+        _ = running
+    }
+
+    // An account with a confirmed address of its own.
+    func confirmed(_ name: String, _ address: String) -> Browser {
+        let person = visitor(self.kernel, name)
+        #expect(person.post("/api/account/email", form(["address": address, "password": "correct horse"])).status == 200)
+        let token = tokenIn(self.letter(to: address, count: 1))
+        #expect(self.stranger().post("/api/email/confirm", form(["token": token])).status == 200)
+        return person
+    }
+}
+
+func form(_ fields: [String: String]) -> String { json.encode(fields).unwrapOr("") }
+
+func tokenIn(_ letter: String) -> String {
+    let rest = strings.splitOnce(letter, separator: "#")?.1 ?? ""
+    return rest.split(separator: "\n").first ?? ""
+}
+
+func body(_ reply: http.Response) -> String { reply.text().unwrapOr("") }
+
+func signInWith(_ site: Site, _ name: String, _ password: String) -> Int {
+    site.stranger().post("/api/login", form(["name": name, "password": password])).status
+}
+
+@Test
+func anAddressCountsOnceItIsConfirmed() {
+    Site.open { site in
+        let ada = visitor(site.kernel, "ada")
+        let change = { (address: String, password: String) in
+            ada.post("/api/account/email", form(["address": address, "password": password]))
+        }
+        #expect(change("ada@example.com", "wrong horse").status == 403)
+        #expect(change("ada@example.com\nBcc: x@example.com", "correct horse").status == 400)
+        #expect(body(change("Ada@example.com", "correct horse")).contains(#""email":null,"pending":"Ada@example.com""#))
+        let letter = site.letter(to: "Ada@example.com", count: 1)
+        #expect(letter.contains("https://folio.example.com/confirm#"))
+        let token = form(["token": tokenIn(letter)])
+        // Whoever sees the token's stored form cannot use it.
+        #expect(!f"{site.store.facts("email-pending")!r}".contains(tokenIn(letter).split(separator: ".").last ?? "?"))
+        let spoiled = form(["token": tokenIn(letter) + "0"])
+        #expect(site.stranger().post("/api/email/confirm", spoiled).status == 410)
+        #expect(site.stranger().post("/api/email/confirm", token).status == 200)
+        #expect(site.stranger().post("/api/email/confirm", token).status == 410)
+        #expect(body(ada.get("/api/account")).contains(#""email":"Ada@example.com","pending":null"#))
+        #expect(site.stranger().get("/api/account").status == 401)
+
+        #expect(change("", "correct horse").status == 200)
+        #expect(site.letter(to: "Ada@example.com", count: 2).contains("removed"))
+        #expect(body(ada.get("/api/account")).contains(#""email":null"#))
+    }
+}
+
+@Test
+func oneAddressServesOneAccount() {
+    Site.open { site in
+        let _ = site.confirmed("ada", "ada@example.com")
+        let eve = visitor(site.kernel, "eve")
+        let taken = eve.post("/api/account/email", form(["address": "ADA@example.com", "password": "correct horse"]))
+        let free = visitor(site.kernel, "bob").post("/api/account/email", form(["address": "new@example.com", "password": "correct horse"]))
+        // Eve sees what anybody sees. Only the reader of the letter learns more.
+        #expect(taken.status == 200 && free.status == 200)
+        let token = tokenIn(site.letter(to: "ADA@example.com", count: 1))
+        #expect(eve.post("/api/email/confirm", form(["token": token])).status == 409)
+        #expect(body(eve.get("/api/account")).contains(#""email":null"#))
+    }
+}
+
+@Test
+func aResetEndsEverySession() {
+    Site.open { site in
+        let ada = site.confirmed("ada", "Ada@Example.com")
+        #expect(ada.get("/api/me").status == 200)
+        let stranger = site.stranger()
+        let ask = { (address: String) in stranger.post("/api/password/forgot", form(["address": address])) }
+        let known = ask("ada@example.com")
+        let unknown = ask("nobody@example.com")
+        #expect(known.status == 204 && unknown.status == 204 && known.body == unknown.body)
+        // The letter goes to the address that was confirmed, not the one typed.
+        let first = site.letter(to: "Ada@Example.com", count: 2)
+        #expect(ask("ADA@example.com").status == 204)
+        let second = site.letter(to: "Ada@Example.com", count: 3)
+        #expect(first.contains("/reset#") && tokenIn(first) != tokenIn(second))
+
+        let reset = { (token: String, password: String) in
+            stranger.post("/api/password/reset", form(["token": token, "password": password]))
+        }
+        #expect(reset(tokenIn(first), "short").status == 400)
+        #expect(ada.get("/api/me").status == 200)
+        #expect(reset(tokenIn(first), "a new password").status == 200)
+        #expect(ada.get("/api/me").status == 401)
+        // Neither link works now, though the second was never used.
+        #expect(reset(tokenIn(first), "another password").status == 410)
+        #expect(reset(tokenIn(second), "another password").status == 410)
+        #expect(signInWith(site, "ada", "correct horse") == 401 && signInWith(site, "ada", "a new password") == 200)
+        #expect(site.letter(to: "Ada@Example.com", count: 4).contains("password was changed"))
+        #expect(site.mail.sent().filter { each in each.to.contains(where: { to in to.address() == "nobody@example.com" }) }.isEmpty)
+    }
+}
+
+@Test
+func onePersonCanChangeTheirAccount() {
+    Site.open { site in
+        let ada = visitor(site.kernel, "ada")
+        _ = visitor(site.kernel, "lin")
+        let phone = Browser(kernel: site.kernel, cookie: site.stranger().post("/api/login", form(["name": "ada", "password": "correct horse"])).headers.get("Set-Cookie") ?? "")
+        #expect(phone.get("/api/me").status == 200)
+        #expect(ada.put("/api/account", form(["name": "lin", "display": ""])).status == 409)
+        #expect(ada.put("/api/account", form(["name": "Not ok", "display": ""])).status == 400)
+        #expect(body(ada.put("/api/account", form(["name": "ada.l", "display": "Ada\nL"]))).contains(#""name":"ada.l","display":"Ada L""#))
+        #expect(body(phone.get("/api/me")).contains("Ada L"))
+
+        #expect(ada.post("/api/account/password", form(["current": "wrong", "password": "a new password"])).status == 403)
+        let changed = ada.post("/api/account/password", form(["current": "correct horse", "password": "a new password"]))
+        let renewed = Browser(kernel: site.kernel, cookie: (changed.headers.get("Set-Cookie") ?? "").split(separator: ";").first ?? "")
+        #expect(changed.status == 200 && renewed.get("/api/me").status == 200)
+        #expect(phone.get("/api/me").status == 401 && ada.get("/api/me").status == 401)
+
+        let alone = renewed.post("/api/account/sign-out-others", "")
+        let last = Browser(kernel: site.kernel, cookie: (alone.headers.get("Set-Cookie") ?? "").split(separator: ";").first ?? "")
+        #expect(renewed.get("/api/me").status == 401 && last.get("/api/me").status == 200)
+        #expect(signInWith(site, "ada.l", "a new password") == 200 && signInWith(site, "ada", "a new password") == 401)
+    }
+}
+
+@Test
+func aSessionStartedWithAnOldPasswordIsWorthless() {
+    // Another server may accept the old password until it hears of the new one.
+    guard let store = Store.open(":memory:").ok() else {
+        #expect(false)
+        return
+    }
+    let ada = person(store, "ada")
+    let proven = store.provenLogin(name: "ada", password: "correct horse")
+    guard let hash = crypto.hashPassword("a new password").ok(), let seal = proven.ok()?.1 else {
+        #expect(false)
+        return
+    }
+    #expect(store.setPassword(of: ada.id, hashed: hash).isOk)
+    let late = store.startSession(for: ada, seal: seal).unwrapOr("")
+    #expect(store.person(forSession: late) == .ok(nil))
+    let good = store.startSession(for: ada).unwrapOr("")
+    #expect(store.person(forSession: good) == .ok(.some(ada)))
+    #expect(store.setFact(generationKind, ada.id, .some("from elsewhere")).isOk && store.person(forSession: good) == .ok(nil))
+}
+
+@Test
+func lettersAndLinksAreLimited() {
+    Site.open { site in
+        let stranger = site.stranger()
+        let ask = { (address: String) in stranger.post("/api/password/forgot", form(["address": address])).status }
+        for _ in 0..<5 { #expect(ask("nobody@example.com") == 204) }
+        #expect(ask("Nobody@example.com") == 429 && ask("somebody@example.com") == 204)
+        let person = visitor(site.kernel, "ada")
+        for n in 0..<30 {
+            #expect(person.post("/api/account/email", form(["address": "a\(n)@example.com", "password": "correct horse"])).status == 200)
+        }
+        #expect(person.post("/api/account/email", form(["address": "z@example.com", "password": "correct horse"])).status == 429)
+        let huge = form(["address": "x".repeating(20_000) + "@example.com"])
+        #expect(stranger.post("/api/password/forgot", huge).status == 413)
+    }
+}

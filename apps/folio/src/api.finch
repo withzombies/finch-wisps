@@ -27,6 +27,7 @@ struct SignUp: Decode {
     let name: String
     let display: String
     let password: String
+    let email: String? = nil
 }
 
 struct SignIn: Decode {
@@ -51,21 +52,32 @@ pub struct Sharing: Encode, Decode, Equatable, Debug {
     pub let members: [Member]
 }
 
-func api(_ routes: wisp.Routes, _ library: Library, _ store: Store, _ secure: Bool) -> wisp.Routes {
-    let attempts = wisp.Throttle.new(limit: 10, windowMs: 300_000)
+func api(_ routes: wisp.Routes, _ library: Library, _ store: Store, _ desk: Desk) -> wisp.Routes {
     return routes
         .post("/signup") { req in
             let form: SignUp = req.json()?
+            let typed = (form.email ?? "").trimmed()
+            let address: wisp_mail.Address? = if typed.isEmpty {
+                nil
+            } else {
+                .some(mailable(typed)?)
+            }
+            desk.limits.signUps.use(req)?
             let person = store.signUp(name: form.name, display: form.display, password: form.password)
                 .orAbort()?
-            return signIn(person, store, secure)
+            // The account exists by now. Mail that cannot go out can be asked for again.
+            if let address, desk.limits.letter(req, "confirm", by: person, to: address).isOk {
+                _ = askToConfirm(person, address, store.seal(of: person.id).orAbort()?, desk)
+            }
+            return signIn(person, store.startSession(for: person).orAbort()?, desk.secure)
         }
         .post("/login") { req in
             let form: SignIn = req.json()?
-            attempts.use(form.name, now: store.now())?
-            let person = store.checkLogin(name: form.name, password: form.password).orAbort()?
-            attempts.reset(form.name)
-            return signIn(person, store, secure)
+            desk.limits.signIn(req, form.name)?
+            let (person, seal) = store.provenLogin(name: form.name, password: form.password)
+                .orAbort()?
+            desk.limits.signedIn(req, form.name)
+            return signIn(person, store.startSession(for: person, seal: seal).orAbort()?, desk.secure)
         }
         .post("/logout") { req in
             if let token = req.cookie(sessionCookie) { store.endSession(token).orAbort()? }
@@ -118,8 +130,7 @@ func api(_ routes: wisp.Routes, _ library: Library, _ store: Store, _ secure: Bo
         }
 }
 
-func signIn(_ person: Person, _ store: Store, _ secure: Bool) -> wisp.Reply {
-    let token = store.startSession(for: person).orAbort()?
+func signIn(_ person: Person, _ token: String, _ secure: Bool) -> wisp.Reply {
     let cookie = wisp.Cookie(name: sessionCookie, value: token, maxAgeSeconds: .some(sessionSeconds), secure: secure)
     return wisp.withCookie(wisp.json(person), cookie)
 }

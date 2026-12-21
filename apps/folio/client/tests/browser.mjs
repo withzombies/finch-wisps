@@ -7,8 +7,9 @@ import { World } from "./browser/harness.mjs";
 import * as writing from "./browser/writing.mjs";
 import * as together from "./browser/together.mjs";
 import * as around from "./browser/around.mjs";
+import * as accounts from "./browser/accounts.mjs";
 
-const scenarios = [writing, together, around].flatMap((module) => Object.entries(module));
+const scenarios = [writing, together, around, accounts].flatMap((module) => Object.entries(module));
 let failed = 0;
 const run = async ([name, scenario]) => {
   const title = name.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`);

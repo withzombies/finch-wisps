@@ -8,9 +8,13 @@ import Browser.Navigation as Nav
 import Editor.Frame as Frame
 import Editor.Layout as Layout
 import Html
+import Page.Account as Account
+import Page.Confirm as Confirm
 import Page.Documents as Documents
 import Page.Editor as Editor
+import Page.Invitation as Invitation
 import Page.Login as Login
+import Page.Recover as Recover
 import Route exposing (Route(..))
 import Task
 import Time
@@ -30,6 +34,10 @@ type Page
     = LoginPage Login.Model
     | DocumentsPage Documents.Model
     | EditorPage Layout.Model
+    | AccountPage Account.Model
+    | RecoverPage Recover.Model
+    | ConfirmPage Confirm.Model
+    | InvitationPage Invitation.Model
     | MissingPage
 
 
@@ -41,6 +49,10 @@ type Msg
     | LoginSaid Login.Msg
     | DocumentsSaid Documents.Msg
     | EditorSaid Layout.Msg
+    | AccountSaid Account.Msg
+    | RecoverSaid Recover.Msg
+    | ConfirmSaid Confirm.Msg
+    | InvitationSaid Invitation.Msg
 
 
 main : Program Flags Model Msg
@@ -93,6 +105,21 @@ open model =
                         id
             in
             ( { model | page = EditorPage page }, Cmd.map EditorSaid cmd )
+
+        Route.Account ->
+            Account.init model.key |> on model AccountPage AccountSaid
+
+        Forgot ->
+            ( { model | page = RecoverPage Recover.forgot }, Cmd.none )
+
+        Reset token ->
+            ( { model | page = RecoverPage (Recover.choose token) }, Cmd.none )
+
+        Route.Confirm token ->
+            ( { model | page = ConfirmPage (Confirm.init token) }, Cmd.none )
+
+        Invite token ->
+            Invitation.init model.key token |> on model InvitationPage InvitationSaid
 
         Missing ->
             ( { model | page = MissingPage }, Cmd.none )
@@ -155,6 +182,18 @@ update msg model =
         ( EditorSaid inner, EditorPage page ) ->
             Editor.update model.clock inner page |> on model EditorPage EditorSaid
 
+        ( AccountSaid inner, AccountPage page ) ->
+            Account.update inner page |> on model AccountPage AccountSaid
+
+        ( RecoverSaid inner, RecoverPage page ) ->
+            Recover.update inner page |> on model RecoverPage RecoverSaid
+
+        ( ConfirmSaid inner, ConfirmPage page ) ->
+            Confirm.update inner page |> on model ConfirmPage ConfirmSaid
+
+        ( InvitationSaid inner, InvitationPage page ) ->
+            Invitation.update inner page |> on model InvitationPage InvitationSaid
+
         _ ->
             -- An answer for a page that has been left.
             ( model, Cmd.none )
@@ -199,6 +238,18 @@ view model =
 
         EditorPage page ->
             { title = Layout.title page ++ ", Folio", body = [ Html.map EditorSaid (Layout.view model.clock page) ] }
+
+        AccountPage page ->
+            { title = "Your account, Folio", body = [ Html.map AccountSaid (Account.view page) ] }
+
+        RecoverPage page ->
+            { title = "Choose a password, Folio", body = [ Html.map RecoverSaid (Recover.view page) ] }
+
+        ConfirmPage page ->
+            { title = "Confirm your address, Folio", body = [ Html.map ConfirmSaid (Confirm.view page) ] }
+
+        InvitationPage page ->
+            { title = "Invitation, Folio", body = [ Html.map InvitationSaid (Invitation.view page) ] }
 
         MissingPage ->
             { title = "Not found, Folio", body = [ Frame.missing ] }

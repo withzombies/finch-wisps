@@ -17,7 +17,8 @@ pub func converse(
     _ channel: websocket.Connection,
     on document: Document,
     store: Store,
-    person: Person
+    person: Person,
+    session: String
 ) -> Result<Void, websocket.WebSocketError> {
     let opening = channel.receive()?
     guard case let .text(text) = opening, let hello = readHello(text) else {
@@ -35,6 +36,12 @@ pub func converse(
     let sender = channel.sender()?
     let outbox = peer.outbox
     if !document.join(peer, having: hello.version, void: hello.void) { return refuse(channel, "you do not have access to this document") }
+    // The session was checked when the socket opened, and it may have ended while
+    // this was waiting for a hello. From here on `disconnect` finds the peer.
+    if store.person(forSession: session).unwrapOr(nil)?.id != .some(person.id) {
+        document.leave(peer)
+        return refuse(channel, "you have been signed out")
+    }
     par let delivered = deliver(outbox, to: sender)
     let result = receiveEdits(channel, document, peer)
     document.leave(peer)

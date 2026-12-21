@@ -11,6 +11,8 @@ pub struct RequestFacts: Equatable, Debug {
     pub let route: String? = nil
     /// The id of the signed-in caller.
     pub let userId: String? = nil
+    /// The visitor's address, as in `Request.clientIp()`.
+    pub let clientIp: String? = nil
 }
 
 struct Span {
@@ -24,9 +26,9 @@ class Trail {
 }
 
 impl Trail {
-    static func new() -> Trail {
+    static func new(clientIp: String?) -> Trail {
         let none: [Span] = []
-        return Trail(facts: Mutex(RequestFacts()), spans: Mutex(none))
+        return Trail(facts: Mutex(RequestFacts(clientIp: clientIp)), spans: Mutex(none))
     }
 
     func note(_ change: (RequestFacts) -> RequestFacts) { _ = self.facts.update(change) }
@@ -37,13 +39,13 @@ impl Request {
     /// to include what inner middleware and the router found out.
     pub func facts() -> RequestFacts {
         if let trail = self.trail { return trail.facts.read() }
-        return RequestFacts(id: self.id, userId: self.principal.map { person in person.id })
+        return RequestFacts(id: self.id, userId: self.principal.map { person in person.id }, clientIp: self.clientIp())
     }
 
     /// The request with a trail, keeping the one it has.
     func tracked() -> Request {
         if self.trail.isSome { return self }
-        return self.copy(trail: .some(Trail.new()))
+        return self.copy(trail: .some(Trail.new(clientIp: self.clientIp())))
     }
 
     func noteRoute(_ pattern: String) {

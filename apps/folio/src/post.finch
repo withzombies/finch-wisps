@@ -1,0 +1,149 @@
+// Letters folio writes, and the way out for them. What strangers may have
+// written, such as a title, is shortened and quoted, and left out if it could
+// pass for a link: the letter goes to people who trust folio, not its author.
+
+import wisp_mail
+
+/// Everything needed to send mail: the queue, who it is from, and the address
+/// that links point to. The address is configured and never taken from a
+/// request, whose `Host` header anybody can choose.
+pub struct Post {
+    pub let queue: wisp_mail.MailQueue
+    let from: wisp_mail.Address
+    let origin: String
+}
+
+impl Post {
+    /// `origin` is where people reach folio, such as `https://folio.example.com`.
+    pub static func new(_ queue: wisp_mail.MailQueue, from: wisp_mail.Address, origin: String) -> Post {
+        Post(queue: queue, from: from, origin: origin)
+    }
+
+    /// The token follows a `#`. Browsers keep that part to themselves, so it does
+    /// not appear in this server's log, a proxy's or a `Referer` header.
+    func link(_ page: String, _ token: String) -> String { self.origin + "/" + page + "#" + token }
+
+    func send(_ letter: wisp_mail.Message, _ kind: String) -> Result<Void, wisp.Abort> {
+        if self.queue.add(letter, kind: kind) { return .ok(()) }
+        return .err(wisp.Abort.unavailable("too much mail is waiting, try again later"))
+    }
+
+    func write(to address: String, _ subject: String, _ parts: [Passage]) -> Result<wisp_mail.Message, wisp_mail.MailError> {
+        let to = wisp_mail.Address.new(address)?
+        let text = parts.map { part in part.plain() }.join("\n\n") + "\n"
+        let html = parts.map { part in part.html() }.join("\n")
+        return .ok(wisp_mail.Message.new(from: self.from, to: [to], subject: subject, text: text)
+                .withHtml("<!doctype html>\n<div style=\"font: 16px/1.5 sans-serif; max-width: 34em\">\n" + html + "\n</div>\n")
+                .sentByProgram())
+    }
+
+    func confirmation(_ issued: Issued) -> Result<wisp_mail.Message, wisp_mail.MailError> {
+        self.write(to: issued.address, "Confirm your address for Folio", [
+            .words("Someone, probably you, wants to use this address for the Folio account \(unlinked(issued.person.name))."),
+            .action("Confirm this address", self.link("confirm", issued.token)),
+            .words("The link works for a day. If this was not you, ignore this message and nothing will happen."),
+        ])
+    }
+
+    func passwordReset(_ issued: Issued) -> Result<wisp_mail.Message, wisp_mail.MailError> {
+        self.write(to: issued.address, "Choose a new password for Folio", [
+            .words("Someone, probably you, asked for a new password for the Folio account \(issued.person.name)."),
+            .action("Choose a new password", self.link("reset", issued.token)),
+            .words("The link works once, for an hour. If this was not you, ignore this message. Your password stays as it is."),
+        ])
+    }
+
+    func invitation(_ token: String, to address: String, from person: Person, title: String, as role: Role) -> Result<wisp_mail.Message, wisp_mail.MailError> {
+        let who = quotable(person.display) ?? quotable(person.name) ?? "Someone"
+        let what = quotable(title).map { name in "the document “\(name)”" } ?? "a document"
+        let may = match role {
+            case .viewer => "read"
+            case .commenter => "read and comment on"
+            case _ => "edit"
+        }
+        return self.write(to: address, "\(who) shared a document with you", [
+            .words("\(who) invites you to \(may) \(what) in Folio."),
+            .action("Open the invitation", self.link("invite", token)),
+            .words("The link is meant for you alone: whoever opens it can accept. It works once, for two weeks. You need a Folio account, which you can create on the way."),
+        ])
+    }
+
+    /// Tell someone about a change to their account, in case it was not theirs.
+    func notice(to address: String, _ person: Person, _ change: String) -> Result<wisp_mail.Message, wisp_mail.MailError> {
+        self.write(to: address, "Your Folio account was changed", [
+            .words("\(change) for the Folio account \(person.name)."),
+            .words("If this was not you, choose a new password at once:"),
+            .action("Choose a new password", self.origin + "/forgot"),
+        ])
+    }
+
+    /// The same for an address that the account has lost. It cannot be used for a
+    /// new password any more, so what is left is the old way in.
+    func farewell(to address: String, _ person: Person, _ change: String) -> Result<wisp_mail.Message, wisp_mail.MailError> {
+        self.write(to: address, "Your Folio account was changed", [
+            .words("\(change) for the Folio account \(person.name)."),
+            .words("If this was not you, somebody else knows your password. Sign in, then change the password and the address at once:"),
+            .action("Open your account", self.origin + "/account"),
+        ])
+    }
+}
+
+enum Passage {
+    case words(String)
+    case action(String, String)
+}
+
+impl Passage {
+    func plain() -> String {
+        match self {
+            case let .words(text) => text
+            case let .action(label, link) => label + ":\n" + link
+        }
+    }
+
+    func html() -> String {
+        match self {
+            case let .words(text) => "<p>" + wisp_mail.escapeHtml(text) + "</p>"
+            case let .action(label, link) => {
+                let address = wisp_mail.escapeHtml(link)
+                return "<p><a href=\"\(address)\">\(wisp_mail.escapeHtml(label))</a></p>"
+            }
+        }
+    }
+}
+
+// Words that somebody else chose, or nil if a mail program might make a link of
+// them, as it does with `example.com`.
+func quotable(_ text: String) -> String? {
+    let line = shownName(text)
+    if line.isEmpty || line.contains("://") || line.contains("@") { return nil }
+    let bytes = line.utf8.toArray()
+    for (index, byte) in bytes.enumerated() {
+        // Bytes above 127 begin other letters, which domains may have as well.
+        guard byte == 46, let next = bytes.get(index + 1) else { continue }
+        if next > 127 || (next >= 97 && next <= 122) || (next >= 65 && next <= 90) { return nil }
+    }
+    // Full stops of other scripts work in domains too.
+    if line.contains("\u{3002}") || line.contains("\u{ff0e}") || line.contains("\u{ff61}") { return nil }
+    return .some(line)
+}
+
+// An account name for a letter to somebody who may never have heard of the
+// account. Names may look like domains, which mail programs turn into links.
+func unlinked(_ name: String) -> String { name.replacing(".", with: " (dot) ") }
+
+/// Written by the queue and not by the request. The request then takes as long
+/// for an address without an account as for one with.
+struct ResetLetter {
+    let registrar: Registrar
+    let post: Post
+    let typed: String
+}
+
+impl wisp_mail.Letter for ResetLetter {
+    func compose() -> wisp_mail.Message? {
+        guard let found = self.registrar.askToReset(self.typed)
+            .ok(), let issued = found else { return nil }
+        return self.post.passwordReset(issued).ok()
+    }
+}

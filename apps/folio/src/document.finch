@@ -132,6 +132,28 @@ impl Document {
         self.announce(peer, at: .some((anchor, head)))
     }
 
+    /// Close every connection of one person. Those that still have a valid
+    /// session connect again by themselves.
+    pub func disconnect(_ account: String) {
+        let gone = self.seats.filter { seat in seat.peer.person.id == account }
+        self.seats = self.seats.filter { seat in seat.peer.person.id != account }
+        for seat in gone {
+            seat.peer.outbox.close()
+            self.farewell(seat.peer)
+        }
+    }
+
+    /// Tell everyone the name that someone has now.
+    pub func rename(_ person: Person) {
+        var sites: [String: Person] = [:]
+        for (site, known) in self.people {
+            if known.id == person.id && known != person { sites[site] = person }
+        }
+        if sites.isEmpty { return }
+        for (site, _) in sites { self.people[site] = person }
+        self.tell(.known(people: sites), except: 0)
+    }
+
     /// Apply changed permissions to everyone connected, at once.
     pub func recheck() {
         let changed = self.judgeAgain()

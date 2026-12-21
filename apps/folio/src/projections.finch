@@ -6,20 +6,26 @@ import json
 import sql
 import sqlite
 
-/// Kind "account", by account id.
-struct AccountRecord: Encode, Decode {
+/// Kind "account", by account id. The password's hash is a fact of its own, or a
+/// change of name on one server could undo a change of password on another.
+struct AccountRecord: Encode, Decode, Equatable {
     /// The name asked for. See `settleName` for the name in use.
     let name: String
     let display: String
-    let password: String
-    let created: Int
+    /// When the account took that name.
+    let named: Int
 }
+
+/// The hash of an account's password, by account id.
+let passwordKind = "password"
 
 /// Kind "session", by hash of the token. A session that was ended stays until
 /// it would have expired, so that no server can bring it back.
 struct SessionRecord: Encode, Decode {
     let account: String
     let expires: Int
+    /// Must match the account's. See credentials.finch.
+    let seal: String = ""
     let ended: Bool = false
 }
 
@@ -31,11 +37,12 @@ struct DocumentRecord: Encode, Decode {
     let created: Int
 }
 
-let projectionSchema = "CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, claim TEXT NOT NULL, display TEXT NOT NULL, password TEXT NOT NULL, created INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS accounts_by_name ON accounts (name); CREATE INDEX IF NOT EXISTS accounts_by_claim ON accounts (claim); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account TEXT NOT NULL, expires INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, owner TEXT NOT NULL, link TEXT, changed INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS grants (document TEXT NOT NULL, account TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (document, account)); "
+let projectionSchema = "CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, claim TEXT NOT NULL, display TEXT NOT NULL, password TEXT NOT NULL, named INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS accounts_by_name ON accounts (name); CREATE INDEX IF NOT EXISTS accounts_by_claim ON accounts (claim); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account TEXT NOT NULL, expires INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0, seal TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, owner TEXT NOT NULL, link TEXT, changed INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS grants (document TEXT NOT NULL, account TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (document, account)); "
 
 func project(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.SqlError> {
     match fact.kind {
         case "account" => projectAccount(db, fact)
+        case "password" => projectPassword(db, fact)
         case "session" => projectSession(db, fact)
         case "document" => projectDocument(db, fact)
         case "access" => projectAccess(db, fact)
@@ -54,22 +61,32 @@ func encoded<T: Encode>(_ record: T) -> Result<String, sql.SqlError> {
 
 func projectAccount(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.SqlError> {
     let account: AccountRecord = record(fact)?
+    let previous = sql.queryOptional(db, "SELECT claim FROM accounts WHERE id = ?", params: [.text(fact.key)]) { row in row.text("claim") }?
+    // Without a password nobody can sign in, so it does not matter which of the
+    // two facts comes first.
     _ = sql.exec(
         db,
-        "INSERT INTO accounts (id, name, claim, display, password, created) VALUES ($1, $2, $2, $3, $4, $5) ON CONFLICT (id) DO UPDATE SET claim = excluded.claim, display = excluded.display, password = excluded.password, created = excluded.created",
-        params: [.text(fact.key), .text(account.name), .text(account.display), .text(account.password), .int(account.created)]
+        "INSERT INTO accounts (id, name, claim, display, password, named) VALUES ($1, $2, $2, $3, COALESCE((SELECT value FROM facts WHERE kind = $5 AND key = $1), ''), $4) ON CONFLICT (id) DO UPDATE SET claim = excluded.claim, display = excluded.display, named = excluded.named",
+        params: [.text(fact.key), .text(account.name), .text(account.display), .int(account.named), .text(passwordKind)]
     )?
+    // Someone else may have been waiting for the name that is free now.
+    if let previous, previous != account.name { settleName(db, previous)? }
     return settleName(db, account.name)
 }
 
-/// Two people can take one name on servers that cannot reach each other. The
-/// older account keeps it, and any other goes by the name with part of its id
+func projectPassword(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.SqlError> {
+    _ = sql.exec(db, "UPDATE accounts SET password = ? WHERE id = ?", params: [.text(fact.value ?? ""), .text(fact.key)])?
+    return .ok(())
+}
+
+/// Two people can take one name on servers that cannot reach each other. Whoever
+/// took it first keeps it, and any other goes by the name with part of its id
 /// added, which no one can sign up with. Everything else refers to accounts by
 /// id, so documents and access stay with the person they belong to.
 func settleName(_ db: sqlite.SqlitePool, _ claim: String) -> Result<Void, sql.SqlError> {
     _ = sql.exec(
         db,
-        "UPDATE accounts SET name = CASE WHEN id = (SELECT id FROM accounts WHERE claim = $1 ORDER BY created, id LIMIT 1) THEN claim ELSE claim || '~' || substr(id, 1, 8) END WHERE claim = $1",
+        "UPDATE accounts SET name = CASE WHEN id = (SELECT id FROM accounts WHERE claim = $1 ORDER BY named, id LIMIT 1) THEN claim ELSE claim || '~' || substr(id, 1, 8) END WHERE claim = $1",
         params: [.text(claim)]
     )?
     return .ok(())
@@ -79,8 +96,8 @@ func projectSession(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.S
     let session: SessionRecord = record(fact)?
     _ = sql.exec(
         db,
-        "INSERT INTO sessions (token, account, expires, ended) VALUES (?, ?, ?, ?) ON CONFLICT (token) DO UPDATE SET account = excluded.account, expires = excluded.expires, ended = excluded.ended",
-        params: [.text(fact.key), .text(session.account), .int(session.expires), .int(if session.ended {
+        "INSERT INTO sessions (token, account, expires, seal, ended) VALUES (?, ?, ?, ?, ?) ON CONFLICT (token) DO UPDATE SET account = excluded.account, expires = excluded.expires, seal = excluded.seal, ended = excluded.ended",
+        params: [.text(fact.key), .text(session.account), .int(session.expires), .text(session.seal), .int(if session.ended {
             1
         } else {
             0

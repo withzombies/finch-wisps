@@ -1,0 +1,59 @@
+// Who is at the other end: the address that connected, and the visitor's, which
+// differ when a proxy stands in between. See trusted_proxies.finch.
+
+import ip
+
+let peerKey = "wisp.peer"
+
+// Set by `TrustedProxies`. Empty means it could not tell, and then the address
+// of the connection must not be used either, since that is the proxy's.
+let clientKey = "wisp.client-ip"
+let schemeKey = "wisp.scheme"
+
+impl Request {
+    /// Say who opened the connection, as `192.0.2.7` or `192.0.2.7:4711`, for a
+    /// server or a test that knows. Text that is no address clears it.
+    pub func withPeer(_ address: String) -> Request {
+        let tracked = self.withLocal(peerKey, address)
+        let known = tracked.clientIp()
+        self.trail?.note { facts in facts.copy(clientIp: known) }
+        return tracked
+    }
+
+    /// The visitor's address, or nil when it is not known. It comes from
+    /// `TrustedProxies` where that is installed, and otherwise from the
+    /// connection. A request built in a test has none.
+    pub func clientIp() -> String? {
+        if let known = self.local(clientKey) { return if known.isEmpty { nil } else { .some(known) } }
+        return self.peerAddress().map { address in "\(address)" }
+    }
+
+    /// True when `TrustedProxies` learned that the visitor used HTTPS. The
+    /// standard server itself speaks only plain HTTP.
+    pub func isSecure() -> Bool { self.local(schemeKey) == .some("https") }
+
+    func peerAddress() -> ip.IpAddress? {
+        if let text = self.local(peerKey) { return parseAddress(text) }
+        return connectedAddress(self.raw)
+    }
+
+    // Also tells outer layers, such as the access log.
+    func withClient(_ address: ip.IpAddress?, _ scheme: String) -> Request {
+        let known = address.map { found in "\(found)" }
+        self.trail?.note { facts in facts.copy(clientIp: known) }
+        return self.withLocal(clientKey, known ?? "").withLocal(schemeKey, scheme)
+    }
+}
+
+// What the server saw. `http.Request.peer` exists in newer standard libraries
+// only. Once the toolchain has it, the body becomes
+// `raw.peer.map { endpoint in endpoint.address().unmapped() }`, and nothing else
+// needs to change.
+func connectedAddress(_ raw: http.Request) -> ip.IpAddress? { nil }
+
+// Some proxies add the port. An IPv4 address seen through an IPv6 socket
+// must still match an IPv4 network.
+func parseAddress(_ text: String) -> ip.IpAddress? {
+    if let address = ip.IpAddress.parse(text).ok() { return .some(address.unmapped()) }
+    return ip.SocketAddress.parse(text).ok().map { endpoint in endpoint.address().unmapped() }
+}

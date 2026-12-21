@@ -1,0 +1,60 @@
+// What can go wrong with mail. No case carries words from the mail server or
+// from the message: servers quote what they refuse, and that may be a link that
+// signs somebody in.
+
+/// Why a message could not be made or sent. It is safe to log.
+pub enum MailError: Equatable, Debug {
+    /// Not an address that mail can be sent to, and why.
+    case badAddress(String)
+    /// The server could not be reached, or the connection broke.
+    case connection(String)
+    case timedOut
+    /// The certificate was refused or the handshake failed.
+    case tls(String)
+    /// The server does not offer to encrypt. Nothing was sent to it.
+    case notEncrypted
+    /// The name or password was refused, or the server knows no way to sign in
+    /// that this client does.
+    case login
+    /// The server said no. `status` is its enhanced status code, such as
+    /// `5.1.1`, when it gave one.
+    case refused(code: Int, status: String, during: String)
+    /// The server sent something that is not SMTP.
+    case badReply
+    /// The message could not be written to a file.
+    case storage(String)
+    /// The operating system gave no randomness.
+    case entropy
+}
+
+impl MailError {
+    /// True when trying the same message again cannot help. A refused login does
+    /// not count, since it is a setting that needs repair, not the message.
+    pub func isPermanent() -> Bool {
+        match self {
+            case .badAddress(_) => true
+            case let .refused(code, _, _) => code >= 500
+            case _ => false
+        }
+    }
+}
+
+impl Display for MailError {
+    func description() -> String {
+        match self {
+            case let .badAddress(problem) => "not a usable mail address: " + problem
+            case let .connection(problem) => "cannot talk to the mail server: " + problem
+            case .timedOut => "the mail server took too long"
+            case let .tls(problem) => "no secure connection to the mail server: " + problem
+            case .notEncrypted => "the mail server does not offer encryption"
+            case .login => "the mail server refused the login"
+            case let .refused(code, status, during) => {
+                let detail = if status.isEmpty { "" } else { " " + status }
+                return "the mail server refused \(during) with \(code)\(detail)"
+            }
+            case .badReply => "the mail server sent a reply that is not SMTP"
+            case let .storage(problem) => "cannot save the message: " + problem
+            case .entropy => "no randomness for a message id"
+        }
+    }
+}

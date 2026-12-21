@@ -3,6 +3,7 @@ members = [
     "crates/wisp",
     "crates/wisp_crdt",
     "crates/wisp_cluster",
+    "crates/wisp_mail",
     "apps/folio",
 ]
 
@@ -10,3 +11,4 @@ members = [
 wisp = { path = "crates/wisp" }
 wisp_crdt = { path = "crates/wisp_crdt" }
 wisp_cluster = { path = "crates/wisp_cluster" }
+wisp_mail = { path = "crates/wisp_mail" }

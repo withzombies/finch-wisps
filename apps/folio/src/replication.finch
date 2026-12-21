@@ -18,6 +18,10 @@ struct Received {
     let edits: [String: [Saved]]
     /// Documents to which someone gained or lost access.
     let access: [String]
+    /// Accounts whose earlier sessions ended.
+    let signedOut: [String]
+    /// Accounts that may have another name now.
+    let renamed: [String]
 }
 
 impl Store {
@@ -48,7 +52,7 @@ impl Store {
         self.journal.turn.withPermit {
             sql.withTransaction(self.pool, body: { db in
                 var edits: [String: [Saved]] = [:]
-                var access: [String] = []
+                var news: [(String, String)] = []
                 for entry in batch.entries {
                     let shared: Shared = opened(entry.body)?
                     match shared {
@@ -58,13 +62,19 @@ impl Store {
                             edits[document] = (edits[document] ?? []).appending(saved)
                         }
                         case let .fact(kind, key, value) => {
-                            let news = keep(db, Fact(kind: kind, key: key, value: value, stamp: entry.stamp, node: entry.node))?
-                            access = access.appending(contentsOf: shareOf(kind, key, news))
+                            if keep(db, Fact(kind: kind, key: key, value: value, stamp: entry.stamp, node: entry.node))? {
+                                news = news.appending((kind, key))
+                            }
                         }
                     }
                 }
                 for (node, stamp) in batch.version.newest { saw(db, node, stamp)? }
-                return .ok(Received(edits: edits, access: distinct(access)))
+                return .ok(Received(
+                    edits: edits,
+                    access: about("access", news),
+                    signedOut: about(passwordKind, news).appending(contentsOf: about(generationKind, news)),
+                    renamed: about("account", news)
+                ))
             })
         }.mapError { e in StoreError.database(e) }
     }
@@ -94,10 +104,9 @@ func earlier(_ entry: wisp_cluster.Entry, _ other: wisp_cluster.Entry?) -> wisp_
     return other
 }
 
-// The document that an access fact is about, unless it is old news.
-func shareOf(_ kind: String, _ key: String, _ news: Bool) -> [String] {
-    if !news || kind != "access" { return [] }
-    return key.split(separator: "/").prefix(1)
+// The documents or accounts that the facts of one kind are about.
+func about(_ kind: String, _ news: [(String, String)]) -> [String] {
+    distinct(news.filter { each in each.0 == kind }.flatMap { each in each.1.split(separator: "/").prefix(1) })
 }
 
 func distinct(_ names: [String]) -> [String] {

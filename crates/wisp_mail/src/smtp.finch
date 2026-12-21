@@ -1,0 +1,142 @@
+// Sends mail through a mail server. The connection is always encrypted before a
+// name, a password or a message is sent: a server that cannot do that gets
+// nothing, and there is no setting to change it.
+//
+// ```finch,ignore
+// let server = wisp_mail.SmtpServer.startTls("mail.example.com")
+//     .signingIn(username: "app", password: secret)
+// let mailer = wisp_mail.SmtpMailer.new(server)
+// ```
+
+import io
+import tasks
+import tls
+
+/// How the connection becomes secure. Ask the mail provider which it wants.
+pub enum SmtpSecurity: Equatable, Debug {
+    /// TLS from the first byte, usually on port 465.
+    case implicit
+    /// A STARTTLS command on a plain connection, usually on port 587.
+    case startTls
+}
+
+struct SmtpLogin {
+    let username: String
+    let password: String
+}
+
+/// Where the mail server is and how to talk to it. It has no `Debug`, so that
+/// the password cannot be logged by accident.
+pub struct SmtpServer {
+    pub let host: String
+    pub let port: Int
+    pub let security: SmtpSecurity
+    let login: SmtpLogin? = nil
+    let greeting: String = "localhost"
+    let trust: tls.TlsClientConfig
+    let stepMs: Int = 30_000
+    let totalMs: Int = 120_000
+}
+
+impl SmtpServer {
+    /// Port 465, encrypted throughout.
+    pub static func implicitTls(_ host: String) -> SmtpServer {
+        SmtpServer(host: host, port: 465, security: .implicit, trust: tls.TlsClientConfig.defaultWebpki())
+    }
+
+    /// Port 587, encrypted by a STARTTLS command.
+    pub static func startTls(_ host: String) -> SmtpServer {
+        SmtpServer(host: host, port: 587, security: .startTls, trust: tls.TlsClientConfig.defaultWebpki())
+    }
+
+    pub func on(port: Int) -> SmtpServer { self.copy(port: port) }
+
+    /// Sign in with AUTH PLAIN, or AUTH LOGIN if the server knows only that.
+    pub func signingIn(username: String, password: String) -> SmtpServer {
+        self.copy(login: .some(SmtpLogin(username: username, password: password)))
+    }
+
+    /// The host name to introduce this program with. Some servers insist on a
+    /// real one.
+    pub func introducing(as host: String) -> SmtpServer {
+        precondition(isHostName(host))
+        return self.copy(greeting: host)
+    }
+
+    /// Trust only certificates signed by this authority, for a private server.
+    pub func trustingOnly(rootCaPem: String) -> SmtpServer {
+        self.copy(trust: self.trust.withoutWebpkiRoots().withRootCaPem(rootCaPem))
+    }
+
+    /// Limits in milliseconds for each reply and for a whole message.
+    pub func waiting(perStep: Int, inAll: Int) -> SmtpServer {
+        precondition(perStep > 0 && inAll > 0)
+        return self.copy(stepMs: perStep, totalMs: inAll)
+    }
+}
+
+/// Sends each message over a connection of its own.
+pub struct SmtpMailer {
+    let server: SmtpServer
+}
+
+impl SmtpMailer {
+    pub static func new(_ server: SmtpServer) -> SmtpMailer { SmtpMailer(server: server) }
+
+    func deliver(_ message: Message, _ text: String) -> Result<Void, MailError> {
+        let server = self.server
+        let socket = io.Socket.connect(host: server.host, port: server.port, timeoutMs: server.stepMs)
+            .mapError { e in connectionError(e) }?
+        return socket.use { socket in
+            match server.security {
+                case .implicit => {}
+                case .startTls => {
+                    let plain = io.SocketTransport.wrap(socket)
+                    let opening = SmtpTalk<io.SocketTransport>(wire: plain, stepMs: server.stepMs)
+                    opening.expect([220], during: "the connection")?
+                    let offers = opening.introduce(server.greeting)?
+                    if !offers.contains("STARTTLS") { return .err(.notEncrypted) }
+                    opening.ask("STARTTLS", [220], during: "STARTTLS")?
+                    // Anything already here was sent before the encryption began,
+                    // perhaps by somebody in the middle.
+                    if plain.bufferedCount() > 0 { return .err(.badReply) }
+                }
+            }
+            let secured = tasks.withTimeout(milliseconds: server.stepMs) {
+                tls.TlsConnector(config: server.trust).upgrade(socket, serverName: server.host)
+            }
+            let stream = secured.mapError { e in secureError(e) }?
+            return stream.use { stream in
+                let talk = SmtpTalk<tls.TlsStream>(wire: stream, stepMs: server.stepMs)
+                if server.security == .implicit { talk.expect([220], during: "the connection")? }
+                let offers = talk.introduce(server.greeting)?
+                if let login = server.login { talk.signIn(login, offers)? }
+                talk.transfer(message, text)?
+                // The server has taken the message. A failed goodbye must not
+                // make anyone send it again.
+                _ = talk.ask("QUIT", [221], during: "QUIT")
+                return .ok(())
+            }
+        }
+    }
+}
+
+impl Mailer for SmtpMailer {
+    func send(_ message: Message) -> Result<Void, MailError> {
+        let text = message.render()?
+        match tasks.withTimeout(milliseconds: self.server.totalMs, { self.deliver(message, text) }) {
+            case .ok(_) => { return .ok(()) }
+            case .err(.expired) => { return .err(.timedOut) }
+            case let .err(.operation(e)) => { return .err(e) }
+        }
+    }
+}
+
+func connectionError(_ error: IOError) -> MailError { .connection(io.errorMessage(error)) }
+
+func secureError(_ error: TimeoutError<tls.TlsError>) -> MailError {
+    match error {
+        case .expired => .timedOut
+        case let .operation(e) => .tls(e.description())
+    }
+}

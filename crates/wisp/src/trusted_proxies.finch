@@ -2,16 +2,16 @@
 // send `X-Forwarded-*` headers, so they count only when a proxy is known to
 // have sent them, and they are removed from the request in every case.
 //
-// The standard `http.Server` does not tell a handler who connected:
-// `http.Request` has no peer address. So this layer needs other evidence,
-// and there are three kinds to choose from:
+// There are three kinds of evidence to choose from:
 //
-// - `sharedSecret`: the proxy adds a secret header. Works with any server.
+// - `networks`: compares the address that connected with a list. The usual
+//   choice.
+// - `sharedSecret`: the proxy adds a secret header. For proxies whose address
+//   is not known beforehand.
 // - `assumingOnlyProxiesConnect`: you promise that nothing else can reach the
-//   port, for example because it is bound to 127.0.0.1 or firewalled.
-// - `networks`: compares the peer address with a list. Something that accepts
-//   the connections itself must supply it with `Request.withPeer`. Without a
-//   peer address nothing is trusted.
+//   port, for example because it is firewalled.
+//
+// Without this layer the visitor's address is that of the connection.
 
 import http
 import ip
@@ -36,7 +36,7 @@ pub struct TrustedProxies {
 
 impl TrustedProxies {
     /// Trust a connection whose peer address lies in one of these networks,
-    /// such as `10.0.0.0/8` or `127.0.0.1`. Needs `Request.withPeer`.
+    /// such as `10.0.0.0/8` or `127.0.0.1`. List every proxy in a chain.
     pub static func networks(_ networks: [String]) -> Result<TrustedProxies, SecurityConfigError> {
         var prefixes: [ip.IpPrefix] = []
         for text in networks {
@@ -116,15 +116,14 @@ struct ProxyTrail {
 
 impl Middleware for TrustedProxies {
     func handle(_ req: Request, next: Next) -> Reply {
-        let peer = req.local(peerKey).andThen { text in parseAddress(text) }
+        let peer = req.peerAddress()
         var headers = req.raw.headers
         for name in ["Forwarded", "X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "X-Forwarded-Port", "X-Real-IP"] {
             headers = headers.removing(name)
         }
         if case let .secret(name, _) = self.evidence { headers = headers.removing(name) }
         if !self.trusts(req, peer) {
-            let address = peer.map { found in "\(found)" } ?? ""
-            return next.call(req.copy(raw: req.raw.copy(headers: headers)).withClient(address, "http"))
+            return next.call(req.copy(raw: req.raw.copy(headers: headers)).withClient(peer, "http"))
         }
 
         let trail = self.trail(forwardedEntries(req, "X-Forwarded-For"), peer)
@@ -135,38 +134,10 @@ impl Middleware for TrustedProxies {
                 headers = headers.removing("Host").set("Host", host.text())
             }
         }
-        let address = trail.client.map { found in "\(found)" } ?? ""
-        return next.call(req.copy(raw: req.raw.copy(headers: headers)).withClient(address, pageScheme(scheme.lowercased())))
+        return next.call(req.copy(raw: req.raw.copy(headers: headers)).withClient(trail.client, pageScheme(scheme.lowercased())))
     }
 
     func name() -> String { "trusted-proxies" }
-}
-
-let peerKey = "wisp.peer"
-let clientKey = "wisp.client-ip"
-let schemeKey = "wisp.scheme"
-
-impl Request {
-    /// Record who opened the connection, as `192.0.2.7` or `192.0.2.7:4711`.
-    /// Only the code that accepted the socket knows this.
-    pub func withPeer(_ address: String) -> Request { self.withLocal(peerKey, address) }
-
-    /// The visitor's address, or nil when no layer could establish it. It comes
-    /// from `TrustedProxies`, or from the connection when nothing is in between.
-    pub func clientIp() -> String? {
-        let known = self.local(clientKey) ?? self.local(peerKey).andThen { text in
-            parseAddress(text).map { address in "\(address)" }
-        } ?? ""
-        return if known.isEmpty { nil } else { .some(known) }
-    }
-
-    /// True when `TrustedProxies` learned that the visitor used HTTPS. The
-    /// standard server itself speaks only plain HTTP.
-    pub func isSecure() -> Bool { self.local(schemeKey) == .some("https") }
-
-    func withClient(_ address: String, _ scheme: String) -> Request {
-        self.withLocal(clientKey, address).withLocal(schemeKey, scheme)
-    }
 }
 
 // Some proxies, such as Traefik, report a WebSocket's own scheme.
@@ -207,11 +178,4 @@ func parseNetwork(_ text: String) -> ip.IpPrefix? {
         .ok()
         ?.unmapped() else { return nil }
     return ip.IpPrefix.containing(address, length: address.bytes().count * 8).ok()
-}
-
-// Some proxies add the port. An IPv4 address seen through an IPv6 socket
-// must still match an IPv4 network.
-func parseAddress(_ text: String) -> ip.IpAddress? {
-    if let address = ip.IpAddress.parse(text).ok() { return .some(address.unmapped()) }
-    return ip.SocketAddress.parse(text).ok().map { endpoint in endpoint.address().unmapped() }
 }

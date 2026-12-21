@@ -53,69 +53,24 @@ impl RequestKey for ByHeader {
     }
 }
 
-/// The client's network address, as reported by the proxies in front of the
-/// server in `X-Forwarded-For`. The standard server does not tell handlers the
-/// address of the connection itself, so this needs a proxy that sets the header.
+/// The client's network address, as `Request.clientIp()` reports it: the
+/// address of the connection, or what `TrustedProxies` learned. Behind a proxy
+/// that layer is needed, or everybody shares the proxy's address.
 ///
-/// `trustedProxies` is how many of your own proxies append to the header. Each
-/// adds the address it saw on the right, and everything further left came from
-/// the client and can be forged. IPv6 clients are grouped by /64, since one
-/// customer usually holds a whole /64.
-pub struct ByClientAddress {
-    let trustedProxies: Int
-}
+/// IPv6 clients are grouped by /64, since one customer usually holds a whole
+/// /64 and could take a new address for every request.
+pub struct ByClientAddress {}
 
 impl ByClientAddress {
-    pub static func behind(trustedProxies: Int = 1) -> ByClientAddress {
-        precondition(trustedProxies >= 1)
-        return ByClientAddress(trustedProxies: trustedProxies)
-    }
+    pub static func new() -> ByClientAddress { ByClientAddress() }
 }
 
 impl RequestKey for ByClientAddress {
     func key(_ req: Request) -> String? {
-        let hops = req.raw.headers.getAll("X-Forwarded-For")
-            .join(",")
-            .split(separator: ",")
-        if hops.count < self.trustedProxies { return nil }
-        return addressKey(hops[hops.count - self.trustedProxies].trimmed())
+        guard let text = req.clientIp(), let address = parseAddress(text) else { return nil }
+        if address.family() == .ipv4 { return .some("\(address)") }
+        return ip.IpPrefix.containing(address, length: 64).ok().map { block in "\(block)" }
     }
-}
-
-func addressKey(_ text: String) -> String? {
-    var parsed = ip.IpAddress.parse(text).ok()
-    if parsed.isNone {
-        // Some proxies append the port as well.
-        parsed = ip.SocketAddress.parse(text).ok().map { full in full.address() }
-    }
-    guard let found = parsed else { return nil }
-    let address = found.unmapped()
-    if address.family() == .ipv4 { return .some("\(address)") }
-    return ip.IpPrefix.containing(address, length: 64).ok().map { block in "\(block)" }
-}
-
-func requestFrom(_ forwarded: String) -> Request {
-    Request.from(http.Request.get("/").withHeader("X-Forwarded-For", forwarded))
-}
-
-@Test
-func forgedAddressesAreIgnored() {
-    let one = ByClientAddress.behind()
-    #expect(one.key(requestFrom("6.6.6.6, 203.0.113.9")) == .some("203.0.113.9"))
-    #expect(one.key(requestFrom("203.0.113.9:4711")) == .some("203.0.113.9"))
-    #expect(one.key(requestFrom("::ffff:203.0.113.9")) == .some("203.0.113.9"))
-    #expect(one.key(requestFrom("unknown")).isNone)
-    #expect(one.key(Request.from(http.Request.get("/"))).isNone)
-    let two = ByClientAddress.behind(trustedProxies: 2)
-    #expect(two.key(requestFrom("6.6.6.6, 203.0.113.9, 10.0.0.1")) == .some("203.0.113.9"))
-    #expect(two.key(requestFrom("10.0.0.1")).isNone)
-}
-
-@Test
-func addressesInOneSixtyFourShareAKey() {
-    let key = ByClientAddress.behind()
-    #expect(key.key(requestFrom("2001:db8:1:2::1")) == key.key(requestFrom("2001:db8:1:2:ffff::9")))
-    #expect(key.key(requestFrom("2001:db8:1:2::1")) != key.key(requestFrom("2001:db8:1:3::1")))
 }
 
 @Test

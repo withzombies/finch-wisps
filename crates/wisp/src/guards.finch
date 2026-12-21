@@ -29,25 +29,23 @@ struct Window {
     let used: Int
 }
 
-/// Limits how often something may happen for each key.
+/// Limits how often something may happen for each key. Remembers the 50,000 or
+/// more keys used last, so inventing keys cannot fill memory.
 pub actor Throttle {
     let limit: Int
     let windowMs: Int
-    var windows: [String: Window]
+    let windows: RecentMap<Window>
 }
 
 impl Throttle {
     pub static func new(limit: Int, windowMs: Int) -> Throttle {
-        Throttle(limit: limit, windowMs: windowMs, windows: [:])
+        Throttle(limit: limit, windowMs: windowMs, windows: RecentMap<Window>.new(budget: 100_000))
     }
 
     /// Count one use of `key` at the time `now`, or answer 429.
     pub func use(_ key: String, now: Int) -> Result<Void, Abort> {
-        // Forget finished windows, so unknown keys cannot fill memory forever.
-        if self.windows.count >= 10_000 {
-            self.windows = self.windows.filter { _, window in now - window.began < self.windowMs }
-        }
-        let current = self.windows[key] ?? Window(began: now, used: 0)
+        let key = boundedKey(key)
+        let current = self.windows.get(key) ?? Window(began: now, used: 0)
         let window = if now - current.began >= self.windowMs {
             Window(began: now, used: 0)
         } else {
@@ -57,12 +55,16 @@ impl Throttle {
             let left = (self.windowMs - (now - window.began)) / 1000 + 1
             return .err(Abort.tooManyRequests(retryAfterSeconds: left))
         }
-        self.windows[key] = window.copy(used: window.used + 1)
+        self.windows.touch(key, window.copy(used: window.used + 1))
         return .ok(())
     }
 
     /// Start `key` afresh, for example after a successful sign-in.
-    pub func reset(_ key: String) { self.windows = self.windows.removing(key) }
+    pub func reset(_ key: String) {
+        let key = boundedKey(key)
+        guard let window = self.windows.get(key) else { return }
+        self.windows.touch(key, window.copy(used: 0))
+    }
 }
 
 @Test

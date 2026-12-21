@@ -29,6 +29,17 @@ impl Library {
 
     func everyOpen() -> [Document] { self.open.values() }
 
+    /// Close every connection of one person on this server, once their sessions
+    /// have ended.
+    pub func disconnect(_ account: String) {
+        for (_, document) in self.open { document.disconnect(account) }
+    }
+
+    /// Show the name that someone has now.
+    func rename(_ person: Person) {
+        for (_, document) in self.open { document.rename(person) }
+    }
+
     func visit(_ node: String, _ key: String, _ visitor: Visitor?) {
         let known = self.visitors[node] ?? [:]
         let document = visitor?.document ?? known[key]?.document ?? ""

@@ -1,0 +1,102 @@
+// The SMTP client against the server in fake_server_tests.finch, over real
+// sockets and real TLS on this machine.
+
+func unchanged(_ server: SmtpServer) -> SmtpServer { server }
+
+func exchange(_ quirk: Quirk, _ security: SmtpSecurity, _ change: (SmtpServer) -> SmtpServer) -> (Result<Void, MailError>, [String]) {
+    guard let fake = FakeServer.new(quirk) else { return (.err(.storage("no fake server")), []) }
+    let mailer = SmtpMailer.new(change(fake.client(security)))
+    par let served = fake.serve(security)
+    let result = mailer.send(letter("Hello", ".hidden\n..two\nplain\n."))
+    fake.listener.close()
+    _ = served
+    return (result, fake.lines())
+}
+
+@Test(arguments: [SmtpSecurity.implicit, SmtpSecurity.startTls])
+func messagesArriveWhole(_ security: SmtpSecurity) {
+    let (result, lines) = exchange(.none, security, unchanged)
+    #expect(result == .ok(()))
+    let secret = lines.dropFirst(lines.firstIndex(of: "[tls]") ?? 0)
+    #expect(secret.prefix(8) == [
+        "[tls]", "EHLO client.example.com", "AUTH PLAIN", encoding.encodeBase64("\u{0}app\u{0}pässword".utf8.toArray()),
+        "MAIL FROM:<shop@example.com>", "RCPT TO:<ada@example.com>", "DATA", "From: The Shop <shop@example.com>",
+    ])
+    // Dots are doubled on the wire, and the lone one does not end the message.
+    #expect(lines.suffix(6) == ["..hidden", "...two", "plain", "..", ".", "QUIT"])
+    if security == .startTls { #expect(lines.prefix(3) == ["EHLO client.example.com", "STARTTLS", "[tls]"]) }
+}
+
+@Test
+func anUnencryptedServerGetsNothing() {
+    let (result, lines) = exchange(.noStartTls, .startTls, unchanged)
+    #expect(result == .err(.notEncrypted) && lines == ["EHLO client.example.com"])
+}
+
+@Test
+func plainTextSmuggledPastStartTlsIsRefused() {
+    // The forged line may arrive with the reply, or later as broken TLS.
+    let (result, lines) = exchange(.injects, .startTls, unchanged)
+    #expect(result.isErr && !lines.contains("[tls]") && !lines.contains("AUTH PLAIN"))
+}
+
+@Test(arguments: [SmtpSecurity.implicit, SmtpSecurity.startTls])
+func strangeCertificatesAreRefused(_ security: SmtpSecurity) {
+    guard let other = tls.SelfSignedIdentity.generate(["localhost"]).ok() else {
+        #expect(false)
+        return
+    }
+    for change in [{ (s: SmtpServer) in s.trustingOnly(rootCaPem: other.certPem) }, { (s: SmtpServer) in s.copy(trust: tls.TlsClientConfig.defaultWebpki()) }] {
+        let (result, lines) = exchange(.none, security, change)
+        guard case .err(.tls(_)) = result else {
+            #expect(false)
+            return
+        }
+        #expect(!lines.contains("AUTH PLAIN"))
+    }
+}
+
+@Test
+func theCertificateMustNameTheServer() {
+    // The same server by a name that its certificate does not have.
+    let (result, _) = exchange(.none, .implicit) { s in s.copy(host: "127.0.0.1") }
+    guard case .err(.tls(_)) = result else {
+        #expect(false)
+        return
+    }
+}
+
+@Test
+func refusalsNameTheStepButQuoteNothing() {
+    let (login, _) = exchange(.refusesLogin, .implicit, unchanged)
+    #expect(login == .err(.login) && login.err()?.isPermanent() == .some(false))
+    let (recipient, lines) = exchange(.refusesRecipient, .implicit, unchanged)
+    #expect(recipient == .err(.refused(code: 550, status: "5.1.1", during: "a recipient")))
+    #expect(recipient.err()?.isPermanent() == .some(true) && !lines.contains("DATA"))
+    #expect(f"{recipient!r}".contains("5.1.1") && !f"{recipient!r}".contains("secret"))
+    let (nonsense, _) = exchange(.talksNonsense, .implicit, unchanged)
+    #expect(nonsense == .err(.badReply))
+}
+
+@Test
+func theOlderWayToSignInWorks() {
+    let (result, lines) = exchange(.onlyLoginAuth, .implicit, unchanged)
+    #expect(result.isOk && lines.contains("AUTH LOGIN") && lines.contains("YXBw"))
+}
+
+@Test
+func aSilentServerDoesNotHoldTheClient() {
+    for security in [SmtpSecurity.implicit, SmtpSecurity.startTls] {
+        let (result, _) = exchange(.silent, security) { s in s.waiting(perStep: 100, inAll: 5000) }
+        #expect(result == .err(.timedOut))
+        let (whole, _) = exchange(.silent, security) { s in s.waiting(perStep: 5000, inAll: 100) }
+        #expect(whole == .err(.timedOut))
+    }
+    #expect(SmtpMailer.new(SmtpServer.implicitTls("127.0.0.1").on(port: 1)).send(letter("x", "x")).isErr)
+}
+
+@Test
+func aRudeGoodbyeIsNotAFailure() {
+    let (result, _) = exchange(.rudeAtTheEnd, .implicit, unchanged)
+    #expect(result.isOk)
+}

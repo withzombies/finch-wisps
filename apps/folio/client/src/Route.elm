@@ -1,6 +1,7 @@
 module Route exposing (Route(..), after, fromUrl, home, login, toString)
 
-{-| The pages, by address.
+{-| The pages, by address. Links from letters carry their token after a `#`, the
+part of an address that a browser never sends to a server.
 -}
 
 import Url exposing (Url)
@@ -15,6 +16,11 @@ type Route
     = Login (Maybe String)
     | Documents
     | Document String
+    | Account
+    | Forgot
+    | Reset String
+    | Confirm String
+    | Invite String
     | Missing
 
 
@@ -22,9 +28,36 @@ parser : Parser (Route -> a) a
 parser =
     Parser.oneOf
         [ Parser.map Documents Parser.top
-        , Parser.map Login (Parser.s "login" <?> Query.string "next")
+        , Parser.map toLogin (Parser.s "login" <?> Query.string "next" </> Parser.fragment identity)
         , Parser.map Document (Parser.s "d" </> Parser.string)
+        , Parser.map Account (Parser.s "account")
+        , Parser.map Forgot (Parser.s "forgot")
+        , Parser.map Reset (Parser.s "reset" </> token)
+        , Parser.map Confirm (Parser.s "confirm" </> token)
+        , Parser.map Invite (Parser.s "invite" </> token)
         ]
+
+
+token : Parser (String -> a) a
+token =
+    Parser.fragment (Maybe.withDefault "")
+
+
+{-| Someone with an invitation keeps its token after the `#` while signing in.
+-}
+toLogin : Maybe String -> Maybe String -> Route
+toLogin next invitation =
+    case invitation of
+        Just found ->
+            Login (Just (invite ++ found))
+
+        Nothing ->
+            Login next
+
+
+invite : String
+invite =
+    "/invite#"
 
 
 fromUrl : Url -> Route
@@ -36,12 +69,35 @@ toString : Route -> String
 toString route =
     case route of
         Login next ->
-            Builder.absolute [ "login" ] (List.filterMap (Maybe.map (Builder.string "next")) [ next ])
+            case Maybe.map (\page -> ( String.startsWith invite page, page )) next of
+                Just ( True, page ) ->
+                    "/login#" ++ String.dropLeft (String.length invite) page
+
+                _ ->
+                    Builder.absolute [ "login" ] (List.filterMap (Maybe.map (Builder.string "next")) [ next ])
 
         Document id ->
             Builder.absolute [ "d", id ] []
 
-        _ ->
+        Account ->
+            "/account"
+
+        Forgot ->
+            "/forgot"
+
+        Reset found ->
+            "/reset#" ++ found
+
+        Confirm found ->
+            "/confirm#" ++ found
+
+        Invite found ->
+            invite ++ found
+
+        Documents ->
+            home
+
+        Missing ->
             home
 
 
@@ -57,11 +113,11 @@ login route =
     toString
         (Login
             (case route of
-                Document _ ->
-                    Just (toString route)
+                Documents ->
+                    Nothing
 
                 _ ->
-                    Nothing
+                    Just (toString route)
             )
         )
 
@@ -73,11 +129,16 @@ built afresh from that, which leaves no way to name another site.
 after : Maybe String -> String
 after next =
     let
-        path =
-            Maybe.withDefault home next
+        ( path, fragment ) =
+            case String.split "#" (Maybe.withDefault home next) of
+                before :: rest ->
+                    ( before, List.head rest )
+
+                [] ->
+                    ( home, Nothing )
     in
     case
-        { protocol = Url.Https, host = "", port_ = Nothing, path = path, query = Nothing, fragment = Nothing }
+        { protocol = Url.Https, host = "", port_ = Nothing, path = path, query = Nothing, fragment = fragment }
             |> Parser.parse parser
     of
         Just (Document id) ->
@@ -86,6 +147,16 @@ after next =
 
             else
                 home
+
+        Just (Invite found) ->
+            if String.all (\char -> Char.isAlphaNum char || char == '.') found then
+                toString (Invite found)
+
+            else
+                home
+
+        Just Account ->
+            toString Account
 
         _ ->
             home

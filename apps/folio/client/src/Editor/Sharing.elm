@@ -5,6 +5,7 @@ module Editor.Sharing exposing (Model, Msg(..), init, load, update, view)
 
 import Access exposing (Role(..), roleName)
 import Api exposing (Problem, Sharing)
+import Api.Account as Account exposing (Invitation)
 import Browser.Dom
 import Html exposing (Html, button, div, form, h2, h3, header, input, label, li, option, p, select, span, text, ul)
 import Html.Attributes exposing (attribute, class, disabled, for, id, name, selected, type_, value)
@@ -16,12 +17,12 @@ import Task
 
 
 type alias Model =
-    { document : String, sharing : Maybe Sharing, name : String, role : Role, busy : Bool, problem : Maybe Problem, said : String }
+    { document : String, sharing : Maybe Sharing, invitations : List Invitation, name : String, role : Role, busy : Bool, problem : Maybe Problem, said : String }
 
 
 init : String -> Model
 init document =
-    { document = document, sharing = Nothing, name = "", role = Editor, busy = False, problem = Nothing, said = "" }
+    { document = document, sharing = Nothing, invitations = [], name = "", role = Editor, busy = False, problem = Nothing, said = "" }
 
 
 load : Model -> Cmd Msg
@@ -32,6 +33,9 @@ load model =
 type Msg
     = Got (Result Problem Sharing)
     | Added String (Result Problem Sharing)
+    | GotInvitations (Result Problem (List Invitation))
+    | Invited String (Result Problem (List Invitation))
+    | Withdraw String
     | Named String
     | Picked Role
     | Add
@@ -46,7 +50,13 @@ update : String -> Msg -> Model -> ( Model, Cmd Msg )
 update address msg model =
     case msg of
         Got (Ok sharing) ->
-            ( { model | sharing = Just sharing, busy = False, problem = Nothing }, Cmd.none )
+            ( { model | sharing = Just sharing, busy = False, problem = Nothing }
+            , if model.sharing == Nothing && sharing.role == Owner then
+                Account.invitations model.document GotInvitations
+
+              else
+                Cmd.none
+            )
 
         Got (Err problem) ->
             ( { model | busy = False, problem = Just problem }, Cmd.none )
@@ -71,6 +81,23 @@ update address msg model =
             , Cmd.none
             )
 
+        GotInvitations (Ok invitations) ->
+            ( { model | invitations = invitations, busy = False, problem = Nothing }, Cmd.none )
+
+        GotInvitations (Err problem) ->
+            ( { model | busy = False, problem = Just problem }, Cmd.none )
+
+        Invited guest (Ok invitations) ->
+            ( { model | invitations = invitations, name = "", busy = False, problem = Nothing, said = "An invitation is on its way to " ++ guest ++ "." }
+            , Task.attempt (\_ -> Focused) (Browser.Dom.focus "share-name")
+            )
+
+        Invited _ (Err problem) ->
+            ( { model | busy = False, problem = Just problem }, Cmd.none )
+
+        Withdraw id ->
+            ( { model | busy = True, said = "" }, Account.withdraw model.document id GotInvitations )
+
         Named name ->
             ( { model | name = name, problem = Nothing }, Cmd.none )
 
@@ -84,6 +111,12 @@ update address msg model =
             in
             if person == "" then
                 ( model, Cmd.none )
+
+            else if String.contains "@" person then
+                -- As typed, since capitals may matter to the receiving server.
+                ( { model | busy = True, said = "" }
+                , Account.invite model.document (String.trim model.name) model.role (Invited (String.trim model.name))
+                )
 
             else
                 ( { model | busy = True, said = "" }, Api.share model.document person (Just model.role) (Added person) )
@@ -128,7 +161,7 @@ people owner model sharing =
     div []
         [ if owner then
             form [ class "share-form", onSubmit Add ]
-                [ label [ for "share-name" ] [ text "Add someone by the name they sign in with" ]
+                [ label [ for "share-name" ] [ text "Add someone by the name they sign in with, or by email" ]
                 , div [ class "row" ]
                     [ input
                         [ id "share-name"
@@ -149,6 +182,14 @@ people owner model sharing =
             p [ class "hint" ] [ text "Only the owner can change who has access." ]
         , h3 [] [ text "People with access" ]
         , ul [ class "members" ] (List.map (member owner) sharing.members)
+        , if List.isEmpty model.invitations then
+            text ""
+
+          else
+            div []
+                [ h3 [] [ text "Invited by email" ]
+                , ul [ class "members" ] (List.map (invitation model.busy) model.invitations)
+                ]
         , h3 [ id "link-title" ] [ text "Anyone with the link" ]
         , div [ class "row spread" ]
             [ if owner then
@@ -178,6 +219,17 @@ member owner { person, role } =
 
           else
             span [ class "role" ] [ text (roleText role) ]
+        ]
+
+
+invitation : Bool -> Invitation -> Html Msg
+invitation busy { id, address, role } =
+    li []
+        [ div [ class "person" ] [ span [ class "who" ] [ text address ] ]
+        , div [ class "row" ]
+            [ span [ class "role" ] [ text (roleText role) ]
+            , button [ type_ "button", class "quiet", attribute "aria-label" ("Withdraw the invitation to " ++ address), disabled busy, onClick (Withdraw id) ] [ text "Withdraw" ]
+            ]
         ]
 
 

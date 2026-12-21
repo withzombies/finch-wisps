@@ -1,0 +1,132 @@
+// The conversation with a mail server, over a connection somebody else opened.
+// RFC 5321 for the commands and RFC 4954 for signing in.
+
+import encoding
+import io
+import tasks
+
+struct SmtpReply {
+    let code: Int
+    let lines: [String]
+}
+
+struct SmtpTalk<T: io.ByteTransport> {
+    let wire: T
+    let stepMs: Int
+}
+
+impl<T: io.ByteTransport> SmtpTalk<T> {
+    // Send EHLO and return the extensions on offer, in capitals.
+    func introduce(_ name: String) -> Result<[String], MailError> {
+        let reply = self.ask("EHLO " + name, [250], during: "EHLO")?
+        return .ok(reply.lines.dropFirst(1).map { line in line.uppercased().trimmed() })
+    }
+
+    // Only for an encrypted connection.
+    func signIn(_ login: SmtpLogin, _ offers: [String]) -> Result<Void, MailError> {
+        let ways = offers.filter { line in line.hasPrefix("AUTH ") }.flatMap { line in line.split(separator: " ") }
+        // PLAIN separates its parts with this byte.
+        if login.username.contains("\u{0}") || login.password.contains("\u{0}") { return .err(.login) }
+        // The secrets go in lines of their own, since a command line is short.
+        if ways.contains("PLAIN") {
+            self.ask("AUTH PLAIN", [334], during: "AUTH").mapError { e in loginError(e) }?
+            let secret = "\u{0}" + login.username + "\u{0}" + login.password
+            self.ask(base64Text(secret), [235], during: "AUTH").mapError { e in loginError(e) }?
+            return .ok(())
+        }
+        if ways.contains("LOGIN") {
+            self.ask("AUTH LOGIN", [334], during: "AUTH").mapError { e in loginError(e) }?
+            self.ask(base64Text(login.username), [334], during: "AUTH").mapError { e in loginError(e) }?
+            self.ask(base64Text(login.password), [235], during: "AUTH").mapError { e in loginError(e) }?
+            return .ok(())
+        }
+        return .err(.login)
+    }
+
+    func transfer(_ message: Message, _ text: String) -> Result<Void, MailError> {
+        self.ask("MAIL FROM:<\(message.from.address())>", [250], during: "the sender")?
+        for recipient in message.to {
+            self.ask("RCPT TO:<\(recipient.address())>", [250, 251], during: "a recipient")?
+        }
+        self.ask("DATA", [354], during: "DATA")?
+        self.write(dotStuffed(text) + ".\r\n")?
+        self.expect([250], during: "the message")?
+        return .ok(())
+    }
+
+    func ask(_ line: String, _ wanted: [Int], during step: String) -> Result<SmtpReply, MailError> {
+        self.write(line + "\r\n")?
+        return self.expect(wanted, during: step)
+    }
+
+    func expect(_ wanted: [Int], during step: String) -> Result<SmtpReply, MailError> {
+        let read = tasks.withTimeout(milliseconds: self.stepMs) { self.readReply() }
+        let reply = read.mapError { e in stepError(e) }?
+        if wanted.contains(reply.code) { return .ok(reply) }
+        return .err(.refused(code: reply.code, status: enhancedStatus(reply), during: step))
+    }
+
+    func write(_ text: String) -> Result<Void, MailError> {
+        tasks.withTimeout(milliseconds: self.stepMs) {
+            self.wire.writeAll(text.utf8.toArray()).mapError { e in connectionError(e) }
+        }.mapError { e in stepError(e) }
+    }
+
+    // "250-first line", more of those, then "250 last line".
+    func readReply() -> Result<SmtpReply, MailError> {
+        var lines: [String] = []
+        var code = 0
+        while lines.count < 100 {
+            let line = self.wire.readLine().mapError { e in connectionError(e) }?
+            let bytes = line.utf8.toArray()
+            if bytes.count < 3 || bytes.count > 4096 { return .err(.badReply) }
+            if !bytes.prefix(3)
+                .allSatisfy({ byte in byte >= 48 && byte <= 57 }) { return .err(.badReply) }
+            let given = bytes.prefix(3).reduce(0) { sum, byte in sum * 10 + Int(byte) - 48 }
+            if given < 200 || given > 599 || (code != 0 && given != code) { return .err(.badReply) }
+            code = given
+            let mark = bytes.get(3) ?? 32
+            if mark != 32 && mark != 45 { return .err(.badReply) }
+            lines = lines.appending(String.fromUtf8(bytes.dropFirst(4)) ?? "")
+            if mark == 32 { return .ok(SmtpReply(code: code, lines: lines)) }
+        }
+        return .err(.badReply)
+    }
+}
+
+func stepError(_ error: TimeoutError<MailError>) -> MailError {
+    match error {
+        case .expired => .timedOut
+        case let .operation(e) => e
+    }
+}
+
+// Any refusal while signing in is about the login, unless the server says to
+// come back later.
+func loginError(_ error: MailError) -> MailError {
+    if case let .refused(code, _, _) = error, code >= 500 { return .login }
+    return error
+}
+
+func base64Text(_ text: String) -> String { encoding.encodeBase64(text.utf8.toArray()) }
+
+// A line with a single dot ends the message, so a dot that starts a line is
+// doubled and the server removes it again.
+func dotStuffed(_ text: String) -> String {
+    let whole = if text.hasSuffix("\r\n") { text } else { text + "\r\n" }
+    let stuffed = whole.replacing("\r\n.", with: "\r\n..")
+    return if stuffed.hasPrefix(".") { "." + stuffed } else { stuffed }
+}
+
+// "5.1.1" from "550 5.1.1 no such user". Only digits and dots, so it is certain
+// to hold none of the message.
+func enhancedStatus(_ reply: SmtpReply) -> String {
+    let word = (reply.lines.last ?? "").split(separator: " ").first ?? ""
+    let digits = word.utf8.toArray()
+    let looksRight = word.split(separator: ".").count == 3 && digits.count <= 9
+    return if looksRight && digits.allSatisfy({ byte in byte == 46 || (byte >= 48 && byte <= 57) }) {
+        word
+    } else {
+        ""
+    }
+}

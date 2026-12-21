@@ -9,3 +9,5 @@ apps/folio/client/public/elm.js
 apps/folio/.cluster/
 *.sqlite-shm
 *.sqlite-wal
+# Letters that a server without mail settings saved.
+*.sqlite-mail/

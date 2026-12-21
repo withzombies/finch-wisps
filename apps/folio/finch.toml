@@ -6,3 +6,4 @@ version = "0.1.0"
 wisp = { workspace = true }
 wisp_crdt = { workspace = true }
 wisp_cluster = { workspace = true }
+wisp_mail = { workspace = true }

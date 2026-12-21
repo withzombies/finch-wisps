@@ -41,11 +41,12 @@ func importOld(_ db: sqlite.SqlitePool, _ clock: wisp_cluster.Clock, _ node: Str
         return .ok(())
     }
     let accounts = sql.queryAll(db, "SELECT id, name, display, password, created FROM old_accounts") { row in
-        .ok((row.text("id")?, AccountRecord(name: row.text("name")?, display: row.text("display")?, password: row.text("password")?, created: row.int("created")?)))
+        .ok((row.text("id")?, AccountRecord(name: row.text("name")?, display: row.text("display")?, named: row.int("created")?), row.text("password")?))
     }?
-    for (id, account) in accounts {
-        early += 1
-        note("account", id, .some(encoded(account)?), early)?
+    for (id, account, password) in accounts {
+        early += 2
+        note("account", id, .some(encoded(account)?), early - 1)?
+        note(passwordKind, id, .some(password), early)?
     }
     let documents = sql.queryAll(db, "SELECT id, title, owner, changed FROM old_documents") { row in
         .ok((row.text("id")?, DocumentRecord(owner: row.text("owner")?, title: row.text("title")?, created: row.int("changed")?)))
@@ -92,8 +93,8 @@ func importPresent(
         .ok((row.text("document")? + "/" + row.text("account")?, row.text("role")?))
     }?
     for (key, role) in grants { note("access", key + "/2", .some(role), clock.tick())? }
-    let sessions = sql.queryAll(db, "SELECT token, account, expires FROM old_sessions") { row in
-        .ok((row.text("token")?, SessionRecord(account: row.text("account")?, expires: row.int("expires")?)))
+    let sessions = sql.queryAll(db, "SELECT s.token, s.account, s.expires, a.password FROM old_sessions s JOIN old_accounts a ON a.id = s.account") { row in
+        .ok((row.text("token")?, SessionRecord(account: row.text("account")?, expires: row.int("expires")?, seal: sealOf(row.text("password")?))))
     }?
     for (token, session) in sessions { note("session", token, .some(encoded(session)?), clock.tick())? }
     let events = sql.queryAll(db, "SELECT document, account, kind, detail, at FROM events ORDER BY at") { row in

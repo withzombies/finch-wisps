@@ -6,9 +6,10 @@ module Page.Login exposing (Model, Msg, init, update, view)
 import Access exposing (Person)
 import Api exposing (Problem)
 import Browser.Navigation as Nav
-import Html exposing (Html, button, div, form, h1, input, label, main_, p, text)
-import Html.Attributes exposing (attribute, autofocus, class, disabled, for, id, required, type_, value)
-import Html.Events exposing (onClick, onInput, onSubmit)
+import Field
+import Html exposing (Html, a, button, div, form, h1, main_, p, text)
+import Html.Attributes exposing (autofocus, class, href, required, type_)
+import Html.Events exposing (onClick, onSubmit)
 import Route
 
 
@@ -19,6 +20,7 @@ type alias Model =
     , name : String
     , display : String
     , password : String
+    , email : String
     , busy : Bool
     , problem : Maybe Problem
     }
@@ -28,6 +30,7 @@ type Msg
     = NameTyped String
     | DisplayTyped String
     | PasswordTyped String
+    | EmailTyped String
     | Switched
     | Submitted
     | Answered (Result Problem Person)
@@ -35,7 +38,7 @@ type Msg
 
 init : Nav.Key -> Maybe String -> Model
 init key next =
-    { key = key, next = next, joining = False, name = "", display = "", password = "", busy = False, problem = Nothing }
+    { key = key, next = next, joining = False, name = "", display = "", password = "", email = "", busy = False, problem = Nothing }
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
@@ -50,6 +53,9 @@ update msg model =
         PasswordTyped password ->
             ( { model | password = password }, Cmd.none )
 
+        EmailTyped email ->
+            ( { model | email = email }, Cmd.none )
+
         Switched ->
             ( { model | joining = not model.joining, problem = Nothing }, Cmd.none )
 
@@ -61,7 +67,7 @@ update msg model =
             in
             ( { model | busy = True, problem = Nothing }
             , if model.joining then
-                Api.signUp { name = name, display = model.display, password = model.password } Answered
+                Api.signUp { name = name, display = model.display, password = model.password, email = String.trim model.email } Answered
 
               else
                 Api.signIn { name = name, password = model.password } Answered
@@ -88,13 +94,13 @@ view model =
                         "Sign in"
                     )
                 ]
-            , field { name = "name", label = "Name", hint = nameHint model.joining, kind = "text", complete = "username" } model.name NameTyped [ autofocus True ]
+            , Field.view { name = "name", label = "Name", hint = nameHint model.joining, kind = "text", complete = "username" } model.name NameTyped [ autofocus True ]
             , if model.joining then
-                field { name = "display", label = "Name to show others", hint = "Optional. For example, Ada Lovelace.", kind = "text", complete = "name" } model.display DisplayTyped [ required False ]
+                Field.view { name = "display", label = "Name to show others", hint = "Optional. For example, Ada Lovelace.", kind = "text", complete = "name" } model.display DisplayTyped [ required False ]
 
               else
                 text ""
-            , field
+            , Field.view
                 { name = "password"
                 , label = "Password"
                 , hint =
@@ -114,16 +120,19 @@ view model =
                 model.password
                 PasswordTyped
                 []
-            , p [ class "problem", attribute "role" "alert" ] [ text (Maybe.withDefault "" (Maybe.map .reason model.problem)) ]
-            , button [ type_ "submit", class "primary wide", disabled model.busy ]
-                [ text
-                    (if model.joining then
-                        "Create account"
+            , if model.joining then
+                Field.view { name = "email", label = "Email", hint = "Optional. It lets you choose a new password if you forget this one.", kind = "email", complete = "email" } model.email EmailTyped [ required False ]
 
-                     else
-                        "Sign in"
-                    )
-                ]
+              else
+                text ""
+            , Field.trouble model.problem
+            , Field.submit model.busy
+                (if model.joining then
+                    "Create account"
+
+                 else
+                    "Sign in"
+                )
             ]
         , div [ class "switch" ]
             [ text
@@ -143,6 +152,11 @@ view model =
                     )
                 ]
             ]
+        , if model.joining then
+            text ""
+
+          else
+            p [ class "switch" ] [ a [ class "link", href (Route.toString Route.Forgot) ] [ text "Forgot your password?" ] ]
         ]
 
 
@@ -154,24 +168,3 @@ nameHint joining =
     else
         ""
 
-
-field : { name : String, label : String, hint : String, kind : String, complete : String } -> String -> (String -> Msg) -> List (Html.Attribute Msg) -> Html Msg
-field { name, label, hint, kind, complete } now typed more =
-    div [ class "field" ]
-        [ Html.label [ for name ] [ text label ]
-        , input
-            ([ id name
-             , type_ kind
-             , Html.Attributes.name name
-             , attribute "autocomplete" complete
-             , attribute "autocapitalize" "off"
-             , attribute "aria-describedby" (name ++ "-hint")
-             , required True
-             , value now
-             , onInput typed
-             ]
-                ++ more
-            )
-            []
-        , p [ class "hint", id (name ++ "-hint") ] [ text hint ]
-        ]
