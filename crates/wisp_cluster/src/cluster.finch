@@ -179,7 +179,11 @@ func logger() -> log.TextLogger { log.consoleLogger(target: "cluster") }
 
 /// The address to dial for a peer.
 func dialable(_ address: String) -> Result<String, String> {
-    let full = if address.hasPrefix("ws://") || address.hasPrefix("wss://") { address } else { "ws://" + address }
+    let full = if address.hasPrefix("ws://") || address.hasPrefix("wss://") {
+        address
+    } else {
+        "ws://" + address
+    }
     let host = full.split(separator: "://").last ?? ""
     if host.isEmpty || address.contains("@") || host.contains("#") || host.contains("?") || (host.contains("/") && !host.hasSuffix("/")) {
         return .err("a peer is written as host:port, ws://host:port or wss://host, not \(address)")

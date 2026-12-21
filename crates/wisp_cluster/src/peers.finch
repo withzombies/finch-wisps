@@ -73,3 +73,23 @@ impl Peers {
 
     func isSettled() -> Bool { self.books.read().peers.values().allSatisfy { known in known.settled } }
 }
+
+impl Cluster {
+    /// The state of every peer in the text format that Prometheus reads.
+    pub func metrics(prefix: String) -> String {
+        let all = self.status()
+        var lines: [String] = []
+        let add = { (name: String, help: String, value: (PeerStatus) -> Int?) -> Void in
+            let full = "\(prefix)_peer_\(name)"
+            lines = lines.appending("# HELP \(full) \(help)").appending("# TYPE \(full) gauge")
+            for peer in all {
+                guard let number = value(peer) else { continue }
+                lines = lines.appending("\(full){peer=\"\(peer.address.replacing("\\", with: "\\\\").replacing("\"", with: "\\\""))\"} \(number)")
+            }
+        }
+        add("connected", "Whether this node is reading from the peer.") { peer in .some(if peer.connected { 1 } else { 0 }) }
+        add("last_heard_timestamp_seconds", "When the peer last sent anything.") { peer in peer.lastHeard.map { at in at / 1000 } }
+        add("waiting_entries", "Entries here that the peer is not known to have.") { peer in .some(peer.waiting) }
+        return lines.join("\n") + "\n"
+    }
+}

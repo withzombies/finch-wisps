@@ -30,7 +30,8 @@ func listener() -> http.Server {
 }
 
 func serve(_ server: http.Server, _ station: Station, _ stop: tasks.Cancellation) {
-    let router = http.Router.builder().upgrade(path) { route in station.cluster.accept(route.request) }.build()
+    let router = http.Router.builder()
+        .upgrade(path) { route in station.cluster.accept(route.request) }.build()
     if let router = router.ok() { _ = server.serve(router, until: stop) }
 }
 

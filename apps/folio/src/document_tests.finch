@@ -91,8 +91,8 @@ func lostAccessTakesEffectAtOnce() {
 
 @Test
 func messagesKeepTheirWireFormat() {
-    let hello = ClientMessage.hello(identity: nil, version: wisp_crdt.Version.empty())
-    #expect(json.encode(hello) == .ok(#"{"case":"hello","data":{"identity":null,"version":{"seen":{}}}}"#))
+    let hello = ClientMessage.hello(identity: nil, version: wisp_crdt.Version.empty(), void: [])
+    #expect(json.encode(hello) == .ok(#"{"case":"hello","data":{"identity":null,"version":{"seen":{}},"void":[]}}"#))
     #expect(json.encode(ServerMessage.access(role: .viewer)) == .ok(#"{"case":"access","data":{"role":{"case":"viewer"}}}"#))
 }
 

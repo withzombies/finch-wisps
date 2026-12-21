@@ -62,7 +62,7 @@ func api(_ routes: wisp.Routes, _ library: Library, _ store: Store, _ secure: Bo
         }
         .post("/login") { req in
             let form: SignIn = req.json()?
-            attempts.use(form.name, now: now())?
+            attempts.use(form.name, now: store.now())?
             let person = store.checkLogin(name: form.name, password: form.password).orAbort()?
             attempts.reset(form.name)
             return signIn(person, store, secure)
@@ -178,6 +178,7 @@ impl wisp.AbortError for AccountError {
             case .badName => wisp.Abort.badRequest("use 2 to 32 lower-case letters, digits, dots or dashes")
             case .weakPassword => wisp.Abort.badRequest("use a password of at least 10 characters")
             case .nameTaken => wisp.Abort.conflict("that name is taken")
+            case .sharedName => wisp.Abort.conflict("two people share this name and password, so sign in with your full name, which ends in ~ and part of your account's id")
             case .wrongLogin => wisp.Abort.unauthorized("wrong name or password")
             case let .store(e) => e.abort()
         }

@@ -23,7 +23,7 @@ pub func converse(
     guard case let .text(text) = opening, let hello = readHello(text) else {
         return refuse(channel, "expected a hello message")
     }
-    let (offered, version) = hello
+    let (offered, version, void) = hello
     var identity = offered
     if let known = offered {
         if !store.owns(known, person) { return refuse(channel, "unknown identity") }
@@ -35,7 +35,7 @@ pub func converse(
     let peer = Peer(identity: identity, person: person, outbox: wisp.Outbox<ServerMessage>.new(limit: outboxLimit), connection: connections.add(1))
     let sender = channel.sender()?
     let outbox = peer.outbox
-    if !document.join(peer, having: version) { return refuse(channel, "you do not have access to this document") }
+    if !document.join(peer, having: version, void: void) { return refuse(channel, "you do not have access to this document") }
     par let delivered = deliver(outbox, to: sender)
     let result = receiveEdits(channel, document, peer)
     document.leave(peer)
@@ -87,10 +87,10 @@ func refuse(_ channel: websocket.Connection, _ reason: String) -> Result<Void, w
     channel.send(json.encode(ServerMessage.refused(reason: reason)).unwrapOr(""))
 }
 
-func readHello(_ text: String) -> (Identity?, wisp_crdt.Version)? {
+func readHello(_ text: String) -> (Identity?, wisp_crdt.Version, [EditId])? {
     let message: Result<ClientMessage, JsonError> = json.decode(text)
-    guard case let .ok(.hello(identity, version)) = message else { return nil }
-    return .some((identity, version))
+    guard case let .ok(.hello(identity, version, void)) = message else { return nil }
+    return .some((identity, version, void))
 }
 
 func describe(_ error: EditError) -> String {

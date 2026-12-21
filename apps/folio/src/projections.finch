@@ -1,0 +1,139 @@
+// Tables made from facts, so that ordinary queries can join them. Each fact is
+// carried over in the transaction that saves it, whether it was set here or
+// came from another server.
+
+import json
+import sql
+import sqlite
+
+/// Kind "account", by account id.
+struct AccountRecord: Encode, Decode {
+    /// The name asked for. See `settleName` for the name in use.
+    let name: String
+    let display: String
+    let password: String
+    let created: Int
+}
+
+/// Kind "session", by hash of the token. A session that was ended stays until
+/// it would have expired, so that no server can bring it back.
+struct SessionRecord: Encode, Decode {
+    let account: String
+    let expires: Int
+    let ended: Bool = false
+}
+
+/// Kind "document", by document id. Never changes. The current title is an
+/// edit to the document.
+struct DocumentRecord: Encode, Decode {
+    let owner: String
+    let title: String
+    let created: Int
+}
+
+let projectionSchema = "CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, claim TEXT NOT NULL, display TEXT NOT NULL, password TEXT NOT NULL, created INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS accounts_by_name ON accounts (name); CREATE INDEX IF NOT EXISTS accounts_by_claim ON accounts (claim); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account TEXT NOT NULL, expires INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, owner TEXT NOT NULL, link TEXT, changed INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS grants (document TEXT NOT NULL, account TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (document, account)); "
+
+func project(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.SqlError> {
+    match fact.kind {
+        case "account" => projectAccount(db, fact)
+        case "session" => projectSession(db, fact)
+        case "document" => projectDocument(db, fact)
+        case "access" => projectAccess(db, fact)
+        case _ => .ok(())
+    }
+}
+
+func record<T: Decode>(_ fact: Fact) -> Result<T, sql.SqlError> {
+    let decoded: Result<T, JsonError> = json.decode(fact.value ?? "")
+    return decoded.mapError { _ in sql.SqlError.decode("\(fact.kind) fact") }
+}
+
+func encoded<T: Encode>(_ record: T) -> Result<String, sql.SqlError> {
+    json.encode(record).mapError { _ in sql.SqlError.decode("record") }
+}
+
+func projectAccount(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.SqlError> {
+    let account: AccountRecord = record(fact)?
+    _ = sql.exec(
+        db,
+        "INSERT INTO accounts (id, name, claim, display, password, created) VALUES ($1, $2, $2, $3, $4, $5) ON CONFLICT (id) DO UPDATE SET claim = excluded.claim, display = excluded.display, password = excluded.password, created = excluded.created",
+        params: [.text(fact.key), .text(account.name), .text(account.display), .text(account.password), .int(account.created)]
+    )?
+    return settleName(db, account.name)
+}
+
+/// Two people can take one name on servers that cannot reach each other. The
+/// older account keeps it, and any other goes by the name with part of its id
+/// added, which no one can sign up with. Everything else refers to accounts by
+/// id, so documents and access stay with the person they belong to.
+func settleName(_ db: sqlite.SqlitePool, _ claim: String) -> Result<Void, sql.SqlError> {
+    _ = sql.exec(
+        db,
+        "UPDATE accounts SET name = CASE WHEN id = (SELECT id FROM accounts WHERE claim = $1 ORDER BY created, id LIMIT 1) THEN claim ELSE claim || '~' || substr(id, 1, 8) END WHERE claim = $1",
+        params: [.text(claim)]
+    )?
+    return .ok(())
+}
+
+func projectSession(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.SqlError> {
+    let session: SessionRecord = record(fact)?
+    _ = sql.exec(
+        db,
+        "INSERT INTO sessions (token, account, expires, ended) VALUES (?, ?, ?, ?) ON CONFLICT (token) DO UPDATE SET account = excluded.account, expires = excluded.expires, ended = excluded.ended",
+        params: [.text(fact.key), .text(session.account), .int(session.expires), .int(if session.ended {
+            1
+        } else {
+            0
+        })]
+    )?
+    return .ok(())
+}
+
+func projectDocument(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.SqlError> {
+    let document: DocumentRecord = record(fact)?
+    _ = sql.exec(
+        db,
+        "INSERT OR IGNORE INTO documents (id, title, owner, link, changed) VALUES (?, ?, ?, NULL, ?)",
+        params: [.text(fact.key), .text(document.title), .text(document.owner), .int(document.created)]
+    )?
+    return projectLink(db, fact.key)
+}
+
+// The current role is the newest entry, which need not be this one.
+func projectAccess(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.SqlError> {
+    let parts = fact.key.split(separator: "/")
+    if parts.count != 3 { return .err(.decode("access fact")) }
+    if parts[1] == anyone { return projectLink(db, parts[0]) }
+    let params: [sql.SqlValue] = [.text(parts[0]), .text(parts[1])]
+    if let role = newestRole(db, parts[0], parts[1])? {
+        _ = sql.exec(
+            db,
+            "INSERT INTO grants (document, account, role) VALUES (?, ?, ?) ON CONFLICT (document, account) DO UPDATE SET role = excluded.role",
+            params: params.appending(.text(role))
+        )?
+    } else {
+        _ = sql.exec(db, "DELETE FROM grants WHERE document = ? AND account = ?", params: params)?
+    }
+    return .ok(())
+}
+
+func projectLink(_ db: sqlite.SqlitePool, _ document: String) -> Result<Void, sql.SqlError> {
+    let value: sql.SqlValue = if let role = newestRole(db, document, anyone)? {
+        .text(role)
+    } else {
+        .nullValue
+    }
+    _ = sql.exec(db, "UPDATE documents SET link = ? WHERE id = ?", params: [value, .text(document)])?
+    return .ok(())
+}
+
+func newestRole(_ db: sqlite.SqlitePool, _ document: String, _ who: String) -> Result<String?, sql.SqlError> {
+    let prefix = accessPrefix(document, who)
+    let found = sql.queryOptional(
+        db,
+        "SELECT value FROM facts WHERE kind = 'access' AND key >= ? AND key < ? ORDER BY stamp DESC, node DESC LIMIT 1",
+        params: [.text(prefix), .text(prefix + lastKey)]
+    ) { row in row.optionalText("value") }?
+    guard let found else { return .ok(nil) }
+    return .ok(found)
+}

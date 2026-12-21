@@ -67,7 +67,11 @@ impl Replica for Ledger {
     func noticed(_ changes: [Notice], from node: String) {
         var known = self.notices[node] ?? [:]
         for change in changes {
-            known = if let value = change.value { known.inserting(value, forKey: change.key) } else { known.removing(change.key) }
+            known = if let value = change.value {
+                known.inserting(value, forKey: change.key)
+            } else {
+                known.removing(change.key)
+            }
         }
         self.notices[node] = known
     }
