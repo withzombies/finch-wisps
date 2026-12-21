@@ -115,6 +115,14 @@ impl Store {
         return .ok(())
     }
 
+    pub func link(of document: String) -> Result<Role?, StoreError> {
+        let found = sql.queryOptional(self.pool, "SELECT link FROM documents WHERE id = ?", params: [.text(document)]) { row in
+            row.optionalText("link")
+        }.mapError { e in StoreError.database(e) }?
+        guard let found, let name = found else { return .ok(nil) }
+        return .ok(Role.named(name))
+    }
+
     pub func members(of document: String) -> Result<[Member], StoreError> {
         sql.queryAll(
             self.pool,

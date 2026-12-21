@@ -16,7 +16,8 @@ let connections = Atomic(0)
 pub func converse(
     _ channel: websocket.Connection,
     on document: Document,
-    store: Store
+    store: Store,
+    person: Person
 ) -> Result<Void, websocket.WebSocketError> {
     let opening = channel.receive()?
     guard case let .text(text) = opening, let hello = readHello(text) else {
@@ -25,17 +26,17 @@ pub func converse(
     let (offered, version) = hello
     var identity = offered
     if let known = offered {
-        if !store.owns(known) { return refuse(channel, "unknown identity") }
+        if !store.owns(known, person) { return refuse(channel, "unknown identity") }
     } else {
-        identity = store.newIdentity().ok()
+        identity = store.newIdentity(for: person).ok()
     }
     guard let identity else { return refuse(channel, "cannot create an identity") }
 
-    let peer = Peer(identity: identity, outbox: wisp.Outbox<ServerMessage>.new(limit: outboxLimit), connection: connections.add(1))
+    let peer = Peer(identity: identity, person: person, outbox: wisp.Outbox<ServerMessage>.new(limit: outboxLimit), connection: connections.add(1))
     let sender = channel.sender()?
     let outbox = peer.outbox
+    if !document.join(peer, having: version) { return refuse(channel, "you do not have access to this document") }
     par let delivered = deliver(outbox, to: sender)
-    document.join(peer, having: version)
     let result = receiveEdits(channel, document, peer)
     document.leave(peer)
     // Let the last messages, such as a refusal, go out before the socket closes.
@@ -48,11 +49,15 @@ func receiveEdits(_ channel: websocket.Connection, _ document: Document, _ peer:
     while true {
         guard case let .text(text) = channel.receive()? else { return .ok(()) }
         let message: Result<ClientMessage, JsonError> = json.decode(text)
+        if case let .ok(.point(anchor, head)) = message {
+            document.point(peer, anchor: anchor, head: head)
+            continue
+        }
         guard case let .ok(.edit(operations)) = message else {
             _ = peer.outbox.push(.refused(reason: "expected an edit message"))
             return .ok(())
         }
-        if case let .err(error) = document.edit(operations, from: peer.identity.site) {
+        if case let .err(error) = document.edit(operations, from: peer) {
             _ = peer.outbox.push(.refused(reason: describe(error)))
             return .ok(())
         }
@@ -86,6 +91,8 @@ func readHello(_ text: String) -> (Identity?, wisp_crdt.Version)? {
 
 func describe(_ error: EditError) -> String {
     match error {
+        case .notPresent => "you are no longer connected to this document"
+        case .forbidden => "you may not make that change"
         case .refused(_) => "that edit does not fit this document"
         case .unsaved(_) => "the edit could not be saved"
     }

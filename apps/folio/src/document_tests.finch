@@ -1,52 +1,97 @@
-func enter(_ document: Document, _ store: Store) -> Peer {
-    let identity = store.newIdentity().unwrapOr(Identity(site: "none", key: ""))
-    let peer = Peer(identity: identity, outbox: wisp.Outbox<ServerMessage>.new(limit: 100))
-    document.join(peer, having: wisp_crdt.Version.empty())
+func enter(_ document: Document, _ store: Store, _ who: Person) -> Peer {
+    let identity = store.newIdentity(for: who).unwrapOr(Identity(site: "none", key: ""))
+    let outbox = wisp.Outbox<ServerMessage>.new(limit: 100)
+    let peer = Peer(identity: identity, person: who, outbox: outbox, connection: connections.add(1))
+    #expect(document.join(peer, having: wisp_crdt.Version.empty()))
     return peer
+}
+
+func typed(_ peer: Peer, _ text: String) -> wisp_crdt.Operation {
+    let (_, op) = wisp_crdt.Text.empty(site: peer.identity.site).insert(text, at: 0)
+    return op
 }
 
 @Test
 func editsReachOtherEditorsAndSurviveReopening() {
     let path = "\(fs.tempDir().unwrapOr("/tmp"))/folio-test-\(crypto.randomHex(6).unwrapOr("x")).sqlite"
-    guard let store = Store.open(path).ok(), let document = Library.over(store).document("notes").ok() else {
+    guard let store = Store.open(path).ok() else {
         #expect(false)
         return
     }
-    let ada = enter(document, store)
-    let lin = enter(document, store)
+    let owner = person(store, "ada")
+    let guest = person(store, "lin")
+    let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")
+    #expect(store.share(id, with: guest, as: .some(.editor)).isOk)
+    guard let document = Library.over(store).document(id).ok() else {
+        #expect(false)
+        return
+    }
+    let ada = enter(document, store, owner)
+    let lin = enter(document, store, guest)
     _ = lin.outbox.next()
-    let (_, op) = wisp_crdt.Text.empty(site: ada.identity.site).insert("hello", at: 0)
-    #expect(document.edit([op], from: ada.identity.site).isOk)
-    #expect(document.edit([op], from: ada.identity.site).isOk)
-    #expect(document.edit([op], from: lin.identity.site).isOk)
+    let op = typed(ada, "hello")
+    #expect(document.edit([op], from: ada).isOk && document.edit([op], from: ada).isOk)
     #expect(lin.outbox.next() == .some([.edit(operations: [op])]))
+    #expect(document.revisions().map { r in (r.position) } == [1])
 
-    guard let later = Store.open(path).ok(), let reopened = Library.over(later).document("notes").ok() else {
+    guard let later = Store.open(path).ok(), let reopened = Library.over(later).document(id).ok() else {
         #expect(false)
         return
     }
     #expect(reopened.contents() == "hello")
-    #expect(later.owns(ada.identity))
-    #expect(!later.owns(Identity(site: ada.identity.site, key: lin.identity.key)))
+    #expect(reopened.rendered(at: 0).runs.isEmpty && reopened.rendered(at: 1).runs.count == 1)
+    #expect(reopened.revisions().first?.people == .some([owner]))
+    #expect(later.owns(ada.identity, owner) && !later.owns(ada.identity, guest))
     _ = fs.removeFile(path)
 }
 
 @Test
 func aBatchWithOneBadEditChangesNothing() {
-    guard let store = Store.open(":memory:").ok(), let document = Library.over(store).document("notes").ok() else {
+    guard let store = Store.open(":memory:").ok() else {
         #expect(false)
         return
     }
-    let ada = enter(document, store)
-    let site = ada.identity.site
-    let (_, good) = wisp_crdt.Text.empty(site: site).insert("a", at: 0)
-    #expect(document.edit([good, good.copy(seq: 9)], from: site).isErr)
+    let owner = person(store, "ada")
+    let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")
+    guard let document = Library.over(store).document(id).ok() else {
+        #expect(false)
+        return
+    }
+    let ada = enter(document, store, owner)
+    let good = typed(ada, "a")
+    #expect(document.edit([good, good.copy(seq: 9)], from: ada).isErr)
     #expect(document.contents() == "")
-    #expect(store.load("notes") == .ok([]))
+    #expect(store.load(id) == .ok([]))
+}
+
+@Test
+func lostAccessTakesEffectAtOnce() {
+    guard let store = Store.open(":memory:").ok() else {
+        #expect(false)
+        return
+    }
+    let owner = person(store, "ada")
+    let guest = person(store, "lin")
+    let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")
+    #expect(store.share(id, with: guest, as: .some(.editor)).isOk)
+    guard let document = Library.over(store).document(id).ok() else {
+        #expect(false)
+        return
+    }
+    let lin = enter(document, store, guest)
+    #expect(store.share(id, with: guest, as: .some(.viewer)).isOk)
+    document.recheck()
+    #expect(document.edit([typed(lin, "x")], from: lin) == .err(.forbidden))
+    #expect(store.share(id, with: guest, as: nil).isOk)
+    document.recheck()
+    #expect(document.edit([typed(lin, "x")], from: lin) == .err(.notPresent))
+    #expect(!document.join(lin, having: wisp_crdt.Version.empty()))
+    #expect(document.contents() == "")
 }
 
 @Test
 func messagesKeepTheirWireFormat() {
     let hello = ClientMessage.hello(identity: nil, version: wisp_crdt.Version.empty())
     #expect(json.encode(hello) == .ok(#"{"case":"hello","data":{"identity":null,"version":{"seen":{}}}}"#))
+    #expect(json.encode(ServerMessage.access(role: .viewer)) == .ok(#"{"case":"access","data":{"role":{"case":"viewer"}}}"#))
 }

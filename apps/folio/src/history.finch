@@ -1,0 +1,75 @@
+// Revisions and activity. Both are read from the log of edits, so there is
+// nothing extra to save and nothing that can disagree with the text.
+
+import wisp_crdt
+
+/// Edits made close together. `position` counts the operations up to its end.
+pub struct Revision: Encode, Decode, Equatable, Debug {
+    pub let position: Int
+    pub let began: Int
+    pub let ended: Int
+    pub let people: [Person]
+}
+
+/// One line of the activity panel. `kind` is edited, commented, resolved,
+/// renamed, created, shared, unshared or link.
+pub struct Event: Encode, Decode, Equatable, Debug {
+    pub let person: Person
+    pub let kind: String
+    pub let detail: String
+    pub let at: Int
+}
+
+/// A pause this long starts a new revision.
+let pauseMs = 600_000
+
+let nobody = "unknown"
+
+func author(_ site: String, _ people: [String: Person]) -> Person {
+    people[site] ?? Person(id: nobody, name: nobody, display: "Someone")
+}
+
+func revisions(_ log: [Saved], _ people: [String: Person]) -> [Revision] {
+    var result: [Revision] = []
+    for (index, saved) in log.enumerated() {
+        let person = author(saved.operation.site, people)
+        if let last = result.last, saved.at - last.ended < pauseMs {
+            let names = if last.people.contains(person) {
+                last.people
+            } else {
+                last.people.appending(person)
+            }
+            result = result.replacing(at: result.count - 1, with: last.copy(position: index + 1, ended: saved.at, people: names))
+        } else {
+            result = result.appending(Revision(position: index + 1, began: saved.at, ended: saved.at, people: [person]))
+        }
+    }
+    return result
+}
+
+func activity(_ log: [Saved], _ people: [String: Person], _ others: [Event]) -> [Event] {
+    var result: [Event] = []
+    for saved in log {
+        let (kind, detail) = summary(saved.operation.change)
+        let event = Event(person: author(saved.operation.site, people), kind: kind, detail: detail, at: saved.at)
+        if let last = result.last, last.kind == kind, last.person == event.person, event.at - last.at < pauseMs, kind == "edited" {
+            result = result.replacing(at: result.count - 1, with: event)
+        } else if !kind.isEmpty {
+            result = result.appending(event)
+        }
+    }
+    return result.appending(contentsOf: others).sorted(by: { a, b in a.at < b.at })
+}
+
+func summary(_ change: wisp_crdt.Change) -> (String, String) {
+    match change {
+        case let .mark(_, _, _, name, _) if name.hasPrefix("comment:") => ("", "")
+        case let .put(_, key, value) => {
+            if key == "title" { return ("renamed", value ?? "") }
+            if key.hasPrefix("resolved/") { return (if value.isSome { "resolved" } else { "reopened" }, "") }
+            // Deleting a comment is not news.
+            return (if value.isSome { "commented" } else { "" }, value ?? "")
+        }
+        case _ => ("edited", "")
+    }
+}

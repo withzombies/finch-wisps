@@ -21,7 +21,13 @@ pub struct Store {
     let secret: [UInt8]
 }
 
-let schema = "CREATE TABLE IF NOT EXISTS operations (document TEXT NOT NULL, site TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, position INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL DEFAULT 0, UNIQUE (document, site, seq)); CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);"
+let schema = "CREATE TABLE IF NOT EXISTS operations (document TEXT NOT NULL, site TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, position INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL DEFAULT 0, UNIQUE (document, site, seq)); CREATE TABLE IF NOT EXISTS events (document TEXT NOT NULL, account TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);"
+
+/// An operation and when it was accepted, in milliseconds since 1970.
+pub struct Saved: Encode, Decode, Equatable, Debug {
+    pub let operation: wisp_crdt.Operation
+    pub let at: Int
+}
 
 /// Milliseconds since 1970.
 pub func now() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }
@@ -42,42 +48,95 @@ impl Store {
     }
 
     /// Every operation of a document in the order it was accepted.
-    pub func load(_ document: String) -> Result<[wisp_crdt.Operation], StoreError> {
-        let bodies = sql.queryAll(
+    pub func load(_ document: String) -> Result<[Saved], StoreError> {
+        let rows = sql.queryAll(
             self.pool,
-            "SELECT body FROM operations WHERE document = ? ORDER BY position",
+            "SELECT body, at FROM operations WHERE document = ? ORDER BY position",
             params: [.text(document)]
-        ) { row in row.text("body") }.mapError { e in StoreError.database(e) }?
-        var operations: [wisp_crdt.Operation] = []
-        for body in bodies {
+        ) { row in .ok((row.text("body")?, row.int("at")?)) }.mapError { e in StoreError.database(e) }?
+        var operations: [Saved] = []
+        for row in rows {
+            let (body, at) = row
             let decoded: Result<wisp_crdt.Operation, JsonError> = json.decode(body)
-            operations = operations.appending(decoded.mapError { _ in StoreError.corrupt(document) }?)
+            let operation = decoded.mapError { _ in StoreError.corrupt(document) }?
+            operations = operations.appending(Saved(operation: operation, at: at))
         }
         return .ok(operations)
     }
 
     /// Save all of `operations` or none of them.
-    pub func append(_ operations: [wisp_crdt.Operation], to document: String) -> Result<Void, StoreError> {
+    pub func append(_ operations: [Saved], to document: String) -> Result<Void, StoreError> {
         var rows: [[sql.SqlValue]] = []
-        for op in operations {
+        for saved in operations {
+            let op = saved.operation
             let body = json.encode(op).mapError { _ in StoreError.corrupt(document) }?
-            rows = rows.appending([.text(document), .text(op.site), .int(op.seq), .text(body)])
+            rows = rows.appending([.text(document), .text(op.site), .int(op.seq), .text(body), .int(saved.at)])
         }
         _ = sql.execBatchTransactional(
             self.pool,
-            "INSERT INTO operations (document, site, seq, body) VALUES (?, ?, ?, ?)",
+            "INSERT INTO operations (document, site, seq, body, at) VALUES (?, ?, ?, ?, ?)",
             batch: rows
         ).mapError { e in StoreError.database(e) }?
         return .ok(())
     }
 
-    pub func newIdentity() -> Result<Identity, StoreError> {
+    /// A fresh site name for one of `person`'s browser tabs.
+    pub func newIdentity(for person: Person) -> Result<Identity, StoreError> {
         let site = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
-        return .ok(Identity(site: site, key: hash.hmacSha256Hex(key: self.secret, data: site.utf8.toArray())))
+        _ = sql.exec(self.pool, "INSERT INTO sites (site, account) VALUES (?, ?)", params: [.text(site), .text(person.id)])
+            .mapError { e in StoreError.database(e) }?
+        let key = hash.hmacSha256Hex(key: self.secret, data: identityData(site, person))
+        return .ok(Identity(site: site, key: key))
     }
 
-    pub func owns(_ identity: Identity) -> Bool {
+    /// The key covers the person too, so nobody can resume someone else's site.
+    pub func owns(_ identity: Identity, _ person: Person) -> Bool {
         guard let tag = encoding.decodeHex(identity.key).ok() else { return false }
-        return hash.verifyHmacSha256(key: self.secret, data: identity.site.utf8.toArray(), expectedTag: tag)
+        return hash.verifyHmacSha256(key: self.secret, data: identityData(identity.site, person), expectedTag: tag)
+    }
+
+    /// Who is behind each site that wrote in a document.
+    pub func authors(of document: String) -> Result<[String: Person], StoreError> {
+        let rows = sql.queryAll(
+            self.pool,
+            "SELECT s.site, a.id, a.name, a.display FROM sites s JOIN accounts a ON a.id = s.account WHERE s.site IN (SELECT DISTINCT site FROM operations WHERE document = ?)",
+            params: [.text(document)]
+        ) { row in .ok((row.text("site")?, readPerson(row)?)) }.mapError { e in StoreError.database(e) }?
+        var authors: [String: Person] = [:]
+        for row in rows { authors[row.0] = row.1 }
+        return .ok(authors)
+    }
+
+    /// Note a change for people's document lists.
+    func touch(_ document: String, title: String?) -> Result<Void, StoreError> {
+        let value: sql.SqlValue = if let title { .text(title) } else { .nullValue }
+        _ = sql.exec(
+            self.pool,
+            "UPDATE documents SET changed = ?, title = COALESCE(?, title) WHERE id = ?",
+            params: [.int(now()), value, .text(document)]
+        ).mapError { e in StoreError.database(e) }?
+        return .ok(())
+    }
+
+    /// Record something that happened to a document besides edits to its text.
+    pub func note(_ document: String, _ person: Person, _ kind: String, _ detail: String) -> Result<Void, StoreError> {
+        _ = sql.exec(
+            self.pool,
+            "INSERT INTO events (document, account, kind, detail, at) VALUES (?, ?, ?, ?, ?)",
+            params: [.text(document), .text(person.id), .text(kind), .text(detail), .int(now())]
+        ).mapError { e in StoreError.database(e) }?
+        return .ok(())
+    }
+
+    func events(of document: String) -> Result<[Event], StoreError> {
+        sql.queryAll(
+            self.pool,
+            "SELECT a.id, a.name, a.display, e.kind, e.detail, e.at FROM events e JOIN accounts a ON a.id = e.account WHERE e.document = ? ORDER BY e.at",
+            params: [.text(document)]
+        ) { row in
+            .ok(Event(person: readPerson(row)?, kind: row.text("kind")?, detail: row.text("detail")?, at: row.int("at")?))
+        }.mapError { e in StoreError.database(e) }
     }
 }
+
+func identityData(_ site: String, _ person: Person) -> [UInt8] { "\(site) \(person.id)".utf8.toArray() }
