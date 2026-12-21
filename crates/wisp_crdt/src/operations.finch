@@ -54,10 +54,19 @@ pub enum Edge: Encode, Decode, Equatable, Debug {
 
 /// One edit. `seq` counts a site's edits from 1 with no gaps, which is what
 /// lets a replica say exactly which edits it is missing.
+///
+/// A `void` operation was made but does not count, because its author was not
+/// allowed to make it. It must still be applied. Later edits by other people
+/// may refer to its characters, so void text takes up its place unseen, and a
+/// void deletion, mark or record changes nothing. Replicas agree only if they
+/// call the same operations void, so whoever decides that must decide it for
+/// all of them. To change the verdict on an applied operation, build the
+/// document again with `Text.replay`.
 pub struct Operation: Encode, Decode, Equatable, Debug {
     pub let site: String
     pub let seq: Int
     pub let change: Change
+    pub let void: Bool = false
 }
 
 /// How much of each site's history a replica has applied.

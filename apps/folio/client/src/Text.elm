@@ -161,7 +161,7 @@ perform site needed change ( doc, done ) =
     if needed then
         let
             op =
-                { site = site, seq = seqOf site doc + 1, change = change doc }
+                { site = site, seq = seqOf site doc + 1, change = change doc, void = False }
         in
         ( apply [ op ] doc, done ++ [ op ] )
 
@@ -396,24 +396,41 @@ integrate op (Text doc) =
     in
     case op.change of
         Delete targets ->
-            Text { next | blocks = List.foldl (\span -> List.concatMap (Block.erase span)) doc.blocks targets }
+            if op.void then
+                Text next
+
+            else
+                Text { next | blocks = List.foldl (\span -> List.concatMap (Block.erase span)) doc.blocks targets }
 
         SetMark new ->
-            Text { next | clock = max doc.clock new.id.counter, marks = new :: doc.marks }
+            Text
+                { next
+                    | clock = max doc.clock new.id.counter
+                    , marks =
+                        if op.void then
+                            doc.marks
+
+                        else
+                            new :: doc.marks
+                }
 
         Put id key value ->
             let
                 changed =
                     case Dict.get key doc.records of
                         Just current ->
-                            if isNewer current.id id then
+                            if op.void || isNewer current.id id then
                                 doc.records
 
                             else
                                 Dict.insert key { id = id, value = value } doc.records
 
                         Nothing ->
-                            Dict.insert key { id = id, value = value } doc.records
+                            if op.void then
+                                doc.records
+
+                            else
+                                Dict.insert key { id = id, value = value } doc.records
             in
             Text { next | clock = max doc.clock id.counter, records = changed }
 
@@ -423,7 +440,7 @@ integrate op (Text doc) =
                     String.toList content
 
                 block =
-                    { start = id, chars = chars, size = List.length chars, deleted = False }
+                    { start = id, chars = chars, size = List.length chars, deleted = op.void }
             in
             if block.size == 0 then
                 Text next

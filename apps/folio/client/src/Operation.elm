@@ -33,8 +33,11 @@ type alias Mark =
     { id : CharId, from : Edge, to : Edge, name : String, value : Maybe String }
 
 
+{-| A `void` operation was made by someone who was not allowed to. It is applied
+all the same, so that edits built on it still fit, but nothing of it shows.
+-}
 type alias Operation =
-    { site : String, seq : Int, change : Change }
+    { site : String, seq : Int, change : Change, void : Bool }
 
 
 type alias Version =

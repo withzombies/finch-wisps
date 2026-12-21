@@ -1,0 +1,52 @@
+@Test
+func voidOperationsKeepTheirPlaceAndNothingElse() {
+    let (one, first) = Text.empty(site: "a").insert("base", at: 0)
+    let bad = Text.empty(site: "b").apply(first)
+    let (typed, insertion) = bad.insert("XYZ", at: 2)
+    let (cut, removal) = typed.delete(at: 0, count: 1)
+    let (bold, mark) = cut.format(at: 0, count: 3, "bold", .some("on"), grows: true)
+    let (_, record) = bold.put("title", .some("Mine"))
+    // Someone else typed inside the text that turns out to be void.
+    let (_, inside) = one.apply(insertion).insert("ok", at: 4)
+    let ruled = [insertion, removal, mark, record].map { op in op.copy(void: true) }
+    let (doc, applied) = Text.replay([first].appending(contentsOf: ruled).appending(inside), site: "server")
+    #expect(doc.toString() == "baokse")
+    #expect(doc.entries().isEmpty && doc.rendered().runs.allSatisfy { run in run.attributes.isEmpty })
+    #expect(applied.count == 6 && doc.pendingCount() == 0)
+    // Order of arrival makes no difference, and a void site carries on.
+    let late = Text.empty(site: "b").apply(all: applied.reversed())
+    #expect(late.toString() == "baokse")
+    let (_, again) = late.insert("!", at: 0)
+    #expect(doc.fits(again) && doc.admit(again, from: "b").isOk)
+}
+
+@Test
+func anEditorCannotVoidAnEdit() {
+    let (_, op) = Text.empty(site: "a").insert("hi", at: 0)
+    #expect(Text.empty(site: "server").admit(op.copy(void: true), from: "a").isErr)
+}
+
+@Test
+func editsBuiltOnAForgedBranchStillApply() {
+    let (_, kept) = Text.empty(site: "bad").insert("a", at: 0)
+    let (other, lost) = Text.empty(site: "bad").insert("long lie", at: 0)
+    let (_, second) = other.insert("more", at: 8)
+    // Someone honest saw only the lost branch and typed at its end.
+    let honest = Text.empty(site: "good").apply(all: [lost, second])
+    let (more, typed) = honest.insert("honest", at: 12)
+    let (_, cut) = more.delete(at: 0, count: 2)
+    let (doc, applied) = Text.replay([kept, second, typed, cut], site: "server")
+    #expect(doc.toString().contains("honest") && doc.pendingCount() == 0)
+    #expect(doc.version.seq(of: "good") == 2 && doc.version.seq(of: "bad") == 2)
+    #expect(Text.empty(site: "x").apply(all: applied.reversed()).toString() == doc.toString())
+}
+
+@Test
+func editsFromAnotherReplicaMayWait() {
+    let (one, first) = Text.empty(site: "a").insert("abc", at: 0)
+    let (_, second) = one.insert("d", at: 3)
+    let server = Text.empty(site: "server")
+    #expect(server.admit(second, from: "a").err() == .some(.outOfOrder))
+    let ready = server.apply(first)
+    #expect(ready.admit(second, from: "a").isOk)
+}

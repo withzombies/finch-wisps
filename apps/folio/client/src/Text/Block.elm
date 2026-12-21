@@ -141,7 +141,7 @@ settleBlock block previous rest =
         join passed blocks =
             case passed of
                 last :: earlier ->
-                    if not last.deleted && advance last.size last.start == block.start then
+                    if not last.deleted && not block.deleted && advance last.size last.start == block.start then
                         prepend earlier ({ last | chars = last.chars ++ block.chars, size = last.size + block.size } :: blocks)
 
                     else

@@ -70,6 +70,8 @@ encodeIdentity value =
     Encode.object [ ( "site", Encode.string value.site ), ( "key", Encode.string value.key ) ]
 
 
+{-| Without `void`, which is only for the server to say.
+-}
 encodeOperation : Operation -> Value
 encodeOperation op =
     Encode.object
@@ -170,10 +172,11 @@ identityDecoder =
 
 operationDecoder : Decoder Operation
 operationDecoder =
-    Decode.map3 Operation
+    Decode.map4 Operation
         (Decode.field "site" Decode.string)
         (Decode.field "seq" Decode.int)
         (Decode.field "change" changeDecoder)
+        (Decode.oneOf [ Decode.field "void" Decode.bool, Decode.succeed False ])
 
 
 changeDecoder : Decoder Change

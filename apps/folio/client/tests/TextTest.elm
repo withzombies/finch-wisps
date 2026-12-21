@@ -88,7 +88,7 @@ suite =
                             |> List.map (\run -> ( run.text, Dict.size run.attributes ))
                 in
                 Expect.equal ( [ ( "a!", 1 ), ( "b", 0 ) ], [ ( "a", 1 ), ( "!b", 0 ) ] ) ( with "bold" True, with "link" False )
-        , test "operations survive encoding" <|
+        , test "operations survive encoding, all but the verdict on them" <|
             \_ ->
                 let
                     ops =
@@ -96,7 +96,7 @@ suite =
                 in
                 Encode.encode 0 (Encode.list Protocol.encodeOperation ops)
                     |> Decode.decodeString (Decode.list Protocol.operationDecoder)
-                    |> Expect.equal (Ok ops)
+                    |> Expect.equal (Ok (List.map (\op -> { op | void = False }) ops))
         , fuzz (Fuzz.list Fuzz.string) "typing reaches exactly the text on screen" <|
             \screens ->
                 let

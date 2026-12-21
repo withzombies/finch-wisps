@@ -65,7 +65,7 @@ func earlyAndRepeatedOperationsAreHarmless() {
 @Test
 func operationsHaveAStableWireFormat() {
     let (_, op) = Text.empty(site: "a").insert("hi", at: 0)
-    let wire = #"{"site":"a","seq":1,"change":{"case":"insert","data":{"id":{"counter":1,"site":"a"},"after":null,"text":"hi"}}}"#
+    let wire = #"{"site":"a","seq":1,"change":{"case":"insert","data":{"id":{"counter":1,"site":"a"},"after":null,"text":"hi"}},"void":false}"#
     #expect(json.encode(op) == .ok(wire))
     let back: Result<Operation, JsonError> = json.decode(wire)
     #expect(back == .ok(op))
@@ -129,4 +129,12 @@ func replicasConverge(_ seed: Int) {
     #expect(drawn.runs.map { run in run.text }.join("") == docs[0].toString())
     #expect(docs[0].entries() == docs[1].entries() && docs[0].entries() == docs[2].entries())
     #expect(docs.allSatisfy { doc in doc.pendingCount() == 0 })
+}
+
+@Test
+func editorsMaySendOperationsWithoutAVerdict() {
+    let (_, op) = Text.empty(site: "a").insert("hi", at: 0)
+    let wire = #"{"site":"a","seq":1,"change":{"case":"insert","data":{"id":{"counter":1,"site":"a"},"after":null,"text":"hi"}}}"#
+    let back: Result<Operation, JsonError> = json.decode(wire)
+    #expect(back == .ok(op))
 }
