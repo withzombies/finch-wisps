@@ -132,6 +132,8 @@ input.title:focus { background: var(--page); border-color: var(--field); }
 .tool-select { height: 2.125rem; padding: 0 0.375rem; border-color: transparent; background: transparent; }
 .tool-select:hover { background: var(--act-soft); }
 .tool-select option { background: var(--raised); }
+.tool-select.mode { border-color: var(--line); margin-right: 0.5rem; width: auto; flex: none; }
+.tools .limited { position: static; border: 0; padding: 0 0.5rem; }
 .tool-menu { position: relative; }
 .popover { position: absolute; top: calc(100% + 0.375rem); left: 0; z-index: 5; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); padding: 0.375rem; }
 .swatch { display: flex; align-items: center; gap: 0.625rem; width: 9rem; padding: 0.25rem 0.5rem; border-radius: 5px; color: var(--ink); background: none; }
@@ -153,7 +155,7 @@ folio-editor { display: block; }
 .text:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--act) 45%, transparent); }
 .text > * { margin: 0 0 0.7em; }
 .text.empty > p:first-child::before { content: "Start writing"; color: var(--quiet); float: left; height: 0; pointer-events: none; }
-.text[aria-readonly].empty > p:first-child::before, .text[role="document"].empty > p:first-child::before { content: "This document is empty"; }
+.text[role="document"].empty > p:first-child::before { content: "This document is empty"; }
 .text h1 { font-size: 1.9em; line-height: 1.2; font-weight: 600; margin: 0.9em 0 0.4em; }
 .text h2 { font-size: 1.45em; line-height: 1.25; font-weight: 600; margin: 1.1em 0 0.4em; }
 .text h3 { font-size: 1.15em; line-height: 1.35; font-weight: 600; margin: 1.1em 0 0.3em; }
@@ -185,6 +187,20 @@ folio-editor { display: block; }
 .text mark { color: inherit; border-radius: 2px; }
 .anchor.open { background: var(--remark); border-bottom: 2px solid var(--remark-active); cursor: pointer; }
 .anchor.open.active { background: var(--remark-active); }
+/* Suggestions. The author's colour is a hint. The shapes say what is proposed:
+   a double line under new text, a line through old, a wavy one for a look. */
+:where(.text .suggested) { --peer: var(--quiet); }
+.text :is(ins, del, span).suggested { cursor: pointer; background: color-mix(in srgb, var(--peer) 12%, transparent); border-radius: 2px; }
+.text .suggested-insert { color: var(--peer); text-decoration: underline double var(--peer) 1px; text-underline-offset: 0.2em; }
+.text .suggested-delete { color: var(--peer); text-decoration: line-through var(--peer) 2px; }
+.text .suggested-format { text-decoration: underline wavy var(--peer) 1px; text-underline-offset: 0.25em; }
+.text :is(ins, del, span).suggested.active { background: color-mix(in srgb, var(--peer) 28%, transparent); }
+.text :is(.break-insert, .break-delete)::after { content: "¶"; color: var(--peer); text-decoration: underline double 1px; padding: 0 0.2em; }
+.text .break-delete::after { text-decoration: line-through 2px; }
+.text .break-insert.break-delete::after { text-decoration: line-through underline; }
+.text :is(.break-insert, .break-delete):has(> br) { position: relative; }
+.text :is(.break-insert, .break-delete):has(> br)::after { position: absolute; top: 0; left: 0.2em; }
+.text .break-format { outline: 1px dashed var(--peer); outline-offset: 0.2em; }
 .color-red { color: var(--red); } .color-orange { color: var(--orange); } .color-green { color: var(--green); } .color-blue { color: var(--blue); } .color-purple { color: var(--purple); } .color-gray { color: var(--gray); }
 .text .highlight-red, .highlight-red .swatch-sample { background: var(--red-wash); } .text .highlight-orange, .highlight-orange .swatch-sample { background: var(--orange-wash); } .text .highlight-green, .highlight-green .swatch-sample { background: var(--green-wash); }
 .text .highlight-blue, .highlight-blue .swatch-sample { background: var(--blue-wash); } .text .highlight-purple, .highlight-purple .swatch-sample { background: var(--purple-wash); } .text .highlight-gray, .highlight-gray .swatch-sample { background: var(--gray-wash); }
@@ -209,6 +225,19 @@ folio-editor { display: block; }
 button.quote:hover { color: var(--ink); }
 .quote.gone { border-color: var(--line); }
 .messages li + li { margin-top: 0.75rem; }
+.proposals { margin-bottom: 1.25rem; padding-bottom: 0.5rem; border-bottom: 1px solid var(--line); }
+.proposals h3 { margin-top: 0; }
+.proposals .all { margin-bottom: 0.75rem; }
+.proposal { border-left: 4px solid var(--peer); }
+.proposal dl { margin: 0.375rem 0; }
+.change { display: flex; gap: 0.5rem; font: 0.9375rem/1.4 var(--serif); }
+.change dt { flex: none; font: 600 0.8125rem/1.6 var(--sans); color: var(--quiet); }
+.change dd { margin: 0; min-width: 0; white-space: pre-wrap; }
+.change:is(.delete, .replace) dd { text-decoration: line-through; }
+.change:is(.add, .with) dd { text-decoration: underline double 1px; text-underline-offset: 0.2em; }
+.proposal footer .row { flex-wrap: wrap; margin-top: 0.25rem; }
+.proposal .secondary, .all .secondary { min-height: 2rem; padding: 0 0.625rem; }
+.proposal .messages { margin-top: 0.625rem; }
 .own { display: flex; gap: 1.25rem; font-size: 0.8125rem; }
 .thread footer { margin-top: 0.625rem; display: grid; gap: 0.375rem; justify-items: start; }
 .thread footer form { width: 100%; }
@@ -237,6 +266,7 @@ dialog p { margin-top: 0.5rem; }
   .naming { flex-basis: calc(100% - 3rem); }
   .top .faces { flex: 1; margin-left: 1rem; }
   .tool-select { width: 6.5rem; }
+  .tool-select.mode { width: 6.75rem; margin: 0 0.25rem; height: 2.375rem; }
   .tools { padding: 0 0 0.25rem; }
   .toolbar { flex-wrap: nowrap; overflow-x: auto; padding: 0.1875rem 0.5rem; scrollbar-width: none; }
   .tools .comment-button { border-width: 0 0 0 1px; border-radius: 0; }
@@ -254,5 +284,6 @@ dialog p { margin-top: 0.5rem; }
 @media (prefers-reduced-motion: no-preference) { button, a { transition: background-color 0.12s; } }
 @media print {
   .top, .tools, .side, .limited, .overlay { display: none; }
+  .text .suggested { cursor: auto; }
   body { background: none; } .sheet { box-shadow: none; max-width: none; } .desk, .text { padding: 0; }
 }

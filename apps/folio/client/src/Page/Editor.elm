@@ -12,6 +12,8 @@ import Browser.Navigation as Nav
 import Editor.Frame as Frame exposing (Panel(..))
 import Editor.History as History
 import Editor.Layout exposing (Model, Msg(..), title)
+import Editor.Mode as Mode
+import Editor.Proposals as Proposals
 import Editor.Remarks as Remarks
 import Editor.Sharing as Sharing
 import Editor.Surface as Surface exposing (Event(..))
@@ -40,6 +42,7 @@ init { key, origin, mac } id =
       , toolbar = Toolbar.init
       , panel = Nothing
       , remarks = Remarks.init
+      , lens = Nothing
       , history = History.init id
       , sharing = Nothing
       , createdAs = Nothing
@@ -81,8 +84,14 @@ subscriptions _ =
 
 
 update : Clock -> Msg -> Model -> ( Model, Cmd Msg )
-update clock msg model =
+update clock msg before =
     let
+        session =
+            before.session
+
+        model =
+            { before | session = { session | now = clock.now } }
+
         ( next, cmd ) =
             step clock msg model
     in
@@ -163,6 +172,25 @@ step clock msg model =
                             ( model, Cmd.none )
             in
             ( { next | remarks = remarks }, Cmd.batch [ Cmd.map RemarksSaid cmd, more ] )
+
+        ProposalsSaid (Proposals.Settled verdict name) ->
+            apply (Rewind.settle verdict name model.session) model
+
+        ProposalsSaid (Proposals.Chose name) ->
+            step clock (RemarksSaid (Remarks.Chose name)) model
+
+        ProposalsSaid (Proposals.Said inner) ->
+            step clock (RemarksSaid inner) model
+
+        ModeChosen (Mode.Preview verdict) ->
+            ( { model | lens = Just verdict }, Cmd.none )
+
+        ModeChosen mode ->
+            let
+                session =
+                    model.session
+            in
+            ( { model | lens = Nothing, session = { session | suggesting = mode == Mode.Suggesting } }, Ports.focusEditor )
 
         HistorySaid inner ->
             let

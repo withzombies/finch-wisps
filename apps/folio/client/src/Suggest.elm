@@ -1,4 +1,4 @@
-module Suggest exposing (Author, limit, perform)
+module Suggest exposing (Author, limit, mine, perform, tooMuch)
 
 {-| What each editing command means while suggesting: new text arrives marked as
 a proposal, and everything else only says what ought to change. Compare Rich,
@@ -12,10 +12,12 @@ which makes the same changes outright.
 
 -}
 
+import Access exposing (Person)
 import Claims exposing (Kind(..), Shown, kindOf, markName, shown, within)
 import Dict exposing (Dict)
 import Look exposing (Range, inlineOnly, linkAround, look, paragraphAt, selected)
 import Operation exposing (CharId, Edge(..), Operation, advance)
+import Protocol exposing (Identity)
 import Rich exposing (Action(..), Edit, Pasted, indentedBy)
 import Style exposing (Attributes)
 import Text exposing (Text)
@@ -33,6 +35,30 @@ own.
 limit : Int
 limit =
     3000
+
+
+tooMuch : String
+tooMuch =
+    "That is too much to suggest at once. Select less of the text."
+
+
+{-| Whether a suggestion is by this person, from any of their tabs.
+-}
+mine : { a | identity : Maybe Identity, people : Dict String Person } -> String -> Bool
+mine session suggestion =
+    let
+        person site =
+            Dict.get site session.people |> Maybe.map .id
+
+        site_ =
+            Claims.suggester suggestion
+    in
+    case session.identity of
+        Just { site } ->
+            site == site_ || (person site /= Nothing && person site == person site_)
+
+        Nothing ->
+            False
 
 
 perform : Author -> Dict String (Maybe String) -> Range -> Action -> Text -> Edit

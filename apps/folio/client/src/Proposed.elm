@@ -4,21 +4,49 @@ module Proposed exposing (lawful, match, stillProposed)
 `permitsBatch` in src/suggestions.finch, and how undo puts suggestions back.
 -}
 
+import Access exposing (Role(..))
 import Array
 import Claims exposing (Board, Kind(..), cut, kindOf, markName, newName, read, shown)
 import Copies exposing (overlap)
 import Dict exposing (Dict)
 import Operation exposing (Edge(..), Operation, Span, advance)
+import Style
 import Text exposing (Text)
 
 
-{-| Whether the server would take these from someone who may only suggest:
-every inserted character is claimed, and everything deleted was still a
-proposal of theirs. `doc` has the operations already.
+{-| Whether the server would take all of these from someone with a role. From a
+commenter, every inserted character must be claimed as a suggestion, and
+everything deleted must still be a proposal of theirs. `doc` has the operations
+already.
 -}
-lawful : (String -> Bool) -> Text -> List Operation -> Bool
-lawful mine doc operations =
+lawful : Role -> (String -> Bool) -> Text -> List Operation -> Bool
+lawful role mine doc operations =
     let
+        others =
+            List.filter (not << Access.permits role) operations
+
+        fits op =
+            case op.change of
+                Operation.SetMark mark ->
+                    case ( kindOf mark.name, mark.from, mark.to ) of
+                        ( Just ( Insertion, suggestion ), _, _ ) ->
+                            mark.value /= Nothing && mine suggestion
+
+                        ( Nothing, Before low, After high ) ->
+                            -- The look of new text.
+                            List.member mark.name Style.everyName
+                                && (low.site == high.site)
+                                && List.any (holds { start = low, length = high.counter - low.counter + 1 }) (join inserted)
+
+                        _ ->
+                            False
+
+                Operation.Put _ _ _ ->
+                    False
+
+                _ ->
+                    True
+
         size =
             String.foldl (\_ total -> total + 1) 0
 
@@ -66,7 +94,10 @@ lawful mine doc operations =
         open =
             openSpans mine doc
     in
-    (join inserted == join claimed)
+    List.isEmpty others
+        || (role == Commenter)
+        && List.all fits others
+        && (join inserted == join claimed)
         && List.all (\span -> List.any (holds span) open) (join deleted)
 
 

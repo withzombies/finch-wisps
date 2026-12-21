@@ -209,6 +209,18 @@ happened event =
         "edited" ->
             "edited the text"
 
+        "suggested" ->
+            "suggested a change"
+
+        "accepted" ->
+            "accepted a suggestion"
+
+        "rejected" ->
+            "rejected a suggestion"
+
+        "withdrawn" ->
+            "withdrew a suggestion"
+
         "commented" ->
             "commented"
 

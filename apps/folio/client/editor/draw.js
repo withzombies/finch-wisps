@@ -32,14 +32,25 @@ const makeRun = (run) => {
   }
   const threads = Object.keys(attributes).filter((name) => name.startsWith("comment:")).map((name) => name.slice(8));
   if (threads.length) wrap("span", "anchor").dataset.threads = JSON.stringify(threads);
+  // Elements that also say what they are to someone who cannot see the marks.
+  // The overlay adds whose they are.
+  const suggested = suggestionsIn(attributes) ?? {};
+  for (const [kind, tag] of [["format", "span"], ["insert", "ins"], ["delete", "del"]]) {
+    if (suggested[kind]) wrap(tag, `suggested suggested-${kind}`).dataset.suggestions = JSON.stringify(suggested[kind]);
+  }
   return { node, text, key: run.key };
 };
 
-const styleParagraph = (element, { block, align, indent }) => {
+const styleParagraph = (element, { block, align, indent, suggested }) => {
   element.className = ["bullet", "number"].includes(block) ? block : "";
   element.style.textAlign = ["center", "right", "justify"].includes(align) ? align : "";
   const level = Math.min(Math.max(parseInt(indent, 10) || 0, 0), 8);
   if (level) element.dataset.indent = level; else delete element.dataset.indent;
+  // A line break has nothing to draw, so its paragraph shows what is proposed.
+  if (suggested) {
+    element.classList.add("suggested", ...Object.keys(suggested).map((kind) => `break-${kind}`));
+    element.dataset.suggestions = JSON.stringify(Object.values(suggested).flat());
+  } else delete element.dataset.suggestions;
 };
 
 // Bring a paragraph's element up to date with `next`, reusing what it can.

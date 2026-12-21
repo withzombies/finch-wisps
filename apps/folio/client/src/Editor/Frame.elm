@@ -41,6 +41,7 @@ type alias Frame =
     , others : List Person
     , panel : Maybe Panel
     , openComments : Int
+    , suggestions : Int
     }
 
 
@@ -74,17 +75,12 @@ header frame =
                 [ panelButton frame
                     Remarks
                     "comment"
-                    (if frame.openComments == 0 then
-                        "Comments"
-
-                     else
-                        "Comments, " ++ String.fromInt frame.openComments ++ " open"
-                    )
-                    [ if frame.openComments == 0 then
+                    (String.join ", " ("Comments" :: tally frame.openComments "open" ++ tally frame.suggestions "suggested"))
+                    [ if frame.openComments + frame.suggestions == 0 then
                         text ""
 
                       else
-                        span [ class "count", attribute "aria-hidden" "true" ] [ text (String.fromInt frame.openComments) ]
+                        span [ class "count", attribute "aria-hidden" "true" ] [ text (String.fromInt (frame.openComments + frame.suggestions)) ]
                     ]
                 , panelButton frame History "history" "Version history" []
                 , panelButton frame Activity "activity" "Activity" []
@@ -101,6 +97,15 @@ header frame =
             Nothing ->
                 text ""
         ]
+
+
+tally : Int -> String -> List String
+tally number what =
+    if number == 0 then
+        []
+
+    else
+        [ String.fromInt number ++ " " ++ what ]
 
 
 titleKeys : Decode.Decoder Msg
@@ -213,7 +218,7 @@ panelTitle : Panel -> String
 panelTitle panel =
     case panel of
         Remarks ->
-            "Comments"
+            "Comments and suggestions"
 
         History ->
             "Version history"
@@ -233,16 +238,13 @@ commentButton =
         [ Icon.view "comment", span [] [ text "Comment" ] ]
 
 
-{-| Shown in place of the toolbar to someone who cannot edit.
+{-| Shown in place of the toolbar to someone who can only read.
 -}
-limited : Bool -> Session -> Html Msg
-limited canComment session =
+limited : Session -> Html Msg
+limited session =
     div [ class "toolbar-row limited" ]
         (if session.identity == Nothing || isStopped session.status then
             [ p [] [ text "\u{00A0}" ] ]
-
-         else if canComment then
-            [ p [] [ text "You can read and comment. Select text to comment on it." ], commentButton ]
 
          else
             [ p [] [ text "You can read this document." ] ]

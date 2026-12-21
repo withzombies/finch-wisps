@@ -1,4 +1,4 @@
-module Editor.Remarks exposing (Model, Msg(..), Outcome(..), init, open, start, update, view)
+module Editor.Remarks exposing (Context, Model, Msg(..), Outcome(..), init, open, replyForm, start, update, view, viewMessage)
 
 {-| The comments panel. Comments are written by other people, so they are only
 ever shown as text.
@@ -19,7 +19,8 @@ import Text exposing (Text)
 import When exposing (Clock)
 
 
-{-| `drafts` holds what is being typed: replies by thread, and changes to a
+{-| `drafts` holds what is being typed: replies by the path of
+their conversation, and changes to a
 message by its key.
 -}
 type alias Model =
@@ -112,10 +113,10 @@ update now msg model =
         ReplyTyped key words ->
             ( { model | drafts = Dict.insert key words model.drafts }, Cmd.none, None )
 
-        Reply thread ->
-            said thread
+        Reply under ->
+            said under
                 model
-                (\words -> Change (\site -> Comments.reply site thread { text = words, at = now }))
+                (\words -> Change (\site -> Comments.reply site under { text = words, at = now }))
 
         EditStarted message ->
             ( { model | editing = Just message.key, drafts = Dict.insert message.key message.text model.drafts }
@@ -262,13 +263,6 @@ writing name hint words typed submit =
 
 viewThread : Context -> Model -> Thread -> Html Msg
 viewThread context model thread =
-    let
-        reply =
-            Maybe.withDefault "" (Dict.get thread.id model.drafts)
-
-        name =
-            "reply-" ++ thread.id
-    in
     article [ class "thread", classList [ ( "active", model.active == Just thread.id ) ], id ("thread-" ++ thread.id) ]
         [ case Dict.get thread.id context.places of
             Just place ->
@@ -284,15 +278,7 @@ viewThread context model thread =
                     text ""
 
                   else
-                    form [ onSubmit (Reply thread.id) ]
-                        [ label [ class "hidden", for name ] [ text "Reply" ]
-                        , writing name "Reply" reply (ReplyTyped thread.id) (Reply thread.id)
-                        , if String.trim reply == "" then
-                            text ""
-
-                          else
-                            div [ class "row-end" ] [ button [ type_ "submit", class "primary" ] [ text "Reply" ] ]
-                        ]
+                    replyForm model (Comments.path thread.id)
                 , button [ type_ "button", class "quiet", onClick (Resolved thread.id (not thread.resolved)) ]
                     [ text
                         (if thread.resolved then
@@ -306,6 +292,28 @@ viewThread context model thread =
 
           else
             text ""
+        ]
+
+
+{-| A place to answer in the conversation kept under a path.
+-}
+replyForm : Model -> String -> Html Msg
+replyForm model under =
+    let
+        reply =
+            Maybe.withDefault "" (Dict.get under model.drafts)
+
+        name =
+            "reply-" ++ under
+    in
+    form [ onSubmit (Reply under) ]
+        [ label [ class "hidden", for name ] [ text "Reply" ]
+        , writing name "Reply" reply (ReplyTyped under) (Reply under)
+        , if String.trim reply == "" then
+            text ""
+
+          else
+            div [ class "row-end" ] [ button [ type_ "submit", class "primary" ] [ text "Reply" ] ]
         ]
 
 

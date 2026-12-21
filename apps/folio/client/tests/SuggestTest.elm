@@ -4,6 +4,7 @@ module SuggestTest exposing (suite)
 edit. Proposals are written in brackets below: `+new+` and `-old-`.
 -}
 
+import Access exposing (Role(..))
 import Claims exposing (Kind(..))
 import Decide exposing (Verdict(..))
 import Dict
@@ -183,7 +184,7 @@ act step world =
                     if world.broken /= Nothing then
                         world.broken
 
-                    else if not (Proposed.lawful mine doc operations) then
+                    else if not (Proposed.lawful Commenter mine doc operations) then
                         Just (what ++ " would be refused: " ++ Debug.toString operations)
 
                     else if accepted doc /= accepted world.doc then

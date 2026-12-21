@@ -10,6 +10,7 @@ one, newer text waits in `doc` and `behind` is set.
 
 -}
 
+import Claims
 import Dict exposing (Dict)
 import Operation exposing (Operation)
 import Text exposing (Drawing, Text)
@@ -101,7 +102,7 @@ draw : Screen -> Screen
 draw screen =
     let
         drawing =
-            Text.drawing screen.doc
+            Claims.annotate screen.doc
     in
     if drawing == screen.drawing && not (Dict.isEmpty screen.shown) then
         { screen | behind = False, shown = Dict.insert screen.revision screen.doc screen.shown }

@@ -1,5 +1,6 @@
 // Other people's carets and the marks for open comments, laid over the editor
-// that comes just before this element. `state` is { peers, threads, active }.
+// that comes just before this element. `state` is { peers,
+// threads, active, suggesters }, where suggesters names people by site.
 
 class FolioOverlay extends HTMLElement {
   connectedCallback() {
@@ -28,13 +29,22 @@ class FolioOverlay extends HTMLElement {
   }
 
   draw() {
-    const { peers, threads, active } = this.value;
+    const { peers, threads, active, suggesters } = this.value;
     const open = new Set(threads);
     this.editor.openThreads = open;
     for (const anchor of this.editor.root.querySelectorAll(".anchor")) {
       const here = JSON.parse(anchor.dataset.threads);
       anchor.classList.toggle("open", here.some((thread) => open.has(thread)));
       anchor.classList.toggle("active", here.includes(active));
+    }
+    for (const each of this.editor.root.querySelectorAll(".suggested")) {
+      const here = JSON.parse(each.dataset.suggestions);
+      const people = here.map((name) => suggesters[name.slice(0, name.lastIndexOf("-"))]).filter(Boolean);
+      each.classList.remove(...[...each.classList].filter((name) => name.startsWith("peer-")));
+      if (people.length) each.classList.add(`peer-${people[0].colour}`);
+      each.classList.toggle("active", here.includes(active));
+      const what = each.localName === "ins" ? "add this" : each.localName === "del" ? "delete this" : each.localName === "span" ? "change how this looks" : "change this paragraph";
+      if (people.length) each.title = `${[...new Set(people.map(({ name }) => name))].join(" and ")} suggested to ${what}`; else each.removeAttribute("title");
     }
     const { shown } = this.editor;
     const origin = this.getBoundingClientRect();
@@ -61,7 +71,7 @@ class FolioOverlay extends HTMLElement {
   }
 
   reveal(thread) {
-    const anchor = [...this.editor.root.querySelectorAll(".anchor")].find((each) => JSON.parse(each.dataset.threads).includes(thread));
+    const anchor = [...this.editor.root.querySelectorAll(".anchor, .suggested")].find((each) => JSON.parse(each.dataset.threads ?? each.dataset.suggestions).includes(thread));
     anchor?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }
 }

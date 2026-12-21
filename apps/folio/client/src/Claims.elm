@@ -1,4 +1,4 @@
-module Claims exposing (Board, Change, Kind(..), Segment, Shown, annotate, changeOf, cut, encodeChange, isEmpty, kindOf, markName, newName, read, readThrough, shown, suggester, within)
+module Claims exposing (Board, Change, Kind(..), Segment, Shown, annotate, changeOf, cut, dressed, encodeChange, isEmpty, kindOf, markName, newName, plain, read, readThrough, shown, suggester, within)
 
 {-| Which text is only proposed, matching src/suggestions.finch.
 
@@ -256,6 +256,8 @@ shown board drawing =
     List.foldl place ( 0, [] ) drawing.pieces |> Tuple.second |> List.reverse
 
 
+{-| Without anything about suggestions.
+-}
 plain : Attributes -> Attributes
 plain attributes =
     if List.any (String.startsWith "suggest-") (Dict.keys attributes) then
@@ -388,18 +390,6 @@ annotate doc =
 
         board =
             read marks
-
-        dress attributes proposals =
-            Dict.foldl
-                (\name value done ->
-                    if String.startsWith (prefix Formatting) name then
-                        Dict.insert name value (Dict.foldl (\each new -> Dict.update each (always new)) done (changeOf value))
-
-                    else
-                        Dict.insert name "on" done
-                )
-                attributes
-                proposals
     in
     if List.isEmpty marks then
         drawing
@@ -412,3 +402,27 @@ annotate doc =
                     (shown board drawing)
             , ending = dress (plain drawing.ending) board.ending
         }
+
+
+{-| Attributes with a proposed look applied and what proposes it named.
+-}
+dress : Attributes -> Dict String String -> Attributes
+dress attributes proposals =
+    Dict.foldl
+        (\name value done ->
+            if String.startsWith (prefix Formatting) name then
+                Dict.insert name value (Dict.foldl (\each new -> Dict.update each (always new)) done (changeOf value))
+
+            else
+                Dict.insert name "on" done
+        )
+        attributes
+        proposals
+
+
+{-| The same for attributes that the server has worked out, as in an earlier
+revision.
+-}
+dressed : Attributes -> Attributes
+dressed attributes =
+    dress (plain attributes) (Dict.filter (\name _ -> kindOf name /= Nothing) attributes)

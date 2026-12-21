@@ -105,7 +105,7 @@ const toClipboard = (content, from, to) => {
       at += size;
       if (!part) continue;
       text += part;
-      const attributes = Object.fromEntries(Object.entries(run.attributes).filter(([name]) => !name.startsWith("comment:")));
+      const attributes = Object.fromEntries(Object.entries(run.attributes).filter(([name]) => !/^(comment|suggest-\w+):/.test(name)));
       holder.append(makeRun({ text: part, attributes, key: "" }).node);
     }
     lines.push(text);

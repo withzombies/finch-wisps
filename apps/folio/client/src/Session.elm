@@ -1,4 +1,4 @@
-module Session exposing (Session, Status(..), canComment, canEdit, change, commit, disconnected, init, opened, perform, positions, quiet, received, selected, signedOut, stop, toolbar)
+module Session exposing (Session, Status(..), canComment, canEdit, change, commit, disconnected, init, opened, perform, positions, quiet, received, selected, signedOut, stop, suggests, toolbar)
 
 {-| An editing session, apart from how it is drawn or connected. Each function
 returns the messages to send.
@@ -10,14 +10,16 @@ therefore never mistaken for something the person deleted.
 
 -}
 
-import Access exposing (Person, Role(..))
+import Access exposing (Person, Role(..), ability)
 import Dict exposing (Dict)
 import Look exposing (Look, Range)
 import Operation exposing (Edge(..), Operation)
 import Protocol exposing (ClientMessage(..), Identity, ServerMessage(..), Welcome)
+import Proposed
 import Rich exposing (Action(..))
 import Screen exposing (Screen)
 import Style
+import Suggest
 import Text exposing (Text)
 import Undo exposing (Undo)
 
@@ -30,7 +32,8 @@ type Status
 
 
 {-| `unconfirmed` holds our own edits until the server reports them.
-`placed` is where an edit of ours last put the selection.
+`placed` is where an edit of ours last put the selection. `suggesting` is what
+an editor chose, and `now` is the time for dating suggestions.
 -}
 type alias Session =
     { status : Status
@@ -49,6 +52,8 @@ type alias Session =
     , unsaved : Bool
     , demoted : Bool
     , notice : Maybe String
+    , suggesting : Bool
+    , now : Int
     }
 
 
@@ -77,6 +82,8 @@ init =
     , unsaved = False
     , demoted = False
     , notice = Nothing
+    , suggesting = False
+    , now = 0
     }
 
 
@@ -115,6 +122,15 @@ canComment session =
 
         ( _, role ) ->
             Maybe.map Access.canComment role == Just True && session.identity /= Nothing
+
+
+{-| Whether what is typed becomes a suggestion. To someone who may only comment
+there is nothing else it could become.
+-}
+suggests : Session -> Bool
+suggests session =
+    canComment session && (session.suggesting || not (canEdit session))
+
 
 
 
@@ -158,9 +174,10 @@ received message session =
             ( examine { session | screen = Screen.merge operations session.screen }, [] )
 
         Refused reason ->
-            if session.demoted && not (String.contains "no longer" reason) then
-                -- An edit crossed with the change of access. Start over from
-                -- the server's copy, since that edit exists only here.
+            if (session.demoted || session.role == Just Commenter) && not (String.contains "no longer" reason) then
+                -- An edit crossed with the change of access, or with an editor
+                -- accepting the suggestion it was about. Start over from the
+                -- server's copy, since that edit exists only here.
                 ( { init
                     | status = Offline
                     , identity = session.identity
@@ -168,7 +185,15 @@ received message session =
                     , people = session.people
                     , screen = Screen.restart session.screen
                     , placed = session.placed
-                    , notice = Just "Your access changed, so your last edit was not saved."
+                    , now = session.now
+                    , notice =
+                        Just
+                            (if session.demoted then
+                                "Your access changed, so your last edit was not saved."
+
+                             else
+                                "That text had just been accepted or changed, so your last edit was not saved."
+                            )
                   }
                 , []
                 )
@@ -215,19 +240,6 @@ quiet session =
     { session | notice = Nothing }
 
 
-ability : Role -> String
-ability role =
-    case role of
-        Viewer ->
-            "only read this document"
-
-        Commenter ->
-            "read and comment, but not edit"
-
-        _ ->
-            "edit this document"
-
-
 welcomed : Welcome -> Session -> ( Session, List ClientMessage )
 welcomed welcome session =
     let
@@ -254,9 +266,12 @@ welcomed welcome session =
                     else
                         Nothing
             }
+
+        merged =
+            Screen.merge welcome.operations session.screen
     in
-    if List.all (Access.permits welcome.role) unsent then
-        ( examine { joined | screen = Screen.merge welcome.operations session.screen }
+    if Proposed.lawful welcome.role (Suggest.mine joined) merged.doc unsent then
+        ( examine { joined | screen = merged }
         , (if List.isEmpty unsent then
             []
 
@@ -267,7 +282,19 @@ welcomed welcome session =
         )
 
     else
-        ( { joined | status = Stopped "your access changed while you were offline, so your latest edits could not be saved", present = [] }, [] )
+        ( { joined
+            | status =
+                Stopped
+                    (if session.role == Just welcome.role then
+                        "a suggestion you changed offline had been accepted, so your latest edits could not be saved"
+
+                     else
+                        "your access changed while you were offline, so your latest edits could not be saved"
+                    )
+            , present = []
+          }
+        , []
+        )
 
 
 pointing : Maybe ( Edge, Edge ) -> List ClientMessage
@@ -371,16 +398,20 @@ perform at place action session =
                 ( Nothing, Nothing ) ->
                     ( session.screen.revision, { from = session.screen.drawing.size, to = session.screen.drawing.size } )
     in
-    case ( canEdit session, session.identity, Screen.at revision session.screen ) of
+    case ( canComment session, session.identity, Screen.at revision session.screen ) of
         ( True, Just identity, Just shown ) ->
-            case ( chosen action session, range.from == range.to ) of
+            case ( Rich.chosen action (toolbar session), range.from == range.to ) of
                 ( Just ( name, value ), True ) ->
                     ( { session | typing = Dict.insert name value session.typing }, [] )
 
                 _ ->
                     let
                         edit =
-                            Rich.perform identity.site session.typing range action shown
+                            if suggests session then
+                                Suggest.perform { site = identity.site, mine = Suggest.mine session, now = session.now } session.typing range action shown
+
+                            else
+                                Rich.perform identity.site session.typing range action shown
 
                         select { from, to } =
                             ( Text.caretAt from edit.doc, Text.caretAt to edit.doc )
@@ -393,7 +424,7 @@ perform at place action session =
                             }
                     in
                     if List.isEmpty edit.operations then
-                        ( session, [] )
+                        ( { session | notice = if suggests session && range.to - range.from > Suggest.limit then Just Suggest.tooMuch else session.notice }, [] )
 
                     else
                         commit edit.operations
@@ -402,32 +433,6 @@ perform at place action session =
 
         _ ->
             ( session, [] )
-
-
-{-| With only a caret, inline formatting is a choice for the next characters.
--}
-chosen : Action -> Session -> Maybe ( String, Maybe String )
-chosen action session =
-    case action of
-        Toggle name ->
-            Just
-                ( name
-                , if Dict.member name (toolbar session).inline then
-                    Nothing
-
-                  else
-                    Just "on"
-                )
-
-        Set name value ->
-            if List.member name Style.inlineNames then
-                Just ( name, value )
-
-            else
-                Nothing
-
-        _ ->
-            Nothing
 
 
 {-| Draw our own edit at once and send it. The document already has it.
@@ -482,10 +487,10 @@ change make session =
 
         ( _, Just identity ) ->
             let
-                ( _, operations ) =
+                ( doc, operations ) =
                     make identity.site session.screen.doc
             in
-            if List.isEmpty operations || not (List.all (\op -> Maybe.map (\role -> Access.permits role op) session.role == Just True) operations) then
+            if List.isEmpty operations || not (Maybe.map (\role -> Proposed.lawful role (Suggest.mine session) doc operations) session.role == Just True) then
                 ( session, [] )
 
             else

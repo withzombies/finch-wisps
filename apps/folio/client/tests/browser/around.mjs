@@ -63,7 +63,7 @@ export const sharingByLink = async (world) => {
   await until("the link to open", () => ada.run(`document.querySelector("[aria-labelledby=link-title]").value === "commenter"`));
   await until("Lin to get in", async () => { await lin.go(ada.address); await lin.ready(); return true; });
   assert.equal(await lin.text(), "open to all");
-  await lin.sees("You can read and comment");
+  assert.deepEqual(await lin.run(`[...document.querySelectorAll("#mode option")].map((each) => each.value)`), ["Suggesting", "Preview: all accepted", "Preview: none accepted"]);
   // Escape closes a dialog, and the focus goes back to its button.
   await ada.press("Escape");
   await until("focus on the button", () => ada.run(`!document.querySelector("dialog") && document.activeElement.id === "share-button"`));

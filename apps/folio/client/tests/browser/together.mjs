@@ -74,13 +74,13 @@ export const accessChangesApplyAtOnce = async (world) => {
   await ada.type("shared words");
   await both(ada, lin, "shared words");
   assert.equal(await changeRole(ada, "lin", "commenter"), 200);
-  await lin.sees("You can now read and comment");
+  await lin.sees("You can now comment and suggest changes");
+  // From now on what they type is a suggestion.
   await lin.select(0);
   await lin.type("x");
+  await until("a suggestion", () => ada.run(`document.querySelector("ins")?.textContent === "x"`));
   await lin.press("Backspace");
-  await lin.press("Enter");
-  await lin.paste({ "text/plain": "nope" });
-  assert.equal(await lin.text(), "shared words");
+  await both(ada, lin, "shared words");
   await lin.selectWords("shared");
   await lin.click("Comment");
   await lin.fill("#new-comment", "From a commenter");
