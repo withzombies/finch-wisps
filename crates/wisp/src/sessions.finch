@@ -1,0 +1,264 @@
+// Sign-ins that the server remembers and can end. The browser holds a random
+// id in a cookie, and the store holds a hash of it.
+//
+// ```finch,ignore
+// let sessions = wisp.Sessions.new(wisp.MemorySessionStore.new())
+// let routes = wisp.Routes.new()
+//     .use(wisp.SameOrigin.new())
+//     .use(wisp.Authenticate.using(wisp.SessionAuth.new(sessions, users: people)))
+//     .post("/login") { req in
+//         let form = req.form()?
+//         let user = passwords.check(username: form["name"] ?? "", password: form["password"] ?? "")?
+//         guard let user else { return wisp.redirect(to: "/login?failed=1") }
+//         return sessions.signIn(req, user, on: wisp.redirect(to: "/"))
+//     }
+//     .post("/logout") { req in sessions.signOut(req, on: wisp.redirect(to: "/")) }
+// ```
+
+import datetime
+import http
+import strings
+
+// An id is 32 random bytes in hexadecimal.
+let sessionIdLength = 64
+
+/// Starts, reads and ends sessions. Cookies are HttpOnly, SameSite=Lax and
+/// Secure, under a `__Host-` name that other subdomains cannot set.
+pub struct Sessions {
+    let store: any SessionStore & Send
+    let baseName: String = "session"
+    let path: String = "/"
+    let sameSite: String = "Lax"
+    let secure: Bool = true
+    let idle: Int = 7200
+    let lifetime: Int = 604_800
+    let maxDataBytes: Int = 16_384
+    let clock: any datetime.Clock & Send
+}
+
+// A session together with the key it is stored under.
+struct FoundSession {
+    let key: String
+    let session: Session
+}
+
+impl Sessions {
+    /// Sessions end after two hours without a request, or after seven days.
+    pub static func new<S: SessionStore>(_ store: S) -> Sessions {
+        Sessions(store: store, clock: systemClock())
+    }
+
+    /// End sessions after `idleSeconds` without a request, and `lifetimeSeconds`
+    /// after sign-in however busy they are.
+    pub func lasting(idleSeconds: Int, lifetimeSeconds: Int) -> Sessions {
+        self.copy(idle: idleSeconds, lifetime: lifetimeSeconds)
+    }
+
+    /// Name the cookie, without any `__Host-` prefix.
+    pub func named(_ name: String) -> Sessions { self.copy(baseName: name) }
+
+    /// Send the cookie only below `path`.
+    pub func under(_ path: String) -> Sessions { self.copy(path: path) }
+
+    /// Withhold the cookie even when someone follows a link from another site.
+    pub func strictSameSite() -> Sessions { self.copy(sameSite: "Strict") }
+
+    /// Send the cookie over plain HTTP too. Only for work on your own machine.
+    pub func insecureForLocalWork() -> Sessions { self.copy(secure: false) }
+
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> Sessions { self.copy(clock: clock) }
+
+    /// The cookie's full name. Browsers accept `__Host-` only from a secure
+    /// page for the whole site, and `__Secure-` from any secure page.
+    pub func cookieName() -> String {
+        if !self.secure { return self.baseName }
+        return if self.path == "/" {
+            "__Host-" + self.baseName
+        } else {
+            "__Secure-" + self.baseName
+        }
+    }
+
+    /// The request's session, or `nil` when it has none that is still valid.
+    /// Reading a session postpones its idle expiry.
+    pub func current(_ req: Request) -> Result<Session?, Abort> {
+        guard let found = self.find(self.presented(req))? else { return .ok(nil) }
+        return .ok(.some(found.session))
+    }
+
+    /// Record that `principal` signed in, and give the browser a new id. An id
+    /// planted before the sign-in is therefore worthless after it. Data from
+    /// the visitor's session, such as a basket, moves along. A failed `reply`
+    /// signs nobody in.
+    pub func signIn(_ req: Request, _ principal: Principal, on reply: Reply) -> Reply {
+        if reply.isErr { return reply }
+        let old = self.find(self.latest(req, reply))?
+        var data: [String: String] = [:]
+        if let old {
+            // Data left by another account must not leak into this one.
+            let owner = old.session.userId ?? principal.id
+            if owner == principal.id { data = old.session.data }
+        }
+        let secret = self.start(.some(principal.id), data)?
+        if let old { self.store.delete(old.key)? }
+        return self.settingCookie(reply, self.cookie(secret, maxAge: self.lifetime))
+    }
+
+    /// End the request's session and clear its cookie.
+    pub func signOut(_ req: Request, on reply: Reply) -> Reply {
+        if let secret = self.presented(req) { self.store.delete(SecretToken.hash(of: secret))? }
+        if let secret = self.latest(req, reply) { self.store.delete(SecretToken.hash(of: secret))? }
+        let cleared = self.cookie("", maxAge: 0)
+        return match reply {
+            case .ok(_) => self.settingCookie(reply, cleared)
+            case let .err(abort) => .err(abort.withHeader("Set-Cookie", cleared.headerValue()))
+        }
+    }
+
+    /// End every session of a user, for example after a password change.
+    pub func signOutEverywhere(userId: String) -> Result<Void, Abort> {
+        self.store.deleteAll(userId: userId, except: nil)
+    }
+
+    /// End a user's other sessions and keep the one making this request.
+    pub func signOutElsewhere(_ req: Request, userId: String) -> Result<Void, Abort> {
+        let kept = self.presented(req).map { secret in SecretToken.hash(of: secret) }
+        return self.store.deleteAll(userId: userId, except: kept)
+    }
+
+    /// Remember `values`, starting a visitor's session if there is none. When
+    /// two requests write at once, the later one wins. A failed `reply` stores
+    /// nothing.
+    pub func put(_ req: Request, _ values: [String: String], on reply: Reply) -> Reply {
+        if reply.isErr { return reply }
+        let found = self.find(self.latest(req, reply))?
+        var data: [String: String] = [:]
+        if let found { data = found.session.data }
+        for (name, value) in values { data[name] = value }
+        self.checkSize(data)?
+        if let found {
+            // False means it was signed out meanwhile, which should stand.
+            _ = self.store.save(found.key, data: data)?
+            return reply
+        }
+        let secret = self.start(nil, data)?
+        return self.settingCookie(reply, self.cookie(secret, maxAge: self.lifetime))
+    }
+
+    /// Forget one remembered value.
+    pub func forget(_ req: Request, _ name: String) -> Result<Void, Abort> {
+        guard let found = self.find(self.presented(req))? else { return .ok(()) }
+        _ = self.store.save(found.key, data: found.session.data.removing(name))?
+        return .ok(())
+    }
+
+    func start(_ userId: String?, _ data: [String: String]) -> Result<String, Abort> {
+        let token = SecretToken.generate().mapError { _ in Abort.internal("no randomness for a session id") }?
+        let now = epochSeconds(self.clock)
+        let session = Session(userId: userId, data: data, createdAt: now, expiresAt: self.expiry(createdAt: now, now: now))
+        self.store.create(token.hash, session, now: now)?
+        return .ok(token.secret)
+    }
+
+    func find(_ presented: String?) -> Result<FoundSession?, Abort> {
+        guard let secret = presented else { return .ok(nil) }
+        let key = SecretToken.hash(of: secret)
+        let now = epochSeconds(self.clock)
+        guard let session = self.store.load(key, now: now)? else { return .ok(nil) }
+        // Checked here too, in case a store forgets to or the limits were lowered.
+        if session.expiresAt <= now || session.createdAt.saturatingAdd(self.lifetime) <= now { return .ok(nil) }
+        let later = self.expiry(createdAt: session.createdAt, now: now)
+        // Writing on every request would be wasteful, so wait for a tenth of the idle time.
+        if later - session.expiresAt > self.idle / 10 {
+            if !self.store.touch(key, expiresAt: later)? { return .ok(nil) }
+            return .ok(.some(FoundSession(key: key, session: session.copy(expiresAt: later))))
+        }
+        return .ok(.some(FoundSession(key: key, session: session)))
+    }
+
+    func expiry(createdAt: Int, now: Int) -> Int {
+        let idle = now.saturatingAdd(self.idle)
+        let last = createdAt.saturatingAdd(self.lifetime)
+        return if idle < last { idle } else { last }
+    }
+
+    func presented(_ req: Request) -> String? {
+        guard let secret = req.cookie(self.cookieName()), secret.utf8.count == sessionIdLength else { return nil }
+        return .some(secret)
+    }
+
+    // The id the browser will hold once `reply` arrives. Calls can be nested, as
+    // in `put(req, values, on: signIn(req, user, on: reply))`, and the outer one
+    // must work on the session that the inner one started.
+    func latest(_ req: Request, _ reply: Reply) -> String? {
+        let set = reply.ok()?.headers?.getAll("Set-Cookie") ?? []
+        guard let last = set.filter({ line in self.setsOurCookie(line) }).last else { return self.presented(req) }
+        let pair = strings.splitOnce(last, separator: ";")?.0 ?? last
+        let secret = strings.splitOnce(pair, separator: "=")?.1 ?? ""
+        return if secret.utf8.count == sessionIdLength { .some(secret) } else { nil }
+    }
+
+    func setsOurCookie(_ line: String) -> Bool { line.hasPrefix(self.cookieName() + "=") }
+
+    // One reply must not set a cookie twice, so the new one replaces any other.
+    func settingCookie(_ reply: Reply, _ cookie: Cookie) -> Reply {
+        let response = reply?
+        let kept = response.headers.entries.filter { field in
+            field.name.lowercased() != "set-cookie" || !self.setsOurCookie(field.value)
+        }
+        return withCookie(.ok(http.Response(
+            status: response.status,
+            version: response.version,
+            headers: http.Headers(entries: kept),
+            body: response.body
+        )), cookie)
+    }
+
+    func checkSize(_ data: [String: String]) -> Result<Void, Abort> {
+        var size = 0
+        for (name, value) in data { size += name.utf8.count + value.utf8.count }
+        return if size > self.maxDataBytes {
+            .err(Abort.status(413, "session data is too large"))
+        } else {
+            .ok(())
+        }
+    }
+
+    func cookie(_ value: String, maxAge: Int) -> Cookie {
+        Cookie(
+            name: self.cookieName(),
+            value: value,
+            path: self.path,
+            maxAgeSeconds: .some(maxAge),
+            secure: self.secure,
+            sameSite: self.sameSite
+        )
+    }
+}
+
+/// Finds a user by id. It runs on every request with a session, so a removed
+/// user or a withdrawn role takes effect at once.
+pub trait UserLookup: Send {
+    func principal(id: String) -> Result<Principal?, Abort>
+}
+
+/// Recognises callers by their session cookie. A stale cookie counts as none,
+/// since a browser cannot help sending it.
+pub struct SessionAuth {
+    let sessions: Sessions
+    let users: any UserLookup & Send
+}
+
+impl SessionAuth {
+    pub static func new<U: UserLookup>(_ sessions: Sessions, users: U) -> SessionAuth {
+        SessionAuth(sessions: sessions, users: users)
+    }
+}
+
+impl Authenticator for SessionAuth {
+    func authenticate(_ req: Request) -> Result<Principal?, Abort> {
+        guard let session = self.sessions.current(req)? else { return .ok(nil) }
+        guard let id = session.userId else { return .ok(nil) }
+        return self.users.principal(id: id)
+    }
+}

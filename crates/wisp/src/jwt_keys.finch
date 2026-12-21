@@ -1,0 +1,121 @@
+// Keys for JSON Web Tokens. A key fixes its algorithm, so nothing a token says
+// about itself can choose how it is checked.
+
+import crypto
+import hash
+
+pub enum JwtAlgorithm: Equatable, Debug {
+    /// A secret shared by whoever issues and whoever checks.
+    case hs256
+    /// Ed25519 signatures. Services can check tokens without being able to make them.
+    case edDSA
+}
+
+impl JwtAlgorithm {
+    /// The name used in a token's header.
+    pub func headerName() -> String {
+        match self {
+            case .hs256 => "HS256"
+            case .edDSA => "EdDSA"
+        }
+    }
+}
+
+enum JwtMaterial {
+    case shared([UInt8])
+    case signing(crypto.Ed25519SigningKey)
+    case verifying(crypto.Ed25519VerifyingKey)
+}
+
+/// One key for issuing or checking tokens. It has no `Debug`, so it cannot be
+/// logged by accident.
+pub struct JwtKey {
+    pub let algorithm: JwtAlgorithm
+    /// Written as `kid` in the tokens it signs, to help pick among several keys.
+    pub let id: String? = nil
+    let material: JwtMaterial
+}
+
+impl JwtKey {
+    /// A shared secret of at least 32 random bytes, not a password.
+    pub static func hs256(_ secret: [UInt8]) -> Result<JwtKey, KeyError> {
+        if secret.count < minKeyBytes { return .err(.tooShort(secret.count)) }
+        return .ok(JwtKey(algorithm: .hs256, material: .shared(secret)))
+    }
+
+    /// A private key, which can both issue and check.
+    pub static func ed25519(_ key: crypto.Ed25519SigningKey) -> JwtKey {
+        JwtKey(algorithm: .edDSA, material: .signing(key))
+    }
+
+    /// A public key, which can only check.
+    pub static func ed25519(verifying key: crypto.Ed25519VerifyingKey) -> JwtKey {
+        JwtKey(algorithm: .edDSA, material: .verifying(key))
+    }
+
+    pub func named(_ id: String) -> JwtKey { self.copy(id: .some(id)) }
+
+    func signature(over message: [UInt8]) -> Result<[UInt8], JwtError> {
+        match self.material {
+            case let .shared(secret) => {
+                let tag = hash.hmacSha256(key: secret, data: message)
+                // The library reports a failure as an empty tag.
+                return if tag.count == 32 { .ok(tag) } else { .err(.cannotSign) }
+            }
+            case let .signing(key) => { return crypto.signWith(message, using: key).mapError { _ in JwtError.cannotSign } }
+            case .verifying(_) => { return .err(.cannotSign) }
+        }
+    }
+
+    func matches(message: [UInt8], signature: [UInt8]) -> Bool {
+        match self.material {
+            case let .shared(secret) => hash.verifyHmacSha256(key: secret, data: message, expectedTag: signature)
+            case let .signing(key) => crypto.verifyWith(message: message, signature: signature, using: key.publicKey())
+            case let .verifying(key) => crypto.verifyWith(message: message, signature: signature, using: key)
+        }
+    }
+}
+
+/// Why a token was refused, or could not be issued.
+pub enum JwtError: Equatable, Debug {
+    /// Not three base64url parts holding JSON of the expected shape.
+    case malformed
+    /// The header names another algorithm than the configured keys use.
+    case wrongAlgorithm
+    /// No accepted key made this signature.
+    case badSignature
+    case expired
+    case missingExpiry
+    case notYetValid
+    case wrongIssuer
+    case wrongAudience
+    /// The key is a public key, or signing failed.
+    case cannotSign
+    case cannotEncode
+}
+
+impl Display for JwtError {
+    func description() -> String {
+        match self {
+            case .malformed => "the token is malformed"
+            case .wrongAlgorithm => "the token uses an algorithm that is not accepted"
+            case .badSignature => "the token's signature is not valid"
+            case .expired => "the token has expired"
+            case .missingExpiry => "the token has no expiry"
+            case .notYetValid => "the token is not valid yet"
+            case .wrongIssuer => "the token comes from another issuer"
+            case .wrongAudience => "the token is meant for another service"
+            case .cannotSign => "the token could not be signed"
+            case .cannotEncode => "the token's claims could not be encoded"
+        }
+    }
+}
+
+impl AbortError for JwtError {
+    func abort() -> Abort {
+        match self {
+            case .cannotSign | .cannotEncode => Abort.internal(self.description())
+            case _ => invalidToken(self.description())
+        }
+    }
+}

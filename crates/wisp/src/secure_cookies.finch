@@ -1,0 +1,126 @@
+// Cookies the browser cannot alter. `SignedCookies` lets people read the value
+// and `EncryptedCookies` does not. Neither can be taken back once sent, so
+// sign-ins belong in `Sessions`.
+
+import crypto
+import datetime
+import encoding
+import http
+import strings
+
+// Browsers silently drop a cookie whose name and value exceed 4096 bytes.
+let maxCookieBytes = 4096
+
+/// Readable cookies that prove they came from this application.
+pub struct SignedCookies {
+    let keys: KeyRing
+    let secure: Bool
+    let clock: any datetime.Clock & Send
+}
+
+impl SignedCookies {
+    pub static func new(_ keys: KeyRing) -> SignedCookies {
+        SignedCookies(keys: keys, secure: true, clock: systemClock())
+    }
+
+    /// Send cookies over plain HTTP too. Only for work on your own machine.
+    pub func insecureForLocalWork() -> SignedCookies { self.copy(secure: false) }
+
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> SignedCookies { self.copy(clock: clock) }
+
+    /// Add `cookie` to a successful reply. Its `maxAgeSeconds` is enforced here
+    /// too, so a copied cookie stops working when the original would.
+    pub func attach(_ cookie: Cookie, to reply: Reply) -> Reply {
+        guard let key = self.keys.keys.first else { return .err(Abort.internal("no signing key")) }
+        let expires = cookieExpiry(cookie, now: epochSeconds(self.clock))
+        let body = "\(expires).\(encoding.encodeBase64UrlNoPad(cookie.value.utf8.toArray()))"
+        let tag = macText(key.cookieMac, cookie.name + "=" + body)?
+        return attachSealed(cookie, value: body + "." + tag, secure: self.secure, to: reply)
+    }
+
+    /// The value, or `nil` when the cookie is absent, altered or expired.
+    pub func read(_ name: String, from req: Request) -> String? {
+        guard let raw = req.cookie(name) else { return nil }
+        guard let parts = strings.splitLast(raw, separator: ".") else { return nil }
+        let (body, tag) = parts
+        for key in self.keys.keys {
+            // The name is signed too, so one cookie's value cannot fill another.
+            if !macMatches(key.cookieMac, name + "=" + body, tag) { continue }
+            guard let fields = strings.splitOnce(body, separator: ".") else { return nil }
+            let (expires, encoded) = fields
+            if !stillFresh(expires, now: epochSeconds(self.clock)) { return nil }
+            guard let bytes = encoding.decodeBase64UrlNoPad(encoded).ok() else { return nil }
+            return String.fromUtf8(bytes)
+        }
+        return nil
+    }
+}
+
+/// Cookies only this application can read or write.
+pub struct EncryptedCookies {
+    let keys: KeyRing
+    let secure: Bool
+    let clock: any datetime.Clock & Send
+}
+
+impl EncryptedCookies {
+    pub static func new(_ keys: KeyRing) -> EncryptedCookies {
+        EncryptedCookies(keys: keys, secure: true, clock: systemClock())
+    }
+
+    /// Send cookies over plain HTTP too. Only for work on your own machine.
+    pub func insecureForLocalWork() -> EncryptedCookies { self.copy(secure: false) }
+
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> EncryptedCookies { self.copy(clock: clock) }
+
+    /// Add `cookie` to a successful reply, with its value encrypted. The length
+    /// of the value stays visible.
+    pub func attach(_ cookie: Cookie, to reply: Reply) -> Reply {
+        guard let key = self.keys.keys.first else { return .err(Abort.internal("no encryption key")) }
+        let expires = cookieExpiry(cookie, now: epochSeconds(self.clock))
+        let sealed = crypto.encrypt(
+            key: key.cookieSeal,
+            plaintext: "\(expires).\(cookie.value)".utf8.toArray(),
+            aad: cookie.name.utf8.toArray()
+        ).mapError { _ in Abort.internal("cannot encrypt a cookie") }?
+        return attachSealed(cookie, value: encoding.encodeBase64UrlNoPad(sealed), secure: self.secure, to: reply)
+    }
+
+    /// The value, or `nil` when the cookie is absent, altered or expired.
+    pub func read(_ name: String, from req: Request) -> String? {
+        guard let raw = req.cookie(name) else { return nil }
+        guard let sealed = encoding.decodeBase64UrlNoPad(raw).ok() else { return nil }
+        for key in self.keys.keys {
+            guard let bytes = crypto.decrypt(key: key.cookieSeal, sealed: sealed, aad: name.utf8.toArray())
+                .ok() else { continue }
+            guard let text = String.fromUtf8(bytes) else { return nil }
+            guard let fields = strings.splitOnce(text, separator: ".") else { return nil }
+            let (expires, value) = fields
+            return if stillFresh(expires, now: epochSeconds(self.clock)) {
+                .some(value)
+            } else {
+                nil
+            }
+        }
+        return nil
+    }
+}
+
+// Zero stands for a cookie that lasts as long as the browser keeps it.
+func cookieExpiry(_ cookie: Cookie, now: Int) -> Int {
+    guard let age = cookie.maxAgeSeconds else { return 0 }
+    return now.saturatingAdd(age)
+}
+
+func stillFresh(_ expires: String, now: Int) -> Bool {
+    guard let limit = strings.parseInt(expires).ok() else { return false }
+    return limit == 0 || now < limit
+}
+
+func attachSealed(_ cookie: Cookie, value: String, secure: Bool, to reply: Reply) -> Reply {
+    if !http.isToken(cookie.name) { return .err(Abort.internal("'\(cookie.name)' is not a cookie name")) }
+    if cookie.name.utf8.count + value.utf8.count > maxCookieBytes {
+        return .err(Abort.internal("cookie '\(cookie.name)' is too large for browsers"))
+    }
+    return withCookie(reply, cookie.copy(value: value, secure: secure || cookie.secure))
+}

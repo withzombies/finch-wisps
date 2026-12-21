@@ -1,0 +1,134 @@
+// Who is asking, and whether that is enough. `Authenticate` runs strategies
+// that recognise a caller, and the `Require` guards turn callers away.
+//
+// ```finch,ignore
+// let routes = wisp.Routes.new()
+//     .use(wisp.Authenticate.using(wisp.SessionAuth.new(sessions, users: people)).or(wisp.BearerAuth.new(tokens)))
+//     .get("/") { req in home(req.principal) }
+//     .group("/admin") { admin in admin.use(wisp.RequireRole.new("admin")).get("/", dashboard) }
+// ```
+
+import datetime
+
+/// One way to recognise a caller, such as a cookie or an API token.
+pub trait Authenticator: Send {
+    /// The caller, or `nil` when the request carries no credential of this
+    /// kind. Answer a bad credential with a 401, and a failed lookup with a 5xx.
+    func authenticate(_ req: Request) -> Result<Principal?, Abort>
+}
+
+/// Sets `req.principal` from the first strategy that recognises the caller.
+/// Anonymous requests pass, so add `RequireUser` where a caller is needed.
+pub struct Authenticate {
+    let strategies: [any Authenticator & Send]
+}
+
+impl Authenticate {
+    pub static func using<A: Authenticator>(_ strategy: A) -> Authenticate {
+        let boxed: any Authenticator & Send = strategy
+        return Authenticate(strategies: [boxed])
+    }
+
+    /// Try `strategy` when the earlier ones do not recognise the caller.
+    pub func or<A: Authenticator>(_ strategy: A) -> Authenticate {
+        let boxed: any Authenticator & Send = strategy
+        return self.copy(strategies: self.strategies.appending(boxed))
+    }
+}
+
+impl Middleware for Authenticate {
+    func handle(_ req: Request, next: Next) -> Reply {
+        var refused: Abort? = nil
+        for strategy in self.strategies {
+            match strategy.authenticate(req) {
+                case let .ok(.some(principal)) => { return next.call(req.withPrincipal(principal)) }
+                case .ok(.none) => {}
+                // Another strategy may know a credential this one refused, as
+                // when JSON Web Tokens and stored API tokens are both accepted.
+                case let .err(abort) if abort.status == 401 => { refused = .some(refused ?? abort) }
+                case let .err(abort) => { return .err(abort) }
+            }
+        }
+        if let abort = refused { return .err(abort) }
+        return next.call(req)
+    }
+
+    func name() -> String { "authenticate" }
+}
+
+/// Answers 401 unless an earlier layer recognised the caller.
+pub struct RequireUser {
+    let challenge: String = "Bearer"
+    let loginPage: String? = nil
+}
+
+impl RequireUser {
+    pub static func new() -> RequireUser { RequireUser() }
+
+    /// Send this `WWW-Authenticate` value. Browsers only ask for a password
+    /// when it comes from `BasicAuth.challenge()`.
+    pub func challenging(_ challenge: String) -> RequireUser { self.copy(challenge: challenge) }
+
+    /// Send people who are reading pages to `path` instead of showing a 401.
+    pub func redirecting(to path: String) -> RequireUser { self.copy(loginPage: .some(path)) }
+}
+
+impl Middleware for RequireUser {
+    func handle(_ req: Request, next: Next) -> Reply {
+        if req.principal.isSome { return next.call(req) }
+        if let page = self.loginPage, req.wantsHtml() { return redirect(to: page) }
+        return .err(challenged(self.challenge, "authentication required"))
+    }
+
+    func name() -> String { "require-user" }
+}
+
+/// Answers 401 to strangers and 403 to callers without the role.
+pub struct RequireRole {
+    let role: String
+}
+
+impl RequireRole {
+    pub static func new(_ role: String) -> RequireRole { RequireRole(role: role) }
+}
+
+impl Middleware for RequireRole {
+    func handle(_ req: Request, next: Next) -> Reply {
+        let user = req.user()?
+        if !user.hasRole(self.role) { return .err(Abort.forbidden()) }
+        return next.call(req)
+    }
+
+    func name() -> String { "require-role:" + self.role }
+}
+
+/// Like `RequireRole`, but one of several roles is enough. An empty list
+/// admits nobody.
+pub struct RequireAnyRole {
+    let roles: [String]
+}
+
+impl RequireAnyRole {
+    pub static func new(_ roles: [String]) -> RequireAnyRole { RequireAnyRole(roles: roles) }
+}
+
+impl Middleware for RequireAnyRole {
+    func handle(_ req: Request, next: Next) -> Reply {
+        let user = req.user()?
+        for role in self.roles {
+            if user.hasRole(role) { return next.call(req) }
+        }
+        return .err(Abort.forbidden())
+    }
+
+    func name() -> String { "require-any-role:" + self.roles.join("|") }
+}
+
+// Abort.unauthorized always names the Bearer scheme, which is wrong for Basic.
+func challenged(_ challenge: String, _ reason: String) -> Abort {
+    Abort.status(401, reason).withHeader("WWW-Authenticate", challenge)
+}
+
+func epochSeconds(_ clock: any datetime.Clock & Send) -> Int { clock.nowInstant().toEpochSeconds() }
+
+func systemClock() -> any datetime.Clock & Send { datetime.SystemClock.system() }
