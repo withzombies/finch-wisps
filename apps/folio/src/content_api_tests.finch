@@ -66,3 +66,23 @@ func made(_ who: Browser) -> String {
     let reply: Result<Created, JsonError> = json.decode(who.post("/api/documents", #"{"title":"Plan"}"#).text().unwrapOr(""))
     return reply.map { m in m.id }.unwrapOr("")
 }
+
+@Test
+func marksThatNoFileShowsCostNothing() {
+    // A few thousand comments around each other, which anyone who may comment can
+    // leave. Working out who covers what grows with the square of their number.
+    let many = 3_000
+    let first = wisp_crdt.CharId(counter: 1, site: "a")
+    var operations = [wisp_crdt.Operation(site: "a", seq: 1, change: .insert(id: first, after: nil, text: "x".repeating(2 * many)))]
+    for index in 0..<many {
+        let mark = wisp_crdt.Change.mark(
+            id: wisp_crdt.CharId(counter: 2 * many + index + 1, site: "l"), from: .before(id: first.advanced(by: index)),
+            to: .after(id: first.advanced(by: 2 * many - index - 1)), name: "comment:\(index)", value: .some("on")
+        )
+        operations = operations.appending(wisp_crdt.Operation(site: "l", seq: index + 1, change: mark))
+    }
+    let text = wisp_crdt.Text.empty(site: "server").apply(all: operations)
+    let began = now()
+    #expect(Shown.forExport(text).runs.count == 1)
+    #expect(now() - began < 1_000)
+}

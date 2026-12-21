@@ -43,3 +43,12 @@ func theLatestRecordWins() {
     let (gone, _) = two.put("title", nil)
     #expect(gone.entries().isEmpty)
 }
+
+@Test
+func unwantedAttributesAreLeftOut() {
+    let (typed, _) = Text.empty(site: "a").insert("one", at: 0)
+    let (bold, _) = typed.format(at: 0, count: 2, "bold", .some("on"), grows: false)
+    let (noted, _) = bold.format(at: 1, count: 2, "comment:1", .some("on"), grows: false)
+    #expect(noted.rendered().runs.count == 3)
+    #expect(noted.rendered(showing: { name in name == "bold" }) == bold.rendered())
+}

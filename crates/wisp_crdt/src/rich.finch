@@ -60,10 +60,15 @@ impl Text {
     }
 
     /// The visible text cut wherever its attributes or its author change.
-    pub func rendered() -> Rendered {
+    pub func rendered() -> Rendered { self.rendered(showing: { _ in true }) }
+
+    /// The same with only the attributes whose name passes. Leaving out marks
+    /// that will not be shown also saves working out what they cover, which adds
+    /// up when thousands of them overlap.
+    pub func rendered(showing isWanted: (String) -> Bool) -> Rendered {
         let map = SlotMap.of(self.blocks)
         var turns: [Turn] = []
-        for mark in self.marks {
+        for mark in self.marks.filter({ mark in isWanted(mark.name) }) {
             let low = map.slot(of: mark.from, closing: false)
             let high = map.slot(of: mark.to, closing: true)
             if low >= high { continue }

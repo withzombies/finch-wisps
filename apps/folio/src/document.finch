@@ -139,8 +139,8 @@ impl Document {
         return Shown.of(wisp_crdt.Text.empty(site: "server").apply(all: operations))
     }
 
-    /// The document as it is now.
-    pub func shown() -> Shown { Shown.of(self.text) }
+    /// The document as it is now, for writing to a file.
+    pub func shown() -> Shown { Shown.forExport(self.text) }
 
     pub func activity() -> Result<[Event], StoreError> {
         .ok(activity(self.log, self.people, self.store.events(of: self.id)?))

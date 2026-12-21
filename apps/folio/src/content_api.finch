@@ -20,8 +20,14 @@ pub struct Shown: Encode, Decode, Equatable, Debug {
 }
 
 impl Shown {
-    static func of(_ text: wisp_crdt.Text) -> Shown {
-        let rendered = text.rendered()
+    static func of(_ text: wisp_crdt.Text) -> Shown { Shown.of(text, text.rendered()) }
+
+    /// With the attributes that files can show, and no comments.
+    static func forExport(_ text: wisp_crdt.Text) -> Shown {
+        Shown.of(text, text.rendered(showing: { name in isFormat(name) || isContentMark(name, nil).isSome }))
+    }
+
+    static func of(_ text: wisp_crdt.Text, _ rendered: wisp_crdt.Rendered) -> Shown {
         let gone = text.entries(prefix: "table/").map { entry in entry.key }
         return Shown(runs: rendered.runs, ending: rendered.ending, gone: gone)
     }
