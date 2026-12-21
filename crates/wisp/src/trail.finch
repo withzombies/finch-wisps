@@ -1,0 +1,52 @@
+// What inner layers learned about a request, for outer layers to read.
+// A `Request` is a value, so a logger that wraps everything never sees the copy
+// that authentication changed. Every copy of one request shares one `Trail`.
+
+/// Facts about a request that may be discovered after a middleware passed it on.
+pub struct RequestFacts: Equatable, Debug {
+    /// The correlation id, or empty when `RequestId` is not in use.
+    pub let id: String = ""
+    /// The pattern of the matched route, such as `/birds/{id}`. Nil when no
+    /// route answered. Unlike the path, it takes few distinct values.
+    pub let route: String? = nil
+    /// The id of the signed-in caller.
+    pub let userId: String? = nil
+}
+
+struct Span {
+    let name: String
+    let micros: Int
+}
+
+class Trail {
+    let facts: Mutex<RequestFacts>
+    let spans: Mutex<[Span]>
+}
+
+impl Trail {
+    static func new() -> Trail {
+        let none: [Span] = []
+        return Trail(facts: Mutex(RequestFacts()), spans: Mutex(none))
+    }
+
+    func note(_ change: (RequestFacts) -> RequestFacts) { _ = self.facts.update(change) }
+}
+
+impl Request {
+    /// What is known about this request so far. Read it after `next.call(req)`
+    /// to include what inner middleware and the router found out.
+    pub func facts() -> RequestFacts {
+        if let trail = self.trail { return trail.facts.read() }
+        return RequestFacts(id: self.id, userId: self.principal.map { person in person.id })
+    }
+
+    /// The request with a trail, keeping the one it has.
+    func tracked() -> Request {
+        if self.trail.isSome { return self }
+        return self.copy(trail: .some(Trail.new()))
+    }
+
+    func noteRoute(_ pattern: String) {
+        self.trail?.note { facts in facts.copy(route: .some(pattern)) }
+    }
+}

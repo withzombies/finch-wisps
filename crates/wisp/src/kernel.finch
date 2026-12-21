@@ -1,0 +1,162 @@
+// The kernel is the outermost part of an application. It runs global middleware
+// around everything, including requests that match no route, and renders
+// whatever failure is left.
+//
+// ```finch,ignore
+// let kernel = wisp.Kernel.new(routes)?
+// return kernel
+//     .use(wisp.RequestId.new())
+//     .use(wisp.AccessLog.new())
+//     .run(on: "127.0.0.1:8080")
+// ```
+
+import encoding
+import http
+import process
+import tasks
+
+/// A complete application, ready to serve or to call from a test with
+/// `kernel.handle(request)`.
+pub struct Kernel {
+    let router: http.Router
+    let table: [RouteInfo]
+    let slot: tasks.Scoped<Exchange?>
+    let chain: [any Middleware & Send] = []
+    let exposeFaults: Bool = false
+}
+
+/// Why a server could not start or stopped early.
+pub enum ServeError: Debug {
+    case bind(http.HttpError)
+    case signals(process.ProcessError)
+    case server(http.HttpError)
+}
+
+impl Display for ServeError {
+    func description() -> String {
+        match self {
+            case let .bind(e) => "cannot listen: " + e.description()
+            case .signals(_) => "cannot listen for signals"
+            case let .server(e) => "the server failed: " + e.description()
+        }
+    }
+}
+
+impl Kernel {
+    /// Check the route table and wrap it. Fails if two routes collide or a
+    /// pattern is malformed.
+    pub static func new(_ routes: Routes) -> Result<Kernel, http.HttpError> {
+        .ok(Kernel(router: routes.build()?, table: routes.list(), slot: routes.slot))
+    }
+
+    /// Add global middleware. The first one added is the outermost.
+    pub func use<M: Middleware>(_ layer: M) -> Kernel {
+        let boxed: any Middleware & Send = layer
+        return self.copy(chain: self.chain.appending(boxed))
+    }
+
+    /// Show clients the reason for a 5xx. Only for development.
+    pub func exposingFaults(_ expose: Bool = true) -> Kernel { self.copy(exposeFaults: expose) }
+
+    /// Every registered route, for listings.
+    pub func routes() -> [RouteInfo] { self.table }
+
+    /// The path of a named route that has no parameters.
+    pub func url(for name: String) -> String? {
+        let none: [String: String] = [:]
+        return self.url(for: name, with: none)
+    }
+
+    /// The path of a named route with its parameters filled in and escaped.
+    /// Nil when no route has that name or a parameter is missing, empty, `.` or `..`.
+    pub func url(for name: String, with params: [String: String]) -> String? {
+        guard !name.isEmpty, let route = self.table.first(where: { info in info.name == name }) else { return nil }
+        var parts: [String] = []
+        for segment in route.path.split(separator: "/") {
+            if !segment.hasPrefix("{") {
+                parts = parts.appending(segment)
+                continue
+            }
+            // An empty segment would not match the route again, and clients
+            // resolve dot segments to another path before sending them.
+            guard let value = params[segment.dropFirst(1).dropLast(1)], !value.isEmpty, value != ".", value != ".." else { return nil }
+            parts = parts.appending(encoding.percentEncodePathSegment(value))
+        }
+        return .some(parts.join("/"))
+    }
+
+    /// Serve on `address` until the process is interrupted or terminated.
+    /// Each open WebSocket holds one of the `maxInFlight` places.
+    pub func run(on address: String, maxInFlight: Int = 1024) -> Result<Void, ServeError> {
+        let server = http.Server.bind(address, maxInFlight: maxInFlight).mapError { e in ServeError.bind(e) }?
+        return self.serve(server)
+    }
+
+    /// Serve on a server that is already bound, until the process is
+    /// interrupted or terminated. Requests in progress get the server's grace
+    /// period to finish. To stop for another reason, pass the kernel to
+    /// `server.serve(kernel, until: stop)` instead.
+    pub func serve(_ server: http.Server) -> Result<Void, ServeError> {
+        process.withSignalCancel([.interrupt, .terminate]) { stop in server.serve(self, until: stop) }
+            .mapError { e in
+                match e {
+                    case let .registration(error) => ServeError.signals(error)
+                    case let .operation(error) => ServeError.server(error)
+                }
+            }
+    }
+
+    func dispatch(_ req: Request) -> Reply {
+        let exchange = Exchange.of(req)
+        return self.slot.withValue(.some(exchange)) {
+            let reply = exchange.reply(self.router.handle(req.raw))
+            // A HEAD with no route of its own is answered as a GET, whose body
+            // the server leaves out. The handler still sees the method HEAD.
+            guard req.method() == .head, exchange.matched.read() == 0, allows(reply, "GET") else { return reply }
+            return exchange.reply(self.router.handle(req.raw.copy(method: .get)))
+        }
+    }
+
+    func open(_ req: Request) -> Result<http.UpgradeReply, Abort> {
+        let exchange = Exchange.of(req)
+        let reply = self.slot.withValue(.some(exchange)) { self.router.upgrade(req.raw) }
+        match reply {
+            // Not a socket route. Answer here, since middleware has already
+            // begun and returning nil to the server would run it twice.
+            case .none => { return self.dispatch(req).map { response in http.UpgradeReply.refused(response) } }
+            case let .some(.refused(response)) => {
+                return exchange.reply(response).map { response in http.UpgradeReply.refused(response) }
+            }
+            case let .some(accepted) => { return .ok(accepted) }
+        }
+    }
+
+    func render(_ req: Request, _ abort: Abort) -> http.Response {
+        renderAbort(abort, requestId: req.facts().id, asHtml: req.wantsHtml(), exposeFaults: self.exposeFaults)
+    }
+}
+
+// Whether the router refused only the method and has a route for `method`.
+func allows(_ reply: Reply, _ method: String) -> Bool {
+    guard case let .err(abort) = reply, abort.status == 405 else { return false }
+    let allow = http.Headers(entries: abort.headers).get("Allow") ?? ""
+    return allow.split(separator: ", ").contains(method)
+}
+
+impl http.HttpHandler for Kernel {
+    func handle(_ request: http.Request) -> http.Response {
+        let req = Request.from(request).tracked()
+        return match runPipeline(self.chain, req, { inner in self.dispatch(inner) }) {
+            case let .ok(response) => response
+            case let .err(abort) => self.render(req, abort)
+        }
+    }
+
+    func upgrade(_ request: http.Request) -> http.UpgradeReply? {
+        let req = Request.from(request).tracked()
+        return match runOpening(self.chain, req, { inner in self.open(inner) }) {
+            case let .ok(reply) => .some(reply)
+            case let .err(abort) => .some(.refused(self.render(req, abort)))
+        }
+    }
+}

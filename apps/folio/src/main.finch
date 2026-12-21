@@ -1,7 +1,6 @@
 import cli
 import folio
 import http
-import process
 
 func main() -> Result<Void, String> {
     let options = cli.Command.new("folio")
@@ -15,17 +14,10 @@ func main() -> Result<Void, String> {
     let store = folio.Store.open(options.string("database")).mapError { e in f"cannot open the database: {e!r}" }?
     let assets = folio.Assets.load(from: options.string("assets"))
         .mapError { e in f"cannot read the client files, run client/build.sh first: {e!r}" }?
-    let router = folio.routes(folio.Library.over(store), store: store, assets: assets, secure: options.bool("secure-cookies"))
-        .build()
+    let kernel = folio.app(folio.Library.over(store), store: store, assets: assets, secure: options.bool("secure-cookies"))
         .mapError { e in e.description() }?
     // Every open editor holds a slot for as long as it stays connected.
     let server = http.Server.bind(options.string("listen"), maxInFlight: 1024).mapError { e in e.description() }?
     print("folio is at http://127.0.0.1:\(server.localPort())/")
-    return process.withSignalCancel([.interrupt, .terminate]) { stop in server.serve(router, until: stop) }
-        .mapError { e in
-            match e {
-                case .registration(_) => "cannot listen for signals"
-                case let .operation(error) => error.description()
-            }
-        }
+    return kernel.serve(server).mapError { e in e.description() }
 }

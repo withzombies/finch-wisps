@@ -26,7 +26,9 @@ struct Pair: Equatable, Debug {
 pub struct Request {
     /// The parsed wire request: method, target, headers and body bytes.
     pub let raw: http.Request
-    /// Target without its query string, still percent-encoded.
+    /// The target's path, still percent-encoded and without the query string.
+    /// `/%61dmin` reaches the route `/admin`, so guard a group of routes with
+    /// `Routes.use` instead of comparing paths.
     pub let path: String
     /// Correlation id set by `RequestId`, empty when that middleware is absent.
     pub let id: String = ""
@@ -34,11 +36,18 @@ pub struct Request {
     let params: [Pair] = []
     let queryPairs: [Pair] = []
     let locals: [Pair] = []
+    // Shared by every copy of this request. See trail.finch.
+    let trail: Trail? = nil
 }
 
 impl Request {
     /// Split the target and decode its query string.
     pub static func from(_ raw: http.Request) -> Request {
+        // A target may be a whole URL. The router matches its path alone, so a
+        // check on `path` has to see the same.
+        if !raw.url.hasPrefix("/"), let url = http.Url.parse(raw.url).ok() {
+            return Request(raw: raw, path: url.path, queryPairs: decodePairs(url.query ?? ""))
+        }
         let (path, query) = strings.splitOnce(raw.url, separator: "?") ?? (raw.url, "")
         return Request(raw: raw, path: path, queryPairs: decodePairs(query))
     }
@@ -127,9 +136,17 @@ impl Request {
     /// A value an earlier middleware attached under `key`.
     pub func local(_ key: String) -> String? { lookup(self.locals, key) }
 
-    pub func withId(_ id: String) -> Request { self.copy(id: id) }
+    /// Also makes the id visible to outer layers through `facts`.
+    pub func withId(_ id: String) -> Request {
+        self.trail?.note { facts in facts.copy(id: id) }
+        return self.copy(id: id)
+    }
 
-    pub func withPrincipal(_ principal: Principal) -> Request { self.copy(principal: .some(principal)) }
+    /// Also makes the caller's id visible to outer layers through `facts`.
+    pub func withPrincipal(_ principal: Principal) -> Request {
+        self.trail?.note { facts in facts.copy(userId: .some(principal.id)) }
+        return self.copy(principal: .some(principal))
+    }
 
     pub func withLocal(_ key: String, _ value: String) -> Request {
         self.copy(locals: self.locals.appending(Pair(key: key, value: value)))

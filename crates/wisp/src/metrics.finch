@@ -1,0 +1,166 @@
+// Request counts and durations in the text format Prometheus reads.
+//
+// Series are labelled with the route pattern, never the path. Anyone can
+// invent paths, and each new label value costs memory for good.
+
+import http
+import log
+import sync
+
+struct SeriesKey: Hashable, Equatable {
+    let method: String
+    let route: String
+}
+
+struct CountKey: Hashable, Equatable {
+    let series: SeriesKey
+    let status: Int
+}
+
+struct Histogram {
+    // One count per bound, then one for everything slower. Not cumulative.
+    let counts: [Int]
+    let sumMicros: Int
+}
+
+func emptyHistogram(_ boundsMs: [Int]) -> Histogram {
+    Histogram(counts: boundsMs.map { _ in 0 }.appending(0), sumMicros: 0)
+}
+
+class Gauge {
+    let level: Atomic<Int> = Atomic(0)
+}
+
+actor MetricStore {
+    var requests: [CountKey: Int]
+    var durations: [SeriesKey: Histogram]
+}
+
+impl MetricStore {
+    func record(_ series: SeriesKey, _ status: Int, _ micros: Int, _ boundsMs: [Int]) {
+        let key = CountKey(series: series, status: status)
+        self.requests[key] = (self.requests[key] ?? 0) + 1
+        let old = self.durations[series] ?? emptyHistogram(boundsMs)
+        // Rounded up. Scaling the bound instead could overflow and trap.
+        let millis = micros / 1000 + if micros % 1000 == 0 { 0 } else { 1 }
+        let slot = boundsMs.firstIndex { bound in millis <= bound } ?? boundsMs.count
+        self.durations[series] = Histogram(
+            counts: old.counts.replacing(at: slot, with: old.counts[slot] + 1),
+            sumMicros: old.sumMicros &+ micros
+        )
+    }
+
+    func snapshot() -> ([CountKey: Int], [SeriesKey: Histogram]) { (self.requests, self.durations) }
+}
+
+/// Counts requests and measures how long they take, by method, route pattern
+/// and status. Use the same value as global middleware and for the endpoint:
+///
+/// ```finch,ignore
+/// let metrics = wisp.Metrics.new()
+/// let routes = table.get("/metrics") { _ in metrics.page() }
+/// let kernel = (wisp.Kernel.new(routes)?).use(metrics)
+/// ```
+///
+/// The page describes your traffic. Put it behind a guard or keep it off the
+/// public address.
+pub struct Metrics {
+    let store: MetricStore
+    let inFlight: Gauge
+    let boundsMs: [Int]
+}
+
+impl Metrics {
+    pub static func new() -> Metrics {
+        Metrics(
+            store: MetricStore(requests: [:], durations: [:]),
+            inFlight: Gauge(),
+            boundsMs: [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]
+        )
+    }
+
+    /// Start afresh with other upper bounds for the duration histogram.
+    pub static func withBuckets(ms bounds: [Int]) -> Metrics {
+        precondition(!bounds.isEmpty)
+        var kept: [Int] = []
+        for bound in bounds.sorted() {
+            precondition(bound > 0)
+            if kept.last != .some(bound) { kept = kept.appending(bound) }
+        }
+        return Metrics.new().copy(boundsMs: kept)
+    }
+
+    /// The current numbers, as a reply for a `/metrics` route.
+    pub func page() -> Reply {
+        .ok(http.Response.bytes(200, self.render().utf8.toArray(), contentType: "text/plain; version=0.0.4; charset=utf-8"))
+    }
+
+    /// The current numbers in the Prometheus text format.
+    pub func render() -> String {
+        let (requests, durations) = self.store.snapshot()
+        var counts: [String] = []
+        for (key, count) in requests {
+            counts = counts.appending("http_requests_total{\(labels(key.series)),status=\"\(key.status)\"} \(count)")
+        }
+        // Sorted by route, so the order is steady, while each histogram's
+        // buckets stay in increasing order as the format requires.
+        var histograms: [(String, Histogram)] = []
+        for (series, histogram) in durations { histograms = histograms.appending((labels(series), histogram)) }
+        var lines = [
+            "# HELP http_requests_total Requests answered.",
+            "# TYPE http_requests_total counter",
+        ]
+        lines = lines.appending(contentsOf: counts.sorted())
+        lines = lines.appending("# HELP http_request_duration_seconds Time to answer a request.")
+        lines = lines.appending("# TYPE http_request_duration_seconds histogram")
+        for (label, histogram) in histograms.sorted(by: { a, b in a.0 < b.0 }) {
+            lines = lines.appending(contentsOf: self.histogramLines(label, histogram))
+        }
+        lines = lines.appending("# HELP http_requests_in_flight Requests being answered now.")
+        lines = lines.appending("# TYPE http_requests_in_flight gauge")
+        lines = lines.appending("http_requests_in_flight \(self.inFlight.level.read())")
+        return lines.join("\n") + "\n"
+    }
+
+    func histogramLines(_ label: String, _ histogram: Histogram) -> [String] {
+        let name = "http_request_duration_seconds"
+        var lines: [String] = []
+        var total = 0
+        for (index, count) in histogram.counts.enumerated() {
+            total += count
+            let bound = if index < self.boundsMs.count {
+                f"{Float64(self.boundsMs[index]) / 1000.0:.3f}"
+            } else {
+                "+Inf"
+            }
+            lines = lines.appending("\(name)_bucket{\(label),le=\"\(bound)\"} \(total)")
+        }
+        return lines
+            .appending("\(name)_sum{\(label)} " + f"{Float64(histogram.sumMicros) / 1000000.0:.6f}")
+            .appending("\(name)_count{\(label)} \(total)")
+    }
+}
+
+impl Middleware for Metrics {
+    func handle(_ req: Request, next: Next) -> Reply {
+        let req = req.tracked()
+        let began = log.Instant.now()
+        let reply = self.inFlight.level.withIncrement { _ in next.call(req) }
+        let micros = log.Instant.now().elapsedMicros(since: began)
+        let series = SeriesKey(method: req.method().asString(), route: req.facts().route ?? "unmatched")
+        self.store.record(series, replyStatus(reply), micros, self.boundsMs)
+        return reply
+    }
+
+    func name() -> String { "metrics" }
+}
+
+func labels(_ series: SeriesKey) -> String {
+    "method=\"\(series.method)\",route=\"\(labelValue(series.route))\""
+}
+
+func labelValue(_ text: String) -> String {
+    text.replacing("\\", with: "\\\\")
+        .replacing("\"", with: "\\\"")
+        .replacing("\n", with: "\\n")
+}

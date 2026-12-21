@@ -1,0 +1,79 @@
+// How a kernel and a route closure talk across the standard router, and how an
+// opening WebSocket request travels through middleware.
+
+import http
+
+// The standard router passes only the wire request. This carries the rest
+// across: the request as global middleware left it, and the failure a route
+// returned, which global middleware should see before it is rendered.
+class Exchange {
+    let request: Request
+    let abort: Mutex<Abort?>
+    let matched: Atomic<Int>
+}
+
+impl Exchange {
+    static func of(_ req: Request) -> Exchange {
+        let none: Abort? = nil
+        return Exchange(request: req, abort: Mutex(none), matched: Atomic(0))
+    }
+
+    // Undo what `answerRoute` and the router did to fit a plain response.
+    func reply(_ response: http.Response) -> Reply {
+        if let abort = self.abort.read() { return .err(abort) }
+        if self.matched.read() > 0 { return .ok(response) }
+        // No route ran, so the router refused. Its reply has no body, and
+        // `Allow` must survive on a 405.
+        let reason = match response.status {
+            case 404 => "page not found"
+            case 405 => "method not allowed"
+            case _ => "malformed request path"
+        }
+        var headers = response.headers
+        if let allow = headers.get("Allow") {
+            // The kernel answers HEAD wherever there is a GET.
+            let methods = allow.split(separator: ", ")
+            if methods.contains("GET") && !methods.contains("HEAD") { headers = headers.set("Allow", allow + ", HEAD") }
+        }
+        return .err(Abort(status: response.status, reason: reason, headers: headers.entries))
+    }
+}
+
+// Turn a route's reply into the plain response the standard router expects.
+func answerRoute(_ exchange: Exchange?, _ req: Request, _ reply: Reply) -> http.Response {
+    match reply {
+        case let .ok(response) => response
+        case let .err(abort) => {
+            guard let exchange else {
+                return renderAbort(abort, requestId: req.facts().id, asHtml: false, exposeFaults: false)
+            }
+            _ = exchange.abort.update { _ in .some(abort) }
+            return http.Response.statusOnly(abort.status)
+        }
+    }
+}
+
+// Middleware understands responses, not protocol switches. It is shown a 101
+// with the handshake's headers. If a 101 comes back out, the switch goes ahead
+// with whatever headers were added. Any other response refuses it.
+func runOpening(
+    _ chain: [any Middleware & Send],
+    _ req: Request,
+    _ open: (Request) -> Result<http.UpgradeReply, Abort>
+) -> Result<http.UpgradeReply, Abort> {
+    var converse: ((http.UpgradedSocket) -> Void)? = nil
+    let reply = runPipeline(chain, req) { inner in
+        match open(inner)? {
+            case let .refused(response) => { return .ok(response) }
+            case let .switching(headers, run) => {
+                converse = .some(run)
+                return .ok(http.Response.statusOnly(101).copy(headers: headers))
+            }
+        }
+    }
+    let response = reply?
+    guard response.status == 101, let run = converse else { return .ok(.refused(response)) }
+    // The server rejects a switch that claims to have a body.
+    let headers = response.headers.removing("Content-Length").removing("Transfer-Encoding")
+    return .ok(.switching(headers, run))
+}
