@@ -1,0 +1,174 @@
+// Serves files from a directory.
+//
+// ```finch,ignore
+// let assets = wisp.StaticFiles.open("public", at: "/assets")?
+// routes.use(assets)
+// ```
+
+import encoding
+import fs
+import http
+
+/// Answers GET and HEAD requests under a path prefix with files from one
+/// directory. A request for a file that does not exist continues to the next
+/// layer, so routes under the same prefix still work.
+///
+/// Nothing outside the directory can be reached. Each path segment is decoded
+/// once and refused if it then holds a separator, is `.` or `..`, or starts with
+/// a dot, which also keeps `.env` and `.git` private. The directory is opened
+/// once and files are found relative to that handle, which follows no symbolic
+/// links. A link inside the directory is therefore not served either.
+///
+/// Files are read whole, and hashed for their `ETag`, on every request. That
+/// suits the pages, scripts and images of an application. Put large downloads
+/// behind a proxy or a file host.
+///
+/// The standard router has no route for "everything below this path", and
+/// middleware added to `Routes` runs only when a route matches. So files in
+/// nested directories need this in front of the router. Inside a group it
+/// serves the paths that group has routes for, such as `/assets/{file}`.
+pub struct StaticFiles {
+    let root: fs.Root
+    let prefix: String
+    let index: String = "index.html"
+    let maxBytes: Int = 67_108_864
+}
+
+impl StaticFiles {
+    /// Serve the files below `directory` at URLs that start with `prefix`.
+    pub static func open(_ directory: String, at prefix: String) -> Result<StaticFiles, fs.FsError> {
+        fs.openRoot(directory).map { root in StaticFiles.from(root, at: prefix) }
+    }
+
+    /// Serve an open directory, such as one from `fs.MemFs` in a test.
+    pub static func from(_ root: fs.Root, at prefix: String) -> StaticFiles {
+        StaticFiles(root: root, prefix: joinPath(joinPath("", prefix), "/"))
+    }
+
+    /// The file that answers for a path ending in `/`, `index.html` by default.
+    pub func withIndex(_ name: String) -> StaticFiles { self.copy(index: name) }
+
+    /// Refuse to read files larger than this, 64 MiB by default.
+    pub func withMaxBytes(_ maxBytes: Int) -> StaticFiles {
+        precondition(maxBytes >= 0)
+        return self.copy(maxBytes: maxBytes)
+    }
+
+    func read(_ name: String) -> FileRead {
+        // Measure first, then read in one piece. Joining the chunks here would copy
+        // the file many times over, and this pass costs little beside the hash.
+        var size = 0
+        let limit = self.maxBytes
+        let measured = self.root.readChunks(name) { chunk in
+            size += chunk.count
+            return if size > limit { .err(.unsupported("file too large")) } else { .ok(()) }
+        }
+        let outcome = measured.andThen { _ in self.root.readBytes(name) }
+        return match outcome {
+            case let .ok(data) => .found(data)
+            case .err(.notFound(_)) => .missing
+            case .err(.notDirectory(_)) => .missing
+            case .err(.isDirectory(_)) => .missing
+            case .err(.unsupported(_)) => .tooLarge
+            // A link, a name the system rejects or a file we may not read. The
+            // client learns only that there is nothing for it here.
+            case .err(_) => .refused
+        }
+    }
+}
+
+enum FileRead {
+    case found([UInt8])
+    case missing
+    case refused
+    case tooLarge
+}
+
+enum FileName: Equatable, Debug {
+    case elsewhere
+    case refused
+    case named(String)
+}
+
+// Turn a URL path, still percent-encoded, into a name below the root.
+func fileName(_ path: String, prefix: String, index: String) -> FileName {
+    if !path.hasPrefix(prefix) { return .elsewhere }
+    let below = if prefix == "/" {
+        path
+    } else {
+        path.slice(utf8: prefix.utf8.count..<path.utf8.count) ?? ""
+    }
+    if !below.hasPrefix("/") { return .elsewhere }
+    var names: [String] = []
+    // Split before decoding, so that an encoded slash cannot add a level.
+    let segments = below.split(separator: "/").dropFirst(1)
+    for (position, segment) in segments.enumerated() {
+        if segment.isEmpty && position == segments.count - 1 {
+            names = names.appending(index)
+            continue
+        }
+        guard let name = safeSegment(segment) else { return .refused }
+        names = names.appending(name)
+    }
+    return .named(names.join("/"))
+}
+
+func safeSegment(_ segment: String) -> String? {
+    guard let bytes = encoding.percentDecode(segment)
+        .ok(), let name = String.fromUtf8(bytes) else { return nil }
+    // A leading dot covers `.`, `..` and hidden files.
+    if name.isEmpty || name.hasPrefix(".") || name.contains("/") || name.contains("\\") { return nil }
+    for byte in name.utf8 {
+        if byte < 32 || byte == 127 { return nil }
+    }
+    return .some(name)
+}
+
+impl Middleware for StaticFiles {
+    func handle(_ req: Request, next: Next) -> Reply {
+        if !isRead(req) { return next.call(req) }
+        match fileName(req.path, prefix: self.prefix, index: self.index) {
+            case .elsewhere => { return next.call(req) }
+            case .refused => { return .err(Abort.notFound("file")) }
+            case let .named(name) => {
+                match self.read(name) {
+                    case let .found(data) => { return serveFile(req, name, data) }
+                    case .missing => { return next.call(req) }
+                    case .refused => { return .err(Abort.notFound("file")) }
+                    case .tooLarge => { return .err(Abort.internal("\(name) is over the size limit for static files")) }
+                }
+            }
+        }
+    }
+
+    func name() -> String { "static-files" }
+}
+
+func serveFile(_ req: Request, _ name: String, _ data: [UInt8]) -> Reply {
+    let tag = contentTag(data)
+    let whole = http.Response.bytes(200, data, contentType: contentType(forFile: name))
+        .withHeader("ETag", tag)
+        .withHeader("Accept-Ranges", "bytes")
+    // Believe the type above, so an uploaded text file never runs as a script.
+        .withHeader("X-Content-Type-Options", "nosniff")
+    let checked = notModifiedIfHeld(req, whole)
+    if checked.status == 304 { return .ok(checked) }
+    if req.method() == .head {
+        return .ok(whole.withHeader("Content-Length", "\(data.count)").copy(body: []))
+    }
+    guard let header = req.header("Range") else { return .ok(whole) }
+    // `If-Range` carries the tag of the part the client already has. Joining
+    // parts of two versions would corrupt the file, so only an exact match counts.
+    if let held = req.header("If-Range"), held != tag { return .ok(whole) }
+    match parseByteRange(header, size: data.count) {
+        case .whole => { return .ok(whole) }
+        case .outside => {
+            return .err(Abort.status(416, "the file has \(data.count) bytes")
+                    .withHeader("Content-Range", "bytes */\(data.count)"))
+        }
+        case let .part(first, last) => {
+            return .ok(whole.withHeader("Content-Range", "bytes \(first)-\(last)/\(data.count)")
+                    .copy(status: 206, body: data.slice(first..<(last + 1))))
+        }
+    }
+}

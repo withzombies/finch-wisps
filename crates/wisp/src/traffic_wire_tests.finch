@@ -1,0 +1,31 @@
+// One pass over a real socket, for what only the wire format can show.
+
+@Test
+func middlewareSurvivesTheWire() {
+    let router = Routes.new()
+        .use(RateLimit.new(limit: 100, perSeconds: 60, by: Everyone.new()))
+        .use(Timeout.seconds(30))
+        .use(Compress.new())
+        .use(ETag.new())
+        .get("/text") { _ in text(longText()) }
+        .group("/assets") { inner in inner.use(assets()).get("/{file}") { _ in noContent() } }
+        .build().ok()!
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4).ok()!
+    let stop = tasks.Cancellation()
+    par let serving = server.serve(router, until: stop)
+    let base = "http://127.0.0.1:\(server.localPort())"
+    let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+    let request = http.Request.get(base + "/text").withTimeoutMs(10_000)
+    let first = client.send(request.withHeader("Accept-Encoding", "gzip"))
+    let tag = first.ok()?.headers?.get("ETag") ?? ""
+    let second = client.send(request.withHeader("Accept-Encoding", "gzip").withHeader("If-None-Match", tag))
+    let file = client.send(http.Request.get(base + "/assets/index.html").withHeader("Range", "bytes=0-3").withTimeoutMs(10_000))
+    stop.cancel()
+    #expect(serving.isOk)
+    // The client unpacks gzip but leaves the header.
+    #expect(first.ok()?.headers?.get("Content-Encoding") == .some("gzip"))
+    #expect(first.ok()?.text() == .some(.ok(longText())))
+    #expect(second.ok()?.status == .some(304))
+    #expect(second.ok()?.headers?.contains("RateLimit") == .some(true))
+    #expect(file.ok()?.status == .some(206) && file.ok()?.text() == .some(.ok("<h1>")))
+}

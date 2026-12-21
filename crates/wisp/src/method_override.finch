@@ -1,0 +1,86 @@
+// HTML forms can only GET and POST. This lets a form stand in for the other
+// methods by naming one in a hidden field:
+//
+// ```html
+// <form method="post"><input type="hidden" name="_method" value="DELETE">
+// ```
+
+import http
+
+/// Turns a form POST with a `_method` field into a PUT, PATCH or DELETE.
+///
+/// It must run before routing, because the method decides which route matches.
+/// Added with `Routes.use` it runs after that and only changes what the handler
+/// sees. Install it in front of the router, or call `apply` there yourself.
+///
+/// Only a POST changes, and only into another method that writes, so checks that
+/// treat reads as harmless cannot be bypassed. Other values are ignored. Only
+/// `application/x-www-form-urlencoded` bodies are read, not multipart ones.
+pub struct MethodOverride {
+    let field: String = "_method"
+}
+
+impl MethodOverride {
+    pub static func new() -> MethodOverride { MethodOverride() }
+
+    /// Use another field name than `_method`.
+    pub func withField(_ field: String) -> MethodOverride { self.copy(field: field) }
+
+    /// The request as the router should see it.
+    pub func apply(_ req: Request) -> Request {
+        if req.method() != .post { return req }
+        let kind = (req.header("Content-Type") ?? "").split(separator: ";").first ?? ""
+        if kind.trimmed().lowercased() != "application/x-www-form-urlencoded" { return req }
+        let wanted = req.form().ok()?.get(self.field, default: "") ?? ""
+        let method: http.Method = match wanted.trimmed().uppercased() {
+            case "PUT" => .put
+            case "PATCH" => .patch
+            case "DELETE" => .delete
+            case _ => .post
+        }
+        return req.copy(raw: req.raw.copy(method: method))
+    }
+}
+
+impl Middleware for MethodOverride {
+    func handle(_ req: Request, next: Next) -> Reply { next.call(self.apply(req)) }
+
+    func name() -> String { "method-override" }
+}
+
+@Test(arguments: [
+    ("DELETE", http.Method.delete),
+    ("put", http.Method.put),
+    ("PATCH", http.Method.patch),
+    ("GET", http.Method.post),
+    ("HEAD", http.Method.post),
+    ("TRACE", http.Method.post),
+    ("", http.Method.post),
+])
+func formsMayNameAWritingMethod(_ value: String, _ expected: http.Method) {
+    let form = Request.from(http.Request.post("/birds/1").withForm([("_method", value), ("name", "wren")]))
+    let seen = MethodOverride.new().apply(form)
+    #expect(seen.method() == expected)
+    #expect(seen.form().ok()?.get("name", default: "") == .some("wren"))
+}
+
+@Test
+func onlyFormPostsAreOverridden() {
+    let layer = MethodOverride.new()
+    let fields = [("_method", "DELETE")]
+    #expect(layer.apply(Request.from(http.Request.get("/x").withForm(fields))).method() == .get)
+    let json = http.Request.post("/x")
+        .withForm(fields)
+        .withHeader("Content-Type", "application/json")
+    #expect(layer.apply(Request.from(json)).method() == .post)
+    let renamed = Request.from(http.Request.post("/x").withForm(fields))
+    #expect(layer.withField("verb").apply(renamed).method() == .post)
+}
+
+@Test
+func overriddenRequestsReachTheirRoute() {
+    let router = Routes.new().delete("/x") { _ in text("gone") }.build().ok()!
+    let form = http.Request.post("/x").withForm([("_method", "DELETE")])
+    #expect(router.handle(form).status == 405)
+    #expect(router.handle(MethodOverride.new().apply(Request.from(form)).raw).text() == .ok("gone"))
+}

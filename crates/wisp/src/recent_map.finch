@@ -1,0 +1,69 @@
+// A dictionary that forgets. Middleware that remembers something per caller
+// needs a bound, or anyone who can invent keys can fill memory.
+
+// Entries live in two halves. When the newer half is full it becomes the older
+// one, and what was in the older half and unused since is dropped. So a key
+// survives until about half the budget has been spent on other keys, and no
+// operation ever has to scan the table.
+class RecentMap<V> {
+    let halfBudget: Int
+    var newer: [String: V]
+    var older: [String: V]
+    var spent: Int = 0
+}
+
+impl<V> RecentMap<V> {
+    static func new(budget: Int) -> RecentMap<V> {
+        precondition(budget >= 2)
+        return RecentMap<V>(halfBudget: budget / 2, newer: [:], older: [:])
+    }
+
+    func get(_ key: String) -> V? {
+        if let value = self.newer[key] { return .some(value) }
+        return self.older[key]
+    }
+
+    // `cost` is this entry's share of the budget: 1 to count entries, or a size
+    // in bytes. Replacing an entry pays again, which only makes it rotate sooner.
+    func set(_ key: String, _ value: V, cost: Int) {
+        if self.spent.saturatingAdd(cost) > self.halfBudget && !self.newer.isEmpty {
+            self.older = self.newer
+            self.newer = [:]
+            self.spent = 0
+        }
+        self.newer[key] = value
+        self.spent = self.spent.saturatingAdd(cost)
+    }
+
+    // Replace a value that keeps its cost, without spending budget when the key is
+    // already in the newer half.
+    func touch(_ key: String, _ value: V) {
+        let fresh = !self.newer.containsKey(key)
+        self.set(key, value, cost: if fresh { 1 } else { 0 })
+    }
+
+    func count() -> Int { self.newer.count + self.older.count }
+}
+
+@Test
+func recentMapForgetsTheLeastRecentlyWritten() {
+    let map = RecentMap<Int>.new(budget: 4)
+    for n in 0..<100 {
+        map.touch("kept", n)
+        map.touch("k\(n)", n)
+        #expect(map.count() <= 4)
+    }
+    #expect(map.get("kept") == .some(99))
+    #expect(map.get("k99") == .some(99))
+    #expect(map.get("k3").isNone)
+}
+
+@Test
+func recentMapCanCountBytes() {
+    let map = RecentMap<Int>.new(budget: 200)
+    map.set("a", 1, cost: 90)
+    map.set("b", 2, cost: 90)
+    #expect(map.get("a").isSome)
+    map.set("c", 3, cost: 90)
+    #expect(map.get("a").isNone && map.get("b").isSome && map.get("c").isSome)
+}

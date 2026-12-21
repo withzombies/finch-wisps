@@ -1,0 +1,127 @@
+// Who a request counts against. Rate limits and idempotency keys are kept per
+// caller, and these values say how to recognize one.
+
+import hash
+import ip
+
+/// Names the party a request belongs to. Implement it on a struct to choose
+/// your own, such as a tenant taken from `req.local("tenant")`.
+pub trait RequestKey: Send {
+    /// Nil means the caller cannot be told apart from others. Rate limits put
+    /// all such requests in one shared allowance, so leaving out a header does
+    /// not lift the limit. `Idempotency` does not replay replies for them.
+    func key(_ req: Request) -> String?
+}
+
+/// One key for everybody.
+pub struct Everyone {}
+
+impl Everyone {
+    pub static func new() -> Everyone { Everyone() }
+}
+
+impl RequestKey for Everyone {
+    func key(_ req: Request) -> String? { .some("everyone") }
+}
+
+/// The signed-in caller. Register the authentication middleware first.
+pub struct ByPrincipal {}
+
+impl ByPrincipal {
+    pub static func new() -> ByPrincipal { ByPrincipal() }
+}
+
+impl RequestKey for ByPrincipal {
+    func key(_ req: Request) -> String? { req.principal.map { who in who.id } }
+}
+
+/// The value of a request header, such as an API key. Use it only for a header
+/// that something has already checked: a client free to invent values gets a
+/// fresh allowance with each one.
+pub struct ByHeader {
+    let header: String
+}
+
+impl ByHeader {
+    pub static func new(_ header: String) -> ByHeader { ByHeader(header: header) }
+}
+
+impl RequestKey for ByHeader {
+    // Hashed so that credentials do not sit in memory as dictionary keys.
+    func key(_ req: Request) -> String? {
+        req.header(self.header).map { value in hash.sha256Hex(value.utf8.toArray()) }
+    }
+}
+
+/// The client's network address, as reported by the proxies in front of the
+/// server in `X-Forwarded-For`. The standard server does not tell handlers the
+/// address of the connection itself, so this needs a proxy that sets the header.
+///
+/// `trustedProxies` is how many of your own proxies append to the header. Each
+/// adds the address it saw on the right, and everything further left came from
+/// the client and can be forged. IPv6 clients are grouped by /64, since one
+/// customer usually holds a whole /64.
+pub struct ByClientAddress {
+    let trustedProxies: Int
+}
+
+impl ByClientAddress {
+    pub static func behind(trustedProxies: Int = 1) -> ByClientAddress {
+        precondition(trustedProxies >= 1)
+        return ByClientAddress(trustedProxies: trustedProxies)
+    }
+}
+
+impl RequestKey for ByClientAddress {
+    func key(_ req: Request) -> String? {
+        let hops = req.raw.headers.getAll("X-Forwarded-For")
+            .join(",")
+            .split(separator: ",")
+        if hops.count < self.trustedProxies { return nil }
+        return addressKey(hops[hops.count - self.trustedProxies].trimmed())
+    }
+}
+
+func addressKey(_ text: String) -> String? {
+    var parsed = ip.IpAddress.parse(text).ok()
+    if parsed.isNone {
+        // Some proxies append the port as well.
+        parsed = ip.SocketAddress.parse(text).ok().map { full in full.address() }
+    }
+    guard let found = parsed else { return nil }
+    let address = found.unmapped()
+    if address.family() == .ipv4 { return .some("\(address)") }
+    return ip.IpPrefix.containing(address, length: 64).ok().map { block in "\(block)" }
+}
+
+func requestFrom(_ forwarded: String) -> Request {
+    Request.from(http.Request.get("/").withHeader("X-Forwarded-For", forwarded))
+}
+
+@Test
+func forgedAddressesAreIgnored() {
+    let one = ByClientAddress.behind()
+    #expect(one.key(requestFrom("6.6.6.6, 203.0.113.9")) == .some("203.0.113.9"))
+    #expect(one.key(requestFrom("203.0.113.9:4711")) == .some("203.0.113.9"))
+    #expect(one.key(requestFrom("::ffff:203.0.113.9")) == .some("203.0.113.9"))
+    #expect(one.key(requestFrom("unknown")).isNone)
+    #expect(one.key(Request.from(http.Request.get("/"))).isNone)
+    let two = ByClientAddress.behind(trustedProxies: 2)
+    #expect(two.key(requestFrom("6.6.6.6, 203.0.113.9, 10.0.0.1")) == .some("203.0.113.9"))
+    #expect(two.key(requestFrom("10.0.0.1")).isNone)
+}
+
+@Test
+func addressesInOneSixtyFourShareAKey() {
+    let key = ByClientAddress.behind()
+    #expect(key.key(requestFrom("2001:db8:1:2::1")) == key.key(requestFrom("2001:db8:1:2:ffff::9")))
+    #expect(key.key(requestFrom("2001:db8:1:2::1")) != key.key(requestFrom("2001:db8:1:3::1")))
+}
+
+@Test
+func headerKeysDoNotExposeTheirValue() {
+    let req = Request.from(http.Request.get("/").withHeader("X-Api-Key", "secret"))
+    #expect(ByHeader.new("X-Api-Key").key(req).isSome)
+    #expect(ByHeader.new("X-Api-Key").key(req) != .some("secret"))
+    #expect(ByHeader.new("X-Other").key(req).isNone)
+}

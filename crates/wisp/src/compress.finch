@@ -1,0 +1,147 @@
+// Compresses replies for clients that ask for it.
+//
+// ```finch,ignore
+// routes.use(wisp.Compress.new()).use(wisp.ETag.new())
+// ```
+
+import compress
+import http
+
+/// Compresses text-like replies with gzip or deflate, whichever the client's
+/// `Accept-Encoding` prefers. Replies pass through unchanged when they are
+/// small, already compressed or encoded, partial, or marked `no-transform`.
+///
+/// **Compression can leak secrets.** When one page holds both a secret, such as
+/// a CSRF token, and text the visitor's request controls, an attacker who can
+/// trigger requests and watch reply sizes can guess the secret piece by piece,
+/// even over TLS. This is the BREACH attack. Wrap such replies in
+/// `uncompressed`, leave their routes out of the group that compresses, or
+/// change how the secret is written on every request.
+///
+/// Register it before `ETag` and `StaticFiles`, so that those see the plain reply.
+pub struct Compress {
+    let minBytes: Int = 1024
+    let level: Int = 6
+}
+
+/// Mark a reply so that neither `Compress` nor a proxy may compress it.
+pub func uncompressed(_ reply: Reply) -> Reply {
+    reply.map { response in
+        let directives = response.headers.getAll("Cache-Control").appending("no-transform")
+        return response.withHeader("Cache-Control", directives.join(", "))
+    }
+}
+
+impl Compress {
+    pub static func new() -> Compress { Compress() }
+
+    /// Leave bodies smaller than this alone, 1024 bytes by default. Below that
+    /// the reply usually fits in one packet either way.
+    pub func atLeast(bytes: Int) -> Compress {
+        precondition(bytes >= 0)
+        return self.copy(minBytes: bytes)
+    }
+
+    /// From 1, the fastest, to 9, the smallest. The default is 6.
+    pub func withLevel(_ level: Int) -> Compress {
+        precondition(level >= 1 && level <= 9)
+        return self.copy(level: level)
+    }
+
+    func apply(_ req: Request, _ response: http.Response) -> http.Response {
+        if !mayTransform(response) { return response }
+        let coding = chooseCoding(req.raw.headers)
+        // A 304 or a reply to HEAD has no body to judge. What it says about
+        // caching must still agree with the GET it stands for.
+        let bodiless = response.status == 304 || req.method() == .head
+        if !bodiless && response.body.count < self.minBytes { return response }
+        let varied = response.copy(headers: addingVary(response.headers, "Accept-Encoding"))
+        guard let coding else { return varied }
+        if bodiless { return varied.copy(headers: weakeningETag(varied.headers)) }
+        guard let packed = coding.encode(response.body, level: self.level)
+            .ok() else { return varied }
+        if packed.count >= response.body.count { return varied }
+        let headers = weakeningETag(varied.headers)
+            .set("Content-Encoding", coding.token())
+        // The server writes the new length. Byte ranges refer to the plain body.
+            .removing("Content-Length")
+            .removing("Accept-Ranges")
+        return varied.copy(headers: headers, body: packed)
+    }
+}
+
+impl Middleware for Compress {
+    // A failure passes through: its rendered body is too small to be worth it.
+    func handle(_ req: Request, next: Next) -> Reply {
+        next.call(req).map { response in self.apply(req, response) }
+    }
+
+    func name() -> String { "compress" }
+}
+
+enum Coding: Equatable, Debug {
+    case gzip
+    case deflate
+}
+
+impl Coding {
+    func token() -> String {
+        match self {
+            case .gzip => "gzip"
+            case .deflate => "deflate"
+        }
+    }
+
+    func encode(_ body: [UInt8], level: Int) -> Result<[UInt8], compress.CompressError> {
+        match self {
+            case .gzip => compress.gzip(body, level: level)
+            // In HTTP "deflate" means the zlib format, not a bare deflate stream.
+            case .deflate => compress.zlibCompress(body, level: level)
+        }
+    }
+}
+
+// Nil means send the body as it is: the client asked for nothing, or likes the
+// plain form better than anything offered here.
+func chooseCoding(_ headers: http.Headers) -> Coding? {
+    let wanted = preferences(headers, "Accept-Encoding")
+    let others = weightOf(wanted, "*") ?? 0
+    let gzip = weightOf(wanted, "gzip") ?? weightOf(wanted, "x-gzip") ?? others
+    let deflate = weightOf(wanted, "deflate") ?? others
+    let plain = weightOf(wanted, "identity") ?? 0
+    let best = gzip.max(deflate)
+    if best == 0 || plain > best { return nil }
+    return .some(if gzip >= deflate { .gzip } else { .deflate })
+}
+
+func weightOf(_ wanted: [Preference], _ name: String) -> Int? {
+    wanted.first(where: { choice in choice.name == name }).map { choice in choice.weight }
+}
+
+func mayTransform(_ response: http.Response) -> Bool {
+    let headers = response.headers
+    if response.status < 200 || response.status == 204 || response.status == 206 { return false }
+    if headers.contains("Content-Encoding") || headers.contains("Content-Range") { return false }
+    if headerTokens(headers, "Cache-Control").contains("no-transform") { return false }
+    // A 304 does not repeat the type, so it cannot be ruled out by type.
+    guard let kind = headers.contentType() else { return response.status == 304 }
+    return isCompressible(kind)
+}
+
+func isCompressible(_ contentType: String) -> Bool {
+    let kind = (contentType.split(separator: ";").first ?? "").trimmed().lowercased()
+    // Events must reach the client one at a time.
+    if kind == "text/event-stream" { return false }
+    if kind.hasPrefix("text/") || kind.hasSuffix("+json") || kind.hasSuffix("+xml") { return true }
+    return [
+        "application/json", "application/javascript", "application/xml", "application/wasm",
+        "application/x-ndjson", "application/x-www-form-urlencoded", "application/rtf",
+        "font/ttf", "font/otf", "image/bmp", "image/x-icon",
+    ].contains(kind)
+}
+
+// The compressed bytes differ from those a strong tag was computed over.
+func weakeningETag(_ headers: http.Headers) -> http.Headers {
+    guard let tag = headers.get("ETag"), !tag.hasPrefix("W/") else { return headers }
+    return headers.set("ETag", "W/" + tag)
+}

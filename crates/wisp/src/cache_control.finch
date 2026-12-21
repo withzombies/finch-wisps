@@ -1,0 +1,73 @@
+// Says who may keep a reply, and for how long.
+
+/// Adds `Cache-Control` to replies that do not set it themselves.
+///
+/// Failures get `no-store`, because browsers and proxies may otherwise keep a
+/// 404 long after the page exists. A `public` policy becomes `private` for a
+/// reply that belongs to one person: one that sets a cookie, or that answers a
+/// request with a principal or an `Authorization` header. A page that varies by
+/// cookie shows none of these signs, so give it a private policy.
+pub struct CacheControl {
+    let shared: Bool
+    let directives: String
+}
+
+impl CacheControl {
+    /// Never keep the reply. For pages with sensitive content.
+    pub static func noStore() -> CacheControl { CacheControl(shared: false, directives: "no-store") }
+
+    /// Let the browser keep the reply but ask each time whether it is current.
+    /// Works well with `ETag`.
+    pub static func revalidate() -> CacheControl { CacheControl(shared: false, directives: "no-cache") }
+
+    /// Let only the visitor's browser reuse the reply for `seconds`.
+    pub static func browser(seconds: Int) -> CacheControl { limited(seconds, shared: false) }
+
+    /// Let browsers and shared caches reuse the reply for `seconds`.
+    pub static func everyone(seconds: Int) -> CacheControl { limited(seconds, shared: true) }
+
+    /// For files whose name changes when their content does.
+    pub static func immutable() -> CacheControl {
+        CacheControl(shared: true, directives: "max-age=31536000, immutable")
+    }
+
+    /// Allow a stale reply for this much longer while a fresh one is fetched.
+    pub func staleWhileRevalidate(seconds: Int) -> CacheControl {
+        precondition(seconds >= 0)
+        return self.copy(directives: self.directives + ", stale-while-revalidate=\(seconds)")
+    }
+
+    func value(personal: Bool) -> String {
+        if self.directives == "no-store" { return self.directives }
+        return (if self.shared && !personal { "public, " } else { "private, " }) + self.directives
+    }
+}
+
+func limited(_ seconds: Int, shared: Bool) -> CacheControl {
+    precondition(seconds >= 0)
+    return CacheControl(shared: shared, directives: "max-age=\(seconds)")
+}
+
+impl Middleware for CacheControl {
+    func handle(_ req: Request, next: Next) -> Reply {
+        match next.call(req) {
+            case let .err(abort) => {
+                if abort.headers.contains(where: { field in field.name.lowercased() == "cache-control" }) {
+                    return .err(abort)
+                }
+                return .err(abort.withHeader("Cache-Control", "no-store"))
+            }
+            case let .ok(response) => {
+                if response.headers.contains("Cache-Control") { return .ok(response) }
+                if response.status >= 400 { return .ok(response.withHeader("Cache-Control", "no-store")) }
+                // Replies to writes are not cached unless they ask to be.
+                if !isRead(req) { return .ok(response) }
+                let personal = req.principal.isSome || req.header("Authorization").isSome ||
+                    response.headers.contains("Set-Cookie")
+                return .ok(response.withHeader("Cache-Control", self.value(personal: personal)))
+            }
+        }
+    }
+
+    func name() -> String { "cache-control" }
+}
