@@ -31,7 +31,7 @@ func markdownParagraphs(_ paragraphs: [Paragraph], _ pictures: [String: Picture]
         if kind == "code" || kind == "quote" || listKind(paragraph).isSome {
             let start = index
             while index < paragraphs.count && sameGroup(kind, paragraphs[index]) { index += 1 }
-            let group = paragraphs.prefix(index).dropFirst(start)
+            let group = paragraphs.slice(start..<index)
             parts = parts.appending(match kind {
                 case "code" => markdownCode(group)
                 case "quote" => group.map { line in "> " + markdownLine(line, pictures) }.join("\n>\n")

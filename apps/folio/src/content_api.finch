@@ -97,7 +97,7 @@ impl wisp.AbortError for ImageError {
 impl wisp.AbortError for ExportError {
     func abort() -> wisp.Abort {
         match self {
-            case .tooLarge => wisp.Abort.status(413, "the pictures in this document are too large to put in one file")
+            case .tooLarge => wisp.Abort.status(413, "this document is too large to put in one file")
             case let .failed(reason) => wisp.Abort.internal("export failed: " + reason)
             case let .images(e) => e.abort()
         }

@@ -12,29 +12,42 @@ let docxType = "application/vnd.openxmlformats-officedocument.wordprocessingml.d
 // Pixels between the margins of an A4 or Letter page, near enough.
 let pageWidth = 600
 
-/// Everything the text refers to by number.
-struct DocxNotes {
-    /// Link addresses. The first is `link1`.
-    let links: [String] = []
+/// The text as it is written, and everything in it that is referred to by number.
+class DocxText {
+    var xml: [String] = []
+    /// Link addresses, each once. The first is `link1`.
+    var links: [String] = []
     /// Pictures by hash. The first is `picture1`.
-    let pictures: [String] = []
+    var pictures: [String] = []
     /// One for each numbered list, which is what makes each begin at 1.
-    let numberedLists: Int = 0
-    let drawings: Int = 0
+    var numberedLists: Int = 0
+    var drawings: Int = 0
+    // The numbers of the links and pictures there are.
+    var numbers: [String: Int] = [:]
 }
 
-struct Written {
-    let xml: [String] = []
-    let notes: DocxNotes
-}
+impl DocxText {
+    func add(_ text: String) { self.xml = self.xml.appending(text) }
 
-impl Written {
-    func adding(_ text: String) -> Written { self.copy(xml: self.xml.appending(text)) }
+    func link(_ address: String) -> Int {
+        if let known = self.numbers[address] { return known }
+        self.links = self.links.appending(address)
+        self.numbers[address] = self.links.count
+        return self.links.count
+    }
+
+    // A hash has no colon, which every address has.
+    func picture(_ hash: String) -> Int {
+        if let known = self.numbers[hash] { return known }
+        self.pictures = self.pictures.appending(hash)
+        self.numbers[hash] = self.pictures.count
+        return self.pictures.count
+    }
 }
 
 func docxFile(_ draft: Draft) -> Result<[UInt8], ExportError> {
     let blank = Paragraph(content: [], style: [:])
-    var out = Written(notes: DocxNotes())
+    let out = DocxText()
     var together: [Paragraph] = []
     var afterTable = false
     for block in draft.blocks {
@@ -46,14 +59,15 @@ func docxFile(_ draft: Draft) -> Result<[UInt8], ExportError> {
             case let .table(table) => {
                 // Word would join two tables with nothing between them.
                 if afterTable { together = [blank] }
-                out = docxTable(table, draft.pictures, docxParagraphs(together, draft.pictures, pageWidth, false, out))
+                docxParagraphs(together, draft.pictures, pageWidth, false, out)
+                docxTable(table, draft.pictures, out)
                 together = []
                 afterTable = true
             }
         }
     }
     if together.isEmpty { together = [blank] }
-    out = docxParagraphs(together, draft.pictures, pageWidth, false, out)
+    docxParagraphs(together, draft.pictures, pageWidth, false, out)
     let document = [docxOpening].appending(contentsOf: out.xml)
         .appending(docxClosing)
         .join("")
@@ -62,11 +76,11 @@ func docxFile(_ draft: Draft) -> Result<[UInt8], ExportError> {
         ("_rels/.rels", docxRelations),
         ("docProps/core.xml", docxProperties(draft.title)),
         ("word/document.xml", document),
-        ("word/_rels/document.xml.rels", docxDocumentRelations(out.notes, draft.pictures)),
+        ("word/_rels/document.xml.rels", docxDocumentRelations(links: out.links, pictures: out.pictures, draft.pictures)),
         ("word/styles.xml", docxStyles),
-        ("word/numbering.xml", docxNumbering(out.notes.numberedLists)),
+        ("word/numbering.xml", docxNumbering(out.numberedLists)),
     ].map { file in (file.0, file.1.utf8.toArray()) }
-    for hash in out.notes.pictures {
+    for hash in out.pictures {
         if let picture = draft.pictures[hash] { files = files.appending(("word/media/" + pictureName(hash, picture), picture.data)) }
     }
     return archived(files)
@@ -98,49 +112,47 @@ func xmlText(_ text: String) -> String {
         .replacing("\"", with: "&quot;")
 }
 
-func docxTable(_ table: Table, _ pictures: [String: Picture], _ start: Written) -> Written {
+func docxTable(_ table: Table, _ pictures: [String: Picture], _ out: DocxText) {
     let columns = (table.rows.first?.count ?? 1).max(1)
     let width = 9360 / columns
-    var out = start.adding("<w:tbl><w:tblPr><w:tblW w:w=\"\(width * columns)\" w:type=\"dxa\"/><w:tblBorders>")
+    out.add("<w:tbl><w:tblPr><w:tblW w:w=\"\(width * columns)\" w:type=\"dxa\"/><w:tblBorders>")
     for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
-        out = out.adding("<w:\(side) w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"A9B2B6\"/>")
+        out.add("<w:\(side) w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"A9B2B6\"/>")
     }
-    out = out.adding("</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>")
-    for _ in 0..<columns { out = out.adding("<w:gridCol w:w=\"\(width)\"/>") }
-    out = out.adding("</w:tblGrid>")
+    out.add("</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>")
+    for _ in 0..<columns { out.add("<w:gridCol w:w=\"\(width)\"/>") }
+    out.add("</w:tblGrid>")
     for (index, row) in table.rows.enumerated() {
         let isHeader = table.hasHeader && index == 0
-        out = out.adding("<w:tr><w:trPr><w:cantSplit/>" + (if isHeader { "<w:tblHeader/>" } else { "" }) + "</w:trPr>")
+        out.add("<w:tr><w:trPr><w:cantSplit/>" + (if isHeader { "<w:tblHeader/>" } else { "" }) + "</w:trPr>")
         for cell in row {
             let shade = if isHeader {
                 "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"EEF1F2\"/>"
             } else {
                 ""
             }
-            out = out.adding("<w:tc><w:tcPr><w:tcW w:w=\"\(width)\" w:type=\"dxa\"/>\(shade)</w:tcPr>")
-            out = docxParagraphs(cell, pictures, (pageWidth / columns - 16).max(16), isHeader, out)
-                .adding("</w:tc>")
+            out.add("<w:tc><w:tcPr><w:tcW w:w=\"\(width)\" w:type=\"dxa\"/>\(shade)</w:tcPr>")
+            docxParagraphs(cell, pictures, (pageWidth / columns - 16).max(16), isHeader, out)
+            out.add("</w:tc>")
         }
-        out = out.adding("</w:tr>")
+        out.add("</w:tr>")
     }
-    return out.adding("</w:tbl>")
+    out.add("</w:tbl>")
 }
 
-func docxParagraphs(_ paragraphs: [Paragraph], _ pictures: [String: Picture], _ room: Int, _ bold: Bool, _ start: Written) -> Written {
-    var out = start
+func docxParagraphs(_ paragraphs: [Paragraph], _ pictures: [String: Picture], _ room: Int, _ bold: Bool, _ out: DocxText) {
     var inNumbers = false
     for paragraph in paragraphs {
         let kind = listKind(paragraph)
         // The page starts counting again after anything but a numbered item.
         if kind == .some("number") && !inNumbers {
-            out = out.copy(notes: out.notes.copy(numberedLists: out.notes.numberedLists + 1))
+            out.numberedLists += 1
         }
         inNumbers = kind == .some("number")
-        out = out.adding("<w:p>" + docxParagraphStyle(paragraph, out.notes.numberedLists))
-        for inline in paragraph.content { out = docxInline(inline, pictures, room, bold, out) }
-        out = out.adding("</w:p>")
+        out.add("<w:p>" + docxParagraphStyle(paragraph, out.numberedLists))
+        for inline in paragraph.content { docxInline(inline, pictures, room, bold, out) }
+        out.add("</w:p>")
     }
-    return out
 }
 
 func docxParagraphStyle(_ paragraph: Paragraph, _ list: Int) -> String {
@@ -173,29 +185,25 @@ func docxParagraphStyle(_ paragraph: Paragraph, _ list: Int) -> String {
     return if parts.isEmpty { "" } else { "<w:pPr>" + parts.join("") + "</w:pPr>" }
 }
 
-func docxInline(_ inline: Inline, _ pictures: [String: Picture], _ room: Int, _ bold: Bool, _ start: Written) -> Written {
+func docxInline(_ inline: Inline, _ pictures: [String: Picture], _ room: Int, _ bold: Bool, _ out: DocxText) {
     match inline {
-        case let .text(words, attributes) => docxRun(words, attributes, bold, start)
+        case let .text(words, attributes) => docxRun(words, attributes, bold, out)
         case let .image(mark, attributes) => {
-            guard let picture = pictures[mark.hash] else { return docxRun(imageWords(attributes), attributes, bold, start) }
-            let notes = start.notes
-            let known = notes.pictures.firstIndex(of: mark.hash)
-            let all = if known.isSome {
-                notes.pictures
-            } else {
-                notes.pictures.appending(mark.hash)
+            guard let picture = pictures[mark.hash] else {
+                docxRun(imageWords(attributes), attributes, bold, out)
+                return
             }
-            let next = start.copy(notes: notes.copy(pictures: all, drawings: notes.drawings + 1))
+            out.drawings += 1
             let (width, height) = drawnSize(picture.shape, attributes, limit: room)
-            return next.adding(docxDrawing(
-                id: notes.drawings + 1, relation: "picture\((known ?? notes.pictures.count) + 1)",
+            out.add(docxDrawing(
+                id: out.drawings, relation: "picture\(out.picture(mark.hash))",
                 words: xmlText((attributes["alt"] ?? "").replacing("\n", with: " ")), width: width * 9525, height: height * 9525
             ))
         }
     }
 }
 
-func docxRun(_ words: String, _ attributes: [String: String], _ bold: Bool, _ start: Written) -> Written {
+func docxRun(_ words: String, _ attributes: [String: String], _ bold: Bool, _ out: DocxText) {
     var look: [String] = []
     let link = safeAddress(attributes)
     if link.isSome { look = look.appending("<w:rStyle w:val=\"Hyperlink\"/>") }
@@ -213,10 +221,11 @@ func docxRun(_ words: String, _ attributes: [String: String], _ bold: Bool, _ st
     let style = if look.isEmpty { "" } else { "<w:rPr>" + look.join("") + "</w:rPr>" }
     let pieces = words.split(separator: "\t").map { piece in "<w:t xml:space=\"preserve\">" + xmlText(piece) + "</w:t>" }
     let run = "<w:r>" + style + pieces.join("<w:tab/>") + "</w:r>"
-    guard let link else { return start.adding(run) }
-    let notes = start.notes
-    let next = start.copy(notes: notes.copy(links: notes.links.appending(link)))
-    return next.adding("<w:hyperlink r:id=\"link\(notes.links.count + 1)\">" + run + "</w:hyperlink>")
+    if let link {
+        out.add("<w:hyperlink r:id=\"link\(out.link(link))\">" + run + "</w:hyperlink>")
+    } else {
+        out.add(run)
+    }
 }
 
 func colourCode(_ name: String?, _ codes: [String]) -> String? {

@@ -90,16 +90,16 @@ func docxProperties(_ title: String) -> String {
     return xmlStart + "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><dc:title>\(xmlText(title))</dc:title><dcterms:created xsi:type=\"dcterms:W3CDTF\">\(at)</dcterms:created></cp:coreProperties>"
 }
 
-func docxDocumentRelations(_ notes: DocxNotes, _ pictures: [String: Picture]) -> String {
+func docxDocumentRelations(links: [String], pictures hashes: [String], _ pictures: [String: Picture]) -> String {
     var parts = [
         xmlStart, "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
         "<Relationship Id=\"rId1\" Type=\"\(officeRelations)/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId2\" Type=\"\(officeRelations)/numbering\" Target=\"numbering.xml\"/>",
     ]
-    for (index, hash) in notes.pictures.enumerated() {
+    for (index, hash) in hashes.enumerated() {
         guard let picture = pictures[hash] else { continue }
         parts = parts.appending("<Relationship Id=\"picture\(index + 1)\" Type=\"\(officeRelations)/image\" Target=\"media/\(pictureName(hash, picture))\"/>")
     }
-    for (index, address) in notes.links.enumerated() {
+    for (index, address) in links.enumerated() {
         parts = parts.appending("<Relationship Id=\"link\(index + 1)\" Type=\"\(officeRelations)/hyperlink\" Target=\"\(xmlText(strictAddress(address)))\" TargetMode=\"External\"/>")
     }
     return parts.appending("</Relationships>").join("")
@@ -111,16 +111,16 @@ func strictAddress(_ address: String) -> String {
     let allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#@!$&'()*+,;=".utf8.toArray()
     let digits = "0123456789ABCDEFabcdef".utf8.toArray()
     let source = address.utf8.toArray()
-    var parts: [String] = []
+    var bytes: [UInt8] = []
     for (index, byte) in source.enumerated() {
         let isEscape = byte == 37 && index + 2 < source.count && digits.contains(source[index + 1]) && digits.contains(source[index + 2])
         if isEscape || allowed.contains(byte) {
-            parts = parts.appending(String.fromUtf8([byte]) ?? "")
+            bytes = bytes.appending(byte)
         } else {
-            parts = parts.appending(f"%{Int(byte):02X}")
+            bytes = bytes.appending(contentsOf: f"%{Int(byte):02X}".utf8.toArray())
         }
     }
-    return parts.join("")
+    return String.fromUtf8(bytes) ?? ""
 }
 
 /// A picture in the line of text. Sizes are in EMU, 9525 to the pixel.

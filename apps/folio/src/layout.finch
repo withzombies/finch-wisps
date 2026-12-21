@@ -126,17 +126,20 @@ func tabulate(_ cells: [(CellMark, Paragraph)], _ removed: [String: Bool]) -> Ta
         rowHasText[row] = true
         columnHasText[column] = true
     }
+    // A `var` that a closure captures is copied at every change, so the closures
+    // below get constants.
+    let (filled, rowIsWritten, columnIsWritten) = (grid, rowHasText, columnHasText)
     if removed[prefix + first.0.table].isSome && written.isEmpty { return nil }
     let shownRows = rows.enumerated()
-        .filter { pair in removed[prefix + pair.1].isNone || rowHasText[pair.0].isSome }
+        .filter { pair in removed[prefix + pair.1].isNone || rowIsWritten[pair.0].isSome }
         .map { pair in pair.0 }
     let shownColumns = columns.enumerated()
-        .filter { pair in removed[prefix + pair.1].isNone || columnHasText[pair.0].isSome }
+        .filter { pair in removed[prefix + pair.1].isNone || columnIsWritten[pair.0].isSome }
         .map { pair in pair.0 }
     guard let top = shownRows.first, !shownColumns.isEmpty else { return nil }
     let blank = Paragraph(content: [], style: [:])
     let drawn = shownRows.map { row in
-        shownColumns.map { column in grid[row * maxColumns + column] ?? [blank] }
+        shownColumns.map { column in filled[row * maxColumns + column] ?? [blank] }
     }
     return .some(Table(rows: drawn, hasHeader: headed[top].isSome))
 }

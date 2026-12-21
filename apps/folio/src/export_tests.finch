@@ -142,3 +142,34 @@ func fileNamesAreHarmless(_ title: String, _ name: String) {
     #expect(fileName(title) == name)
     #expect(!attachment(fileName(title)).contains("\n"))
 }
+
+@Test
+func longDocumentsAreWrittenInGoodTime() {
+    // Each of these once took time by the square of its length.
+    let many = 20_000
+    var mixed: [wisp_crdt.Run] = []
+    var cells: [wisp_crdt.Run] = []
+    for index in 0..<many {
+        mixed = mixed.appending(run("word", ["link": "https://x.test/\(index)"]))
+            .appending(run("\n", ["block": if index % 2 == 0 { "number" } else { "quote" }]))
+        cells = cells.appending(contentsOf: cell("w", "r\(index / 5)", "c\(index % 5)"))
+    }
+    let began = now()
+    for runs in [mixed, cells] {
+        let whole = draft([runs])
+        for format in [ExportFormat.html, .markdown, .text, .docx] { #expect(export(whole, as: format).isOk) }
+    }
+    #expect(now() - began < 15_000)
+}
+
+@Test
+func smallDocumentsCannotMakeHugeFiles() {
+    // One mark covers any number of lines or pictures, and is written with each.
+    let linked = draft([[run("a\n".repeating(20_000), ["link": "https://x.test/" + "a".repeating(60_000)])]])
+    let pictures = draft([[birdRun("x".repeating(2000)).copy(text: imageScalar.repeating(50_000))]], pictures: birdPicture())
+    let began = now()
+    for whole in [linked, pictures] {
+        for format in [ExportFormat.html, .markdown, .docx] { #expect(export(whole, as: format).map { file in file.name } == .err(.tooLarge)) }
+    }
+    #expect(now() - began < 5_000)
+}
