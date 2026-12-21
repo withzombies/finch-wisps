@@ -46,6 +46,18 @@ func anUnknownClientIsNotMistakenForTheProxy() {
 }
 
 @Test
+func aProxyThatNamesNobodyIsNotTheClient() {
+    guard let layer = TrustedProxies.assumingOnlyProxiesConnect().ok(),
+    let router = Routes.new().use(PeerStub(address: "10.0.0.1")).use(layer).get("/", { req in text(req.clientIp() ?? "?") }).build().ok() else {
+        #expect(false)
+        return
+    }
+    for request in [http.Request.get("/"), http.Request.get("/").withHeader("X-Forwarded-For", "unknown")] {
+        #expect(router.handle(request).text().ok() == .some("?"))
+    }
+}
+
+@Test
 func theAccessLogRecordsTheClient() {
     let (logger, sink) = log.memoryLogger(target: "http")
     guard let kernel = Kernel.new(Routes.new().get("/") { req in text(req.clientIp() ?? "?") })

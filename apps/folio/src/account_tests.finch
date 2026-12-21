@@ -7,6 +7,7 @@ import tasks
 struct Site {
     let kernel: wisp.Kernel
     let store: Store
+    let library: Library
     let mail: wisp_mail.MemoryMailer
     let queue: wisp_mail.MailQueue
 }
@@ -19,9 +20,10 @@ impl Site {
         guard let store = Store.open(":memory:").ok(),
         let from = wisp_mail.Address.new("folio@example.com").ok() else { return nil }
         let post = Post.new(queue, from: from, origin: "https://folio.example.com")
-        let kernel = app(Library.over(store), store: store, assets: assets, secure: false, post: post, proxies: proxies)
+        let library = Library.over(store)
+        let kernel = app(library, store: store, assets: assets, secure: false, post: post, proxies: proxies)
         guard let kernel = kernel.ok() else { return nil }
-        return .some(Site(kernel: kernel, store: store, mail: mail, queue: queue))
+        return .some(Site(kernel: kernel, store: store, library: library, mail: mail, queue: queue))
     }
 
     func stranger() -> Browser { Browser(kernel: self.kernel, cookie: "") }

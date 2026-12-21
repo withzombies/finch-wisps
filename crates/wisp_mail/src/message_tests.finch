@@ -113,6 +113,8 @@ func aStampedMessageRendersTheSameTwice() {
     #expect(message.copy(to: []).render().isErr)
 }
 
+func modeOf(_ place: String) -> Int { fs.metadata(place).map { found in found.permissions }.unwrapOr(0) & 0o777 }
+
 @Test
 func theFolderKeepsEachMessage() {
     let outcome: Result<Int, fs.FsError> = tempfile.withTempDir { folder in
@@ -120,6 +122,9 @@ func theFolderKeepsEachMessage() {
         guard let mailer = FolderMailer.new(place).ok() else { return .ok(-1) }
         #expect(mailer.send(letter("One", "x")).isOk && mailer.send(letter("Two", "x")).isOk)
         let files = fs.readDir(place).unwrapOr([])
+        // They hold working links, so nobody else on the machine may read them.
+        #expect(modeOf(place) == 0o700)
+        for file in files { #expect(modeOf(path.join(place, file.name)) == 0o600) }
         #expect(files.allSatisfy { file in file.name.hasSuffix(".eml") })
         return .ok(files.count)
     }
