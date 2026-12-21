@@ -20,7 +20,7 @@ func main() -> Result<Void, String> {
         return (state / 65536) % sides
     }
     var vectors: [Vector] = []
-    for _ in 0..<25 {
+    for round in 0..<40 {
         var docs = [wisp_crdt.Text.empty(site: "a1"), wisp_crdt.Text.empty(site: "b2"), wisp_crdt.Text.empty(site: "c3")]
         var log: [wisp_crdt.Operation] = []
         for _ in 0..<40 {
@@ -54,7 +54,11 @@ func main() -> Result<Void, String> {
         }
         // Deliver out of order so that waiting for dependencies is covered too.
         var shuffled: [wisp_crdt.Operation] = []
-        for op in log { shuffled = shuffled.inserting(op, at: roll(shuffled.count + 1)) }
+        // In most histories some edits are void, as if made without permission.
+        for op in log {
+            let ruled = op.copy(void: round >= 10 && roll(4) == 0)
+            shuffled = shuffled.inserting(ruled, at: roll(shuffled.count + 1))
+        }
         let doc = wisp_crdt.Text.empty(site: "check").apply(all: shuffled)
         vectors = vectors.appending(Vector(operations: shuffled, text: doc.toString(), rendered: doc.rendered(), entries: doc.entries()))
     }

@@ -1,0 +1,83 @@
+// Without the time of the last change, which can differ for a moment's edits
+// that two servers both accepted.
+func listed(_ store: Store, _ person: Person) -> [Listing] {
+    store.documents(for: person.id).unwrapOr([]).map { each in each.copy(changed: 0) }
+}
+
+func agree(_ simulation: Simulation) {
+    guard let first = simulation.open(0) else {
+        #expect(false)
+        return
+    }
+    let store = simulation.machines[0].store
+    for index in 1..<simulation.machines.count {
+        guard let other = simulation.open(index) else {
+            #expect(false)
+            return
+        }
+        let there = simulation.machines[index].store
+        #expect(other.contents() == first.contents())
+        #expect(other.history() == first.history())
+        #expect(other.revisions() == first.revisions())
+        #expect(other.rendered(at: 1_000_000) == first.rendered(at: 1_000_000))
+        #expect(there.members(of: simulation.document) == store.members(of: simulation.document))
+        for tab in simulation.tabs { #expect(listed(there, tab.person) == listed(store, tab.person)) }
+        for kind in ["account", "document", "access", "session"] { #expect(there.facts(kind) == store.facts(kind)) }
+    }
+}
+
+func run(_ seed: Int, skews: [Int], steps: Int, apart: Bool = false) -> Simulation? {
+    guard let simulation = Simulation.new(seed, skews: skews, apart: apart) else { return nil }
+    var alone = -1
+    for step in 0..<steps {
+        if step % 60 == 0 { alone = simulation.chance.roll(4) }
+        simulation.step(alone)
+    }
+    simulation.settle()
+    // Every page finds a server again, not always the one it left.
+    for index in 0..<simulation.tabs.count {
+        if simulation.tabs[index].stopped { continue }
+        simulation.disconnect(index)
+        simulation.connect(index, to: simulation.chance.roll(simulation.machines.count))
+    }
+    simulation.settle()
+    return .some(simulation)
+}
+
+@Test(arguments: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24])
+func serversAgreeAndTheAccessRuleHolds(_ seed: Int) {
+    guard let simulation = run(seed, skews: [0, 0, 0], steps: 400), let document = simulation.open(0) else {
+        #expect(false)
+        return
+    }
+    agree(simulation)
+    let log = document.history()
+    #expect(log.count == simulation.expected.count)
+    for saved in log { #expect(simulation.expected[editId(saved)] == .some(!saved.operation.void)) }
+    for tab in simulation.tabs {
+        guard !tab.stopped, let peer = tab.peer else { continue }
+        // Nobody who still has the page open lost anything or sees anything else.
+        #expect(tab.text.toString() == document.contents() && tab.text.pendingCount() == 0)
+        #expect(document.version().seq(of: peer.identity.site) == tab.made)
+        #expect(tab.unconfirmed.isEmpty)
+    }
+}
+
+@Test(arguments: [201, 202, 203, 204, 205, 206, 207, 208])
+func serversThatNeverMeetAgreeThroughAnother(_ seed: Int) {
+    guard let simulation = run(seed, skews: [0, 0, 0], steps: 400, apart: true), let document = simulation.open(0) else {
+        #expect(false)
+        return
+    }
+    agree(simulation)
+    for saved in document.history() { #expect(simulation.expected[editId(saved)] == .some(!saved.operation.void)) }
+}
+
+@Test(arguments: [101, 102, 103, 104, 105, 106, 107, 108])
+func serversAgreeWhateverTheirClocksSay(_ seed: Int) {
+    guard let simulation = run(seed, skews: [0, 4000, -3000], steps: 300) else {
+        #expect(false)
+        return
+    }
+    agree(simulation)
+}

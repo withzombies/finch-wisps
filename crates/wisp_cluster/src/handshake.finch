@@ -1,0 +1,115 @@
+// Proving membership. Both ends of a new link show that they know the cluster's
+// secret without sending it:
+//
+//   dialer    -> its name and a fresh random number
+//   acceptor  -> its name and a fresh random number
+//   dialer    -> the time and a proof
+//   acceptor  -> the time and a proof
+//
+// A proof is a MAC over the side that makes it, both names, both numbers and
+// the time. The numbers make a recorded handshake useless. The side makes it
+// useless to send a proof back to whoever made it. The dialer proves itself
+// first, so a stranger who finds the port learns only the node's name.
+//
+// This settles who is at the other end and nothing more. What follows is
+// neither encrypted nor signed, so links need a private network or TLS.
+
+import crypto
+import encoding
+import hash
+
+let protocolVersion = 1
+
+/// A node's name and the key made from the cluster's secret. It has no `Debug`,
+/// so the key cannot be logged by accident.
+pub struct Membership {
+    pub let node: String
+    let key: [UInt8]
+}
+
+pub enum MembershipError: Equatable, Debug {
+    /// Names have 1 to 64 letters, digits, dots or dashes.
+    case badName
+    /// The secret has fewer than 32 bytes, so it could be guessed.
+    case weakSecret
+}
+
+impl Membership {
+    /// `node` must be different on every node. The secret must be the same, and
+    /// random: `openssl rand -hex 32` makes a good one.
+    pub static func new(node: String, secret: String) -> Result<Membership, MembershipError> {
+        if !isNodeName(node) { return .err(.badName) }
+        if secret.utf8.count < 32 { return .err(.weakSecret) }
+        let key = crypto.hkdfSha256(ikm: secret.utf8.toArray(), info: "wisp cluster link v1".utf8.toArray(), outputLength: 32)
+            .mapError { _ in MembershipError.weakSecret }?
+        return .ok(Membership(node: node, key: key))
+    }
+}
+
+func isNodeName(_ name: String) -> Bool {
+    if name.isEmpty || name.utf8.count > 64 { return false }
+    for ch in name {
+        if !"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-".contains(ch) { return false }
+    }
+    return true
+}
+
+struct Hello: Encode, Decode {
+    let protocol: Int
+    let node: String
+    let nonce: String
+}
+
+struct Answer: Encode, Decode {
+    let now: Int
+    let proof: String
+}
+
+enum Side {
+    case dialer
+    case acceptor
+}
+
+impl Side {
+    func label() -> String { match self { case .dialer => "dialer" case .acceptor => "acceptor" } }
+}
+
+/// The two hellos of one handshake.
+struct Exchange {
+    let dialer: Hello
+    let acceptor: Hello
+}
+
+impl Membership {
+    func hello() -> Result<Hello, LinkError> {
+        let nonce = crypto.randomHex(32).mapError { _ in LinkError.refused("no random numbers") }?
+        return .ok(Hello(protocol: protocolVersion, node: self.node, nonce: nonce))
+    }
+
+    /// Reject anything that could make two different handshakes look alike.
+    func check(_ hello: Hello) -> Result<Void, LinkError> {
+        if hello.protocol != protocolVersion { return .err(.refused("it speaks version \(hello.protocol) of the protocol")) }
+        if !isNodeName(hello.node) || hello.nonce.utf8.count != 64 || encoding.decodeHex(hello.nonce).isErr {
+            return .err(.refused("malformed greeting"))
+        }
+        if hello.node == self.node {
+            return .err(.refused("it has this node's own name. Either this node is among its own peers, or one database was copied to two nodes"))
+        }
+        return .ok(())
+    }
+
+    func prove(_ side: Side, _ exchange: Exchange, now: Int) -> Answer {
+        Answer(now: now, proof: hash.hmacSha256Hex(key: self.key, data: signed(side, exchange, now)))
+    }
+
+    func accepts(_ answer: Answer, from side: Side, _ exchange: Exchange) -> Bool {
+        guard let tag = encoding.decodeHex(answer.proof).ok(), tag.count == 32 else { return false }
+        return hash.verifyHmacSha256(key: self.key, data: signed(side, exchange, answer.now), expectedTag: tag)
+    }
+}
+
+// Names and numbers cannot contain a line break, so this has one reading.
+func signed(_ side: Side, _ exchange: Exchange, _ now: Int) -> [UInt8] {
+    [side.label(), exchange.dialer.node, exchange.acceptor.node, exchange.dialer.nonce, exchange.acceptor.nonce, "\(now)"]
+        .join("\n").utf8.toArray()
+}

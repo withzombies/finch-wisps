@@ -1,0 +1,390 @@
+// What a document does because there are other servers: taking in edits they
+// accepted, judging again when access changed elsewhere, telling editors which
+// of their edits every server has, and showing who is connected to the others.
+
+import json
+import wisp_crdt
+
+/// Someone connected to another server.
+pub struct Visitor: Encode, Decode, Equatable, Debug {
+    pub let document: String
+    pub let site: String
+    pub let person: Person
+    /// Where their selection is, if they have one.
+    pub let anchor: wisp_crdt.Edge? = nil
+    pub let head: wisp_crdt.Edge? = nil
+}
+
+/// Edits an editor may have waiting here. Past this its connection is closed.
+/// It still has the edits, and offers them again when it returns.
+let maxWaiting = 2_000
+
+/// Build a document from a log that has been judged.
+func rebuilt(_ log: [Saved]) -> (wisp_crdt.Text, [Saved]) {
+    let (text, applied) = wisp_crdt.Text.replay(log.map { saved in saved.operation }, site: "server")
+    // One bad editor can make an edit apply in a repaired form. See `replay`.
+    return (text, log.enumerated().map { pair in pair.1.copy(operation: applied[pair.0]) })
+}
+
+impl Document {
+    // Taking in edits
+
+    /// Add edits that other servers accepted, which the store already has.
+    pub func learn(_ incoming: [Saved]) {
+        var fresh: [Saved] = []
+        for saved in incoming {
+            if !self.text.version.includes(saved.operation) {
+                fresh = fresh.appending(saved)
+                continue
+            }
+            let mine = self.log.last(where: { each in editId(each) == editId(saved) })
+            // Another server accepted it earlier, which may change the verdict
+            // or, from a dishonest editor, even the edit.
+            if let mine, saved.isBefore(mine) { return self.reload() }
+        }
+        let judged = self.access.judged(fresh.sorted(by: { a, b in a.isBefore(b) }))
+        var next = self.text
+        let later = self.textAfter(judged)
+        for saved in judged {
+            if !next.fits(saved.operation) || later.isUsed(by: saved) { return self.reload() }
+            next = next.apply(saved.operation)
+        }
+        if judged.isEmpty { return }
+        self.text = next
+        self.log = merged(self.log, judged)
+        self.alone = self.alone.appending(contentsOf: judged)
+        self.introduce(judged)
+        self.retitle(judged)
+        self.tell(.edit(operations: judged.map { saved in saved.operation }), except: 0)
+        self.confirm()
+        self.retry()
+    }
+
+    /// The text of edits that come after any of `incoming` in the log.
+    func textAfter(_ incoming: [Saved]) -> LaterText {
+        guard let first = incoming.first else { return LaterText(runs: [:]) }
+        var runs: [String: [(Saved, Int)]] = [:]
+        for saved in self.log.reversed() {
+            if saved.isBefore(first) { break }
+            guard case let .insert(id, _, text) = saved.operation.change else { continue }
+            runs[id.site] = (runs[id.site] ?? []).appending((saved, text.scalars.toArray().count))
+        }
+        return LaterText(runs: runs)
+    }
+
+    /// Read everything again, for when adding to what is here will not do.
+    func reload() {
+        guard let access = self.store.accessHistory(of: self.id)
+            .ok(), let log = self.store.load(self.id).ok() else { return }
+        let before = self.log
+        self.access = access
+        let (text, now) = rebuilt(access.judged(log))
+        self.text = text
+        self.log = now
+        self.alone = self.store.journal.unsafe(now)
+        self.introduce(now)
+        self.retitle(now)
+        var old: [EditId: wisp_crdt.Operation] = [:]
+        for saved in before { old[editId(saved)] = saved.operation }
+        var fresh: [wisp_crdt.Operation] = []
+        var changed: [Saved] = []
+        for saved in now {
+            if let was = old[editId(saved)] {
+                if was != saved.operation { changed = changed.appending(saved) }
+            } else {
+                fresh = fresh.appending(saved.operation)
+            }
+        }
+        if !changed.isEmpty { self.rule(changed) }
+        if !fresh.isEmpty { self.tell(.edit(operations: fresh), except: 0) }
+        self.reassure()
+        self.retry()
+    }
+
+    /// Apply the current history of access to every edit. Returns the edits
+    /// that lost their effect or, when a grant arrives late, regained it.
+    func judgeAgain() -> [Saved] {
+        guard let access = self.store.accessHistory(of: self.id).ok() else { return [] }
+        self.access = access
+        let changed = self.log.filter { saved in access.permits(saved) == saved.operation.void }
+            .map { saved in saved.copy(operation: saved.operation.copy(void: !saved.operation.void)) }
+        if changed.isEmpty { return [] }
+        let (text, now) = rebuilt(access.judged(self.log))
+        self.text = text
+        self.log = now
+        self.retitle(now)
+        return changed
+    }
+
+    /// Tell every editor of verdicts that changed.
+    func rule(_ changed: [Saved]) {
+        for seat in self.seats { self.rule(changed, for: seat.peer) }
+    }
+
+    func rule(_ changed: [Saved], for peer: Peer) {
+        if changed.isEmpty { return }
+        let notice = if lost(changed, by: peer.person) {
+            "Your access to this document changed before this page heard of it. What you wrote since then was not kept."
+        } else if changed.contains(where: { saved in saved.operation.void }) {
+            "Some changes were undone, because whoever made them no longer had access at the time."
+        } else {
+            ""
+        }
+        for part in inParts(changed.map { saved in saved.operation }) { _ = peer.outbox.push(.ruled(operations: part, notice: notice)) }
+    }
+
+    /// Edits that a returning page has with another verdict than this server.
+    func disputed(_ version: wisp_crdt.Version, _ void: [EditId]) -> [Saved] {
+        var theirs: [EditId: Bool] = [:]
+        for id in void { theirs[id] = true }
+        return self.log.filter { saved in
+            version.includes(saved.operation) && saved.operation.void != (theirs[editId(saved)] ?? false)
+        }
+    }
+
+    /// Queue the edits an editor lacks, ending with a welcome.
+    func send(to peer: Peer, as role: Role, kept: Int, having version: wisp_crdt.Version) {
+        let missing = self.log.map { saved in saved.operation }.filter { op in !version.includes(op) }
+        // A long history goes ahead in parts, since one message has a size limit.
+        // The welcome comes last, so nobody types into half a document.
+        let parts = inParts(missing)
+        for part in parts.dropLast(1) { _ = peer.outbox.push(.edit(operations: part)) }
+        let site = peer.identity.site
+        let here = self.seats.map { seat in seat.peer.identity.site }.filter { other in other != site }
+        let away = self.visitors.values().map { visitor in visitor.site }.filter { other in other != site && !here.contains(other) }
+        for visitor in self.visitors.values() { self.people[visitor.site] = visitor.person }
+        let welcome = Welcome(
+            identity: peer.identity,
+            role: role,
+            version: self.text.version,
+            kept: kept,
+            operations: parts.last ?? [],
+            people: self.people,
+            present: here.appending(contentsOf: away)
+        )
+        _ = peer.outbox.push(.welcome(welcome))
+        for visitor in self.visitors.values() {
+            guard let anchor = visitor.anchor, let head = visitor.head else { continue }
+            _ = peer.outbox.push(.pointed(site: visitor.site, anchor: anchor, head: head))
+        }
+    }
+
+    // Name the authors of edits whose pages were never open here.
+    func introduce(_ log: [Saved]) {
+        var added: [String: Person] = [:]
+        for saved in log {
+            let site = saved.operation.site
+            if self.people[site].isSome { continue }
+            guard let person = self.store.person(id: saved.author).unwrapOr(nil) else { continue }
+            self.people[site] = person
+            added[site] = person
+        }
+        if !added.isEmpty { self.tell(.known(people: added), except: 0) }
+    }
+
+    // Keep this server's list of documents in step with the text.
+    func retitle(_ log: [Saved]) {
+        let named = log.contains(where: { saved in if case .put(_, "title", _) = saved.operation.change { true } else { false } })
+        let title = self.text.entries(prefix: "title")
+            .first(where: { entry in entry.key == "title" })
+        let name: String? = if named {
+            .some((title.map { entry in entry.value } ?? "Untitled").prefix(200))
+        } else {
+            nil
+        }
+        guard let last = log.last else { return }
+        _ = self.store.touch(self.id, title: name, at: last.at)
+    }
+
+    /// Correct the lists after loading a document only for that.
+    func relist() { self.retitle(self.log) }
+
+    /// The log with its verdicts, which is the same on every server that has
+    /// received the same.
+    pub func history() -> [Saved] { self.log }
+
+    func version() -> wisp_crdt.Version { self.text.version }
+
+    // Edits that wait
+
+    /// Whether a change is to a comment whose author this server has not heard
+    /// of. It may be the same person in another tab, so the answer has to wait.
+    func mayBecomeAllowed(_ role: Role, _ change: wisp_crdt.Change) -> Bool {
+        guard self.store.journal.clustered, case let .put(_, key, _) = change, allows(role, change) else { return false }
+        return self.people[commentSite(key) ?? ""].isNone
+    }
+
+    func held(by peer: Peer) -> [wisp_crdt.Operation] {
+        self.seats.first(where: { seat in seat.peer.connection == peer.connection }).map { seat in seat.waiting } ?? []
+    }
+
+    func hold(_ operations: [wisp_crdt.Operation], for peer: Peer) {
+        self.seats = self.seats.map { seat in
+            if seat.peer.connection != peer.connection || (operations.isEmpty && seat.waiting.isEmpty) { return seat }
+            let size = operations.reduce(0) { total, op in total + weight(op.change) }
+            if operations.count > maxWaiting || size > 4 * maxEditBytes {
+                seat.peer.outbox.close()
+            } else if seat.waiting.isEmpty != operations.isEmpty {
+                _ = seat.peer.outbox.push(.waiting(!operations.isEmpty))
+            }
+            return seat.copy(waiting: operations)
+        }
+    }
+
+    // Something new arrived, so edits that were waiting may fit now.
+    func retry() {
+        for seat in self.seats {
+            if seat.waiting.isEmpty { continue }
+            if case let .err(error) = self.edit([], from: seat.peer) {
+                _ = seat.peer.outbox.push(.refused(reason: describe(error)))
+                seat.peer.outbox.close()
+            }
+        }
+    }
+
+    // Edits that are safe
+
+    func accepted(_ saved: [Saved]) {
+        // No other server can have these yet.
+        if self.store.journal.others > 0 { self.alone = self.alone.appending(contentsOf: saved) }
+        self.reassure()
+    }
+
+    /// The other servers may now hold more than they did.
+    pub func confirm() {
+        let before = self.alone.count
+        self.alone = self.store.journal.unsafe(self.alone)
+        if self.alone.count != before { self.reassure() }
+    }
+
+    /// The last edit of a site with no unsafe edit up to it.
+    func keptSeq(of site: String) -> Int {
+        self.alone.first(where: { saved in saved.operation.site == site })
+            .map { saved in saved.operation.seq - 1 } ?? self.text.version.seq(of: site)
+    }
+
+    func reassure() {
+        self.seats = self.seats.map { seat in
+            let kept = self.keptSeq(of: seat.peer.identity.site)
+            if kept <= seat.kept { return seat }
+            _ = seat.peer.outbox.push(.kept(seq: kept))
+            return seat.copy(kept: kept)
+        }
+    }
+
+    // People on other servers
+
+    /// Tell the other servers that someone is here.
+    func announce(_ peer: Peer, at place: (wisp_crdt.Edge, wisp_crdt.Edge)?) {
+        if !self.store.journal.clustered { return }
+        let anchor: wisp_crdt.Edge? = place.map { each in each.0 }
+        let head: wisp_crdt.Edge? = place.map { each in each.1 }
+        let visitor = Visitor(document: self.id, site: peer.identity.site, person: peer.person, anchor: anchor, head: head)
+        self.store.journal.roster.announce(noticeKey(peer), json.encode(visitor).ok())
+    }
+
+    /// Someone's connection here ended. The same page may already have another
+    /// here or on another server.
+    func farewell(_ peer: Peer) {
+        if self.store.journal.clustered { self.store.journal.roster.announce(noticeKey(peer), nil) }
+        self.departed(peer.identity.site, except: peer.connection)
+    }
+
+    func departed(_ site: String, except connection: Int) {
+        if self.seats.contains(where: { seat in seat.peer.identity.site == site }) { return }
+        if self.visitors.values().contains(where: { visitor in visitor.site == site }) { return }
+        self.tell(.departed(site: site), except: connection)
+    }
+
+    /// Someone on another server came, moved or, with nil, left.
+    pub func visit(_ key: String, _ visitor: Visitor?) {
+        let before = self.visitors[key]
+        guard let visitor else {
+            self.visitors = self.visitors.removing(key)
+            if let before { self.departed(before.site, except: 0) }
+            return
+        }
+        self.visitors[key] = visitor
+        if before.isNone {
+            self.people[visitor.site] = visitor.person
+            self.tell(.arrived(site: visitor.site, person: visitor.person), except: 0)
+        }
+        if let anchor = visitor.anchor, let head = visitor.head {
+            self.tell(.pointed(site: visitor.site, anchor: anchor, head: head), except: 0)
+        }
+    }
+}
+
+/// Text that is here already but follows some edits that only now arrive. None
+/// of those can honestly refer to it. A dishonest editor who gave two servers
+/// different text under one number can make it look as if they did, and then
+/// the edit has to be repaired as on every other server.
+struct LaterText {
+    // By site, with the number of characters.
+    let runs: [String: [(Saved, Int)]]
+}
+
+impl LaterText {
+    func isUsed(by saved: Saved) -> Bool {
+        if self.runs.isEmpty { return false }
+        return match saved.operation.change {
+            case let .insert(_, after, _) => if let after {
+                self.holds(after, 1, saved)
+            } else {
+                false
+            }
+            case let .delete(spans) => spans.contains(where: { span in self.holds(span.start, span.length, saved) })
+            case let .mark(_, from, to, _, _) => self.holds(from, saved) || self.holds(to, saved)
+            case .put(_, _, _) => false
+        }
+    }
+
+    func holds(_ edge: wisp_crdt.Edge, _ saved: Saved) -> Bool {
+        match edge {
+            case .end => false
+            case let .before(id) => self.holds(id, 1, saved)
+            case let .after(id) => self.holds(id, 1, saved)
+        }
+    }
+
+    func holds(_ id: wisp_crdt.CharId, _ length: Int, _ saved: Saved) -> Bool {
+        (self.runs[id.site] ?? []).contains(where: { run in
+            guard case let .insert(start, _, _) = run.0.operation.change else { return false }
+            return saved.isBefore(run.0) && id.counter < start.counter + run.1 && start.counter < id.counter + length
+        })
+    }
+}
+
+func lost(_ changed: [Saved], by person: Person) -> Bool {
+    changed.contains(where: { saved in saved.operation.void && saved.author == person.id })
+}
+
+// Names from a page end up on every server, so keep them short.
+func isPlace(_ edge: wisp_crdt.Edge) -> Bool {
+    match edge {
+        case .end => true
+        case let .before(id) => id.site.utf8.count <= 64
+        case let .after(id) => id.site.utf8.count <= 64
+    }
+}
+
+func noticeKey(_ peer: Peer) -> String { "\(peer.identity.site)/\(peer.connection)" }
+
+func editId(_ saved: Saved) -> EditId { EditId(site: saved.operation.site, seq: saved.operation.seq) }
+
+/// Two logs in one, both in order. Most often `fresh` simply follows `log`.
+func merged(_ log: [Saved], _ fresh: [Saved]) -> [Saved] {
+    guard let first = fresh.first else { return log }
+    var end = log.count
+    while end > 0 && first.isBefore(log[end - 1]) { end -= 1 }
+    var rest = log.dropFirst(end)
+    var result = log.prefix(end)
+    for saved in fresh {
+        while let next = rest.first, next.isBefore(saved) {
+            result = result.appending(next)
+            rest = rest.dropFirst(1)
+        }
+        result = result.appending(saved)
+    }
+    return result.appending(contentsOf: rest)
+}

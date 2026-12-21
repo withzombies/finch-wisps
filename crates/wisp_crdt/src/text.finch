@@ -152,8 +152,11 @@ impl Text {
         return match op.change {
             case let .insert(id, after, text) => {
                 let chars = scalarsOf(text)
-                next.issuing(id, count: chars.count).place(id, after, chars)
+                next.issuing(id, count: chars.count).place(id, after, chars, void: op.void)
             }
+            case .delete(_) if op.void => next
+            case let .mark(id, _, _, _, _) if op.void => next.issuing(id, count: 1)
+            case let .put(id, _, _) if op.void => next.issuing(id, count: 1)
             case let .delete(spans) => next.copy(blocks: spans.reduce(next.blocks) { blocks, span in erase(blocks, span) })
             case let .mark(id, from, to, name, value) => {
                 let mark = Mark(id: id, from: from, to: to, name: name, value: value)
@@ -177,7 +180,7 @@ impl Text {
         return self.copy(clock: self.clock.max(last), issued: self.issued.inserting(highest, forKey: id.site))
     }
 
-    func place(_ id: CharId, _ after: CharId?, _ chars: [UnicodeScalar]) -> Text {
+    func place(_ id: CharId, _ after: CharId?, _ chars: [UnicodeScalar], void: Bool) -> Text {
         if chars.isEmpty { return self }
         var blocks = self.blocks
         var index = 0
@@ -195,9 +198,9 @@ impl Text {
         // Concurrent inserts at one spot sort newest first. Anything typed after
         // a newer neighbour is newer still, so whole blocks can be stepped over.
         while index < blocks.count && blocks[index].start > id { index += 1 }
-        let block = Block(start: id, chars: chars, deleted: false)
+        let block = Block(start: id, chars: chars, deleted: void)
         // Continue the previous run in place, so steady typing stays one block.
-        if index > 0 {
+        if index > 0 && !void {
             let previous = blocks[index - 1]
             if !previous.deleted && previous.start.advanced(by: previous.chars.count) == id {
                 let joined = previous.copy(chars: previous.chars.appending(contentsOf: chars))

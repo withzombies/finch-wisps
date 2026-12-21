@@ -1,10 +1,16 @@
 // Checks for operations that come straight from an untrusted editor. An honest
 // client always passes, because it builds only on what this replica sent it.
 
+/// How far a site's clock may be ahead of this replica's. A site that has seen
+/// edits this replica lacks is a little ahead. Far more than that would be an
+/// attempt to run the numbers out, unless much text is still missing here.
+let maxLead = 1_000_000
+
 pub enum OperationError: Equatable, Debug {
     /// The operation claims to come from another site.
     case wrongSite(String)
-    /// Earlier edits, or text this one refers to, are missing here.
+    /// Earlier edits, or text this one refers to, are missing here. They may yet
+    /// arrive from another replica, after which the same operation is welcome.
     case outOfOrder
     /// An id or length no honest client would produce.
     case invalid(String)
@@ -16,6 +22,7 @@ impl Text {
     pub func admit(_ op: Operation, from site: String) -> Result<Text, OperationError> {
         if op.site != site { return .err(.wrongSite(op.site)) }
         if self.version.includes(op) { return .ok(self) }
+        if op.void { return .err(.invalid("an editor cannot void an edit")) }
         // Bound every number first. The replica's own arithmetic traps on overflow.
         match op.change {
             case let .insert(id, after, text) => {
@@ -28,9 +35,10 @@ impl Text {
             case let .delete(spans) => {
                 for span in spans {
                     if !self.isKnownCounter(span.start.counter) { return .err(.outOfOrder) }
-                    if span.length < 1 || span.length > self.clock - span.start.counter + 1 {
-                        return .err(.invalid("deletion length out of range"))
-                    }
+                    if span.length < 1 { return .err(.invalid("deletion length out of range")) }
+                    // One run can begin with text that is here and go on into
+                    // text that is not.
+                    if span.length > self.clock - span.start.counter + 1 { return .err(.outOfOrder) }
                 }
             }
             case let .mark(id, from, to, name, value) => {
@@ -60,9 +68,9 @@ impl Text {
     // Reusing an id would let replicas disagree about which change is newest.
     func checkId(_ id: CharId, _ site: String) -> Result<Void, OperationError> {
         if id.site != site { return .err(.wrongSite(id.site)) }
-        if id.counter <= (self.issued[site] ?? 0) || id.counter > self.clock + 1 {
-            return .err(.invalid("id out of range"))
-        }
+        if id.counter <= (self.issued[site] ?? 0) { return .err(.invalid("id out of range")) }
+        // A long text that is missing here can explain even this.
+        if id.counter > self.clock + maxLead { return .err(.outOfOrder) }
         return .ok(())
     }
 }

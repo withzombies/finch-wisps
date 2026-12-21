@@ -1,6 +1,8 @@
 import cli
 import folio
+import fs
 import http
+import process
 
 func main() -> Result<Void, String> {
     let options = cli.Command.new("folio")
@@ -9,15 +11,52 @@ func main() -> Result<Void, String> {
         .option(cli.Opt.string("database", default: "folio.sqlite", help: "where to keep documents"))
         .option(cli.Opt.string("assets", default: "apps/folio/client/public", help: "built client files"))
         .flag(cli.Flag.bool("secure-cookies", help: "send cookies over HTTPS only"))
+        .option(cli.Opt.string("node-address", default: "", help: "address for other folio servers. Keep it on a private network"))
+        .option(cli.Opt.string("peer", help: "another server's node address, or wss:// address. Repeat for each"))
+        .option(cli.Opt.string("cluster-secret-file", default: "", help: "file with the secret all servers share, instead of FOLIO_CLUSTER_SECRET"))
+        .option(cli.Opt.string("peer-ca-file", default: "", help: "certificate authority to trust for wss:// peers"))
+        .flag(cli.Flag.bool("renamed", help: "take a new name in the cluster, once, after copying or restoring the database"))
         .parseProcess()
         .mapError { e in e.message() }?
-    let store = folio.Store.open(options.string("database")).mapError { e in f"cannot open the database: {e!r}" }?
+    let address = options.string("node-address")
+    let cluster = folio.ClusterOptions(
+        address: if address.isEmpty { nil } else { .some(address) },
+        peers: everyPeer(process.args()),
+        secret: if address.isEmpty { nil } else { secret(options.string("cluster-secret-file"))? },
+        authority: contents(options.string("peer-ca-file"))?
+    ).checked()?
+    let app = folio.Folio.open(options.string("database"), cluster, renamed: options.bool("renamed"))?
     let assets = folio.Assets.load(from: options.string("assets"))
         .mapError { e in f"cannot read the client files, run client/build.sh first: {e!r}" }?
-    let kernel = folio.app(folio.Library.over(store), store: store, assets: assets, secure: options.bool("secure-cookies"))
+    let kernel = folio.app(app.library, store: app.store, assets: assets, secure: options.bool("secure-cookies"))
         .mapError { e in e.description() }?
     // Every open editor holds a slot for as long as it stays connected.
     let server = http.Server.bind(options.string("listen"), maxInFlight: 1024).mapError { e in e.description() }?
+    var nodes: http.Server? = nil
+    if let address = cluster.address { nodes = .some(http.Server.bind(address, maxInFlight: 128).mapError { e in e.description() }?) }
     print("folio is at http://127.0.0.1:\(server.localPort())/")
-    return kernel.serve(server).mapError { e in e.description() }
+    if let address = cluster.address { print("other servers reach \(app.store.journal.node) at \(address)") }
+    return app.serve(kernel, on: server, nodes: nodes)
+}
+
+// The parser keeps only the last value of an option.
+func everyPeer(_ args: [String]) -> [String] {
+    var peers: [String] = []
+    for (index, each) in args.enumerated() {
+        if each == "--peer" && index + 1 < args.count { peers = peers.appending(args[index + 1]) }
+        if each.hasPrefix("--peer=") { peers = peers.appending(each.dropFirst(7)) }
+    }
+    return peers
+}
+
+func contents(_ path: String) -> Result<String?, String> {
+    if path.isEmpty { return .ok(nil) }
+    let text = fs.readString(path).mapError { e in f"cannot read {path}: {e!r}" }?
+    return .ok(.some(text.trimmed()))
+}
+
+// Never an argument, since those are visible to everyone on the machine.
+func secret(_ path: String) -> Result<String?, String> {
+    if path.isEmpty { return .ok(process.envVar("FOLIO_CLUSTER_SECRET").map { text in text.trimmed() }) }
+    return contents(path)
 }

@@ -1,0 +1,47 @@
+// Building a document from a complete log. The log must be in an order in which
+// every operation follows what it builds on, such as the order of acceptance.
+//
+// An honest log always applies. A site that sends one operation to one server
+// and a different one with the same number to another leaves a log in which
+// some operations refer to text that no longer exists. Those are repaired the
+// same way everywhere, so one bad editor can neither split the replicas nor
+// block the edits of everyone who built on its text.
+
+impl Text {
+    /// Apply a whole log in order to an empty document. Returns the operations
+    /// as applied, which are the ones to send to other replicas.
+    pub static func replay(_ log: [Operation], site: String) -> (Text, [Operation]) {
+        var doc = Text.empty(site: site)
+        var applied: [Operation] = []
+        for op in log {
+            if doc.version.includes(op) { continue }
+            let sound = if doc.fits(op) { op } else { doc.repaired(op) }
+            doc = doc.integrate(sound)
+            applied = applied.appending(sound)
+        }
+        return (doc, applied)
+    }
+
+    /// Whether everything `op` builds on is here and its ids are unused.
+    pub func fits(_ op: Operation) -> Bool {
+        if !self.isReady(op) { return false }
+        return match op.change {
+            case let .insert(id, _, _) => self.isUnused(id)
+            case let .mark(id, _, _, _, _) => self.isUnused(id)
+            case let .put(id, _, _) => self.isUnused(id)
+            case .delete(_) => true
+        }
+    }
+
+    func isUnused(_ id: CharId) -> Bool { id.counter > (self.issued[id.site] ?? 0) }
+
+    // Text whose neighbour is gone moves to the start, so nobody's words are
+    // lost. Anything else that cannot be carried out does nothing.
+    func repaired(_ op: Operation) -> Operation {
+        let nothing = op.copy(change: .delete(spans: []))
+        return match op.change {
+            case let .insert(id, _, text) if self.isUnused(id) => nothing.copy(change: .insert(id: id, after: nil, text: text))
+            case _ => nothing
+        }
+    }
+}

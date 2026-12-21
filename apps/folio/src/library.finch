@@ -1,0 +1,48 @@
+// The documents that are open on this server.
+
+/// Finds open documents, loading each from the store on first use.
+pub actor Library {
+    let store: Store
+    var open: [String: Document]
+    // Who is connected to each of the other servers, for documents opened later.
+    var visitors: [String: [String: Visitor]]
+}
+
+impl Library {
+    pub static func over(_ store: Store) -> Library { Library(store: store, open: [:], visitors: [:]) }
+
+    pub func document(_ id: String) -> Result<Document, StoreError> {
+        if let found = self.open[id] { return .ok(found) }
+        let loaded = Document.open(id, from: self.store)?
+        for (node, visitors) in self.visitors {
+            for (key, visitor) in visitors {
+                if visitor.document == id { loaded.visit(node + "/" + key, .some(visitor)) }
+            }
+        }
+        self.open[id] = loaded
+        return .ok(loaded)
+    }
+
+    /// The document if it is open. One opened after this call has everything
+    /// that was saved before it.
+    func opened(_ id: String) -> Document? { self.open[id] }
+
+    func everyOpen() -> [Document] { self.open.values() }
+
+    func visit(_ node: String, _ key: String, _ visitor: Visitor?) {
+        let known = self.visitors[node] ?? [:]
+        let document = visitor?.document ?? known[key]?.document ?? ""
+        self.visitors[node] = if let visitor {
+            known.inserting(visitor, forKey: key)
+        } else {
+            known.removing(key)
+        }
+        self.open[document]?.visit(node + "/" + key, visitor)
+    }
+
+    /// Everyone on a server that this one lost touch with.
+    func forget(_ node: String) {
+        for (key, visitor) in self.visitors[node] ?? [:] { self.open[visitor.document]?.visit(node + "/" + key, nil) }
+        self.visitors = self.visitors.removing(node)
+    }
+}

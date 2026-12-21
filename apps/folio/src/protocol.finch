@@ -10,10 +10,18 @@ pub struct Identity: Encode, Decode, Equatable, Debug {
     pub let key: String
 }
 
+/// Names one edit to a document.
+pub struct EditId: Encode, Decode, Equatable, Hashable, Debug {
+    pub let site: String
+    pub let seq: Int
+}
+
 pub enum ClientMessage: Encode, Decode, Equatable, Debug {
     /// First message on every connection. A client that was here before sends
     /// its identity and what it already has, and receives only the difference.
-    case hello(identity: Identity?, version: wisp_crdt.Version)
+    /// `void` lists the edits it has as void, so that the server can say which
+    /// verdicts changed in the meantime.
+    case hello(identity: Identity?, version: wisp_crdt.Version, void: [EditId])
     case edit(operations: [wisp_crdt.Operation])
     /// Where this person's selection starts and ends. Never saved.
     case point(anchor: wisp_crdt.Edge, head: wisp_crdt.Edge)
@@ -25,6 +33,8 @@ pub struct Welcome: Encode, Decode, Equatable, Debug {
     pub let role: Role
     /// Which of the client's offline edits still need sending.
     pub let version: wisp_crdt.Version
+    /// The client may forget its own edits up to this one. See `kept`.
+    pub let kept: Int
     pub let operations: [wisp_crdt.Operation]
     /// Who is behind each site that ever wrote here, for names beside the text.
     pub let people: [String: Person]
@@ -34,8 +44,21 @@ pub struct Welcome: Encode, Decode, Equatable, Debug {
 
 pub enum ServerMessage: Encode, Decode, Equatable, Debug {
     case welcome(Welcome)
+    /// An edit the client already has, but with another verdict, replaces it.
     case edit(operations: [wisp_crdt.Operation])
     case refused(reason: String)
+    /// Every server has the client's own edits up to this number. The client
+    /// keeps later ones, to offer to whichever server it connects to next.
+    case kept(seq: Int)
+    /// Whether edits from this client wait for something they build on, which
+    /// another server has and this one does not.
+    case waiting(Bool)
+    /// Edits the client already has lost or regained their effect. It puts these
+    /// in place of its own copies and builds the document again. `notice` is
+    /// for the person, unless it is empty.
+    case ruled(operations: [wisp_crdt.Operation], notice: String)
+    /// Who is behind sites that this client may not have heard of.
+    case known(people: [String: Person])
     /// The owner changed what this person may do.
     case access(role: Role)
     case arrived(site: String, person: Person)

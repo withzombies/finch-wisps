@@ -72,6 +72,21 @@ suite =
                             )
                             all
                             |> Expect.equal all
+        , test "verdicts that arrive late lead to the same document" <|
+            \_ ->
+                let
+                    show doc =
+                        ( Text.toString doc, Text.rendered doc, Text.entries "" doc )
+
+                    late { operations } =
+                        List.foldl (\op doc -> Text.apply [ op ] doc)
+                            (Text.apply (List.map (\op -> { op | void = not op.void }) operations) Text.empty)
+                            (List.reverse operations)
+                in
+                Result.withDefault [] vectors
+                    |> List.map (\v -> ( show (late v), show (Text.apply v.operations Text.empty) ))
+                    |> List.filter (\( one, other ) -> one /= other)
+                    |> Expect.equal []
         , test "bold grows as you type and a link does not" <|
             \_ ->
                 let
@@ -88,7 +103,7 @@ suite =
                             |> List.map (\run -> ( run.text, Dict.size run.attributes ))
                 in
                 Expect.equal ( [ ( "a!", 1 ), ( "b", 0 ) ], [ ( "a", 1 ), ( "!b", 0 ) ] ) ( with "bold" True, with "link" False )
-        , test "operations survive encoding" <|
+        , test "operations survive encoding, all but the verdict on them" <|
             \_ ->
                 let
                     ops =
@@ -96,7 +111,7 @@ suite =
                 in
                 Encode.encode 0 (Encode.list Protocol.encodeOperation ops)
                     |> Decode.decodeString (Decode.list Protocol.operationDecoder)
-                    |> Expect.equal (Ok ops)
+                    |> Expect.equal (Ok (List.map (\op -> { op | void = False }) ops))
         , fuzz (Fuzz.list Fuzz.string) "typing reaches exactly the text on screen" <|
             \screens ->
                 let

@@ -1,0 +1,115 @@
+// Bring a database from before clusters up to date. It kept accounts, sessions
+// and access in tables of their own, without a history. Everything in it was
+// allowed when it happened, so the history made up here allows all of it.
+
+import sql
+import sqlite
+import wisp_cluster
+
+struct OldEdit {
+    let position: Int
+    let document: String
+    let at: Int
+    let author: String
+}
+
+func oldTables() -> [String] { ["accounts", "sessions", "documents", "grants"] }
+
+func isOld(_ db: sqlite.SqlitePool) -> Result<Bool, sql.SqlError> {
+    let count = sql.queryOne(
+        db,
+        "SELECT COUNT(*) AS n FROM pragma_table_info('operations') WHERE name IN ('site', 'stamp')"
+    ) { row in row.int("n") }?
+    return .ok(count == 1)
+}
+
+/// Move the old tables aside, before the new ones are created.
+func setAside(_ db: sqlite.SqlitePool) -> Result<Void, sql.SqlError> {
+    for table in oldTables() { _ = sql.exec(db, "ALTER TABLE \(table) RENAME TO old_\(table)")? }
+    for column in ["stamp INTEGER NOT NULL DEFAULT 0", "node TEXT NOT NULL DEFAULT ''", "author TEXT NOT NULL DEFAULT ''"] {
+        _ = sql.exec(db, "ALTER TABLE operations ADD COLUMN \(column)")?
+    }
+    return .ok(())
+}
+
+/// Turn what was set aside into facts.
+func importOld(_ db: sqlite.SqlitePool, _ clock: wisp_cluster.Clock, _ node: String) -> Result<Void, sql.SqlError> {
+    // What the edits depend on goes first, at the beginning of time.
+    var early = 0
+    let note = { (kind: String, key: String, value: String?, stamp: Int) -> Result<Void, sql.SqlError> in
+        _ = keep(db, Fact(kind: kind, key: key, value: value, stamp: stamp, node: node))?
+        return .ok(())
+    }
+    let accounts = sql.queryAll(db, "SELECT id, name, display, password, created FROM old_accounts") { row in
+        .ok((row.text("id")?, AccountRecord(name: row.text("name")?, display: row.text("display")?, password: row.text("password")?, created: row.int("created")?)))
+    }?
+    for (id, account) in accounts {
+        early += 1
+        note("account", id, .some(encoded(account)?), early)?
+    }
+    let documents = sql.queryAll(db, "SELECT id, title, owner, changed FROM old_documents") { row in
+        .ok((row.text("id")?, DocumentRecord(owner: row.text("owner")?, title: row.text("title")?, created: row.int("changed")?)))
+    }?
+    for (id, document) in documents {
+        early += 1
+        note("document", id, .some(encoded(document)?), early)?
+    }
+    let edits = sql.queryAll(
+        db,
+        "SELECT o.position, o.document, o.at, COALESCE(s.account, '') AS author FROM operations o LEFT JOIN sites s ON s.site = o.site ORDER BY o.position"
+    ) { row in
+        .ok(OldEdit(position: row.int("position")?, document: row.text("document")?, at: row.int("at")?, author: row.text("author")?))
+    }?
+    var writers: [String: Bool] = [:]
+    for edit in edits { writers["\(edit.document)/\(edit.author)"] = true }
+    for writer in writers.keys().sorted() {
+        early += 1
+        note("access", writer + "/0", .some("editor"), early)?
+    }
+    var last = early
+    for edit in edits {
+        last = wisp_cluster.stamp(ofMillis: edit.at).max(last + 1)
+        _ = sql.exec(
+            db,
+            "UPDATE operations SET stamp = ?, node = ?, author = ? WHERE position = ?",
+            params: [.int(last), .text(node), .text(edit.author), .int(edit.position)]
+        )?
+    }
+    clock.observe(last)
+    importPresent(db, clock, writers.keys().sorted(), note)?
+    return saw(db, node, clock.tick())
+}
+
+// Access as it is now, and everything without a bearing on old edits.
+func importPresent(
+    _ db: sqlite.SqlitePool,
+    _ clock: wisp_cluster.Clock,
+    _ writers: [String],
+    _ note: (String, String, String?, Int) -> Result<Void, sql.SqlError>
+) -> Result<Void, sql.SqlError> {
+    for writer in writers { note("access", writer + "/1", nil, clock.tick())? }
+    let grants = sql.queryAll(db, "SELECT document, account, role FROM old_grants UNION ALL SELECT id, '*', link FROM old_documents WHERE link IS NOT NULL") { row in
+        .ok((row.text("document")? + "/" + row.text("account")?, row.text("role")?))
+    }?
+    for (key, role) in grants { note("access", key + "/2", .some(role), clock.tick())? }
+    let sessions = sql.queryAll(db, "SELECT token, account, expires FROM old_sessions") { row in
+        .ok((row.text("token")?, SessionRecord(account: row.text("account")?, expires: row.int("expires")?)))
+    }?
+    for (token, session) in sessions { note("session", token, .some(encoded(session)?), clock.tick())? }
+    let events = sql.queryAll(db, "SELECT document, account, kind, detail, at FROM events ORDER BY at") { row in
+        .ok((row.text("document")?, EventRecord(account: row.text("account")?, kind: row.text("kind")?, detail: row.text("detail")?, at: row.int("at")?)))
+    }?
+    for (index, event) in events.enumerated() {
+        note("event", "\(event.0)/\(index)", .some(encoded(event.1)?), clock.tick())?
+    }
+    // Facts were stamped in plain milliseconds.
+    let facts = sql.queryAll(db, "SELECT kind, key, value, stamp, node FROM facts WHERE stamp > 1000000000000 AND stamp < 10000000000000 ORDER BY stamp") { row in
+        readFact(row)
+    }?
+    for fact in facts { note(fact.kind, fact.key, fact.value, clock.tick())? }
+    for table in oldTables().appending("sites").appending("events") {
+        // Set aside or empty of purpose. Every row was copied above.
+        _ = sql.exec(db, "DROP TABLE \(if oldTables().contains(table) { "old_" + table } else { table })")?
+    }
+    return .ok(())
+}

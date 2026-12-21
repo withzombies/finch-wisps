@@ -2,6 +2,7 @@
 // session token is stored only as a hash, so a leaked database signs nobody in.
 
 import crypto
+import encoding
 import hash
 import sql
 
@@ -18,10 +19,11 @@ pub enum AccountError: Equatable, Debug {
     case nameTaken
     /// Unknown name or wrong password. Which one is never revealed.
     case wrongLogin
+    /// Two people chose the same name and the same password while their servers
+    /// could not reach each other, so nobody can tell which one this is.
+    case sharedName
     case store(StoreError)
 }
-
-let accountSchema = "CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, display TEXT NOT NULL, password TEXT NOT NULL, created INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account TEXT NOT NULL, expires INTEGER NOT NULL); "
 
 /// Thirty days.
 pub let sessionSeconds = 2_592_000
@@ -38,60 +40,87 @@ impl Store {
         let id = crypto.randomHex(8).mapError { _ in AccountError.store(.entropy) }?
         let hashed = crypto.hashPassword(password).mapError { _ in AccountError.store(.entropy) }?
         let person = Person(id: id, name: name, display: if shown.isEmpty { name } else { shown })
-        let saved = sql.exec(
-            self.pool,
-            "INSERT INTO accounts (id, name, display, password, created) VALUES (?, ?, ?, ?, ?)",
-            params: [.text(id), .text(name), .text(person.display), .text(hashed), .int(now())]
-        )
-        match saved {
-            case .ok(_) => { return .ok(person) }
-            case .err(.constraint(_)) => { return .err(.nameTaken) }
-            case let .err(e) => { return .err(.store(.database(e))) }
-        }
+        let account = AccountRecord(name: name, display: person.display, password: hashed, created: self.now())
+        let saved = self.write { db in
+            let taken = sql.queryOne(db, "SELECT COUNT(*) AS n FROM accounts WHERE claim = ?", params: [.text(name)]) { row in row.int("n") }?
+            if taken > 0 { return .ok(false) }
+            self.put(db, "account", id, .some(encoded(account)?))?
+            return .ok(true)
+        }.mapError { e in AccountError.store(e) }?
+        return if saved { .ok(person) } else { .err(.nameTaken) }
     }
 
     pub func checkLogin(name: String, password: String) -> Result<Person, AccountError> {
         if password.utf8.count > 512 { return .err(.wrongLogin) }
-        let found = sql.queryOptional(
+        // Usually one. See `settleName` for how two people come to share a name.
+        let found = sql.queryAll(
             self.pool,
-            "SELECT id, name, display, password FROM accounts WHERE name = ?",
+            "SELECT id, name, display, password FROM accounts WHERE claim = $1 OR claim || '~' || substr(id, 1, 8) = $1 ORDER BY created, id LIMIT 5",
             params: [.text(name)]
         ) { row in .ok((readPerson(row)?, row.text("password")?)) }
             .mapError { e in AccountError.store(.database(e)) }?
-        guard let found else {
-            _ = crypto.verifyPassword(password, against: decoyPassword)
-            return .err(.wrongLogin)
-        }
-        let (person, hashed) = found
-        if crypto.verifyPassword(password, against: hashed) != .ok(true) { return .err(.wrongLogin) }
-        return .ok(person)
+        if found.isEmpty { _ = crypto.verifyPassword(password, against: decoyPassword) }
+        // Each password opens only the account it was chosen for.
+        let matching = found.filter { each in crypto.verifyPassword(password, against: each.1) == .ok(true) }
+        if matching.count > 1 { return .err(.sharedName) }
+        guard let only = matching.first else { return .err(.wrongLogin) }
+        return .ok(only.0)
     }
 
     /// Start a session and return the token for the browser's cookie.
     pub func startSession(for person: Person) -> Result<String, StoreError> {
-        let token = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
-        _ = sql.exec(self.pool, "DELETE FROM sessions WHERE expires <= ?", params: [.int(now())])
-            .mapError { e in StoreError.database(e) }?
-        _ = sql.exec(
-            self.pool,
-            "INSERT INTO sessions (token, account, expires) VALUES (?, ?, ?)",
-            params: [.text(tokenHash(token)), .text(person.id), .int(now() + sessionSeconds * 1000)]
-        ).mapError { e in StoreError.database(e) }?
+        let random = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
+        let token = random + hash.hmacSha256Hex(key: self.keys[0], data: sessionData(random))
+        let now = self.now()
+        let session = SessionRecord(account: person.id, expires: now + sessionSeconds * 1000)
+        self.write { db in
+            // Every server can tell that these are over, so none needs telling.
+            _ = sql.exec(db, "DELETE FROM facts WHERE kind = 'session' AND key IN (SELECT token FROM sessions WHERE expires <= ?)", params: [.int(now)])?
+            _ = sql.exec(db, "DELETE FROM sessions WHERE expires <= ?", params: [.int(now)])?
+            return self.put(db, "session", tokenHash(token), .some(encoded(session)?))
+        }?
         return .ok(token)
     }
 
     pub func person(forSession token: String) -> Result<Person?, StoreError> {
         sql.queryOptional(
             self.pool,
-            "SELECT a.id, a.name, a.display FROM sessions s JOIN accounts a ON a.id = s.account WHERE s.token = ? AND s.expires > ?",
-            params: [.text(tokenHash(token)), .int(now())]
+            "SELECT a.id, a.name, a.display FROM sessions s JOIN accounts a ON a.id = s.account WHERE s.token = ? AND s.expires > ? AND s.ended = 0",
+            params: [.text(tokenHash(token)), .int(self.now())]
         ) { row in readPerson(row) }.mapError { e in StoreError.database(e) }
     }
 
+    /// Sign out here at once, and on other servers as soon as they hear of it.
     pub func endSession(_ token: String) -> Result<Void, StoreError> {
-        _ = sql.exec(self.pool, "DELETE FROM sessions WHERE token = ?", params: [.text(tokenHash(token))])
-            .mapError { e in StoreError.database(e) }?
-        return .ok(())
+        let key = tokenHash(token)
+        return self.write { db in
+            let found = sql.queryOptional(db, "SELECT account, expires FROM sessions WHERE token = ?", params: [.text(key)]) { row in
+                .ok(SessionRecord(account: row.text("account")?, expires: row.int("expires")?, ended: true))
+            }?
+            // Another server may have started it, and not have told this one yet.
+            let unheard: SessionRecord? = if self.madeToken(token) {
+                .some(SessionRecord(account: "", expires: self.now() + sessionSeconds * 1000, ended: true))
+            } else {
+                nil
+            }
+            guard let session = if found.isSome { found } else { unheard } else { return .ok(()) }
+            return self.put(db, "session", key, .some(encoded(session)?))
+        }
+    }
+
+    /// Whether a server of this cluster made `token`. Without this, anyone could
+    /// fill the table by signing out of sessions that never were.
+    func madeToken(_ token: String) -> Bool {
+        if token.utf8.count != 128 { return false }
+        let random = token.prefix(64)
+        guard let tag = encoding.decodeHex(token.dropFirst(64)).ok() else { return false }
+        return self.keys.contains(where: { key in hash.verifyHmacSha256(key: key, data: sessionData(random), expectedTag: tag) })
+    }
+
+    pub func person(id: String) -> Result<Person?, StoreError> {
+        sql.queryOptional(self.pool, "SELECT id, name, display FROM accounts WHERE id = ?", params: [.text(id)]) { row in
+            readPerson(row)
+        }.mapError { e in StoreError.database(e) }
     }
 
     pub func person(named name: String) -> Result<Person?, StoreError> {
@@ -104,6 +133,8 @@ impl Store {
 func readPerson(_ row: sql.SqlRow) -> Result<Person, sql.SqlError> {
     .ok(Person(id: row.text("id")?, name: row.text("name")?, display: row.text("display")?))
 }
+
+func sessionData(_ random: String) -> [UInt8] { "session \(random)".utf8.toArray() }
 
 func tokenHash(_ token: String) -> String { hash.sha256Hex(token.utf8.toArray()) }
 

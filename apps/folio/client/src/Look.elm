@@ -1,10 +1,10 @@
-module Look exposing (Look, Paragraph, Range, attributesAt, inlineOnly, linkAround, look, paragraphAt, paragraphs, selected)
+module Look exposing (Look, Paragraph, Range, attributesAt, inlineOnly, linkAround, look, paragraphAt, paragraphs, selected, with)
 
 {-| Questions about a drawn document: which paragraph is this, and what does the
 selection look like. Positions count Unicode scalars.
 -}
 
-import Dict
+import Dict exposing (Dict)
 import Style exposing (Attributes)
 import Text exposing (Drawing)
 
@@ -198,3 +198,10 @@ linkAround position drawing =
 
         Nothing ->
             Nothing
+
+
+{-| A look with other choices for some inline attributes.
+-}
+with : Dict String (Maybe String) -> Look -> Look
+with choices current =
+    { current | inline = Dict.foldl (\name value -> Dict.update name (always value)) current.inline choices }

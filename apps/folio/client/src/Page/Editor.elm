@@ -72,7 +72,7 @@ leave model =
 
 unsaved : Model -> Bool
 unsaved model =
-    model.session.unsaved
+    model.session.unsaved || model.session.waiting
 
 
 subscriptions : Model -> Sub Msg
@@ -86,8 +86,8 @@ update clock msg model =
         ( next, cmd ) =
             step clock msg model
     in
-    if next.session.unsaved /= next.guarded then
-        ( { next | guarded = next.session.unsaved }, Cmd.batch [ cmd, Ports.guard next.session.unsaved ] )
+    if unsaved next /= next.guarded then
+        ( { next | guarded = unsaved next }, Cmd.batch [ cmd, Ports.guard (unsaved next) ] )
 
     else
         ( next, cmd )
@@ -267,7 +267,7 @@ onSocket event model =
 refused : Problem -> Model -> ( Model, Cmd Msg )
 refused problem model =
     if Api.isSignedOut problem then
-        if model.session.unsaved then
+        if unsaved model then
             ( { model | session = Session.signedOut model.session }, Cmd.none )
 
         else

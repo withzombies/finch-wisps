@@ -17,6 +17,10 @@ pub struct Peer {
 struct Seat {
     let peer: Peer
     let role: Role
+    /// Edits that build on something this server has yet to receive.
+    let waiting: [wisp_crdt.Operation] = []
+    /// The last of their edits the editor was told is safe.
+    let kept: Int = 0
 }
 
 pub enum EditError: Equatable, Debug {
@@ -33,91 +37,113 @@ pub actor Document {
     var log: [Saved]
     var people: [String: Person]
     var seats: [Seat]
+    var access: AccessHistory
+    /// Edits that some server is not known to hold, oldest first.
+    var alone: [Saved]
+    /// People connected to other servers, by server and connection.
+    var visitors: [String: Visitor]
 }
 
 impl Document {
     pub static func open(_ id: String, from store: Store) -> Result<Document, StoreError> {
-        let log = store.load(id)?
-        let text = wisp_crdt.Text.empty(site: "server")
-            .apply(all: log.map { saved in saved.operation })
-        if text.pendingCount() != 0 { return .err(.corrupt(id)) }
-        return .ok(Document(id: id, store: store, text: text, log: log, people: store.authors(of: id)?, seats: []))
+        let access = store.accessHistory(of: id)?
+        let (text, log) = rebuilt(access.judged(store.load(id)?))
+        let document = Document(
+            id: id,
+            store: store,
+            text: text,
+            log: log,
+            people: store.authors(of: id)?,
+            seats: [],
+            access: access,
+            alone: store.journal.unsafe(log),
+            visitors: [:]
+        )
+        return .ok(document)
     }
 
     /// Add an editor and queue the edits it lacks. False when the person may
     /// not open the document. All in one turn, so no edit or change of
     /// permission can slip in between.
-    pub func join(_ peer: Peer, having version: wisp_crdt.Version) -> Bool {
+    pub func join(_ peer: Peer, having version: wisp_crdt.Version, void: [EditId] = []) -> Bool {
         guard let role = self.store.role(of: peer.person.id, in: self.id)
             .unwrapOr(nil) else { return false }
         let site = peer.identity.site
         self.seats = self.seats.filter { seat in seat.peer.identity.site != site }
         self.people[site] = peer.person
-        let missing = self.log.map { saved in saved.operation }.filter { op in !version.includes(op) }
-        // A long history goes ahead in parts, since one message has a size limit.
-        // The welcome comes last, so nobody types into half a document.
-        let parts = inParts(missing)
-        for part in parts.dropLast(1) { _ = peer.outbox.push(.edit(operations: part)) }
-        let welcome = Welcome(
-            identity: peer.identity,
-            role: role,
-            version: self.text.version,
-            operations: parts.last ?? [],
-            people: self.people,
-            present: self.seats.map { seat in seat.peer.identity.site }
-        )
-        _ = peer.outbox.push(.welcome(welcome))
+        let kept = self.keptSeq(of: site)
+        self.rule(self.disputed(version, void), for: peer)
+        self.send(to: peer, as: role, kept: kept, having: version)
         self.tell(.arrived(site: site, person: peer.person), except: peer.connection)
-        self.seats = self.seats.appending(Seat(peer: peer, role: role))
+        self.seats = self.seats.appending(Seat(peer: peer, role: role, kept: kept))
+        self.announce(peer, at: nil)
         return true
     }
 
     /// Remove a connection. A newer one from the same tab stays.
     pub func leave(_ leaving: Peer) {
-        let stayed = self.seats.filter { seat in seat.peer.connection != leaving.connection }
-        if stayed.count == self.seats.count { return }
-        self.seats = stayed
-        self.tell(.departed(site: leaving.identity.site), except: leaving.connection)
+        self.seats = self.seats.filter { seat in seat.peer.connection != leaving.connection }
+        self.farewell(leaving)
     }
 
-    /// Accept edits from one editor. Either all are saved and shared or none are.
+    /// Accept edits from one editor. Either all are saved and shared or none
+    /// are, except that ones building on text this server lacks may wait for it.
     pub func edit(_ operations: [wisp_crdt.Operation], from peer: Peer) -> Result<Void, EditError> {
         guard let role = self.role(of: peer) else { return .err(.notPresent) }
         let site = peer.identity.site
         let ownSites = self.people.keys().filter { other in self.people[other]?.id == .some(peer.person.id) }
         var next = self.text
-        var fresh: [Saved] = []
-        var title: String? = nil
-        let at = now()
-        for op in operations {
+        var fresh: [wisp_crdt.Operation] = []
+        var waiting: [wisp_crdt.Operation] = []
+        for op in self.held(by: peer).appending(contentsOf: operations) {
             if next.version.includes(op) { continue }
-            if !permits(role, op.change, ownSites: ownSites) { return .err(.forbidden) }
-            next = next.admit(op, from: site).mapError { e in EditError.refused(e) }?
-            fresh = fresh.appending(Saved(operation: op, at: at))
-            if case let .put(_, "title", value) = op.change { title = .some((value ?? "Untitled").prefix(200)) }
+            if !permits(role, op.change, ownSites: ownSites) {
+                if !self.mayBecomeAllowed(role, op.change) { return .err(.forbidden) }
+                waiting = waiting.appending(op)
+                continue
+            }
+            match next.admit(op, from: site) {
+                case let .ok(applied) => {
+                    next = applied
+                    fresh = fresh.appending(op)
+                }
+                case .err(.outOfOrder) if self.store.journal.clustered => { waiting = waiting.appending(op) }
+                case let .err(error) => { return .err(.refused(error)) }
+            }
         }
+        self.hold(waiting, for: peer)
         if fresh.isEmpty { return .ok(()) }
-        self.store.append(fresh, to: self.id).mapError { e in EditError.unsaved(e) }?
+        let saved = self.store.append(fresh, by: peer.person.id, to: self.id).mapError { e in EditError.unsaved(e) }?
         self.text = next
-        self.log = self.log.appending(contentsOf: fresh)
+        self.log = self.log.appending(contentsOf: saved)
         // The edit is safe by now, and lists of documents may lag behind.
-        _ = self.store.touch(self.id, title: title)
-        self.tell(.edit(operations: fresh.map { saved in saved.operation }), except: peer.connection)
+        self.retitle(saved)
+        self.tell(.edit(operations: fresh), except: peer.connection)
+        self.accepted(saved)
+        // A page may bring what edits from other pages are waiting for.
+        self.retry()
         return .ok(())
     }
 
     /// Show everyone else where this person is.
     pub func point(_ peer: Peer, anchor: wisp_crdt.Edge, head: wisp_crdt.Edge) {
-        if self.role(of: peer).isNone { return }
+        if self.role(of: peer).isNone || !isPlace(anchor) || !isPlace(head) { return }
         self.tell(.pointed(site: peer.identity.site, anchor: anchor, head: head), except: peer.connection)
+        self.announce(peer, at: .some((anchor, head)))
     }
 
     /// Apply changed permissions to everyone connected, at once.
     pub func recheck() {
+        let changed = self.judgeAgain()
         var stayed: [Seat] = []
         for seat in self.seats {
             guard let role = self.store.role(of: seat.peer.person.id, in: self.id).unwrapOr(nil) else {
-                _ = seat.peer.outbox.push(.refused(reason: "you no longer have access to this document"))
+                let lost = if lost(changed, by: seat.peer.person) {
+                    ". What you wrote after losing it was not kept"
+                } else {
+                    ""
+                }
+                _ = seat.peer.outbox.push(.refused(reason: "you no longer have access to this document" + lost))
                 seat.peer.outbox.close()
                 continue
             }
@@ -126,7 +152,8 @@ impl Document {
         }
         let gone = self.seats.filter { seat in !stayed.contains(where: { s in s.peer.connection == seat.peer.connection }) }
         self.seats = stayed
-        for seat in gone { self.tell(.departed(site: seat.peer.identity.site), except: seat.peer.connection) }
+        for seat in gone { self.farewell(seat.peer) }
+        if !changed.isEmpty { self.rule(changed) }
     }
 
     pub func contents() -> String { self.text.toString() }
@@ -136,9 +163,8 @@ impl Document {
     /// The document as it was after its first `position` operations.
     pub func rendered(at position: Int) -> wisp_crdt.Rendered {
         let operations = self.log.prefix(position.max(0)).map { saved in saved.operation }
-        return wisp_crdt.Text.empty(site: "server")
-            .apply(all: operations)
-            .rendered()
+        let (text, _) = wisp_crdt.Text.replay(operations, site: "server")
+        return text.rendered()
     }
 
     pub func activity() -> Result<[Event], StoreError> {
@@ -188,22 +214,5 @@ func weight(_ change: wisp_crdt.Change) -> Int {
         case let .delete(spans) => 200 + spans.count * 100
         case let .mark(_, _, _, name, value) => 500 + name.utf8.count * 2 + (value ?? "").utf8.count * 2
         case let .put(_, key, value) => 300 + key.utf8.count * 2 + (value ?? "").utf8.count * 2
-    }
-}
-
-/// Finds open documents, loading each from the store on first use.
-pub actor Library {
-    let store: Store
-    var open: [String: Document]
-}
-
-impl Library {
-    pub static func over(_ store: Store) -> Library { Library(store: store, open: [:]) }
-
-    pub func document(_ id: String) -> Result<Document, StoreError> {
-        if let found = self.open[id] { return .ok(found) }
-        let loaded = Document.open(id, from: self.store)?
-        self.open[id] = loaded
-        return .ok(loaded)
     }
 }

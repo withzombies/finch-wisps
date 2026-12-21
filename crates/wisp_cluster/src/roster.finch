@@ -1,0 +1,94 @@
+// Short-lived facts about one node, such as who is connected to it. They are
+// never saved. Other nodes hear of them while they are linked, and forget them
+// when the link breaks. A reader asks for what changed since its last look, so
+// a value that changes quickly is sent only as often as it can be read.
+
+/// A named value on another node, or nil once it is gone.
+pub struct Notice: Encode, Decode, Equatable, Debug {
+    pub let key: String
+    pub let value: String?
+}
+
+struct Posted {
+    let value: String?
+    let serial: Int
+}
+
+struct Board {
+    let posts: [String: Posted]
+    let serial: Int
+    // Removals up to here are forgotten.
+    let trimmed: Int
+}
+
+/// What this node announces to the others.
+pub class Roster {
+    let board: Mutex<Board>
+    let beacon: Beacon
+}
+
+/// Removals to remember for readers that have not heard of them.
+let maxRemovals = 2_000
+
+impl Roster {
+    pub static func new(_ beacon: Beacon) -> Roster {
+        Roster(board: Mutex(Board(posts: [:], serial: 0, trimmed: 0)), beacon: beacon)
+    }
+
+    /// Set the value of `key`, or withdraw it with nil.
+    pub func announce(_ key: String, _ value: String?) {
+        self.board.withLock { now in
+            // Forgetting a removal is safe only if readers start afresh.
+            let posts = if value.isNone && now.posts.count > maxRemovals && now.posts.count % 500 == 0 {
+                now.posts.filter { _, post in post.value.isSome }
+            } else {
+                now.posts
+            }
+            let trimmed = if posts.count < now.posts.count { now.serial } else { now.trimmed }
+            let next = posts.inserting(Posted(value: value, serial: now.serial + 1), forKey: key)
+            return (Board(posts: next, serial: now.serial + 1, trimmed: trimmed), ())
+        }
+        self.beacon.ring()
+    }
+
+    /// Changes after `serial`, and the serial to ask with next time. Begin with
+    /// zero, which gives every current value. Nil means that some removals
+    /// since `serial` are forgotten and the reader must begin again.
+    pub func changes(after serial: Int) -> ([Notice], Int)? {
+        let now = self.board.read()
+        if serial > 0 && serial < now.trimmed { return nil }
+        if serial >= now.serial { return .some(([], now.serial)) }
+        var notices: [Notice] = []
+        for (key, post) in now.posts {
+            if post.serial > serial && (serial > 0 || post.value.isSome) {
+                notices = notices.appending(Notice(key: key, value: post.value))
+            }
+        }
+        return .some((notices.sorted(by: { a, b in a.key < b.key }), now.serial))
+    }
+}
+
+@Test
+func readersHearOnlyTheLatest() {
+    let roster = Roster.new(Beacon.new())
+    roster.announce("a", .some("1"))
+    roster.announce("a", .some("2"))
+    roster.announce("b", .some("3"))
+    guard let first = roster.changes(after: 0) else {
+        #expect(false)
+        return
+    }
+    #expect(first.0 == [Notice(key: "a", value: .some("2")), Notice(key: "b", value: .some("3"))])
+    roster.announce("b", nil)
+    #expect(roster.changes(after: first.1).map { c in c.0 } == .some([Notice(key: "b", value: nil)]))
+    #expect(roster.changes(after: 0).map { c in c.0.count } == .some(1))
+}
+
+@Test
+func forgottenRemovalsMakeReadersBeginAgain() {
+    let roster = Roster.new(Beacon.new())
+    roster.announce("stays", .some("1"))
+    for n in 0..<3000 { roster.announce("k\(n)", nil) }
+    #expect(roster.changes(after: 1).isNone)
+    #expect(roster.changes(after: 0).map { c in c.0.count } == .some(1))
+}

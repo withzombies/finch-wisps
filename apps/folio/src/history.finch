@@ -12,7 +12,8 @@ pub struct Revision: Encode, Decode, Equatable, Debug {
 }
 
 /// One line of the activity panel. `kind` is edited, commented, resolved,
-/// renamed, created, shared, unshared or link.
+/// renamed, created, shared, unshared, link or rejected. The last stands for
+/// edits that someone made after losing the access they needed.
 pub struct Event: Encode, Decode, Equatable, Debug {
     pub let person: Person
     pub let kind: String
@@ -25,13 +26,16 @@ let pauseMs = 600_000
 
 let nobody = "unknown"
 
+func someone() -> Person { Person(id: nobody, name: nobody, display: "Someone") }
+
 func author(_ site: String, _ people: [String: Person]) -> Person {
-    people[site] ?? Person(id: nobody, name: nobody, display: "Someone")
+    people[site] ?? someone()
 }
 
 func revisions(_ log: [Saved], _ people: [String: Person]) -> [Revision] {
     var result: [Revision] = []
     for (index, saved) in log.enumerated() {
+        if saved.operation.void { continue }
         let person = author(saved.operation.site, people)
         if let last = result.last, saved.at - last.ended < pauseMs {
             let names = if last.people.contains(person) {
@@ -50,9 +54,13 @@ func revisions(_ log: [Saved], _ people: [String: Person]) -> [Revision] {
 func activity(_ log: [Saved], _ people: [String: Person], _ others: [Event]) -> [Event] {
     var result: [Event] = []
     for saved in log {
-        let (kind, detail) = summary(saved.operation.change)
+        let (kind, detail) = if saved.operation.void {
+            ("rejected", "")
+        } else {
+            summary(saved.operation.change)
+        }
         let event = Event(person: author(saved.operation.site, people), kind: kind, detail: detail, at: saved.at)
-        if let last = result.last, last.kind == kind, last.person == event.person, event.at - last.at < pauseMs, kind == "edited" {
+        if let last = result.last, last.kind == kind, last.person == event.person, event.at - last.at < pauseMs, kind == "edited" || kind == "rejected" {
             result = result.replacing(at: result.count - 1, with: event)
         } else if !kind.isEmpty {
             result = result.appending(event)

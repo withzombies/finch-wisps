@@ -16,18 +16,20 @@ type alias Identity =
 
 
 type ClientMessage
-    = Hello (Maybe Identity) Version
+    = Hello (Maybe Identity) Version (List ( String, Int ))
     | Edit (List Operation)
     | Point Edge Edge
 
 
 {-| `people` names who is behind each site that ever wrote here, and `present`
-lists the other sites connected now.
+lists the other sites connected now. Every server has our own edits up to
+`kept`, so later ones must be kept here.
 -}
 type alias Welcome =
     { identity : Identity
     , role : Role
     , version : Version
+    , kept : Int
     , operations : List Operation
     , people : Dict String Person
     , present : List String
@@ -37,6 +39,10 @@ type alias Welcome =
 type ServerMessage
     = Welcomed Welcome
     | Edited (List Operation)
+    | Ruled (List Operation) String
+    | Kept Int
+    | Waiting Bool
+    | Known (Dict String Person)
     | Refused String
     | AccessChanged Role
     | Arrived String Person
@@ -47,10 +53,11 @@ type ServerMessage
 encodeClientMessage : ClientMessage -> Value
 encodeClientMessage message =
     case message of
-        Hello identity version ->
+        Hello identity version void ->
             variant "hello"
                 [ ( "identity", nullable encodeIdentity identity )
                 , ( "version", Encode.object [ ( "seen", Encode.dict identity_ Encode.int version ) ] )
+                , ( "void", Encode.list (\( site, seq ) -> Encode.object [ ( "site", Encode.string site ), ( "seq", Encode.int seq ) ]) void )
                 ]
 
         Edit operations ->
@@ -70,6 +77,8 @@ encodeIdentity value =
     Encode.object [ ( "site", Encode.string value.site ), ( "key", Encode.string value.key ) ]
 
 
+{-| Without `void`, which is only for the server to say.
+-}
 encodeOperation : Operation -> Value
 encodeOperation op =
     Encode.object
@@ -140,16 +149,23 @@ serverMessageDecoder =
           , -- Finch names a payload without a label after its position.
             Decode.map Welcomed
                 (Decode.field "_0" <|
-                    Decode.map6 Welcome
+                    Decode.map7 Welcome
                         (Decode.field "identity" identityDecoder)
                         (Decode.field "role" roleDecoder)
                         (Decode.at [ "version", "seen" ] (Decode.dict Decode.int))
+                        (Decode.field "kept" Decode.int)
                         (Decode.field "operations" (Decode.list operationDecoder))
                         (Decode.field "people" (Decode.dict personDecoder))
                         (Decode.field "present" (Decode.list Decode.string))
                 )
           )
         , ( "edit", Decode.map Edited (Decode.field "operations" (Decode.list operationDecoder)) )
+        , ( "ruled"
+          , Decode.map2 Ruled (Decode.field "operations" (Decode.list operationDecoder)) (Decode.field "notice" Decode.string)
+          )
+        , ( "kept", Decode.map Kept (Decode.field "seq" Decode.int) )
+        , ( "waiting", Decode.map Waiting (Decode.field "_0" Decode.bool) )
+        , ( "known", Decode.map Known (Decode.field "people" (Decode.dict personDecoder)) )
         , ( "refused", Decode.map Refused (Decode.field "reason" Decode.string) )
         , ( "access", Decode.map AccessChanged (Decode.field "role" roleDecoder) )
         , ( "arrived", Decode.map2 Arrived (Decode.field "site" Decode.string) (Decode.field "person" personDecoder) )
@@ -170,10 +186,11 @@ identityDecoder =
 
 operationDecoder : Decoder Operation
 operationDecoder =
-    Decode.map3 Operation
+    Decode.map4 Operation
         (Decode.field "site" Decode.string)
         (Decode.field "seq" Decode.int)
         (Decode.field "change" changeDecoder)
+        (Decode.oneOf [ Decode.field "void" Decode.bool, Decode.succeed False ])
 
 
 changeDecoder : Decoder Change

@@ -1,0 +1,119 @@
+// Starting folio, alone or as one of several servers. Other servers connect to
+// an address of their own, which has the cluster's link, health checks and
+// metrics on it and nothing that a user's browser should reach.
+
+import http
+import process
+import tasks
+import tls
+import wisp
+import wisp_cluster
+
+/// Where a server's part in a cluster comes from. Alone, `address` is nil.
+pub struct ClusterOptions {
+    pub let address: String? = nil
+    pub let peers: [String] = []
+    pub let secret: String? = nil
+    /// A certificate authority to trust for `wss://` peers, as PEM.
+    pub let authority: String? = nil
+}
+
+impl ClusterOptions {
+    /// Check that the options make sense together.
+    pub func checked() -> Result<ClusterOptions, String> {
+        if self.address.isNone {
+            return if self.peers.isEmpty {
+                .ok(self.copy(secret: nil))
+            } else {
+                .err("--peer needs --node-address too")
+            }
+        }
+        guard let secret = self.secret, secret.utf8.count >= 32 else {
+            return .err("a cluster needs a secret of at least 32 characters. Put it in FOLIO_CLUSTER_SECRET, or in a file named with --cluster-secret-file")
+        }
+        return .ok(self)
+    }
+}
+
+/// Everything one server consists of.
+pub struct Folio {
+    pub let store: Store
+    pub let library: Library
+    let cluster: wisp_cluster.Cluster?
+}
+
+impl Folio {
+    pub static func open(_ database: String, _ options: ClusterOptions, renamed: Bool) -> Result<Folio, String> {
+        let store = Store.open(database, as: Part(secret: options.secret, others: options.peers.count, renamed: renamed)).mapError { e in f"cannot open the database: {e!r}" }?
+        let library = Library.over(store)
+        guard let secret = options.secret else { return .ok(Folio(store: store, library: library, cluster: nil)) }
+        let member = wisp_cluster.Membership.new(node: store.journal.node, secret: secret).mapError { e in f"{e!r}" }?
+        let trust = options.authority.map { pem in tls.TlsClientConfig.defaultWebpki().withRootCaPem(pem) }
+        let cluster = wisp_cluster.Cluster.new(
+            member,
+            Node.new(store, library),
+            clock: store.journal.clock,
+            roster: store.journal.roster,
+            settings: wisp_cluster.Settings(peers: options.peers, tlsConfig: trust)
+        )?
+        return .ok(Folio(store: store, library: library, cluster: .some(cluster)))
+    }
+
+    /// Serve people on one address and other servers on another, until the
+    /// process is told to stop.
+    pub func serve(_ kernel: wisp.Kernel, on server: http.Server, nodes: http.Server?) -> Result<Void, String> {
+        guard let cluster = self.cluster, let nodes else { return kernel.serve(server).mapError { e in e.description() } }
+        let router = nodeKernel(cluster, self.store).mapError { e in e.description() }?
+        return process.withSignalCancel([.interrupt, .terminate]) { stop in
+            // Editors go first, then the links, so their last edits still reach
+            // another server.
+            let after = tasks.Cancellation()
+            par let linked = nodes.serve(router, until: after)
+            par let followed = cluster.run(until: after)
+            let served = server.serve(kernel, until: stop)
+            tasks.sleep(milliseconds: 200)
+            after.cancel()
+            followed
+            _ = linked
+            return served
+        }.mapError { e in
+            match e {
+                case .registration(_) => "cannot listen for signals"
+                case let .operation(error) => "the server failed: " + error.description()
+            }
+        }
+    }
+}
+
+struct DatabaseCheck { let store: Store }
+
+impl wisp.ReadinessCheck for DatabaseCheck {
+    func check() -> Result<Void, String> { self.store.seen().map { _ in () }.mapError { e in f"{e!r}" } }
+}
+
+struct CaughtUp { let cluster: wisp_cluster.Cluster }
+
+impl wisp.ReadinessCheck for CaughtUp {
+    func check() -> Result<Void, String> {
+        if self.cluster.isReady() {
+            .ok(())
+        } else {
+            .err("not caught up with the other servers since starting")
+        }
+    }
+}
+
+/// What other servers, load balancers and monitoring may ask.
+func nodeKernel(_ cluster: wisp_cluster.Cluster, _ store: Store) -> Result<wisp.Kernel, http.HttpError> {
+    let health = wisp.Health.new()
+        .checking("database", DatabaseCheck(store: store))
+        .checking("cluster", CaughtUp(cluster: cluster))
+        .exposingReasons()
+    let routes = health.attached(to: wisp.Routes.new())
+        .get("/metrics") { _ in
+            .ok(http.Response.bytes(200, cluster.metrics(prefix: "folio").utf8.toArray(), contentType: "text/plain; version=0.0.4; charset=utf-8"))
+        }
+        .get("/peers") { _ in wisp.json(cluster.status()) }
+        .socket(wisp_cluster.path) { req in .ok(cluster.accept(req.raw)) }
+    return wisp.Kernel.new(routes)
+}

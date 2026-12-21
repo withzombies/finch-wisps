@@ -238,6 +238,9 @@ happened event =
                 role ->
                     "let anyone with the link open it as " ++ role
 
+        "rejected" ->
+            "made changes after losing access, which were not kept"
+
         other ->
             other
 

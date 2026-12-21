@@ -1,4 +1,4 @@
-module Screen exposing (Screen, adopt, at, current, draw, edited, init, merge, report, restart)
+module Screen exposing (Placed, Screen, adopt, at, current, draw, edited, init, merge, place, report, restart)
 
 {-| The document, and what the editor is showing of it. The two can differ,
 because the editor draws a moment later than edits arrive.
@@ -11,7 +11,7 @@ one, newer text waits in `doc` and `behind` is set.
 -}
 
 import Dict exposing (Dict)
-import Operation exposing (Operation)
+import Operation exposing (Edge, Operation)
 import Text exposing (Drawing, Text)
 
 
@@ -23,6 +23,18 @@ type alias Screen =
     , shown : Dict Int Text
     , drawing : Drawing
     }
+
+
+{-| Where the selection goes. `serial` changes each time, so the editor can tell
+a new place from one it has already used.
+-}
+type alias Placed =
+    { serial : Int, anchor : Int, head : Int }
+
+
+place : ( Edge, Edge ) -> Placed -> Screen -> Placed
+place ( anchor, head ) before screen =
+    { serial = before.serial + 1, anchor = Text.positionOf anchor screen.doc, head = Text.positionOf head screen.doc }
 
 
 init : Screen

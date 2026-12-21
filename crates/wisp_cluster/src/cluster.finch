@@ -1,0 +1,194 @@
+// Joins this node to the others. See README.md for the design.
+//
+// ```finch,ignore
+// let member = wisp_cluster.Membership.new(node: "north", secret: secret)?
+// let cluster = wisp_cluster.Cluster.new(member, replica, clock: clock, roster: roster,
+//     settings: wisp_cluster.Settings(peers: ["10.0.0.2:7000", "wss://south.example"]))?
+// // On a listener that only other nodes can reach:
+// router.upgrade(wisp_cluster.path) { route in cluster.accept(route.request) }
+// // Beside the server, until the program stops:
+// cluster.run(until: stop)
+// ```
+
+import http
+import log
+import random
+import tasks
+import tls
+import websocket
+
+/// Where nodes find each other on a peer's address.
+pub let path = "/cluster"
+
+pub struct Settings {
+    /// Every other node, as `host:port`, `ws://host:port` or `wss://host`. List
+    /// all of them on each node. A node reads only from those on its own list.
+    pub let peers: [String] = []
+    /// How far apart two clocks may be before the nodes refuse to talk.
+    pub let maxSkewMs: Int = 10_000
+    /// How often a link with nothing to say shows that it is alive.
+    pub let heartbeatMs: Int = 1_000
+    /// Silence for this long ends a link.
+    pub let timeoutMs: Int = 10_000
+    /// The longest pause between attempts to reach a peer.
+    pub let maxPauseMs: Int = 5_000
+    /// For `wss://` peers whose certificates come from a private authority.
+    pub let tlsConfig: tls.TlsClientConfig? = nil
+}
+
+pub class Cluster {
+    let membership: Membership
+    let replica: any Replica & Send
+    let clock: Clock
+    let roster: Roster
+    let beacon: Beacon
+    let settings: Settings
+    let peers: Peers
+    let stopping: Atomic<Int> = Atomic(0)
+}
+
+impl Cluster {
+    /// Use the same `clock` for every stamp the application gives out, and ring
+    /// the roster's beacon after saving an entry.
+    pub static func new<R: Replica>(
+        _ membership: Membership,
+        _ replica: R,
+        clock: Clock,
+        roster: Roster,
+        settings: Settings
+    ) -> Result<Cluster, String> {
+        for address in settings.peers { _ = dialable(address)? }
+        let boxed: any Replica & Send = replica
+        return .ok(Cluster(
+            membership: membership,
+            replica: boxed,
+            clock: clock,
+            roster: roster,
+            beacon: roster.beacon,
+            settings: settings,
+            peers: Peers.new(settings.peers)
+        ))
+    }
+
+    /// Answer another node. Register this on a listener for nodes only. As a
+    /// second line of defence it refuses anything that a browser sent.
+    pub func accept(_ request: http.Request) -> http.UpgradeReply {
+        if request.headers.get("Origin").isSome || request.headers.get("Cookie").isSome {
+            return .refused(http.Response.statusOnly(403))
+        }
+        // The other end sends little, and may turn out to be a stranger.
+        let options = websocket.AcceptOptions(maxMessageBytes: maxPullBytes)
+        return websocket.accept(request, options: options) { channel in
+            match self.welcome(channel) {
+                case let .err(error) => logger().warn("turned a node away: " + error.description())
+                case let .ok(node) => {
+                    let ended = self.feed(channel, node)
+                    if self.stopping.read() == 0 { logger().info("\(node) stopped reading: " + ended.description()) }
+                }
+            }
+            return .ok(())
+        }
+    }
+
+    /// Follow every peer until `stop`, dialing again whenever a link breaks.
+    pub func run(until stop: tasks.Cancellation) {
+        withScope { scope in
+            for address in self.settings.peers {
+                scope.spawn { withoutOutcome(tasks.withCancellation(stop) { self.pursue(address) }) }
+            }
+            scope.spawn {
+                withoutOutcome(tasks.withCancellation(stop) { self.beat() })
+                // Readers wait on the beacon. Let them leave at once.
+                _ = self.stopping.add(1)
+                self.beacon.ring()
+            }
+        }
+    }
+
+    func beat() -> Result<Void, Never> {
+        while true {
+            tasks.sleep(milliseconds: self.settings.heartbeatMs)
+            self.beacon.ring()
+        }
+        return .ok(())
+    }
+
+    func pursue(_ address: String) -> Result<Void, Never> {
+        var pause = 100
+        while true {
+            let (error, lasted) = self.visit(address)
+            if self.peers.failed(address, error.description()) { logger().warn("no link to \(address): " + error.description()) }
+            pause = if lasted { 100 } else { (pause * 2).min(self.settings.maxPauseMs) }
+            // Spread out, so nodes that lost each other do not return in step.
+            tasks.sleep(milliseconds: pause / 2 + random.int(in: 0..<pause).unwrapOr(0))
+        }
+        return .ok(())
+    }
+
+    // Why the link ended, and whether there was one.
+    func visit(_ address: String) -> (LinkError, Bool) {
+        // A mixed list is fine, but settings for TLS are refused without it.
+        let trust = if address.hasPrefix("wss://") { self.settings.tlsConfig } else { nil }
+        let options = websocket.Options(tlsConfig: trust, timeoutMs: self.settings.timeoutMs, maxMessageBytes: maxPushBytes)
+        let opened = dialable(address).mapError { e in LinkError.refused(e) }.andThen { url in
+            websocket.connect(url, options: options).mapError { e in LinkError.connection(e.description()) }
+        }
+        match opened {
+            case let .err(error) => { return (error, false) }
+            case let .ok(socket) => {
+                return socket.use { channel in
+                    match self.greet(channel) {
+                        case let .err(error) => (error, false)
+                        case let .ok(node) => {
+                            self.peers.connected(address, node, now: self.clock.now())
+                            logger().info("linked to \(node) at \(address)")
+                            let ended = self.follow(channel, node, address)
+                            self.replica.lost(node)
+                            return (ended, true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every peer on the list, in the order given.
+    pub func status() -> [PeerStatus] {
+        let books = self.peers.books.read()
+        return self.settings.peers.map { address in
+            let known = books.peers[address] ?? Known()
+            let version = books.versions[known.node ?? ""] ?? Version.empty()
+            return PeerStatus(
+                address: address,
+                node: known.node,
+                connected: known.connected,
+                lastHeard: known.lastHeard,
+                waiting: self.replica.backlog(of: version),
+                trouble: known.trouble
+            )
+        }
+    }
+
+    /// False until each peer was either caught up with or found to be away
+    /// since this node started. Before that its copy may be old, so do not send
+    /// it any users. Being cut off later does not make a node unready.
+    pub func isReady() -> Bool { self.peers.isSettled() }
+}
+
+func withoutOutcome(_ result: Result<Void, CancellationError<Never>>) { _ = result }
+
+func logger() -> log.TextLogger { log.consoleLogger(target: "cluster") }
+
+/// The address to dial for a peer.
+func dialable(_ address: String) -> Result<String, String> {
+    let full = if address.hasPrefix("ws://") || address.hasPrefix("wss://") {
+        address
+    } else {
+        "ws://" + address
+    }
+    let host = full.split(separator: "://").last ?? ""
+    if host.isEmpty || address.contains("@") || host.contains("#") || host.contains("?") || (host.contains("/") && !host.hasSuffix("/")) {
+        return .err("a peer is written as host:port, ws://host:port or wss://host, not \(address)")
+    }
+    return .ok(full + if host.hasSuffix("/") { path.dropFirst(1) } else { path })
+}

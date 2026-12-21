@@ -82,10 +82,10 @@ export class World {
   // A browser profile of its own, so its own cookies.
   async person() { return (await this.call("Target.createBrowserContext")).browserContextId; }
 
-  async open(path, browserContextId, { width = 1280, height = 860, dark = false } = {}) {
+  async open(path, browserContextId, { width = 1280, height = 860, dark = false, base = this.base } = {}) {
     const { targetId } = await this.call("Target.createTarget", { url: "about:blank", browserContextId, width, height });
     const { sessionId } = await this.call("Target.attachToTarget", { targetId, flatten: true });
-    const page = new Page(this, sessionId, targetId);
+    const page = new Page(this, sessionId, targetId, base);
     await page.call("Runtime.enable");
     await page.call("Page.enable");
     await page.call("Emulation.setFocusEmulationEnabled", { enabled: true });

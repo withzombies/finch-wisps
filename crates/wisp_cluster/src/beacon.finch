@@ -1,0 +1,70 @@
+// Wakes every link that is waiting for something to send. Ringing says only
+// that there may be news, so rings that nobody has answered yet run together.
+
+class Bell {
+    let ringing: Mutex<Bool>
+    // Holds a permit exactly while `ringing` is true.
+    let permit: Semaphore
+}
+
+impl Bell {
+    static func new() -> Bell {
+        let permit = Semaphore(1)
+        permit.acquire()
+        return Bell(ringing: Mutex(false), permit: move permit)
+    }
+
+    func ring() {
+        let was = self.ringing.update { _ in true }
+        if !was { self.permit.release() }
+    }
+
+    /// Wait until the bell has rung since the last wait. For one task.
+    func wait() {
+        self.permit.acquire()
+        _ = self.ringing.update { _ in false }
+    }
+}
+
+struct Bells {
+    let bells: [Int: Bell]
+    let next: Int
+}
+
+/// Ring this after saving anything that other nodes should hear of.
+pub class Beacon {
+    let bells: Mutex<Bells>
+}
+
+impl Beacon {
+    pub static func new() -> Beacon { Beacon(bells: Mutex(Bells(bells: [:], next: 0))) }
+
+    pub func ring() {
+        for (_, bell) in self.bells.read().bells { bell.ring() }
+    }
+
+    func withBell<T>(_ body: (Bell) -> T) -> T {
+        let bell = Bell.new()
+        let id = self.bells.withLock { now in
+            (Bells(bells: now.bells.inserting(bell, forKey: now.next), next: now.next + 1), now.next)
+        }
+        // Cancelled only when the whole server stops, so nothing is leaked.
+        let result = body(bell)
+        _ = self.bells.update { now in now.copy(bells: now.bells.removing(id)) }
+        return result
+    }
+}
+
+@Test
+func ringsRunTogether() {
+    let beacon = Beacon.new()
+    beacon.withBell { bell in
+        for _ in 0..<5 { beacon.ring() }
+        bell.wait()
+        par let rung = beacon.ring()
+        bell.wait()
+        rung
+    }
+    beacon.ring()
+    #expect(beacon.bells.read().bells.isEmpty)
+}

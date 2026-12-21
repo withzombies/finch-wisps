@@ -1,0 +1,87 @@
+// Ledgers on a network that loses, delays, repeats and reorders messages and
+// splits in two. One seed decides everything, so any failure can be replayed.
+
+class Dice { var state: Int }
+
+impl Dice {
+    func roll(_ sides: Int) -> Int {
+        self.state = (self.state * 1103515245 + 12345) % 2147483648
+        return (self.state / 65536) % sides
+    }
+}
+
+enum Parcel {
+    case pull(from: Int, to: Int, version: Version)
+    case push(from: Int, to: Int, batch: Batch)
+}
+
+// Small batches, so that most are cut short.
+func smallBatch(_ ledger: Ledger, _ version: Version) -> Batch {
+    let lacking = ledger.lacking(version)
+    return Batch.cut(lacking.prefix(3), complete: lacking.count <= 3, holding: ledger.held())
+}
+
+@Test(arguments: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30])
+func ledgersAgreeAfterAnything(_ seed: Int) {
+    let dice = Dice(state: seed * 7919)
+    let clocks = [0, 3000, -4000].map { skew in Clock.manual(at: 1_000_000 + skew) }
+    let ledgers = ["a", "b", "c"].enumerated().map { pair in Ledger.new(node: pair.1, clock: clocks[pair.0]) }
+    var parcels: [Parcel] = []
+    var alone = -1
+    var made: [Entry] = []
+    for step in 0..<600 {
+        clocks.forEach { clock in clock.advance(by: dice.roll(20)) }
+        let from = dice.roll(3)
+        let to = (from + 1 + dice.roll(2)) % 3
+        let kind = dice.roll(10)
+        if step % 100 == 0 { alone = dice.roll(4) }
+        if step < 500 && kind < 2 {
+            made = made.appending(ledgers[from].add("\(step)"))
+        } else if kind < 6 {
+            parcels = parcels.appending(.pull(from: from, to: to, version: ledgers[from].held()))
+        } else if !parcels.isEmpty {
+            let pick = dice.roll(parcels.count)
+            let parcel = parcels[pick]
+            // One in five is delivered again later.
+            if dice.roll(5) != 0 { parcels = parcels.removing(at: pick) }
+            // One in five is lost.
+            if dice.roll(5) == 0 { continue }
+            match parcel {
+                case let .pull(from, to, version) => {
+                    if from == alone || to == alone { continue }
+                    parcels = parcels.appending(.push(from: to, to: from, batch: smallBatch(ledgers[to], version)))
+                }
+                case let .push(from, to, batch) => {
+                    if from == alone || to == alone { continue }
+                    batch.entries.forEach { entry in clocks[to].observe(entry.stamp) }
+                    _ = ledgers[to].receive(batch)
+                }
+            }
+            // Nobody may claim more than they have.
+            for ledger in ledgers {
+                let held = ledger.all()
+                let holding = ledger.held()
+                for entry in made { #expect(!holding.includes(entry) || held.contains(entry)) }
+            }
+        }
+    }
+    for _ in 0..<200 {
+        for reader in ledgers {
+            for writer in ledgers { _ = reader.receive(smallBatch(writer, reader.held())) }
+        }
+    }
+    let agreed = made.sorted(by: { a, b in a.isBefore(b) })
+    #expect(ledgers.allSatisfy { ledger in ledger.all() == agreed })
+}
+
+@Test
+func batchesStopShortAndSaySo() {
+    let entries = [Entry(node: "b", stamp: 5, body: "xx"), Entry(node: "a", stamp: 7, body: "xx"), Entry(node: "c", stamp: 7, body: "xx")]
+    let holding = Version(newest: ["a": 7, "b": 9, "c": 7])
+    let whole = Batch.cut(entries, complete: true, holding: holding)
+    #expect(whole.version == holding && whole.entries == entries)
+    let cut = Batch.cut(entries, complete: true, holding: holding, maxBytes: 4)
+    #expect(cut.entries.count == 2 && cut.version == Version(newest: ["a": 7, "b": 6, "c": 6]))
+    // One entry over the limit is sent alone.
+    #expect(Batch.cut(entries, complete: true, holding: holding, maxBytes: 1).entries.count == 1)
+}

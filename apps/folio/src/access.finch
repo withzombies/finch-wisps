@@ -58,16 +58,11 @@ pub struct Listing: Encode, Decode, Equatable, Debug {
     pub let changed: Int
 }
 
-let accessSchema = "CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, owner TEXT NOT NULL, link TEXT, changed INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS grants (document TEXT NOT NULL, account TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (document, account)); CREATE TABLE IF NOT EXISTS sites (site TEXT PRIMARY KEY, account TEXT NOT NULL); "
-
 impl Store {
     pub func createDocument(title: String, owner: Person) -> Result<String, StoreError> {
         let id = crypto.randomHex(12).mapError { _ in StoreError.entropy }?
-        _ = sql.exec(
-            self.pool,
-            "INSERT INTO documents (id, title, owner, link, changed) VALUES (?, ?, ?, NULL, ?)",
-            params: [.text(id), .text(title), .text(owner.id), .int(now())]
-        ).mapError { e in StoreError.database(e) }?
+        let made = DocumentRecord(owner: owner.id, title: title, created: self.now())
+        self.write { db in self.put(db, "document", id, .some(encoded(made)?)) }?
         return .ok(id)
     }
 
@@ -83,36 +78,21 @@ impl Store {
         guard let found else { return .ok(nil) }
         let (owner, link, granted) = found
         if owner == account { return .ok(.some(.owner)) }
-        guard let own = Role.named(granted ?? "") else { return .ok(Role.named(link ?? "")) }
-        // An open link never lowers what someone was given by name.
-        guard let open = Role.named(link ?? "") else { return .ok(.some(own)) }
-        return .ok(.some(if open.includes(own) { open } else { own }))
+        return .ok(widest(Role.named(granted ?? ""), Role.named(link ?? "")))
     }
 
     /// Give `person` a role, or take their access away when it is nil.
     pub func share(_ document: String, with person: Person, as role: Role?) -> Result<Void, StoreError> {
-        if let role {
-            _ = sql.exec(
-                self.pool,
-                "INSERT INTO grants (document, account, role) VALUES (?, ?, ?) ON CONFLICT (document, account) DO UPDATE SET role = excluded.role",
-                params: [.text(document), .text(person.id), .text(role.name())]
-            ).mapError { e in StoreError.database(e) }?
-        } else {
-            _ = sql.exec(
-                self.pool,
-                "DELETE FROM grants WHERE document = ? AND account = ?",
-                params: [.text(document), .text(person.id)]
-            ).mapError { e in StoreError.database(e) }?
-        }
-        return .ok(())
+        self.setAccess(document, person.id, role)
     }
 
     /// What anyone who is signed in and has the link may do. Nil closes it.
-    pub func setLink(_ document: String, to role: Role?) -> Result<Void, StoreError> {
-        let value: sql.SqlValue = if let role { .text(role.name()) } else { .nullValue }
-        _ = sql.exec(self.pool, "UPDATE documents SET link = ? WHERE id = ?", params: [value, .text(document)])
-            .mapError { e in StoreError.database(e) }?
-        return .ok(())
+    pub func setLink(_ document: String, to role: Role?) -> Result<Void, StoreError> { self.setAccess(document, anyone, role) }
+
+    // Add to the history. What was allowed until now must stay on record.
+    func setAccess(_ document: String, _ who: String, _ role: Role?) -> Result<Void, StoreError> {
+        let unique = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
+        return self.setFact("access", accessPrefix(document, who) + unique, role.map { role in role.name() })
     }
 
     pub func link(of document: String) -> Result<Role?, StoreError> {
@@ -166,12 +146,24 @@ pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -
             if (value ?? "").utf8.count > 16_384 { return false }
             if key == "title" { return role.includes(.editor) }
             if key.hasPrefix("resolved/") { return role.includes(.commenter) }
-            // comment/<thread>/<site>/<number>: only its author may change it.
-            let parts = key.split(separator: "/")
-            if parts.count != 4 || parts[0] != "comment" { return false }
-            return role.includes(.commenter) && ownSites.contains(parts[2])
+            // Only its author may change a comment.
+            guard let site = commentSite(key) else { return false }
+            return role.includes(.commenter) && ownSites.contains(site)
         }
     }
+}
+
+/// Whether `role` alone allows a change. For edits whose other conditions were
+/// checked when they were accepted.
+func allows(_ role: Role, _ change: wisp_crdt.Change) -> Bool {
+    let claimed = if case let .put(_, key, _) = change { key.split(separator: "/") } else { [] }
+    return permits(role, change, ownSites: claimed)
+}
+
+/// Whose comment a record is: comment/<thread>/<site>/<number>.
+func commentSite(_ key: String) -> String? {
+    let parts = key.split(separator: "/")
+    return if parts.count == 4 && parts[0] == "comment" { .some(parts[2]) } else { nil }
 }
 
 /// Attributes the editor understands. Others are refused.

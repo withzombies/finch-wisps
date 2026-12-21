@@ -6,5 +6,6 @@ node_modules/
 elm-stuff/
 apps/folio/client/public/elm.js
 *.sqlite
+apps/folio/.cluster/
 *.sqlite-shm
 *.sqlite-wal
