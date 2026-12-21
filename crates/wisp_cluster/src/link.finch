@@ -1,0 +1,189 @@
+// One link between two nodes. The dialer asks for what it lacks, and the
+// acceptor answers as soon as it has something, or with nothing after a short
+// while to show that it is alive. Each node dials all the others, so entries
+// flow both ways over two links.
+//
+// Asking and answering in turn has three uses. The reader sets the pace, so
+// nothing piles up for a slow one. What it asks for says what it already has,
+// so there are no acknowledgements to lose. And the dialer needs only one task,
+// which is what a TLS connection allows.
+
+import json
+import tasks
+import websocket
+
+/// Why a link ended.
+pub enum LinkError: Equatable {
+    case connection(String)
+    /// Nothing was heard for too long.
+    case silent
+    /// This node will not talk to that one.
+    case refused(String)
+    /// The application could not save or read entries.
+    case storage(String)
+}
+
+impl Display for LinkError {
+    func description() -> String {
+        match self {
+            case let .connection(why) => "the connection failed: " + why
+            case .silent => "it stopped answering"
+            case let .refused(why) => "refused: " + why
+            case let .storage(why) => "storage failed: " + why
+        }
+    }
+}
+
+struct Pull: Encode, Decode {
+    let version: Version
+    /// The last serial of the roster this reader has heard, or zero.
+    let heard: Int
+}
+
+struct Push: Encode, Decode {
+    let now: Int
+    let batch: Batch
+    let notices: [Notice]
+    let heard: Int
+}
+
+/// Bytes in one message. A batch is far smaller, unless one entry is not.
+let maxPushBytes = 33_554_432
+let maxPullBytes = 1_048_576
+
+func say<T: Encode>(_ channel: websocket.Connection, _ message: T, timeoutMs: Int) -> Result<Void, LinkError> {
+    let text = json.encode(message).mapError { _ in LinkError.refused("cannot encode a message") }?
+    return tasks.withTimeout(milliseconds: timeoutMs) { channel.send(text) }.mapError { e in broken(e) }
+}
+
+func hear<T: Decode>(_ channel: websocket.Connection, timeoutMs: Int) -> Result<T, LinkError> {
+    let message = tasks.withTimeout(milliseconds: timeoutMs) { channel.receive() }.mapError { e in broken(e) }?
+    guard case let .text(text) = message else { return .err(.connection("closed by the other end")) }
+    let decoded: Result<T, JsonError> = json.decode(text)
+    return decoded.mapError { _ in LinkError.refused("it sent something unreadable") }
+}
+
+func broken(_ error: TimeoutError<websocket.WebSocketError>) -> LinkError {
+    match error {
+        case .expired => .silent
+        case let .operation(e) => .connection(e.description())
+    }
+}
+
+impl Cluster {
+    /// Speak first and learn who answered.
+    func greet(_ channel: websocket.Connection) -> Result<String, LinkError> {
+        let limit = self.settings.timeoutMs
+        let mine = self.membership.hello()?
+        say(channel, mine, timeoutMs: limit)?
+        let theirs: Hello = hear(channel, timeoutMs: limit)?
+        self.membership.check(theirs)?
+        let exchange = Exchange(dialer: mine, acceptor: theirs)
+        say(channel, self.membership.prove(.dialer, exchange, now: self.clock.now()), timeoutMs: limit)?
+        let answer: Answer = hear(channel, timeoutMs: limit)?
+        if !self.membership.accepts(answer, from: .acceptor, exchange) { return .err(.refused("it does not know the cluster's secret")) }
+        self.checkClock(answer.now)?
+        return .ok(theirs.node)
+    }
+
+    func welcome(_ channel: websocket.Connection) -> Result<String, LinkError> {
+        let limit = self.settings.timeoutMs
+        let theirs: Hello = hear(channel, timeoutMs: limit)?
+        self.membership.check(theirs)?
+        let mine = self.membership.hello()?
+        say(channel, mine, timeoutMs: limit)?
+        let exchange = Exchange(dialer: theirs, acceptor: mine)
+        let answer: Answer = hear(channel, timeoutMs: limit)?
+        if !self.membership.accepts(answer, from: .dialer, exchange) { return .err(.refused("it does not know the cluster's secret")) }
+        // Answer before judging the time, so that both ends can log the reason.
+        say(channel, self.membership.prove(.acceptor, exchange, now: self.clock.now()), timeoutMs: limit)?
+        self.checkClock(answer.now)?
+        return .ok(theirs.node)
+    }
+
+    /// Stamps decide what was done first, so a node whose clock is far off
+    /// would have its edits judged at the wrong time.
+    func checkClock(_ theirs: Int) -> Result<Void, LinkError> {
+        // Compared before subtracting, since the number came from outside.
+        let ours = self.clock.now()
+        if theirs < 0 || theirs > ours * 2 { return .err(.refused("its clock makes no sense")) }
+        let off = theirs - ours
+        if off.abs() <= self.settings.maxSkewMs { return .ok(()) }
+        let direction = if off > 0 { "ahead of" } else { "behind" }
+        return .err(.refused("its clock is \(off.abs() / 1000) seconds \(direction) this one. Set both by the same time server"))
+    }
+
+    /// Read everything `node` has to say until the link breaks.
+    func follow(_ channel: websocket.Connection, _ node: String, _ address: String) -> LinkError {
+        var heard = 0
+        while true {
+            match self.pull(channel, node, heard) {
+                case let .ok((serial, current)) => {
+                    heard = serial
+                    self.peers.heard(address, node, current: current, now: self.clock.now())
+                }
+                case let .err(error) => { return error }
+            }
+        }
+        return .silent
+    }
+
+    // The new serial, and whether this node now has all that the other had.
+    func pull(_ channel: websocket.Connection, _ node: String, _ heard: Int) -> Result<(Int, Bool), LinkError> {
+        let version = self.replica.version().mapError { e in LinkError.storage(e) }?
+        say(channel, Pull(version: version, heard: heard), timeoutMs: self.settings.timeoutMs)?
+        let push: Push = hear(channel, timeoutMs: self.settings.timeoutMs)?
+        self.checkClock(push.now)?
+        let news = push.batch.isNews(to: version)
+        if news {
+            for (origin, stamp) in push.batch.version.newest { self.checkStamp(stamp, origin)? }
+            for entry in push.batch.entries { self.checkStamp(entry.stamp, entry.node)? }
+            self.replica.receive(push.batch).mapError { e in LinkError.storage(e) }?
+            // What came from one node must go on to the rest.
+            self.beacon.ring()
+        }
+        if !push.notices.isEmpty { self.replica.noticed(push.notices, from: node) }
+        return .ok((push.heard, !news))
+    }
+
+    func checkStamp(_ stamp: Int, _ origin: String) -> Result<Void, LinkError> {
+        if stamp < 0 || self.clock.lead(of: stamp) > self.settings.maxSkewMs {
+            return .err(.refused("it passed on an entry that \(printable(origin)) accepted in the future, so that node's clock is wrong or was"))
+        }
+        self.clock.observe(stamp)
+        return .ok(())
+    }
+
+    /// Answer one reader until the link breaks.
+    func feed(_ channel: websocket.Connection, _ node: String) -> LinkError {
+        self.beacon.withBell { bell in
+            while true {
+                if case let .err(error) = self.answer(channel, node, bell) { return error }
+            }
+            return .silent
+        }
+    }
+
+    func answer(_ channel: websocket.Connection, _ node: String, _ bell: Bell) -> Result<Void, LinkError> {
+        // Generous, because the reader saves a batch before it asks again.
+        let pull: Pull = hear(channel, timeoutMs: self.settings.timeoutMs * 4)?
+        self.peers.reads(node, pull.version, now: self.clock.now())
+        self.replica.confirmed(pull.version, by: node)
+        var push = self.compose(pull)?
+        if push.notices.isEmpty && !push.batch.isNews(to: pull.version) {
+            bell.wait()
+            if self.stopping.read() > 0 { return .err(.connection("this node is stopping")) }
+            push = self.compose(pull)?
+        }
+        return say(channel, push, timeoutMs: self.settings.timeoutMs)
+    }
+
+    func compose(_ pull: Pull) -> Result<Push, LinkError> {
+        let batch = self.replica.missing(from: pull.version).mapError { e in LinkError.storage(e) }?
+        guard let changes = self.roster.changes(after: pull.heard) else { return .err(.refused("it fell too far behind")) }
+        return .ok(Push(now: self.clock.now(), batch: batch, notices: changes.0, heard: changes.1))
+    }
+}
+
+/// Make text from another node safe to log.
+func printable(_ text: String) -> String { if isNodeName(text) { text } else { "a node with a strange name" } }

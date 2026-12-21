@@ -1,0 +1,75 @@
+// What is known about each configured peer, for readiness, metrics and logs.
+
+/// One peer as this node sees it.
+pub struct PeerStatus: Encode, Decode, Equatable, Debug {
+    /// The address this node was told to dial.
+    pub let address: String
+    /// Its name, once it has answered.
+    pub let node: String?
+    pub let connected: Bool
+    /// When it last sent anything, in milliseconds since 1970, or nil.
+    pub let lastHeard: Int?
+    /// Entries this node has that the peer is not known to have.
+    pub let waiting: Int
+    /// Why the last link ended, while there is none.
+    pub let trouble: String?
+}
+
+struct Known {
+    let node: String? = nil
+    let connected: Bool = false
+    let lastHeard: Int? = nil
+    let trouble: String? = nil
+    // Whether the first attempt has either failed or caught up.
+    let settled: Bool = false
+}
+
+struct Books {
+    let peers: [String: Known]
+    // What each node said it had when it last asked.
+    let versions: [String: Version]
+}
+
+class Peers {
+    let books: Mutex<Books>
+}
+
+impl Peers {
+    static func new(_ addresses: [String]) -> Peers {
+        var peers: [String: Known] = [:]
+        for address in addresses { peers[address] = Known() }
+        return Peers(books: Mutex(Books(peers: peers, versions: [:])))
+    }
+
+    func update(_ address: String, _ change: (Known) -> Known) {
+        self.books.withLock { now in
+            let known = now.peers[address] ?? Known()
+            return (now.copy(peers: now.peers.inserting(change(known), forKey: address)), ())
+        }
+    }
+
+    func connected(_ address: String, _ node: String, now: Int) {
+        self.update(address) { known in known.copy(node: .some(node), connected: true, lastHeard: .some(now), trouble: nil) }
+    }
+
+    func heard(_ address: String, _ node: String, current: Bool, now: Int) {
+        self.update(address) { known in known.copy(lastHeard: .some(now), settled: known.settled || current) }
+    }
+
+    /// Returns whether this is news, so that a peer that stays away is logged once.
+    func failed(_ address: String, _ trouble: String) -> Bool {
+        self.books.withLock { now in
+            let known = now.peers[address] ?? Known()
+            let next = known.copy(connected: false, trouble: .some(trouble), settled: true)
+            return (now.copy(peers: now.peers.inserting(next, forKey: address)), known.trouble != .some(trouble))
+        }
+    }
+
+    func reads(_ node: String, _ version: Version, now: Int) {
+        self.books.withLock { books in
+            (books.copy(versions: books.versions.inserting(version, forKey: node)), ())
+        }
+    }
+
+    func isSettled() -> Bool { self.books.read().peers.values().allSatisfy { known in known.settled } }
+}

@@ -1,0 +1,31 @@
+// What an application supplies. This package moves entries and notices between
+// nodes and never looks inside them.
+
+/// The application's storage, as the cluster sees it. Calls come from several
+/// tasks at once. An error ends the link, which is then opened again.
+pub trait Replica: Send {
+    /// What this node holds.
+    func version() -> Result<Version, String>
+
+    /// Entries that a node holding `version` lacks, oldest first, whichever
+    /// node they came from. Read them and this node's version in one snapshot
+    /// and use `Batch.cut`. When the reader lacks nothing, return no entries.
+    func missing(from version: Version) -> Result<Batch, String>
+
+    /// Save the entries and join `batch.version` into this node's version, all
+    /// in one transaction. Entries may repeat ones that are already here.
+    func receive(_ batch: Batch) -> Result<Void, String>
+
+    /// How many entries a node holding `version` lacks, for the metrics.
+    func backlog(of version: Version) -> Int
+
+    /// `node` holds everything in `version`, so that much survives the loss of
+    /// this node.
+    func confirmed(_ version: Version, by node: String)
+
+    /// Another node changed some of its notices. See `Roster`.
+    func noticed(_ changes: [Notice], from node: String)
+
+    /// The link to `node` broke, so nothing it announced is known to hold.
+    func lost(_ node: String)
+}

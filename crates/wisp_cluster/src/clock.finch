@@ -1,0 +1,72 @@
+// A hybrid logical clock. Its stamps follow real time, so people can read them,
+// and also cause and effect, so whatever a node does after hearing of an event
+// has a later stamp than that event, even when its own clock runs behind.
+//
+// A stamp is one integer: milliseconds since 1970 times 65536, plus a counter
+// for what happens within one millisecond.
+
+import datetime
+
+let ticksPerMilli = 65_536
+
+/// Gives out stamps. Share one among all the tasks of a node.
+pub class Clock {
+    let last: Mutex<Int>
+    // Time in milliseconds for tests, or -1 to follow the system clock.
+    let fixed: Atomic<Int>
+}
+
+impl Clock {
+    /// A clock that follows the system's. `after` is the newest stamp this node
+    /// has saved, so that a restart cannot give out an older one.
+    pub static func system(after: Int = 0) -> Clock { Clock(last: Mutex(after), fixed: Atomic(-1)) }
+
+    /// A clock that moves only when a test says so.
+    pub static func manual(at millis: Int) -> Clock { Clock(last: Mutex(0), fixed: Atomic(millis)) }
+
+    /// Move a manual clock forward, or back when `millis` is negative.
+    pub func advance(by millis: Int) { _ = self.fixed.add(millis) }
+
+    /// This computer's idea of the time, in milliseconds since 1970.
+    pub func now() -> Int {
+        let fixed = self.fixed.read()
+        return if fixed >= 0 { fixed } else { datetime.Instant.now().toEpochMillis().unwrapOr(0) }
+    }
+
+    /// A stamp later than every stamp given out or observed here.
+    pub func tick() -> Int {
+        let time = self.now() * ticksPerMilli
+        return self.last.withLock { last in
+            let next = time.max(last + 1)
+            return (next, next)
+        }
+    }
+
+    /// Make every later `tick` exceed `stamp`, which another node gave out.
+    /// Refuse a stamp from far in the future first. See `lead`.
+    pub func observe(_ stamp: Int) {
+        self.last.withLock { last in (last.max(stamp), ()) }
+    }
+
+    /// How many milliseconds `stamp` is ahead of this computer's time.
+    pub func lead(of stamp: Int) -> Int { millis(of: stamp) - self.now() }
+}
+
+/// The time part of a stamp, in milliseconds since 1970.
+pub func millis(of stamp: Int) -> Int { stamp / ticksPerMilli }
+
+/// The first stamp of a millisecond.
+pub func stamp(ofMillis millis: Int) -> Int { millis * ticksPerMilli }
+
+@Test
+func stampsIncreaseEvenWhenTimeDoesNot() {
+    let clock = Clock.manual(at: 1000)
+    let first = clock.tick()
+    #expect(first == stamp(ofMillis: 1000) && clock.tick() == first + 1)
+    clock.advance(by: -500)
+    #expect(clock.tick() == first + 2)
+    clock.advance(by: 1500)
+    #expect(millis(of: clock.tick()) == 2000)
+    clock.observe(stamp(ofMillis: 3000))
+    #expect(clock.tick() == stamp(ofMillis: 3000) + 1 && clock.lead(of: stamp(ofMillis: 3000)) == 1000)
+}

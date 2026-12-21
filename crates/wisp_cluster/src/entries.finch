@@ -1,0 +1,92 @@
+// What nodes exchange. Everything a node accepts from its users becomes an
+// entry with a stamp of its own, and nodes pass entries on in the order of
+// their stamps. That is enough to describe what a node holds by one number for
+// each origin, however many entries there are.
+
+/// One thing that `node` accepted at `stamp`. Only the application reads `body`.
+pub struct Entry: Encode, Decode, Equatable, Debug {
+    pub let node: String
+    pub let stamp: Int
+    pub let body: String
+}
+
+impl Entry {
+    /// The order in which entries are sent, applied and sorted everywhere.
+    pub func isBefore(_ other: Entry) -> Bool {
+        if self.stamp != other.stamp { return self.stamp < other.stamp }
+        return self.node < other.node
+    }
+}
+
+/// The newest stamp held from each node. It stands for every entry from that
+/// node up to the stamp, except those that a later or better entry replaced.
+pub struct Version: Encode, Decode, Equatable, Debug {
+    pub let newest: [String: Int]
+}
+
+impl Version {
+    pub static func empty() -> Version { Version(newest: [:]) }
+
+    pub func stamp(of node: String) -> Int { self.newest[node] ?? 0 }
+
+    pub func includes(_ entry: Entry) -> Bool { entry.stamp <= self.stamp(of: entry.node) }
+
+    /// Whether this holds everything `other` does.
+    pub func covers(_ other: Version) -> Bool {
+        for (node, stamp) in other.newest {
+            if stamp > self.stamp(of: node) { return false }
+        }
+        return true
+    }
+
+    /// Both together.
+    pub func joined(with other: Version) -> Version {
+        var newest = self.newest
+        for (node, stamp) in other.newest { newest[node] = stamp.max(newest[node] ?? 0) }
+        return Version(newest: newest)
+    }
+
+    /// Nodes from which `other` has something newer.
+    pub func behind(_ other: Version) -> [String] {
+        other.newest.keys().filter { node in other.stamp(of: node) > self.stamp(of: node) }.sorted()
+    }
+}
+
+/// Entries for a node that lacks them. A node holding what the reader said it
+/// held reaches `version` by applying them.
+pub struct Batch: Encode, Decode, Equatable, Debug {
+    pub let entries: [Entry]
+    pub let version: Version
+}
+
+/// Limits on one batch, so that a long absence is made up for in many messages.
+pub let maxBatchEntries = 500
+pub let maxBatchBytes = 4_194_304
+
+impl Batch {
+    /// Cut a batch from `lacking`: entries the reader lacks, in order and with
+    /// no gaps. Pass `complete` when nothing the reader lacks comes after them.
+    /// `holding` is what this node holds, read in the same snapshot.
+    pub static func cut(_ lacking: [Entry], complete: Bool, holding: Version, maxBytes: Int = maxBatchBytes) -> Batch {
+        var count = 0
+        var bytes = 0
+        for entry in lacking {
+            // One that is too large on its own still has to go.
+            if count > 0 && (count == maxBatchEntries || bytes + entry.body.utf8.count > maxBytes) { break }
+            bytes += entry.body.utf8.count
+            count += 1
+        }
+        if complete && count == lacking.count { return Batch(entries: lacking, version: holding) }
+        guard count > 0 else { return Batch(entries: [], version: Version.empty()) }
+        let last = lacking[count - 1]
+        // Everything ordered up to the last entry sent is accounted for.
+        var newest: [String: Int] = [:]
+        for (node, stamp) in holding.newest {
+            newest[node] = stamp.min(if node <= last.node { last.stamp } else { last.stamp - 1 })
+        }
+        return Batch(entries: lacking.prefix(count), version: Version(newest: newest))
+    }
+
+    /// Whether this would tell a node holding `version` anything.
+    pub func isNews(to version: Version) -> Bool { !self.entries.isEmpty || !version.covers(self.version) }
+}

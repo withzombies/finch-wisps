@@ -1,0 +1,144 @@
+// Real links over real sockets, all within this process.
+
+func must<T>(_ value: T?) -> T {
+    precondition(value.isSome)
+    guard let value else { return must(value) }
+    return value
+}
+
+struct Station {
+    let ledger: Ledger
+    let cluster: Cluster
+    let roster: Roster
+}
+
+func member(_ node: String, _ secret: String = "0123456789abcdef0123456789abcdef") -> Membership {
+    must(Membership.new(node: node, secret: secret).ok())
+}
+
+func station(_ node: String, _ peers: [String], secret: String = "0123456789abcdef0123456789abcdef", skew: Int = 0) -> Station {
+    let clock = Clock.manual(at: 1_000_000_000 + skew)
+    let ledger = Ledger.new(node: node, clock: clock)
+    let roster = Roster.new(Beacon.new())
+    let settings = Settings(peers: peers, heartbeatMs: 50, timeoutMs: 3000, maxPauseMs: 200)
+    let cluster = must(Cluster.new(member(node, secret), ledger, clock: clock, roster: roster, settings: settings).ok())
+    return Station(ledger: ledger, cluster: cluster, roster: roster)
+}
+
+func listener() -> http.Server {
+    must(http.Server.bind("127.0.0.1:0", maxInFlight: 16).ok())
+}
+
+func serve(_ server: http.Server, _ station: Station, _ stop: tasks.Cancellation) {
+    let router = http.Router.builder().upgrade(path) { route in station.cluster.accept(route.request) }.build()
+    if let router = router.ok() { _ = server.serve(router, until: stop) }
+}
+
+func eventually(_ check: () -> Bool) -> Bool {
+    for _ in 0..<1000 {
+        if check() { return true }
+        tasks.sleep(milliseconds: 10)
+    }
+    return false
+}
+
+func withPair(_ first: Station, _ second: Station, _ ports: (http.Server, http.Server), _ body: () -> Void) {
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        scope.spawn { serve(ports.0, first, stop) }
+        scope.spawn { serve(ports.1, second, stop) }
+        scope.spawn { first.cluster.run(until: stop) }
+        scope.spawn { second.cluster.run(until: stop) }
+        body()
+        stop.cancel()
+    }
+}
+
+func addressOf(_ server: http.Server) -> String { "127.0.0.1:\(server.localPort())" }
+
+@Test
+func linkedNodesShareEntriesAndNotices() {
+    let ports = (listener(), listener())
+    let north = station("north", [addressOf(ports.1)])
+    let south = station("south", [addressOf(ports.0)])
+    let first = north.ledger.add("made before they met")
+    north.roster.announce("visitor", .some("ada"))
+    withPair(north, south, ports) {
+        #expect(eventually { south.ledger.all().count == 1 && south.ledger.announced(by: "north") == ["visitor": "ada"] })
+        let reply = south.ledger.add("an answer")
+        south.roster.announce("anything", nil)
+        #expect(reply.stamp > first.stamp)
+        #expect(eventually { north.ledger.all() == [first, reply] })
+        #expect(eventually { north.ledger.safeStamp() >= first.stamp })
+        north.roster.announce("visitor", nil)
+        #expect(eventually { south.ledger.announced(by: "north").isEmpty })
+        #expect(eventually { north.cluster.isReady() && south.cluster.isReady() })
+        #expect(eventually { north.cluster.status().allSatisfy { peer in peer.connected && peer.node == .some("south") && peer.waiting == 0 } })
+    }
+}
+
+@Test
+func aNodeWithAnotherSecretLearnsNothing() {
+    let ports = (listener(), listener())
+    let north = station("north", [addressOf(ports.1)])
+    let spy = station("spy", [addressOf(ports.0)], secret: "ffffffffffffffffffffffffffffffff")
+    _ = north.ledger.add("private")
+    withPair(north, spy, ports) {
+        #expect(eventually { north.cluster.status()[0].trouble.isSome && spy.cluster.status()[0].trouble.isSome })
+        #expect(spy.ledger.all().isEmpty)
+    }
+}
+
+@Test
+func aNodeWithAWrongClockIsRefused() {
+    let ports = (listener(), listener())
+    let north = station("north", [addressOf(ports.1)])
+    let late = station("late", [addressOf(ports.0)], skew: -60_000)
+    _ = late.ledger.add("too early")
+    withPair(north, late, ports) {
+        #expect(eventually { (north.cluster.status()[0].trouble ?? "").contains("60 seconds behind this one") })
+        #expect(eventually { (late.cluster.status()[0].trouble ?? "").contains("60 seconds ahead of this one") })
+        #expect(north.ledger.all().isEmpty)
+    }
+}
+
+@Test
+func handshakesCannotBeReplayedOrReflected() {
+    let north = member("north")
+    let south = member("south")
+    guard let a = north.hello().ok(), let b = south.hello().ok(), let c = south.hello().ok() else {
+        #expect(false)
+        return
+    }
+    let exchange = Exchange(dialer: a, acceptor: b)
+    let proof = north.prove(.dialer, exchange, now: 5)
+    #expect(south.accepts(proof, from: .dialer, exchange))
+    // Sent back to whoever made it, used in a later handshake, by another node,
+    // with another time, or by someone with another secret.
+    #expect(!north.accepts(proof, from: .acceptor, exchange))
+    #expect(!south.accepts(proof, from: .dialer, Exchange(dialer: a, acceptor: c)))
+    #expect(!south.accepts(proof, from: .dialer, Exchange(dialer: a.copy(node: "west"), acceptor: b)))
+    #expect(!south.accepts(proof.copy(now: 6), from: .dialer, exchange))
+    #expect(!member("south", "another secret of at least 32 bytes").accepts(proof, from: .dialer, exchange))
+    #expect(!south.accepts(Answer(now: 5, proof: ""), from: .dialer, exchange))
+    #expect(north.check(a).isErr && north.check(b).isOk && north.check(b.copy(node: "a\nb")).isErr)
+    #expect(Membership.new(node: "north", secret: "short").isErr)
+}
+
+@Test
+func browsersAreTurnedAway() {
+    let north = station("north", [])
+    let opening = http.Request.get(path).withHeader("Origin", "http://127.0.0.1")
+    guard case let .refused(response) = north.cluster.accept(opening) else {
+        #expect(false)
+        return
+    }
+    #expect(response.status == 403)
+}
+
+@Test
+func peersAreAddresses() {
+    #expect(dialable("10.0.0.2:7000") == .ok("ws://10.0.0.2:7000/cluster"))
+    #expect(dialable("wss://south.example/") == .ok("wss://south.example/cluster"))
+    for bad in ["", "ws://", "wss://a/b", "me@host:1", "host:1#x"] { #expect(dialable(bad).isErr) }
+}

@@ -1,0 +1,76 @@
+// The smallest possible application: a set of entries in memory. Use it in
+// tests, and as the example to follow when writing a `Replica` over a database.
+
+/// Entries kept in memory, which every linked ledger ends up sharing.
+pub actor Ledger {
+    let node: String
+    let clock: Clock
+    var entries: [Entry] = []
+    var holding: Version
+    var notices: [String: [String: String]]
+    var safe: Int = 0
+}
+
+impl Ledger {
+    pub static func new(node: String, clock: Clock) -> Ledger {
+        Ledger(node: node, clock: clock, holding: Version.empty(), notices: [:])
+    }
+
+    /// Accept something from a user of this node.
+    pub func add(_ body: String) -> Entry {
+        // Stamp and save in one turn, or a reader could pass over an entry
+        // that was stamped earlier and saved later.
+        let entry = Entry(node: self.node, stamp: self.clock.tick(), body: body)
+        self.insert(entry)
+        self.holding = self.holding.joined(with: Version(newest: [entry.node: entry.stamp]))
+        return entry
+    }
+
+    /// Everything held, in the order all nodes agree on.
+    pub func all() -> [Entry] { self.entries }
+
+    func held() -> Version { self.holding }
+
+    /// What `node` announces now, as far as this node knows.
+    pub func announced(by node: String) -> [String: String] { self.notices[node] ?? [:] }
+
+    /// The newest of this node's own stamps that another node is known to hold.
+    pub func safeStamp() -> Int { self.safe }
+
+    func insert(_ entry: Entry) {
+        var at = self.entries.count
+        while at > 0 && entry.isBefore(self.entries[at - 1]) { at -= 1 }
+        if at > 0 && self.entries[at - 1] == entry { return }
+        self.entries = self.entries.inserting(entry, at: at)
+    }
+
+    func lacking(_ version: Version) -> [Entry] { self.entries.filter { entry in !version.includes(entry) } }
+}
+
+impl Replica for Ledger {
+    func version() -> Result<Version, String> { .ok(self.holding) }
+
+    func missing(from version: Version) -> Result<Batch, String> {
+        .ok(Batch.cut(self.lacking(version), complete: true, holding: self.holding))
+    }
+
+    func receive(_ batch: Batch) -> Result<Void, String> {
+        for entry in batch.entries { self.insert(entry) }
+        self.holding = self.holding.joined(with: batch.version)
+        return .ok(())
+    }
+
+    func backlog(of version: Version) -> Int { self.lacking(version).count }
+
+    func confirmed(_ version: Version, by node: String) { self.safe = self.safe.max(version.stamp(of: self.node)) }
+
+    func noticed(_ changes: [Notice], from node: String) {
+        var known = self.notices[node] ?? [:]
+        for change in changes {
+            known = if let value = change.value { known.inserting(value, forKey: change.key) } else { known.removing(change.key) }
+        }
+        self.notices[node] = known
+    }
+
+    func lost(_ node: String) { self.notices = self.notices.removing(node) }
+}
