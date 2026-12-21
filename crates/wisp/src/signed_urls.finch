@@ -34,12 +34,13 @@ impl SignedUrls {
     /// Sign a target for one method only, so a link that shows something
     /// cannot also delete it.
     pub func sign(_ target: String, method: http.Method, expiresInSeconds: Int) -> Result<String, Abort> {
-        if !target.hasPrefix("/") || target.contains("#") {
-            return .err(Abort.internal("a signed link needs a path without a fragment"))
+        // Browsers read `//name/path` as a link to another host.
+        if !target.hasPrefix("/") || target.hasPrefix("//") || target.contains("#") {
+            return .err(Abort.internal("a signed link needs a path without a host or fragment"))
         }
         guard let key = self.keys.keys.first else { return .err(Abort.internal("no signing key")) }
         let joint = if target.contains("?") { "&" } else { "?" }
-        let url = "\(target)\(joint)expires=\(epochSeconds(self.clock) + expiresInSeconds)"
+        let url = "\(target)\(joint)expires=\(epochSeconds(self.clock).saturatingAdd(expiresInSeconds))"
         let tag = macText(key.urlMac, signedMessage(method, url))?
         return .ok(url + "&signature=" + tag)
     }
@@ -50,7 +51,11 @@ impl SignedUrls {
         guard let parts = strings.splitLast(target, separator: "&signature=") else { return false }
         let (url, tag) = parts
         for key in self.keys.keys {
-            if !macMatches(key.urlMac, signedMessage(method, url), tag) { continue }
+            // Browsers and link checkers probe a GET link with HEAD, which
+            // reveals less. A HEAD link does not open GET.
+            let signed = macMatches(key.urlMac, signedMessage(method, url), tag) ||
+                (method == .head && macMatches(key.urlMac, signedMessage(.get, url), tag))
+            if !signed { continue }
             // The last `expires` is the one `sign` added.
             guard let tail = strings.splitLast(url, separator: "expires=") else { return false }
             guard let limit = strings.parseInt(tail.1).ok() else { return false }
@@ -80,8 +85,4 @@ impl Middleware for RequireSignedUrl {
     func name() -> String { "signed-url" }
 }
 
-// Browsers and link checkers probe with HEAD, which reveals less than GET.
-func signedMessage(_ method: http.Method, _ url: String) -> String {
-    let verb: http.Method = if method == .head { .get } else { method }
-    return verb.asString() + "\n" + url
-}
+func signedMessage(_ method: http.Method, _ url: String) -> String { method.asString() + "\n" + url }

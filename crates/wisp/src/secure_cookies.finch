@@ -109,7 +109,7 @@ impl EncryptedCookies {
 // Zero stands for a cookie that lasts as long as the browser keeps it.
 func cookieExpiry(_ cookie: Cookie, now: Int) -> Int {
     guard let age = cookie.maxAgeSeconds else { return 0 }
-    return now + age
+    return now.saturatingAdd(age)
 }
 
 func stillFresh(_ expires: String, now: Int) -> Bool {

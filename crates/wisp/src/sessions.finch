@@ -16,6 +16,8 @@
 // ```
 
 import datetime
+import http
+import strings
 
 // An id is 32 random bytes in hexadecimal.
 let sessionIdLength = 64
@@ -80,7 +82,7 @@ impl Sessions {
     /// The request's session, or `nil` when it has none that is still valid.
     /// Reading a session postpones its idle expiry.
     pub func current(_ req: Request) -> Result<Session?, Abort> {
-        guard let found = self.find(req)? else { return .ok(nil) }
+        guard let found = self.find(self.presented(req))? else { return .ok(nil) }
         return .ok(.some(found.session))
     }
 
@@ -90,7 +92,7 @@ impl Sessions {
     /// signs nobody in.
     pub func signIn(_ req: Request, _ principal: Principal, on reply: Reply) -> Reply {
         if reply.isErr { return reply }
-        let old = self.find(req)?
+        let old = self.find(self.latest(req, reply))?
         var data: [String: String] = [:]
         if let old {
             // Data left by another account must not leak into this one.
@@ -99,15 +101,16 @@ impl Sessions {
         }
         let secret = self.start(.some(principal.id), data)?
         if let old { self.store.delete(old.key)? }
-        return withCookie(reply, self.cookie(secret, maxAge: self.lifetime))
+        return self.settingCookie(reply, self.cookie(secret, maxAge: self.lifetime))
     }
 
     /// End the request's session and clear its cookie.
     pub func signOut(_ req: Request, on reply: Reply) -> Reply {
         if let secret = self.presented(req) { self.store.delete(SecretToken.hash(of: secret))? }
+        if let secret = self.latest(req, reply) { self.store.delete(SecretToken.hash(of: secret))? }
         let cleared = self.cookie("", maxAge: 0)
         return match reply {
-            case .ok(_) => withCookie(reply, cleared)
+            case .ok(_) => self.settingCookie(reply, cleared)
             case let .err(abort) => .err(abort.withHeader("Set-Cookie", cleared.headerValue()))
         }
     }
@@ -128,7 +131,7 @@ impl Sessions {
     /// nothing.
     pub func put(_ req: Request, _ values: [String: String], on reply: Reply) -> Reply {
         if reply.isErr { return reply }
-        let found = self.find(req)?
+        let found = self.find(self.latest(req, reply))?
         var data: [String: String] = [:]
         if let found { data = found.session.data }
         for (name, value) in values { data[name] = value }
@@ -139,12 +142,12 @@ impl Sessions {
             return reply
         }
         let secret = self.start(nil, data)?
-        return withCookie(reply, self.cookie(secret, maxAge: self.lifetime))
+        return self.settingCookie(reply, self.cookie(secret, maxAge: self.lifetime))
     }
 
     /// Forget one remembered value.
     pub func forget(_ req: Request, _ name: String) -> Result<Void, Abort> {
-        guard let found = self.find(req)? else { return .ok(()) }
+        guard let found = self.find(self.presented(req))? else { return .ok(()) }
         _ = self.store.save(found.key, data: found.session.data.removing(name))?
         return .ok(())
     }
@@ -157,13 +160,13 @@ impl Sessions {
         return .ok(token.secret)
     }
 
-    func find(_ req: Request) -> Result<FoundSession?, Abort> {
-        guard let secret = self.presented(req) else { return .ok(nil) }
+    func find(_ presented: String?) -> Result<FoundSession?, Abort> {
+        guard let secret = presented else { return .ok(nil) }
         let key = SecretToken.hash(of: secret)
         let now = epochSeconds(self.clock)
         guard let session = self.store.load(key, now: now)? else { return .ok(nil) }
         // Checked here too, in case a store forgets to or the limits were lowered.
-        if session.expiresAt <= now || session.createdAt + self.lifetime <= now { return .ok(nil) }
+        if session.expiresAt <= now || session.createdAt.saturatingAdd(self.lifetime) <= now { return .ok(nil) }
         let later = self.expiry(createdAt: session.createdAt, now: now)
         // Writing on every request would be wasteful, so wait for a tenth of the idle time.
         if later - session.expiresAt > self.idle / 10 {
@@ -174,14 +177,41 @@ impl Sessions {
     }
 
     func expiry(createdAt: Int, now: Int) -> Int {
-        let idle = now + self.idle
-        let last = createdAt + self.lifetime
+        let idle = now.saturatingAdd(self.idle)
+        let last = createdAt.saturatingAdd(self.lifetime)
         return if idle < last { idle } else { last }
     }
 
     func presented(_ req: Request) -> String? {
         guard let secret = req.cookie(self.cookieName()), secret.utf8.count == sessionIdLength else { return nil }
         return .some(secret)
+    }
+
+    // The id the browser will hold once `reply` arrives. Calls can be nested, as
+    // in `put(req, values, on: signIn(req, user, on: reply))`, and the outer one
+    // must work on the session that the inner one started.
+    func latest(_ req: Request, _ reply: Reply) -> String? {
+        let set = reply.ok()?.headers?.getAll("Set-Cookie") ?? []
+        guard let last = set.filter({ line in self.setsOurCookie(line) }).last else { return self.presented(req) }
+        let pair = strings.splitOnce(last, separator: ";")?.0 ?? last
+        let secret = strings.splitOnce(pair, separator: "=")?.1 ?? ""
+        return if secret.utf8.count == sessionIdLength { .some(secret) } else { nil }
+    }
+
+    func setsOurCookie(_ line: String) -> Bool { line.hasPrefix(self.cookieName() + "=") }
+
+    // One reply must not set a cookie twice, so the new one replaces any other.
+    func settingCookie(_ reply: Reply, _ cookie: Cookie) -> Reply {
+        let response = reply?
+        let kept = response.headers.entries.filter { field in
+            field.name.lowercased() != "set-cookie" || !self.setsOurCookie(field.value)
+        }
+        return withCookie(.ok(http.Response(
+            status: response.status,
+            version: response.version,
+            headers: http.Headers(entries: kept),
+            body: response.body
+        )), cookie)
     }
 
     func checkSize(_ data: [String: String]) -> Result<Void, Abort> {

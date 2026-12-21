@@ -66,7 +66,7 @@ impl JwtIssuer {
             issuer: self.issuer,
             subject: .some(principal.id),
             audience: audience,
-            expiresAt: .some(now + self.lifetime),
+            expiresAt: .some(now.saturatingAdd(self.lifetime)),
             issuedAt: .some(now),
             name: .some(principal.name),
             roles: principal.roles
@@ -165,12 +165,12 @@ impl JwtVerifier {
     func judge(_ claims: RegisteredClaims) -> Result<Void, JwtError> {
         let now = epochSeconds(self.clock)
         // Leeway moves `now`, because adding it to a huge claim would overflow.
-        if let limit = claims.exp {
-            if now - self.leeway >= limit { return .err(.expired) }
+        if let limit = claims.exp?.seconds {
+            if now.saturatingSubtract(self.leeway) >= limit { return .err(.expired) }
         } else if self.expiryRequired {
             return .err(.missingExpiry)
         }
-        if let start = claims.nbf, now + self.leeway < start { return .err(.notYetValid) }
+        if let start = claims.nbf?.seconds, now.saturatingAdd(self.leeway) < start { return .err(.notYetValid) }
         if let issuer = self.issuer, claims.iss != .some(issuer) { return .err(.wrongIssuer) }
         let named = claims.aud.map { audience in audience.names } ?? []
         if let audience = self.audience {
