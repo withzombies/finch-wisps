@@ -126,3 +126,15 @@ func proposedTextNeverTravelsWithoutItsMark() {
     #expect(parts.map { part in part.count } == [4, 2])
     #expect(parts.flatMap { part in part } == batch)
 }
+
+@Test
+func aRevisionBetweenTextAndItsMarkStillShowsAProposal() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    _ = desk.proposes(" and")
+    // Anyone can ask for any position, not only those in the list of revisions.
+    let names = desk.document.rendered(at: desk.history().count - 1).runs.map { run in run.attributes.keys() }
+    #expect(names == [[], [desk.named(desk.lin, "insert")], []])
+}

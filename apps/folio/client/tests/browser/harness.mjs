@@ -2,6 +2,7 @@
 // Chrome over the DevTools protocol. No packages needed.
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Page } from "./page.mjs";
@@ -19,11 +20,17 @@ export const until = async (what, check, ms = 10000) => {
   }
 };
 
+// Asked of the system. With a port at random, now and then a scenario talked to
+// some other program and could not sign in.
+const freePort = () => new Promise((done, fail) => {
+  const probe = createServer().once("error", fail).listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => done(port)); });
+});
+
 export class World {
   static async start() {
     const world = new World();
     world.work = mkdtempSync(join(tmpdir(), "folio-"));
-    world.port = 20000 + Math.floor(Math.random() * 20000);
+    world.port = await freePort();
     world.base = `http://127.0.0.1:${world.port}`;
     // Exceptions and console errors from any page, which no test expects.
     world.problems = [];
