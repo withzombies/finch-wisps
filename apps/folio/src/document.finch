@@ -176,11 +176,10 @@ func inParts(_ operations: [wisp_crdt.Operation], limit: Int = 2_097_152) -> [[w
     var parts: [[wisp_crdt.Operation]] = []
     var start = 0
     var size = 0
+    let bonds = bonds(operations)
     for (index, op) in operations.enumerated() {
         let bytes = weight(op.change)
-        // Marks stay with the text before them, which may be only proposed.
-        let isMark = if case .mark(_, _, _, _, _) = op.change { true } else { false }
-        if index > start && size + bytes > (if isMark { 2 * limit } else { limit }) {
+        if index > start && size + bytes > limit && bonds[index] < index {
             parts = parts.appending(operations.prefix(index).dropFirst(start))
             start = index
             size = 0

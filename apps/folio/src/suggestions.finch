@@ -278,3 +278,35 @@ func firstAtOrAfter(_ stretch: Stretch, _ count: Int, _ each: (Int) -> Stretch) 
     }
     return low
 }
+
+/// For each operation, how far the ones before it reach: all of them have to
+/// travel in one message with everything up to that index. Text goes together
+/// with the mark that says it is only proposed, or whoever
+/// gets the first without the second would show it as accepted.
+func bonds(_ operations: [wisp_crdt.Operation]) -> [Int] {
+    // Operations that arrived together are neighbours by one site.
+    var began = 0
+    var texts: [Stretch] = []
+    var places: [Int] = []
+    var ends = operations.enumerated().map { pair in pair.0 }
+    for (index, op) in operations.enumerated() {
+        if index > 0 && op.site != operations[index - 1].site {
+            began = texts.count
+        }
+        if case let .insert(id, _, text) = op.change {
+            texts = texts.appending(Stretch(site: id.site, low: id.counter, high: id.counter + text.scalars.toArray().count - 1))
+            places = places.appending(index)
+        } else if let claim = claim(op.change), claim.value.isSome, claim.name.hasPrefix(insertPrefix), claim.site == op.site {
+            // A site's numbers only grow, so its insertions are in order.
+            let base = began
+            let found = base + firstAtOrAfter(Stretch(site: claim.site, low: claim.low, high: claim.high), texts.count - base) { at in texts[base + at] }
+            if found < texts.count && texts[found].low <= claim.high { ends = ends.replacing(at: places[found], with: index) }
+        }
+    }
+    var last = 0
+    return ends.enumerated().map { pair in
+        let reached = last
+        last = last.max(pair.1)
+        return reached
+    }
+}
