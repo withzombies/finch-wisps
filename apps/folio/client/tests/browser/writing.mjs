@@ -57,6 +57,7 @@ export const inlineFormatting = async (world) => {
   await ada.click("Highlight");
   await ada.click("None");
   await ada.click("Text colour");
+  await until("the other menu", () => ada.run(`!!document.querySelector("#swatch-color-none") && !document.querySelector("#swatch-highlight-none")`));
   await ada.click("Blue");
   await until("blue", async () => (await ada.html()).includes("color-blue"));
 };

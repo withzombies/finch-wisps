@@ -91,7 +91,9 @@ class FolioEditor extends HTMLElement {
   // --- The selection
 
   readSelection(quietly) {
-    if (!this.shown || this.composing) return;
+    // Without the focus nobody is choosing anything here. When what is selected
+    // gets drawn again, WebKit moves the selection by itself.
+    if (!this.shown || this.composing || document.activeElement !== this.root) return;
     const selection = getSelection();
     if (!selection.rangeCount || !this.root.contains(selection.anchorNode) || !this.root.contains(selection.focusNode)) return;
     const anchor = positionOf(this.root, this.shown, selection.anchorNode, selection.anchorOffset);
