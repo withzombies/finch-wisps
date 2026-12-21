@@ -1,0 +1,70 @@
+// What `TrustedProxies` believes, and what it refuses to believe.
+
+struct PeerStub {
+    let address: String
+}
+
+impl Middleware for PeerStub {
+    func handle(_ req: Request, next: Next) -> Reply { next.call(req.withPeer(self.address)) }
+}
+
+func seenThroughProxy(_ layer: Result<TrustedProxies, SecurityConfigError>, peer: String, _ request: http.Request) -> String {
+    guard let layer = layer.ok() else { return "bad config" }
+    let router = Routes.new().use(PeerStub(address: peer)).use(layer).get("/") { req in
+        let left = req.header("X-Forwarded-For") ?? req.header("X-Proxy-Key") ?? ""
+        return text("\(req.clientIp() ?? "?") \(req.isSecure()) \(req.header("Host") ?? "")\(left)")
+    }.build()
+    return router.ok()?.handle(request)?.text()?.ok() ?? "no reply"
+}
+
+func forwardedRequest(_ chain: String) -> http.Request {
+    http.Request.get("/").withHeader("Host", "inner")
+        .withHeader("X-Forwarded-For", chain)
+        .withHeader("X-Forwarded-Proto", "https")
+        .withHeader("X-Forwarded-Host", "site.test")
+}
+
+@Test
+func networksDecideByPeer() {
+    let layer = TrustedProxies.networks(["10.0.0.0/8", "127.0.0.1"])
+    let request = forwardedRequest("6.6.6.6, 203.0.113.9, 10.0.0.2")
+    #expect(seenThroughProxy(layer, peer: "10.0.0.1:5000", request) == "203.0.113.9 true inner")
+    #expect(seenThroughProxy(layer, peer: "::ffff:10.0.0.1", request) == "203.0.113.9 true inner")
+    #expect(seenThroughProxy(layer, peer: "198.51.100.1", request) == "198.51.100.1 false inner")
+    #expect(seenThroughProxy(layer, peer: "", request) == "? false inner")
+    #expect(seenThroughProxy(layer, peer: "10.0.0.1", forwardedRequest("6.6.6.6, unknown")) == "10.0.0.1 true inner")
+}
+
+@Test
+func secretsProveTheProxy() {
+    let layer = TrustedProxies.sharedSecret(header: "X-Proxy-Key", secret: "0123456789abcdef")
+    let request = forwardedRequest("6.6.6.6, 203.0.113.9")
+    #expect(seenThroughProxy(layer, peer: "", request) == "? false inner")
+    #expect(seenThroughProxy(layer, peer: "", request.withHeader("X-Proxy-Key", "0123456789abcdeX")) == "? false inner")
+    let proven = request.withHeader("X-Proxy-Key", "0123456789abcdef")
+    #expect(seenThroughProxy(layer, peer: "", proven) == "203.0.113.9 true inner")
+    #expect(seenThroughProxy(layer, peer: "", proven.addingHeader("X-Proxy-Key", "x")) == "? false inner")
+}
+
+@Test
+func hopsCountFromTheRight() {
+    let request = forwardedRequest("6.6.6.6, 203.0.113.9, 10.0.0.2")
+    #expect(seenThroughProxy(TrustedProxies.assumingOnlyProxiesConnect(hops: 2), peer: "", request) == "203.0.113.9 true inner")
+    #expect(seenThroughProxy(TrustedProxies.assumingOnlyProxiesConnect(hops: 9), peer: "", request) == "6.6.6.6 true inner")
+}
+
+@Test
+func forwardedHostsAreOptIn() {
+    let layer = TrustedProxies.assumingOnlyProxiesConnect().map { layer in layer.readingForwardedHost() }
+    let request = forwardedRequest("203.0.113.9")
+    #expect(seenThroughProxy(layer, peer: "", request) == "203.0.113.9 true site.test")
+    let bad = seenThroughProxy(layer, peer: "", request.withHeader("X-Forwarded-Host", "a/b"))
+    #expect(bad.contains("malformed forwarded host"))
+}
+
+@Test
+func proxySettingsAreChecked() {
+    #expect(TrustedProxies.networks([]).isErr && TrustedProxies.networks(["10.0.0.1/8"]).isErr)
+    #expect(TrustedProxies.sharedSecret(header: "X-Key", secret: "short").isErr)
+    #expect(TrustedProxies.assumingOnlyProxiesConnect(hops: 0).isErr)
+}

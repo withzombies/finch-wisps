@@ -1,0 +1,107 @@
+// Preflights, credentials, caching and errors as a browser would see them.
+
+func corsRouter(_ policy: CorsPolicy) -> http.Router? {
+    guard let cors = Cors.new(policy).ok() else { return nil }
+    return Routes.new().use(cors)
+        .get("/x") { _ in text("hello") }
+        .get("/fails") { _ in .err(Abort.internal("no")) }
+        .on(.options, "/x") { _ in text("plain options") }
+        .build().ok()
+}
+
+func corsAnswer(_ policy: CorsPolicy, _ request: http.Request) -> http.Response {
+    corsRouter(policy)?.handle(request) ?? http.Response.statusOnly(599)
+}
+
+func corsRequest(_ origin: String, _ path: String = "/x") -> http.Request {
+    http.Request.get(path).withHeader("Origin", origin)
+}
+
+func corsPreflight(_ origin: String) -> http.Request {
+    http.Request.options("/x").withHeader("Origin", origin)
+        .withHeader("Access-Control-Request-Method", "DELETE")
+        .withHeader("Access-Control-Request-Headers", "authorization, x-b, bad name")
+}
+
+let allowOrigin = "Access-Control-Allow-Origin"
+
+@Test(arguments: [
+    ("https://app.test", true),
+    ("https://app.test:8443", false),
+    ("http://app.test", false),
+    ("https://a.wild.test:81", true),
+    ("https://a.b.wild.test:81", true),
+    ("https://wild.test:81", false),
+    ("https://.wild.test:81", false),
+    ("https://evil.test/.wild.test:81", false),
+    ("https://evil.test@a.wild.test:81", false),
+    ("https://notwild.test:81", false),
+    ("null", false),
+])
+func onlyListedOriginsAreNamed(_ origin: String, _ allowed: Bool) {
+    let policy = CorsPolicy.origins(["https://APP.test:443", "https://*.wild.test:81"])
+    let reply = corsAnswer(policy, corsRequest(origin))
+    #expect(reply.status == 200)
+    #expect(reply.headers.get(allowOrigin) == if allowed { .some(origin) } else { nil })
+    #expect(reply.headers.get("Vary") == .some("Origin"))
+}
+
+@Test
+func errorsStayReadable() {
+    let policy = CorsPolicy.origins(["https://app.test"])
+        .exposeHeaders(["X-Total"])
+        .allowCredentials()
+    let reply = corsAnswer(policy, corsRequest("https://app.test", "/fails"))
+    #expect(reply.status == 500)
+    #expect(reply.headers.get(allowOrigin) == .some("https://app.test"))
+    #expect(reply.headers.get("Access-Control-Allow-Credentials") == .some("true"))
+    #expect(reply.headers.get("Access-Control-Expose-Headers") == .some("X-Total"))
+    #expect(reply.headers.get("Vary") == .some("Origin"))
+}
+
+@Test
+func preflightsAreAnsweredHere() {
+    let policy = CorsPolicy.origins(["https://app.test"])
+        .allowMethods([.get, .delete])
+        .maxAge(seconds: 60)
+    let reply = corsAnswer(policy, corsPreflight("https://app.test"))
+    #expect(reply.status == 204)
+    #expect(reply.headers.get("Access-Control-Allow-Methods") == .some("GET, DELETE"))
+    #expect(reply.headers.get("Access-Control-Allow-Headers") == .some("Content-Type"))
+    #expect(reply.headers.get("Access-Control-Max-Age") == .some("60"))
+
+    let refused = corsAnswer(policy, corsPreflight("https://evil.test"))
+    #expect(refused.status == 204)
+    #expect(refused.headers.entries == [http.HeaderField(name: "Vary", value: "Origin")])
+
+    let ordinary = corsAnswer(policy, http.Request.options("/x").withHeader("Origin", "https://app.test"))
+    #expect(ordinary.text() == .ok("plain options"))
+}
+
+@Test
+func aStarForHeadersEchoesTheRequest() {
+    let policy = CorsPolicy.origins(["https://app.test"])
+        .allowHeaders(["*"])
+        .allowCredentials()
+    let reply = corsAnswer(policy, corsPreflight("https://app.test"))
+    #expect(reply.headers.get("Access-Control-Allow-Headers") == .some("authorization, x-b"))
+    #expect(reply.headers.get("Vary") == .some("Origin, Access-Control-Request-Headers"))
+}
+
+@Test
+func anyOriginDoesNotVary() {
+    let reply = corsAnswer(CorsPolicy.origins(["*"]), corsRequest("https://whoever.test"))
+    #expect(reply.headers.get(allowOrigin) == .some("*"))
+    #expect(reply.headers.get("Vary") == nil)
+}
+
+@Test
+func unsafePoliciesAreRefused() {
+    #expect(Cors.new(CorsPolicy.origins(["*"]).allowCredentials()).err()?.setting == .some("credentials"))
+    #expect(Cors.new(CorsPolicy.origins(["https://app.test", "*"]).allowCredentials()).isErr)
+    for bad in ["app.test", "https://app.test/", "https://*", "https://*.com", "null", "https://a.*.test"] {
+        #expect(Cors.new(CorsPolicy.origins([bad])).err()?.setting == .some("origins"))
+    }
+    #expect(Cors.new(CorsPolicy.origins([])).isErr)
+    #expect(Cors.new(CorsPolicy.origins(["*"]).allowHeaders(["X A"])).isErr)
+}

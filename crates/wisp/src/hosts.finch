@@ -1,0 +1,116 @@
+// Host names as they appear in `Host` headers and in configuration, and the
+// error that security middleware reports for a bad setting.
+
+import strings
+import uri
+
+/// A setting that a security middleware refuses to run with. It is reported
+/// when the middleware is built, before any request is served.
+pub struct SecurityConfigError: Equatable, Debug {
+    pub let setting: String
+    pub let problem: String
+}
+
+impl Display for SecurityConfigError {
+    func description() -> String { self.setting + ": " + self.problem }
+}
+
+/// A host with an optional port. The host is lowercase and the port is empty when absent.
+struct HostPort: Equatable, Debug {
+    let host: String
+    let port: String
+}
+
+impl HostPort {
+    /// Strict on purpose: the text ends up in redirects and comparisons, so
+    /// anything that is not plainly a host is refused.
+    static func parse(_ text: String) -> HostPort? {
+        let value = text.lowercased()
+        if value.hasPrefix("[") {
+            guard let parts = strings.splitOnce(value, separator: "]") else { return nil }
+            let (address, rest) = parts
+            if !onlyBytes(address.dropFirst(1), "0123456789abcdef:.") { return nil }
+            if rest.isEmpty { return .some(HostPort(host: address + "]", port: "")) }
+            if !rest.hasPrefix(":") || !isPort(rest.dropFirst(1)) { return nil }
+            return .some(HostPort(host: address + "]", port: rest.dropFirst(1)))
+        }
+        guard let parts = strings.splitOnce(value, separator: ":") else {
+            return if isHostName(value) { .some(HostPort(host: value, port: "")) } else { nil }
+        }
+        let (host, port) = parts
+        if !isHostName(host) || !isPort(port) { return nil }
+        return .some(HostPort(host: host, port: port))
+    }
+
+    func text() -> String { if self.port.isEmpty { self.host } else { self.host + ":" + self.port } }
+}
+
+/// `example.com`, `example.com:8080` or `*.example.com`. The wildcard stands
+/// for one or more labels and does not match `example.com` itself.
+struct HostPattern {
+    let host: String
+    let port: String
+    let subdomains: Bool
+}
+
+impl HostPattern {
+    static func parse(_ text: String) -> HostPattern? {
+        let wildcard = text.hasPrefix("*.")
+        guard let parsed = HostPort.parse(if wildcard { text.dropFirst(2) } else { text }) else { return nil }
+        // `*.com` would let in anyone who can buy a domain.
+        if wildcard && !parsed.host.contains(".") && parsed.host != "localhost" { return nil }
+        return .some(HostPattern(host: parsed.host, port: parsed.port, subdomains: wildcard))
+    }
+
+    func matchesName(_ host: String) -> Bool {
+        if !self.subdomains { return host == self.host }
+        return host.hasSuffix("." + self.host) && !host.hasPrefix(".")
+    }
+}
+
+func isHostName(_ text: String) -> Bool {
+    onlyBytes(text, "abcdefghijklmnopqrstuvwxyz0123456789-._")
+}
+
+func isPort(_ text: String) -> Bool { text.utf8.count <= 5 && onlyBytes(text, "0123456789") }
+
+func onlyBytes(_ text: String, _ allowed: String) -> Bool {
+    let set = allowed.utf8.toArray()
+    for byte in text.utf8 {
+        if !set.contains(byte) { return false }
+    }
+    return !text.isEmpty
+}
+
+/// The path and query of a request target. A client may send a whole URL
+/// instead, whose host must not reach a redirect.
+func originForm(_ target: String) -> String {
+    if target.hasPrefix("/") { return target }
+    guard let parsed = uri.parse(target).ok() else { return "/" }
+    let path = if parsed.path.hasPrefix("/") { parsed.path } else { "/" }
+    guard let query = parsed.query else { return path }
+    return path + "?" + query
+}
+
+@Test(arguments: [
+    ("Example.com", "example.com"),
+    ("example.com:8080", "example.com:8080"),
+    ("[::1]:80", "[::1]:80"),
+    ("", "-"),
+    ("example.com:", "-"),
+    ("example.com:x", "-"),
+    ("user@example.com", "-"),
+    ("a.test/b", "-"),
+    ("[::1", "-"),
+    ("[]", "-"),
+])
+func parsesHosts(_ text: String, _ expected: String) {
+    #expect((HostPort.parse(text).map { host in host.text() } ?? "-") == expected)
+}
+
+@Test
+func readsTheTargetOfAbsoluteRequests() {
+    #expect(originForm("/a?b=1") == "/a?b=1")
+    #expect(originForm("http://evil.test/a?b=1") == "/a?b=1")
+    #expect(originForm("http://evil.test") == "/")
+}
