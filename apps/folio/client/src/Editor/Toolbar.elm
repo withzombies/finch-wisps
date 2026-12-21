@@ -346,8 +346,17 @@ swatches name now =
     in
     div [ class "popover", onEscape ]
         (swatch Nothing "None"
-            :: List.map (\each -> swatch (Just each) (String.toUpper (String.left 1 each) ++ String.dropLeft 1 each)) Style.colours
+            :: List.map (\each -> swatch (Just each) (colourName each)) Style.colours
         )
+
+
+colourName : String -> String
+colourName value =
+    if value == "gray" then
+        "Grey"
+
+    else
+        String.toUpper (String.left 1 value) ++ String.dropLeft 1 value
 
 
 linkForm : { address : String, problem : Maybe String } -> Bool -> Html Msg

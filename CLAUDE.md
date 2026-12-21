@@ -17,7 +17,7 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp_crdt`: mergeable text, usable without the framework.
 - `apps/folio`: the demo, a shared word processor. `apps/folio/client` is its browser side, written in Elm.
 
-The plan is to grow `folio` into a distributed server: several nodes that each accept edits and exchange what the others lack. Today it is plain text on one node. Rich text, accounts, presence and clustering do not exist yet.
+The plan is to grow `folio` into a distributed server: several nodes that each accept edits and exchange what the others lack. Today it runs on one node, with accounts, sharing, rich text, comments, presence and revision history. Clustering does not exist yet.
 
 ## Commands
 
@@ -46,7 +46,7 @@ Client tests:
 ```sh
 cd apps/folio/client && npm install && npx elm-test   # the pinned elm-test matches Elm 0.19.2
 apps/folio/client/generate-vectors.sh                 # after changing either merge implementation
-finch build -p folio --bin folio && node apps/folio/client/tests/browser.mjs   # two real Chrome tabs, from the root
+finch build -p folio --bin folio && node apps/folio/client/tests/browser.mjs   # real Chrome tabs, from the root; add part of a scenario's name to run it alone
 ```
 
 If the toolchain is missing or stale, rebuild it from `../finch-lang`:
@@ -77,7 +77,17 @@ The kernel that would bind `slot`, run global middleware and serve requests does
 - **Formatting is marks, everything else is records.** A `mark` stretches an attribute between two edges anchored to characters, and `rendered()` works out what each character looks like. Paragraph attributes sit on the line break ending the paragraph, or on `Edge.end` for the last one. A `put` sets a named record beside the text; the newest wins.
 - **`Text.apply` trusts its input; `Text.admit` does not.** Anything straight from a browser must go through `admit`, which also stops numbers that would overflow and trap.
 - **`Document` is an actor** that checks, saves, then broadcasts in one turn. Broadcasting only pushes to outboxes. An editor that falls too far behind is disconnected and catches up when it returns.
-- **The text box can be behind the document.** Each `edit` event names the revision the user was looking at, and `Session.elm` computes the change against that revision. Comparing with the latest text instead would delete other people's edits.
+- **The page can be behind the document.** Each `intent` event names the revision the user was looking at, and `Session.perform` works out the edit against that screen. Working from the latest text instead would delete other people's edits. `Screen.elm` keeps at most two screens, because the editor reports each revision it shows and the next one waits for that.
+- **The server checks everything.** The client's `Access.elm` only avoids offering what `access.finch` would refuse.
+
+### The client
+
+- **JavaScript owns the caret, Elm owns the document.** `client/editor/*.js` is a `contenteditable` element that turns `beforeinput` into intents and draws what Elm sends back. It reads its own text back only after the browser changed it unasked, which means input method composition. Elm draws synchronously for `intent` because the listener stops propagation, so keep that. `build.sh` joins these files into `public/elm.js`, and `public/folio.js` holds the socket and other ports.
+- **`Rich.elm` says what a command means**, in operations. A paragraph's style is on the line break that ends it, so splitting and joining must decide which style survives. `Style.match` changes only the attributes that differ, and paste, undo and restore all end with it.
+- **Undo never takes an operation back.** `Undo.elm` reverses a step with new edits. Deleted characters return as copies, and `Copies.elm` works out how a copy should look. Its fuzz tests in `RichTest.elm` find mistakes quickly, so run them with `--fuzz 2000` after a change.
+- **Treat the document as hostile when drawing.** Text is set as text, colours and styles come from fixed lists, and links pass `safeLink` each time they are drawn. The page's security policy blocks inline styles and scripts, so set styles from script, not through a `style` attribute.
+- The names an attribute may have are in `access.finch`, `Style.elm` and `editor/draw.js`. Change them together.
+- A payload without a label in a Finch enum is encoded as `_0`, as in `welcome`.
 
 ## Finch constraints that shape this code
 

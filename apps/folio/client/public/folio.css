@@ -21,7 +21,7 @@
   :root {
     --desk: #101415; --page: #1a2022; --raised: #232a2d; --well: #151a1c;
     --ink: #e3e8e9; --quiet: #9eabaf; --line: #323c3f; --field: #6d7b80;
-    --act: #7cc9b3; --act-ink: #0c211b; --act-soft: #20393380; --bad: #ff9d94;
+    --act: #7cc9b3; --act-ink: #0c211b; --act-soft: #24443b; --bad: #ff9d94;
     --remark: #4b4116; --remark-active: #7a6612;
     --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 10px 30px rgb(0 0 0 / 45%);
     --peer-0: #ff8f85; --peer-1: #f3a55b; --peer-2: #c9c95a; --peer-3: #7fd08f;
@@ -164,6 +164,7 @@ folio-editor { display: block; }
 .text pre:not(:has(+ pre)) { padding-bottom: 0.75rem; margin-bottom: 1rem; border-radius: 0 0 6px 6px; }
 .text pre:not(pre + pre):not(:has(+ pre)) { border-radius: 6px; }
 .text .bullet, .text .number { position: relative; padding-left: 1.75em; margin-bottom: 0.25em; }
+.text :is(.bullet, .number):not(:has(+ :is(.bullet, .number))) { margin-bottom: 0.9em; }
 .text .bullet::before, .text .number::before { position: absolute; left: 0; width: 1.35em; text-align: right; color: var(--quiet); }
 .text .bullet::before { content: "•"; }
 .text .bullet[data-indent]::before { content: "◦"; }
@@ -233,9 +234,9 @@ dialog p { margin-top: 0.5rem; }
 }
 @media (max-width: 40rem) {
   .top > header { flex-wrap: wrap; gap: 0.25rem; padding: 0.375rem 0.5rem; }
-  .naming { flex-basis: 60%; }
-  .faces { order: 1; margin-left: 0.75rem; } .panels { order: 2; margin-left: auto; }
-  .top .faces { flex: 1; }
+  .naming { flex-basis: calc(100% - 3rem); }
+  .top .faces { flex: 1; margin-left: 1rem; }
+  .tool-select { width: 6.5rem; }
   .tools { padding: 0 0 0.25rem; }
   .toolbar { flex-wrap: nowrap; overflow-x: auto; padding: 0.1875rem 0.5rem; scrollbar-width: none; }
   .tools .comment-button { border-width: 0 0 0 1px; border-radius: 0; }

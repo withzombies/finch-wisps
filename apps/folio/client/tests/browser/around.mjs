@@ -1,7 +1,7 @@
 // Everything around the text: signing in, the list, titles and sharing.
 import assert from "node:assert/strict";
 import { until } from "./harness.mjs";
-import { pair, share, writer } from "./people.mjs";
+import { pair, writer } from "./people.mjs";
 
 const at = (page, path) => until(path, async () => (await page.run("location.pathname + location.search")) === path)
   .catch(async (error) => { throw new Error(`${error.message}, at ${await page.run("location.href")}`); });
@@ -17,11 +17,9 @@ export const signingInLeadsBack = async (world) => {
   await lin.click("Create account");
   await lin.sees("At least 10 characters");
   await lin.fill("#password", "correct horse battery");
-  await share(ada, "lin", "editor").catch(() => {});
   await lin.click("Create account");
   await at(lin, ada.address);
   await lin.sees("This document is not available");
-  await ada.click("Close").catch(() => {});
   await lin.click("Go to your documents");
   await lin.click("Sign out");
   await at(lin, "/login");

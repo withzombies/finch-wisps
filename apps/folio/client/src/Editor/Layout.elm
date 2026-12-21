@@ -91,6 +91,13 @@ page clock model =
         chosen =
             History.previewing model.history
 
+        shownThread =
+            if model.panel == Just Remarks then
+                model.remarks.active
+
+            else
+                Nothing
+
         frame =
             { title = Maybe.withDefault (title model) model.titleDraft
             , canRename = editing
@@ -113,7 +120,7 @@ page clock model =
                 Html.map HistorySaid
                     (div [ class "toolbar-row preview-bar" ]
                         [ p [] [ text ("Version from " ++ When.ago clock revision.ended) ]
-                        , button [ type_ "button", class "secondary", onClick History.Back ] [ text "Back to the document" ]
+                        , button [ type_ "button", class "secondary", onClick History.Back ] [ text "Back" ]
                         , if editing then
                             button [ type_ "button", class "primary", onClick History.RestorePressed ] [ text "Restore this version" ]
 
@@ -153,7 +160,7 @@ page clock model =
                         )
                         session
                     )
-                , Surface.overlay { peers = Peers.peers session, threads = Comments.anchors threads, active = model.remarks.active }
+                , Surface.overlay { peers = Peers.peers session, threads = Comments.anchors threads, active = shownThread }
                 ]
             , case ( chosen, model.history.preview ) of
                 ( Just _, Just ( position, revision ) ) ->
