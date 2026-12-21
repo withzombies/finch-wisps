@@ -1,0 +1,114 @@
+@Test import json
+
+// A small fixed generator keeps every failure reproducible from its seed.
+struct Dice { let state: Int }
+
+impl Dice {
+    func roll(_ sides: Int) -> (Dice, Int) {
+        let next = (self.state * 1103515245 + 12345) % 2147483648
+        return (Dice(state: next), (next / 65536) % sides)
+    }
+}
+
+@Test
+func typingInTheMiddle() {
+    let (a, _) = Text.empty(site: "a").insert("held", at: 0)
+    let (b, _) = a.insert("llo wor", at: 2)
+    #expect(b.toString() == "hello world")
+    let (c, _) = b.delete(at: 5, count: 6)
+    #expect(c.toString() == "hello")
+    #expect(c.count() == 5)
+}
+
+@Test
+func positionsCountScalars() {
+    let (a, _) = Text.empty(site: "a").insert("🐦é", at: 0)
+    let (b, _) = a.insert("!", at: 1)
+    #expect(b.toString() == "🐦!é")
+}
+
+@Test
+func concurrentRunsStayWhole() {
+    let (base, first) = Text.empty(site: "a").insert("[]", at: 0)
+    let other = Text.empty(site: "b").apply(first)
+    let (left, fromA) = base.insert("cat", at: 1)
+    let (right, fromB) = other.insert("dog", at: 1)
+    let merged = left.apply(fromB).toString()
+    #expect(merged == right.apply(fromA).toString())
+    #expect(merged == "[catdog]" || merged == "[dogcat]")
+}
+
+@Test
+func editsInsideDeletedTextSurvive() {
+    let (base, first) = Text.empty(site: "a").insert("abcdef", at: 0)
+    let other = Text.empty(site: "b").apply(first)
+    let (cut, removal) = base.delete(at: 0, count: 6)
+    let (typed, insertion) = other.insert("X", at: 3)
+    #expect(cut.apply(insertion).toString() == "X")
+    #expect(typed.apply(removal).toString() == "X")
+}
+
+@Test
+func earlyAndRepeatedOperationsAreHarmless() {
+    let (one, first) = Text.empty(site: "a").insert("ab", at: 0)
+    let (two, second) = one.insert("c", at: 2)
+    let (_, third) = two.delete(at: 0, count: 1)
+    let waiting = Text.empty(site: "b")
+        .apply(third)
+        .apply(second)
+        .apply(second)
+    #expect(waiting.toString() == "" && waiting.pendingCount() == 2)
+    let done = waiting.apply(first).apply(first)
+    #expect(done.toString() == "bc" && done.pendingCount() == 0)
+}
+
+@Test
+func operationsHaveAStableWireFormat() {
+    let (_, op) = Text.empty(site: "a").insert("hi", at: 0)
+    let wire = #"{"site":"a","seq":1,"change":{"case":"insert","data":{"id":{"counter":1,"site":"a"},"after":null,"text":"hi"}}}"#
+    #expect(json.encode(op) == .ok(wire))
+    let back: Result<Operation, JsonError> = json.decode(wire)
+    #expect(back == .ok(op))
+}
+
+func naiveInsert(_ text: String, _ piece: String, _ at: Int) -> String {
+    text.prefix(at) + piece + text.dropFirst(at)
+}
+
+/// Three replicas edit at random while messages are delayed, reordered and
+/// duplicated. Each local edit is checked against plain string editing.
+@Test(arguments: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
+func replicasConverge(_ seed: Int) {
+    var dice = Dice(state: seed * 7919)
+    var docs = [Text.empty(site: "a"), Text.empty(site: "b"), Text.empty(site: "c")]
+    var log: [Operation] = []
+    for step in 0..<150 {
+        let (d1, who) = dice.roll(3)
+        let (d2, kind) = d1.roll(10)
+        let (d3, where_) = d2.roll(docs[who].count() + 1)
+        let (d4, size) = d3.roll(4)
+        dice = d4
+        let before = docs[who].toString()
+        if kind < 4 {
+            let piece = "\(step % 10)xyz".prefix(size + 1)
+            let (doc, op) = docs[who].insert(piece, at: where_)
+            #expect(doc.toString() == naiveInsert(before, piece, where_))
+            docs[who] = doc
+            log = log.appending(op)
+        } else if kind < 6 {
+            let (doc, op) = docs[who].delete(at: where_, count: size)
+            #expect(doc.toString() == before.prefix(where_) + before.dropFirst(where_ + size))
+            docs[who] = doc
+            log = log.appending(op)
+        } else if !log.isEmpty {
+            let (d5, pick) = dice.roll(log.count)
+            dice = d5
+            docs[who] = docs[who].apply(log[pick])
+        }
+    }
+    for i in 0..<3 { docs[i] = docs[i].apply(all: if i == 1 { log.reversed() } else { log }) }
+    #expect(docs[0].toString() == docs[1].toString())
+    #expect(docs[1].toString() == docs[2].toString())
+    #expect(docs[0].version == docs[1].version)
+    #expect(docs.allSatisfy { doc in doc.pendingCount() == 0 })
+}

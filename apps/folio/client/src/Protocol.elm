@@ -1,0 +1,148 @@
+module Protocol exposing (ClientMessage(..), Identity, ServerMessage(..), encodeClientMessage, encodeOperation, operationDecoder, serverMessageDecoder)
+
+{-| The JSON messages of src/protocol.finch. The server rejects unknown and
+missing keys, so these must match it exactly.
+-}
+
+import Json.Decode as Decode exposing (Decoder)
+import Json.Encode as Encode exposing (Value)
+import Text exposing (Change(..), CharId, Operation, Span, Version)
+
+
+type alias Identity =
+    { site : String, key : String }
+
+
+type ClientMessage
+    = Hello (Maybe Identity) Version
+    | Edit (List Operation)
+
+
+type ServerMessage
+    = Welcome Identity Version (List Operation)
+    | Edited (List Operation)
+    | Refused String
+
+
+encodeClientMessage : ClientMessage -> Value
+encodeClientMessage message =
+    case message of
+        Hello identity version ->
+            variant "hello"
+                [ ( "identity", nullable encodeIdentity identity )
+                , ( "version", Encode.object [ ( "seen", Encode.dict identity_ Encode.int version ) ] )
+                ]
+
+        Edit operations ->
+            variant "edit" [ ( "operations", Encode.list encodeOperation operations ) ]
+
+
+identity_ : a -> a
+identity_ value =
+    value
+
+
+encodeIdentity : Identity -> Value
+encodeIdentity value =
+    Encode.object [ ( "site", Encode.string value.site ), ( "key", Encode.string value.key ) ]
+
+
+encodeOperation : Operation -> Value
+encodeOperation op =
+    Encode.object
+        [ ( "site", Encode.string op.site )
+        , ( "seq", Encode.int op.seq )
+        , ( "change"
+          , case op.change of
+                Insert id after text ->
+                    variant "insert"
+                        [ ( "id", encodeId id ), ( "after", nullable encodeId after ), ( "text", Encode.string text ) ]
+
+                Delete targets ->
+                    variant "delete" [ ( "spans", Encode.list encodeSpan targets ) ]
+          )
+        ]
+
+
+encodeId : CharId -> Value
+encodeId id =
+    Encode.object [ ( "counter", Encode.int id.counter ), ( "site", Encode.string id.site ) ]
+
+
+encodeSpan : Span -> Value
+encodeSpan span =
+    Encode.object [ ( "start", encodeId span.start ), ( "length", Encode.int span.length ) ]
+
+
+variant : String -> List ( String, Value ) -> Value
+variant name data =
+    Encode.object [ ( "case", Encode.string name ), ( "data", Encode.object data ) ]
+
+
+nullable : (a -> Value) -> Maybe a -> Value
+nullable encode value =
+    Maybe.withDefault Encode.null (Maybe.map encode value)
+
+
+serverMessageDecoder : Decoder ServerMessage
+serverMessageDecoder =
+    byCase
+        [ ( "welcome"
+          , Decode.map3 Welcome
+                (Decode.field "identity" identityDecoder)
+                (Decode.at [ "version", "seen" ] (Decode.dict Decode.int))
+                (Decode.field "operations" (Decode.list operationDecoder))
+          )
+        , ( "edit", Decode.map Edited (Decode.field "operations" (Decode.list operationDecoder)) )
+        , ( "refused", Decode.map Refused (Decode.field "reason" Decode.string) )
+        ]
+
+
+identityDecoder : Decoder Identity
+identityDecoder =
+    Decode.map2 Identity (Decode.field "site" Decode.string) (Decode.field "key" Decode.string)
+
+
+operationDecoder : Decoder Operation
+operationDecoder =
+    Decode.map3 Operation
+        (Decode.field "site" Decode.string)
+        (Decode.field "seq" Decode.int)
+        (Decode.field "change" changeDecoder)
+
+
+changeDecoder : Decoder Change
+changeDecoder =
+    byCase
+        [ ( "insert"
+          , Decode.map3 Insert
+                (Decode.field "id" idDecoder)
+                (Decode.field "after" (Decode.nullable idDecoder))
+                (Decode.field "text" Decode.string)
+          )
+        , ( "delete", Decode.map Delete (Decode.field "spans" (Decode.list spanDecoder)) )
+        ]
+
+
+idDecoder : Decoder CharId
+idDecoder =
+    Decode.map2 CharId (Decode.field "counter" Decode.int) (Decode.field "site" Decode.string)
+
+
+spanDecoder : Decoder Span
+spanDecoder =
+    Decode.map2 Span (Decode.field "start" idDecoder) (Decode.field "length" Decode.int)
+
+
+byCase : List ( String, Decoder a ) -> Decoder a
+byCase cases =
+    let
+        pick name =
+            case List.filter (Tuple.first >> (==) name) cases of
+                ( _, decoder ) :: _ ->
+                    Decode.field "data" decoder
+
+                [] ->
+                    Decode.fail ("unknown case " ++ name)
+    in
+    Decode.field "case" Decode.string |> Decode.andThen pick

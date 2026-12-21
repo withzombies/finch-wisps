@@ -1,0 +1,52 @@
+struct Guard {}
+
+impl Middleware for Guard {
+    func handle(_ req: Request, next: Next) -> Reply {
+        if req.bearerToken().isNone { return .err(Abort.unauthorized()) }
+        return next.call(req.withLocal("seen", "yes"))
+    }
+}
+
+func guarded() -> Result<http.Router, http.HttpError> {
+    Routes.new()
+        .get("/open") { _ in text("open") }
+        .group("/private") { inner in
+            inner.use(Guard())
+                .get("/{name}") { req in text((req.param("name") ?? "") + (req.local("seen") ?? "")) }
+                .socket("/{name}/socket") { req in
+                    // Reaching the handler proves the guard let the request through.
+                    .ok(.refused(http.Response.text(418, req.param("name") ?? "")))
+                }
+        }
+        .build()
+}
+
+func refusal(_ reply: http.UpgradeReply?) -> Int {
+    match reply {
+        case let .some(.refused(response)) => response.status
+        case _ => 0
+    }
+}
+
+@Test
+func middlewareStaysInsideItsGroup() {
+    guard let router = guarded().ok() else {
+        #expect(false)
+        return
+    }
+    #expect(router.handle(http.Request.get("/open")).status == 200)
+    #expect(router.handle(http.Request.get("/private/ada")).status == 401)
+    let allowed = router.handle(http.Request.get("/private/ada").withBearerToken("t"))
+    #expect(allowed.text() == .ok("adayes"))
+}
+
+@Test
+func guardsProtectSocketsToo() {
+    guard let router = guarded().ok() else {
+        #expect(false)
+        return
+    }
+    let request = http.Request.get("/private/ada/socket")
+    #expect(refusal(router.upgrade(request)) == 401)
+    #expect(refusal(router.upgrade(request.withBearerToken("t"))) == 418)
+}

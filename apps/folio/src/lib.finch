@@ -1,0 +1,61 @@
+// The routes: a page per document, its assets and its socket.
+
+import fs
+import http
+import path
+import websocket
+import wisp
+
+/// Files built from client/, read once at startup.
+pub struct Assets {
+    pub let page: String
+    pub let script: String
+    pub let editor: String
+    pub let style: String
+}
+
+impl Assets {
+    pub static func load(from directory: String) -> Result<Assets, fs.FsError> {
+        .ok(Assets(
+            page: fs.readString(path.join(directory, "index.html"))?,
+            script: fs.readString(path.join(directory, "elm.js"))?,
+            editor: fs.readString(path.join(directory, "folio.js"))?,
+            style: fs.readString(path.join(directory, "folio.css"))?
+        ))
+    }
+}
+
+pub func routes(_ library: Library, store: Store, assets: Assets) -> wisp.Routes {
+    wisp.Routes.new()
+        .get("/") { _ in wisp.redirect(to: "/d/welcome") }
+        .get("/d/{id}") { req in
+            _ = documentId(req)?
+            return wisp.html(assets.page)
+        }
+        .get("/assets/elm.js") { _ in script(assets.script) }
+        .get("/assets/folio.js") { _ in script(assets.editor) }
+        .get("/assets/folio.css") { _ in .ok(http.Response.bytes(200, assets.style.utf8.toArray(), contentType: "text/css; charset=utf-8")) }
+        .get("/d/{id}/text") { req in
+            let document = library.document(documentId(req)?).mapError { _ in wisp.Abort.internal("cannot open document") }?
+            return wisp.text(document.contents())
+        }
+        .socket("/d/{id}/socket") { req in
+            let document = library.document(documentId(req)?).mapError { _ in wisp.Abort.internal("cannot open document") }?
+            return .ok(websocket.accept(req.raw) { channel in converse(channel, on: document, store: store) })
+        }
+}
+
+func script(_ source: String) -> wisp.Reply {
+    .ok(http.Response.bytes(200, source.utf8.toArray(), contentType: "text/javascript; charset=utf-8"))
+}
+
+/// Document names stay short and plain, since they appear in links.
+func documentId(_ req: wisp.Request) -> Result<String, wisp.Abort> {
+    let id = req.param("id") ?? ""
+    let allowed = "abcdefghijklmnopqrstuvwxyz0123456789-"
+    if id.isEmpty || id.count > 64 { return .err(wisp.Abort.notFound("document")) }
+    for ch in id {
+        if !allowed.contains(ch) { return .err(wisp.Abort.notFound("document")) }
+    }
+    return .ok(id)
+}

@@ -1,0 +1,207 @@
+// What a handler receives. A `Request` is a value: middleware hands a changed
+// copy to the next layer (`req.withPrincipal(user)`) and nothing upstream sees it.
+
+import encoding
+import http
+import json
+import strings
+
+/// Who is making the request, as established by an authentication middleware.
+pub struct Principal: Encode, Decode, Equatable, Debug {
+    pub let id: Int
+    pub let name: String
+    pub let roles: [String] = []
+}
+
+impl Principal {
+    pub func hasRole(_ role: String) -> Bool { self.roles.contains(role) }
+}
+
+struct Pair: Equatable, Debug {
+    let key: String
+    let value: String
+}
+
+/// One HTTP request plus everything earlier layers learned about it.
+pub struct Request {
+    /// The parsed wire request: method, target, headers and body bytes.
+    pub let raw: http.Request
+    /// Target without its query string, still percent-encoded.
+    pub let path: String
+    /// Correlation id set by `RequestId`, empty when that middleware is absent.
+    pub let id: String = ""
+    pub let principal: Principal? = nil
+    let params: [Pair] = []
+    let queryPairs: [Pair] = []
+    let locals: [Pair] = []
+}
+
+impl Request {
+    /// Split the target and decode its query string.
+    pub static func from(_ raw: http.Request) -> Request {
+        let (path, query) = strings.splitOnce(raw.url, separator: "?") ?? (raw.url, "")
+        return Request(raw: raw, path: path, queryPairs: decodePairs(query))
+    }
+
+    pub func method() -> http.Method { self.raw.method }
+
+    /// A named segment of the matched route, such as `id` in `/birds/{id}`.
+    pub func param(_ name: String) -> String? { lookup(self.params, name) }
+
+    /// A route segment that must be an integer. Anything else is a 404,
+    /// since `/birds/abc` names no bird.
+    pub func intParam(_ name: String) -> Result<Int, Abort> {
+        guard let text = self.param(name) else { return .err(Abort.notFound()) }
+        return strings.parseInt(text).mapError { _ in Abort.notFound() }
+    }
+
+    pub func query(_ name: String) -> String? { lookup(self.queryPairs, name) }
+
+    pub func query(_ name: String, default fallback: String) -> String {
+        self.query(name) ?? fallback
+    }
+
+    /// An integer query parameter. A missing value uses the fallback and a
+    /// malformed one is a 400.
+    pub func queryInt(_ name: String, default fallback: Int) -> Result<Int, Abort> {
+        guard let text = self.query(name) else { return .ok(fallback) }
+        return strings.parseInt(text).mapError { _ in
+            Abort.badRequest("query parameter '\(name)' must be an integer")
+        }
+    }
+
+    pub func header(_ name: String) -> String? { self.raw.headers.get(name) }
+
+    /// The credential from `Authorization: Bearer <token>`.
+    pub func bearerToken() -> String? {
+        guard let value = self.header("Authorization") else { return nil }
+        guard let parts = strings.splitOnce(value, separator: " ") else { return nil }
+        let (scheme, token) = parts
+        if scheme.lowercased() != "bearer" || token.trimmed().isEmpty { return nil }
+        return .some(token.trimmed())
+    }
+
+    pub func cookie(_ name: String) -> String? {
+        guard let header = self.header("Cookie") else { return nil }
+        for part in header.split(separator: ";") {
+            guard let parts = strings.splitOnce(part.trimmed(), separator: "=") else { continue }
+            let (key, value) = parts
+            if key == name { return .some(value) }
+        }
+        return nil
+    }
+
+    /// True when the client prefers an HTML page to a JSON document.
+    pub func wantsHtml() -> Bool {
+        let accept = self.header("Accept") ?? ""
+        return accept.contains("text/html") && !accept.contains("application/json")
+    }
+
+    pub func text() -> Result<String, Abort> { self.raw.bodyText().orAbort() }
+
+    /// Decode the JSON body. Unknown, missing and mistyped fields become a
+    /// 422 that names the field.
+    pub func json<T: Decode>() -> Result<T, Abort> {
+        let text = self.text()?
+        if text.trimmed().isEmpty { return .err(Abort.badRequest("request body is empty")) }
+        let decoded: Result<T, JsonError> = json.decode(text)
+        return decoded.orAbort()
+    }
+
+    /// Decode an `application/x-www-form-urlencoded` body.
+    pub func form() -> Result<[String: String], Abort> {
+        let text = self.text()?
+        var fields: [String: String] = [:]
+        for pair in decodePairs(text) {
+            fields[pair.key] = pair.value
+        }
+        return .ok(fields)
+    }
+
+    /// The signed-in caller, or a 401.
+    pub func user() -> Result<Principal, Abort> {
+        guard let principal = self.principal else { return .err(Abort.unauthorized()) }
+        return .ok(principal)
+    }
+
+    /// A value an earlier middleware attached under `key`.
+    pub func local(_ key: String) -> String? { lookup(self.locals, key) }
+
+    pub func withId(_ id: String) -> Request { self.copy(id: id) }
+
+    pub func withPrincipal(_ principal: Principal) -> Request { self.copy(principal: .some(principal)) }
+
+    pub func withLocal(_ key: String, _ value: String) -> Request {
+        self.copy(locals: self.locals.appending(Pair(key: key, value: value)))
+    }
+
+    func withParams(_ params: [Pair]) -> Request { self.copy(params: params) }
+}
+
+// Later entries win so a middleware can replace a value set upstream.
+func lookup(_ pairs: [Pair], _ key: String) -> String? {
+    for pair in pairs.reversed() {
+        if pair.key == key { return .some(pair.value) }
+    }
+    return nil
+}
+
+func decodePairs(_ query: String) -> [Pair] {
+    if query.isEmpty { return [] }
+    guard let decoded = encoding.decodeFormQuery(query).ok() else { return [] }
+    return decoded.map { entry in Pair(key: entry.0, value: entry.1) }
+}
+
+@Test
+func splitsPathAndQuery() {
+    let req = Request.from(http.Request.get("/birds?page=2&q=red%20kite&q=wren"))
+    #expect(req.path == "/birds")
+    #expect(req.queryInt("page", default: 1) == .ok(2))
+    #expect(req.query("q") == .some("wren"))
+    #expect(req.queryInt("size", default: 20) == .ok(20))
+}
+
+@Test
+func rejectsMalformedIntegers() {
+    let req = Request.from(http.Request.get("/birds?page=two"))
+    #expect(req.queryInt("page", default: 1).isErr)
+}
+
+@Test(arguments: [
+    ("Bearer abc.def", true),
+    ("bearer abc.def", true),
+    ("Basic abc", false),
+    ("Bearer ", false),
+])
+func readsBearerTokens(_ header: String, _ present: Bool) {
+    let req = Request.from(http.Request.get("/me").withHeader("Authorization", header))
+    #expect(req.bearerToken().isSome == present)
+}
+
+@Test
+func readsCookiesAndLocals() {
+    let raw = http.Request.get("/").withHeader("Cookie", "theme=dark; session=s1")
+    let req = Request.from(raw)
+        .withLocal("tenant", "a")
+        .withLocal("tenant", "b")
+    #expect(req.cookie("session") == .some("s1"))
+    #expect(req.cookie("missing").isNone)
+    #expect(req.local("tenant") == .some("b"))
+}
+
+struct Probe: Decode, Equatable, Debug {
+    let name: String
+    let count: Int = 1
+}
+
+@Test
+func decodesStrictJsonBodies() {
+    let good = Request.from(http.Request.post("/x").withText("{\"name\":\"wren\"}"))
+    let parsed: Result<Probe, Abort> = good.json()
+    #expect(parsed == .ok(Probe(name: "wren")))
+
+    let typo = Request.from(http.Request.post("/x").withText("{\"name\":\"wren\",\"cuont\":2}"))
+    let rejected: Result<Probe, Abort> = typo.json()
+    #expect(rejected.err()?.status == .some(422))
+    #expect(rejected.err()?.fields?.first?.field == .some("cuont"))
+}

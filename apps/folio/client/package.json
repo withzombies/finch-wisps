@@ -1,0 +1,6 @@
+{
+  "name": "folio-client",
+  "private": true,
+  "scripts": { "test": "elm-test", "build": "./build.sh" },
+  "devDependencies": { "elm-test": "0.19.2-1" }
+}

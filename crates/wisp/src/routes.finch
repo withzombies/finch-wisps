@@ -1,0 +1,225 @@
+// The route table. Each call returns a new `Routes`, so a table reads as one
+// chain. `group` scopes a prefix and any middleware added inside it.
+//
+// ```finch,ignore
+// let routes = wisp.Routes.new()
+//     .get("/health") { _ in wisp.text("ok") }
+//     .group("/api") { api in
+//         api.use(guard).get("/birds/{id}", birds.show).named("birds.show")
+//     }
+// ```
+
+import http
+import tasks
+
+/// One registered route, for listings and URL generation.
+pub struct RouteInfo: Encode, Equatable, Debug {
+    pub let method: String
+    pub let path: String
+    pub let name: String
+    pub let middleware: [String]
+}
+
+/// Handlers for the five conventional operations on a collection. Implement
+/// the ones the resource supports and the rest answer 405.
+pub trait ResourceController: Send {
+    func index(_ req: Request) -> Reply { .err(Abort.methodNotAllowed(allow: "")) }
+    func show(_ req: Request) -> Reply { .err(Abort.methodNotAllowed(allow: "")) }
+    func store(_ req: Request) -> Reply { .err(Abort.methodNotAllowed(allow: "")) }
+    func update(_ req: Request) -> Reply { .err(Abort.methodNotAllowed(allow: "")) }
+    func destroy(_ req: Request) -> Reply { .err(Abort.methodNotAllowed(allow: "")) }
+}
+
+/// A route table under construction.
+pub struct Routes {
+    let builder: http.RouterBuilder
+    let prefix: String
+    let chain: [any Middleware & Send]
+    let chainNames: [String]
+    let table: [RouteInfo]
+    let slot: tasks.Scoped<Exchange?>
+}
+
+impl Routes {
+    pub static func new() -> Routes {
+        Routes(
+            builder: http.Router.builder(),
+            prefix: "",
+            chain: [],
+            chainNames: [],
+            table: [],
+            slot: tasks.Scoped<Exchange?>(default: nil)
+        )
+    }
+
+    /// Wrap every route registered after this call, within the current group.
+    pub func use<M: Middleware>(_ layer: M) -> Routes {
+        let boxed: any Middleware & Send = layer
+        return self.copy(
+            chain: self.chain.appending(boxed),
+            chainNames: self.chainNames.appending(layer.name())
+        )
+    }
+
+    /// Register a handler. Path segments in braces, such as `{id}`, become
+    /// `req.param("id")`.
+    pub func on(_ method: http.Method, _ path: String, _ handler: (Request) -> Reply) -> Routes {
+        let pattern = joinPath(self.prefix, path)
+        let names = parameterNames(pattern)
+        let chain = self.chain
+        let slot = self.slot
+        let next = self.builder.route(method, pattern) { routed in
+            let exchange = slot.value()
+            var params: [Pair] = []
+            for name in names {
+                guard let value = routed.pathParam(name) else { continue }
+                params = params.appending(Pair(key: name, value: value))
+            }
+            guard let exchange else {
+                // Reached through the bare router, without a kernel around it.
+                let req = Request.from(routed.request).withParams(params)
+                return match runPipeline(chain, req, handler) {
+                    case let .ok(response) => response
+                    case let .err(abort) => renderAbort(abort, requestId: "", asHtml: false, exposeFaults: false)
+                }
+            }
+            _ = exchange.matched.add(1)
+            return match runPipeline(chain, exchange.request.withParams(params), handler) {
+                case let .ok(response) => response
+                case let .err(abort) => {
+                    _ = exchange.abort.update { _ in .some(abort) }
+                    http.Response.statusOnly(abort.status)
+                }
+            }
+        }
+        let info = RouteInfo(method: method.asString(), path: pattern, name: "", middleware: self.chainNames)
+        return self.copy(builder: next, table: self.table.appending(info))
+    }
+
+    pub func get(_ path: String, _ handler: (Request) -> Reply) -> Routes { self.on(.get, path, handler) }
+
+    pub func post(_ path: String, _ handler: (Request) -> Reply) -> Routes { self.on(.post, path, handler) }
+
+    pub func put(_ path: String, _ handler: (Request) -> Reply) -> Routes { self.on(.put, path, handler) }
+
+    pub func patch(_ path: String, _ handler: (Request) -> Reply) -> Routes { self.on(.patch, path, handler) }
+
+    pub func delete(_ path: String, _ handler: (Request) -> Reply) -> Routes { self.on(.delete, path, handler) }
+
+    /// Register a WebSocket route. The group's middleware runs on the opening
+    /// request, so a guard that protects pages protects the socket too. Then
+    /// `handler` accepts with `websocket.accept(req.raw)` or refuses with an `Abort`.
+    pub func socket(_ path: String, _ handler: (Request) -> Result<http.UpgradeReply, Abort>) -> Routes {
+        let pattern = joinPath(self.prefix, path)
+        let names = parameterNames(pattern)
+        let chain = self.chain
+        let next = self.builder.upgrade(pattern) { routed in
+            var params: [Pair] = []
+            for name in names {
+                guard let value = routed.pathParam(name) else { continue }
+                params = params.appending(Pair(key: name, value: value))
+            }
+            let admitted = Admission()
+            let reply = runPipeline(chain, Request.from(routed.request).withParams(params)) { req in
+                _ = admitted.request.update { _ in .some(req) }
+                return noContent()
+            }
+            match reply {
+                case let .err(abort) => { return .refused(renderPlain(abort)) }
+                case let .ok(response) => {
+                    guard let req = admitted.request.read() else { return .refused(response) }
+                    match handler(req) {
+                        case let .ok(accepted) => { return accepted }
+                        case let .err(abort) => { return .refused(renderPlain(abort)) }
+                    }
+                }
+            }
+        }
+        let info = RouteInfo(method: "WS", path: pattern, name: "", middleware: self.chainNames)
+        return self.copy(builder: next, table: self.table.appending(info))
+    }
+
+    /// Name the route registered last, for `Kernel.url(for:)`.
+    pub func named(_ name: String) -> Routes {
+        guard let last = self.table.last else { return self }
+        return self.copy(table: self.table.removingLast().appending(last.copy(name: name)))
+    }
+
+    /// Register routes under a shared prefix. Middleware added inside `body`
+    /// stays inside it.
+    pub func group(_ prefix: String, _ body: (Routes) -> Routes) -> Routes {
+        let inner = body(self.copy(prefix: joinPath(self.prefix, prefix)))
+        return self.copy(builder: inner.builder, table: inner.table)
+    }
+
+    /// Register the conventional five routes for a collection at `path`,
+    /// named `<name>.index`, `<name>.show` and so on.
+    pub func resource<C: ResourceController>(_ path: String, _ controller: C, name: String) -> Routes {
+        let item = joinPath(path, "{id}")
+        return self
+            .get(path) { req in controller.index(req) }.named(name + ".index")
+            .post(path) { req in controller.store(req) }.named(name + ".store")
+            .get(item) { req in controller.show(req) }.named(name + ".show")
+            .put(item) { req in controller.update(req) }.named(name + ".update")
+            .delete(item) { req in controller.destroy(req) }.named(name + ".destroy")
+    }
+
+    pub func list() -> [RouteInfo] { self.table }
+
+    /// Check the table and make it ready to serve.
+    pub func build() -> Result<http.Router, http.HttpError> { self.builder.build() }
+}
+
+// The request as it left the last middleware, when every layer let it through.
+class Admission {
+    let request: Mutex<Request?> = Mutex(nil)
+}
+
+func renderPlain(_ abort: Abort) -> http.Response {
+    renderAbort(abort, requestId: "", asHtml: false, exposeFaults: false)
+}
+
+// The kernel and a route closure are separated by the standard router, which
+// passes only the wire request. This carries the rest across: the request as
+// global middleware left it, and the failure a handler returned.
+class Exchange {
+    let request: Request
+    let abort: Mutex<Abort?>
+    let matched: Atomic<Int>
+}
+
+func joinPath(_ prefix: String, _ path: String) -> String {
+    let head = if prefix.hasSuffix("/") { prefix.dropLast(1) } else { prefix }
+    if path.isEmpty || path == "/" {
+        return if head.isEmpty { "/" } else { head }
+    }
+    let tail = if path.hasPrefix("/") { path } else { "/" + path }
+    return head + tail
+}
+
+func parameterNames(_ pattern: String) -> [String] {
+    var names: [String] = []
+    for segment in pattern.split(separator: "/") {
+        if segment.hasPrefix("{") && segment.hasSuffix("}") {
+            names = names.appending(segment.dropFirst(1).dropLast(1))
+        }
+    }
+    return names
+}
+
+@Test(arguments: [
+    ("", "/birds", "/birds"),
+    ("/api", "/birds", "/api/birds"),
+    ("/api/", "birds", "/api/birds"),
+    ("/api", "/", "/api"),
+    ("", "/", "/"),
+])
+func joinsPrefixes(_ prefix: String, _ path: String, _ expected: String) {
+    #expect(joinPath(prefix, path) == expected)
+}
+
+@Test
+func findsParameterNames() {
+    #expect(parameterNames("/birds/{id}/sightings/{sightingId}") == ["id", "sightingId"])
+    #expect(parameterNames("/birds").isEmpty)
+}

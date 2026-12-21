@@ -1,0 +1,34 @@
+// A middleware sees the request on the way in and the reply on the way out.
+// Implement it on a struct whose fields are safe to share: handlers for
+// different requests run at the same time.
+
+/// One layer around a handler. Call `next.call(req)` to continue inward, or
+/// return without calling it to answer the request here.
+pub trait Middleware: Send {
+    func handle(_ req: Request, next: Next) -> Reply
+
+    /// Shown by route listings.
+    func name() -> String { "middleware" }
+}
+
+/// The rest of the pipeline: the remaining middleware, then the handler.
+pub struct Next {
+    let chain: [any Middleware & Send]
+    let index: Int
+    let endpoint: (Request) -> Reply
+}
+
+impl Next {
+    pub func call(_ req: Request) -> Reply {
+        if self.index < self.chain.count {
+            let layer = self.chain[self.index]
+            return layer.handle(req, next: self.copy(index: self.index + 1))
+        }
+        let run = self.endpoint
+        return run(req)
+    }
+}
+
+func runPipeline(_ chain: [any Middleware & Send], _ req: Request, _ endpoint: (Request) -> Reply) -> Reply {
+    Next(chain: chain, index: 0, endpoint: endpoint).call(req)
+}

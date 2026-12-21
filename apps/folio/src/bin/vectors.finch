@@ -1,0 +1,52 @@
+// Print an Elm module of random edit histories and the text each must produce.
+// The client tests replay them to prove both merge implementations agree.
+// Run client/generate-vectors.sh after changing either one.
+
+import json
+import wisp_crdt
+
+struct Vector: Encode {
+    let operations: [wisp_crdt.Operation]
+    let text: String
+}
+
+func main() -> Result<Void, String> {
+    let alphabet = ["a", "é", "🐦", " ", "\n", "Zz", "👩🏽‍💻"]
+    var state = 42
+    let roll = { (sides: Int) -> Int in
+        state = (state * 1103515245 + 12345) % 2147483648
+        return (state / 65536) % sides
+    }
+    var vectors: [Vector] = []
+    for _ in 0..<25 {
+        var docs = [wisp_crdt.Text.empty(site: "a1"), wisp_crdt.Text.empty(site: "b2"), wisp_crdt.Text.empty(site: "c3")]
+        var log: [wisp_crdt.Operation] = []
+        for _ in 0..<40 {
+            let who = roll(3)
+            let kind = roll(10)
+            let at = roll(docs[who].count() + 1)
+            if kind < 5 || log.isEmpty {
+                let (doc, op) = docs[who].insert(alphabet[roll(alphabet.count)], at: at)
+                docs[who] = doc
+                log = log.appending(op)
+            } else if kind < 7 {
+                let (doc, op) = docs[who].delete(at: at, count: 1 + roll(3))
+                docs[who] = doc
+                log = log.appending(op)
+            } else {
+                docs[who] = docs[who].apply(all: log)
+            }
+        }
+        // Deliver out of order so that waiting for dependencies is covered too.
+        var shuffled: [wisp_crdt.Operation] = []
+        for op in log { shuffled = shuffled.inserting(op, at: roll(shuffled.count + 1)) }
+        let text = wisp_crdt.Text.empty(site: "check")
+            .apply(all: shuffled)
+            .toString()
+        vectors = vectors.appending(Vector(operations: shuffled, text: text))
+    }
+    let encoded = json.encode(vectors).mapError { _ in "cannot encode vectors" }?
+    print("module Vectors exposing (source)\n\n\nsource : String\nsource =")
+    print("    " + json.quote(encoded).replacing("\\/", with: "/"))
+    return .ok(())
+}

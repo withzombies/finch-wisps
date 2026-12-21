@@ -1,0 +1,12 @@
+:root { color-scheme: light dark; --page: #fff; --desk: #eceae5; --ink: #23211d; --quiet: #6b675f; }
+@media (prefers-color-scheme: dark) { :root { --page: #23221f; --desk: #171614; --ink: #ebe7de; --quiet: #a39d91; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--desk); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+header { display: flex; justify-content: space-between; gap: 1rem; max-width: 46rem; margin: 0 auto; padding: 1rem 1.5rem; }
+header h1 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+header p { margin: 0; color: var(--quiet); }
+folio-editor { display: block; max-width: 46rem; margin: 0 auto 2rem; }
+folio-editor textarea { display: block; width: 100%; min-height: calc(100vh - 7rem); padding: 3rem; border: 0; resize: none;
+  background: var(--page); color: inherit; font: 1.125rem/1.7 Georgia, serif; }
+folio-editor textarea:focus-visible { outline: 2px solid #4a7fb5; }
+@media (max-width: 40rem) { folio-editor textarea { padding: 1.25rem; } }

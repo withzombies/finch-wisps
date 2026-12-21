@@ -1,0 +1,10 @@
+target/
+.finch-cache/
+.DS_Store
+.idea/
+node_modules/
+elm-stuff/
+apps/folio/client/public/elm.js
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

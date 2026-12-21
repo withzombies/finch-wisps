@@ -1,0 +1,25 @@
+// Everything that crosses the socket, as JSON. The Elm client mirrors these
+// types in client/src/Protocol.elm.
+
+import wisp_crdt
+
+/// Proof that a returning client owns its site name. Site names are visible
+/// to other editors, so the name alone is not enough.
+pub struct Identity: Encode, Decode, Equatable, Debug {
+    pub let site: String
+    pub let key: String
+}
+
+pub enum ClientMessage: Encode, Decode, Equatable, Debug {
+    /// First message on every connection. A client that was here before sends
+    /// its identity and what it already has, and receives only the difference.
+    case hello(identity: Identity?, version: wisp_crdt.Version)
+    case edit(operations: [wisp_crdt.Operation])
+}
+
+pub enum ServerMessage: Encode, Decode, Equatable, Debug {
+    /// `version` tells the client which of its offline edits still need sending.
+    case welcome(identity: Identity, version: wisp_crdt.Version, operations: [wisp_crdt.Operation])
+    case edit(operations: [wisp_crdt.Operation])
+    case refused(reason: String)
+}

@@ -1,0 +1,27 @@
+func insertion(_ counter: Int, after: CharId?, seq: Int = 2) -> Operation {
+    let id = CharId(counter: counter, site: "a")
+    return Operation(site: "a", seq: seq, change: .insert(id: id, after: after, text: "x"))
+}
+
+func removal(_ counter: Int, _ length: Int) -> Operation {
+    let span = Span(start: CharId(counter: counter, site: "a"), length: length)
+    return Operation(site: "a", seq: 2, change: .delete(spans: [span]))
+}
+
+@Test
+func hostileOperationsAreRefused() {
+    let (_, first) = Text.empty(site: "a").insert("abc", at: 0)
+    let server = Text.empty(site: "server")
+        .admit(first, from: "a")
+        .unwrapOr(Text.empty(site: "none"))
+    #expect(server.toString() == "abc")
+    #expect(server.admit(first, from: "b").isErr)
+    #expect(server.admit(insertion(Int.max, after: nil), from: "a").isErr)
+    #expect(server.admit(insertion(2, after: nil), from: "a").isErr)
+    #expect(server.admit(insertion(4, after: .some(CharId(counter: Int.min, site: "a"))), from: "a").isErr)
+    #expect(server.admit(insertion(4, after: nil, seq: 3), from: "a").isErr)
+    #expect(server.admit(removal(1, Int.max), from: "a").isErr)
+    #expect(server.admit(removal(1, 0), from: "a").isErr)
+    #expect(server.admit(removal(2, 2), from: "a").isOk)
+    #expect(server.admit(insertion(4, after: nil), from: "a").isOk)
+}

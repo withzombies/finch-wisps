@@ -1,0 +1,92 @@
+// One browser connection. This task receives. A child task sends, fed by the
+// outbox, so an editor on a slow network delays nobody but itself.
+
+import json
+import websocket
+import wisp
+import wisp_crdt
+
+/// Messages an editor may fall behind by before it is dropped. It reconnects
+/// and asks for what it missed.
+let outboxLimit = 1000
+
+let connections = Atomic(0)
+
+/// Run a conversation until either side ends it.
+pub func converse(
+    _ channel: websocket.Connection,
+    on document: Document,
+    store: Store
+) -> Result<Void, websocket.WebSocketError> {
+    let opening = channel.receive()?
+    guard case let .text(text) = opening, let hello = readHello(text) else {
+        return refuse(channel, "expected a hello message")
+    }
+    let (offered, version) = hello
+    var identity = offered
+    if let known = offered {
+        if !store.owns(known) { return refuse(channel, "unknown identity") }
+    } else {
+        identity = store.newIdentity().ok()
+    }
+    guard let identity else { return refuse(channel, "cannot create an identity") }
+
+    let peer = Peer(identity: identity, outbox: wisp.Outbox<ServerMessage>.new(limit: outboxLimit), connection: connections.add(1))
+    let sender = channel.sender()?
+    let outbox = peer.outbox
+    par let delivered = deliver(outbox, to: sender)
+    document.join(peer, having: version)
+    let result = receiveEdits(channel, document, peer)
+    document.leave(peer)
+    // Let the last messages, such as a refusal, go out before the socket closes.
+    outbox.close()
+    _ = delivered
+    return result
+}
+
+func receiveEdits(_ channel: websocket.Connection, _ document: Document, _ peer: Peer) -> Result<Void, websocket.WebSocketError> {
+    while true {
+        guard case let .text(text) = channel.receive()? else { return .ok(()) }
+        let message: Result<ClientMessage, JsonError> = json.decode(text)
+        guard case let .ok(.edit(operations)) = message else {
+            _ = peer.outbox.push(.refused(reason: "expected an edit message"))
+            return .ok(())
+        }
+        if case let .err(error) = document.edit(operations, from: peer.identity.site) {
+            _ = peer.outbox.push(.refused(reason: describe(error)))
+            return .ok(())
+        }
+    }
+    return .ok(())
+}
+
+func deliver(_ outbox: wisp.Outbox<ServerMessage>, to sender: websocket.Sender) -> Int {
+    var sent = 0
+    while let batch = outbox.next() {
+        for message in batch {
+            guard let text = json.encode(message).ok() else { continue }
+            if sender.send(text).isErr { return sent }
+            sent += 1
+        }
+    }
+    // Reached when the conversation is over or the editor fell too far behind.
+    _ = sender.requestClose()
+    return sent
+}
+
+func refuse(_ channel: websocket.Connection, _ reason: String) -> Result<Void, websocket.WebSocketError> {
+    channel.send(json.encode(ServerMessage.refused(reason: reason)).unwrapOr(""))
+}
+
+func readHello(_ text: String) -> (Identity?, wisp_crdt.Version)? {
+    let message: Result<ClientMessage, JsonError> = json.decode(text)
+    guard case let .ok(.hello(identity, version)) = message else { return nil }
+    return .some((identity, version))
+}
+
+func describe(_ error: EditError) -> String {
+    match error {
+        case .refused(_) => "that edit does not fit this document"
+        case .unsaved(_) => "the edit could not be saved"
+    }
+}

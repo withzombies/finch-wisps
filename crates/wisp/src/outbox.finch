@@ -1,0 +1,103 @@
+// Messages waiting for one slow reader. Anyone may push without waiting. A
+// single writer task takes batches. A reader that falls too far behind is cut
+// off, so it cannot hold memory or delay everyone else.
+
+/// A bounded queue between many senders and one writer.
+pub class Outbox<T: Send> {
+    let limit: Int
+    let state: Mutex<OutboxState<T>>
+    // Holds a permit exactly while `signalled` is true.
+    let wake: Semaphore
+}
+
+struct OutboxState<T> {
+    let items: [T]
+    let signalled: Bool
+    let closed: Bool
+}
+
+impl<T: Send> Outbox<T> {
+    pub static func new(limit: Int) -> Outbox<T> {
+        precondition(limit > 0)
+        let wake = Semaphore(1)
+        wake.acquire()
+        let empty: [T] = []
+        return Outbox<T>(
+            limit: limit,
+            state: Mutex(OutboxState<T>(items: empty, signalled: false, closed: false)),
+            wake: move wake
+        )
+    }
+
+    /// Queue an item. Returns false when closed, or when the reader is `limit`
+    /// items behind, which also closes the outbox.
+    pub func push(_ item: T) -> Bool {
+        let (accepted, signal) = self.state.withLock { now in
+            if now.closed { return (now, (false, false)) }
+            if now.items.count >= self.limit {
+                return (now.copy(signalled: true, closed: true), (false, !now.signalled))
+            }
+            return (now.copy(items: now.items.appending(item), signalled: true), (true, !now.signalled))
+        }
+        if signal { self.wake.release() }
+        return accepted
+    }
+
+    /// Wait for items and take them all, oldest first. Nil means the outbox
+    /// closed and nothing is left. Call from one task.
+    pub func next() -> [T]? {
+        while true {
+            self.wake.acquire()
+            let (items, closed) = self.state.withLock { now in
+                let empty: [T] = []
+                return (now.copy(items: empty, signalled: false), (now.items, now.closed))
+            }
+            if !items.isEmpty {
+                if closed { self.signal() }
+                return .some(items)
+            }
+            if closed {
+                self.signal()
+                return nil
+            }
+        }
+        return nil
+    }
+
+    /// Stop accepting items. The writer still receives what is queued.
+    pub func close() {
+        _ = self.state.update { now in now.copy(closed: true) }
+        self.signal()
+    }
+
+    func signal() {
+        let needed = self.state.withLock { now in (now.copy(signalled: true), !now.signalled) }
+        if needed { self.wake.release() }
+    }
+}
+
+@Test
+func outboxDeliversAcrossTasks() {
+    let box = Outbox<Int>.new(limit: 1000)
+    par let total = drain(box)
+    withScope { scope in
+        for n in 1...100 { scope.spawn { _ = box.push(n) } }
+    }
+    box.close()
+    #expect(total == 5050)
+    #expect(!box.push(1) && box.next().isNone)
+}
+
+func drain(_ box: Outbox<Int>) -> Int {
+    var sum = 0
+    while let batch = box.next() { sum += batch.reduce(0) { a, b in a + b } }
+    return sum
+}
+
+@Test
+func slowReadersAreCutOff() {
+    let box = Outbox<Int>.new(limit: 2)
+    #expect(box.push(1) && box.push(2) && !box.push(3) && !box.push(4))
+    #expect(box.next() == .some([1, 2]))
+    #expect(box.next().isNone)
+}

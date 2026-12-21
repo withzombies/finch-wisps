@@ -1,0 +1,102 @@
+// Build replies. Every handler returns a `Reply`, so `return wisp.json(bird)`
+// and `return .err(Abort.notFound("bird"))` are the two ways out.
+
+import encoding
+import http
+import json
+
+/// What a handler or middleware produces: a response to send or a failure to render.
+pub typealias Reply = Result<http.Response, Abort>
+
+/// Encode `payload` as a JSON document.
+pub func json<T: Encode>(_ payload: T, status: Int = 200) -> Reply {
+    let body = json.encode(payload).orAbort()?
+    return .ok(http.Response.bytes(status, body.utf8.toArray(), contentType: "application/json"))
+}
+
+/// A 201 with the new resource and where to find it.
+pub func created<T: Encode>(_ payload: T, location: String) -> Reply {
+    let reply = json(payload, status: 201)?
+    return .ok(reply.withHeader("Location", location))
+}
+
+pub func text(_ body: String, status: Int = 200) -> Reply {
+    .ok(http.Response.bytes(status, body.utf8.toArray(), contentType: "text/plain; charset=utf-8"))
+}
+
+pub func html(_ body: String, status: Int = 200) -> Reply {
+    .ok(http.Response.bytes(status, body.utf8.toArray(), contentType: "text/html; charset=utf-8"))
+}
+
+pub func noContent() -> Reply { .ok(http.Response.statusOnly(204)) }
+
+/// Send the client elsewhere. A 303 turns a form POST into a GET of the target.
+pub func redirect(to location: String, status: Int = 303) -> Reply {
+    .ok(http.Response.statusOnly(status).withHeader("Location", location))
+}
+
+/// Attributes for a `Set-Cookie` header.
+pub struct Cookie: Equatable, Debug {
+    pub let name: String
+    pub let value: String
+    pub let path: String = "/"
+    pub let maxAgeSeconds: Int? = nil
+    pub let httpOnly: Bool = true
+    pub let secure: Bool = false
+    pub let sameSite: String = "Lax"
+}
+
+impl Cookie {
+    pub func headerValue() -> String {
+        var parts = ["\(self.name)=\(encoding.percentEncode(self.value))", "Path=\(self.path)"]
+        if let age = self.maxAgeSeconds { parts = parts.appending("Max-Age=\(age)") }
+        if self.httpOnly { parts = parts.appending("HttpOnly") }
+        if self.secure { parts = parts.appending("Secure") }
+        parts = parts.appending("SameSite=\(self.sameSite)")
+        return parts.join("; ")
+    }
+
+    /// A cookie that tells the browser to forget `name`.
+    pub static func expired(_ name: String) -> Cookie {
+        Cookie(name: name, value: "", maxAgeSeconds: .some(0))
+    }
+}
+
+/// Attach a cookie to a reply that succeeded. A failure passes through.
+pub func withCookie(_ reply: Reply, _ cookie: Cookie) -> Reply {
+    reply.map { response in
+        http.Response(
+            status: response.status,
+            version: response.version,
+            headers: response.headers.append("Set-Cookie", cookie.headerValue()),
+            body: response.body
+        )
+    }
+}
+
+struct Greeting: Encode {
+    let hello: String
+}
+
+@Test
+func jsonRepliesCarryStatusAndType() {
+    let reply = json(Greeting(hello: "wren"), status: 202)
+    #expect(reply.ok()?.status == .some(202))
+    #expect(reply.ok()?.headers?.contentType() == .some("application/json"))
+    #expect(reply.ok()?.text() == .some(.ok("{\"hello\":\"wren\"}")))
+}
+
+@Test
+func cookiesSerializeTheirAttributes() {
+    let cookie = Cookie(name: "session", value: "a b", maxAgeSeconds: .some(60), secure: true)
+    #expect(cookie.headerValue() == "session=a%20b; Path=/; Max-Age=60; HttpOnly; Secure; SameSite=Lax")
+    let reply = withCookie(noContent(), cookie)
+    #expect(reply.ok()?.headers?.get("Set-Cookie") == .some(cookie.headerValue()))
+}
+
+@Test
+func redirectsPointSomewhere() {
+    let reply = redirect(to: "/login")
+    #expect(reply.ok()?.status == .some(303))
+    #expect(reply.ok()?.headers?.get("Location") == .some("/login"))
+}

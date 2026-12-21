@@ -1,0 +1,3 @@
+[package]
+name = "wisp_crdt"
+version = "0.1.0"

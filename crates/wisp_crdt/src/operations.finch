@@ -1,0 +1,61 @@
+// The messages replicas exchange. An `Operation` is a value that can be stored,
+// sent and applied any number of times. Encoded as JSON it is also the wire
+// format shared with the browser client.
+
+/// Names one character forever. `counter` is a Lamport clock: a replica always
+/// picks one greater than any it has seen, so a character sorts after
+/// everything its author could see.
+pub struct CharId: Encode, Decode, Equatable, Hashable, Debug {
+    pub let counter: Int
+    pub let site: String
+}
+
+impl Comparable for CharId {
+    func compare(to other: CharId) -> Ordering {
+        if self.counter != other.counter { return self.counter.compare(to: other.counter) }
+        return self.site.compare(to: other.site)
+    }
+}
+
+impl CharId {
+    /// The id `offset` characters further along the same typed run.
+    pub func advanced(by offset: Int) -> CharId { self.copy(counter: self.counter + offset) }
+}
+
+/// Consecutive characters typed by one site.
+pub struct Span: Encode, Decode, Equatable, Debug {
+    pub let start: CharId
+    pub let length: Int
+}
+
+pub enum Change: Encode, Decode, Equatable, Debug {
+    /// Place `text` after the character `after`, or at the start when nil.
+    /// Its characters take consecutive ids beginning at `id`.
+    case insert(id: CharId, after: CharId?, text: String)
+    case delete(spans: [Span])
+}
+
+/// One edit. `seq` counts a site's edits from 1 with no gaps, which is what
+/// lets a replica say exactly which edits it is missing.
+pub struct Operation: Encode, Decode, Equatable, Debug {
+    pub let site: String
+    pub let seq: Int
+    pub let change: Change
+}
+
+/// How much of each site's history a replica has applied.
+pub struct Version: Encode, Decode, Equatable, Debug {
+    pub let seen: [String: Int]
+}
+
+impl Version {
+    pub static func empty() -> Version { Version(seen: [:]) }
+
+    pub func seq(of site: String) -> Int { self.seen[site] ?? 0 }
+
+    pub func includes(_ op: Operation) -> Bool { op.seq <= self.seq(of: op.site) }
+
+    func advancing(_ op: Operation) -> Version {
+        Version(seen: self.seen.inserting(op.seq, forKey: op.site))
+    }
+}

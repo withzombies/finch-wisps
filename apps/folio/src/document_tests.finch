@@ -1,0 +1,52 @@
+func enter(_ document: Document, _ store: Store) -> Peer {
+    let identity = store.newIdentity().unwrapOr(Identity(site: "none", key: ""))
+    let peer = Peer(identity: identity, outbox: wisp.Outbox<ServerMessage>.new(limit: 100))
+    document.join(peer, having: wisp_crdt.Version.empty())
+    return peer
+}
+
+@Test
+func editsReachOtherEditorsAndSurviveReopening() {
+    let path = "\(fs.tempDir().unwrapOr("/tmp"))/folio-test-\(crypto.randomHex(6).unwrapOr("x")).sqlite"
+    guard let store = Store.open(path).ok(), let document = Library.over(store).document("notes").ok() else {
+        #expect(false)
+        return
+    }
+    let ada = enter(document, store)
+    let lin = enter(document, store)
+    _ = lin.outbox.next()
+    let (_, op) = wisp_crdt.Text.empty(site: ada.identity.site).insert("hello", at: 0)
+    #expect(document.edit([op], from: ada.identity.site).isOk)
+    #expect(document.edit([op], from: ada.identity.site).isOk)
+    #expect(document.edit([op], from: lin.identity.site).isOk)
+    #expect(lin.outbox.next() == .some([.edit(operations: [op])]))
+
+    guard let later = Store.open(path).ok(), let reopened = Library.over(later).document("notes").ok() else {
+        #expect(false)
+        return
+    }
+    #expect(reopened.contents() == "hello")
+    #expect(later.owns(ada.identity))
+    #expect(!later.owns(Identity(site: ada.identity.site, key: lin.identity.key)))
+    _ = fs.removeFile(path)
+}
+
+@Test
+func aBatchWithOneBadEditChangesNothing() {
+    guard let store = Store.open(":memory:").ok(), let document = Library.over(store).document("notes").ok() else {
+        #expect(false)
+        return
+    }
+    let ada = enter(document, store)
+    let site = ada.identity.site
+    let (_, good) = wisp_crdt.Text.empty(site: site).insert("a", at: 0)
+    #expect(document.edit([good, good.copy(seq: 9)], from: site).isErr)
+    #expect(document.contents() == "")
+    #expect(store.load("notes") == .ok([]))
+}
+
+@Test
+func messagesKeepTheirWireFormat() {
+    let hello = ClientMessage.hello(identity: nil, version: wisp_crdt.Version.empty())
+    #expect(json.encode(hello) == .ok(#"{"case":"hello","data":{"identity":null,"version":{"seen":{}}}}"#))
+}

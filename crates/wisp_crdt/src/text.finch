@@ -1,0 +1,219 @@
+// A text document that several people can edit at once. Replicas that have
+// applied the same operations hold the same text, whatever order they arrived in.
+//
+// This is a replicated growable array. Deleted characters stay behind as
+// tombstones so that a late insert can still find its neighbour. Runs typed
+// together share one block, so cost follows the number of edits, not characters.
+//
+// ```finch,ignore
+// let (ada, op) = wisp_crdt.Text.empty(site: "ada").insert("Hi", at: 0)
+// let lin = wisp_crdt.Text.empty(site: "lin").apply(op)
+// precondition(lin.toString() == "Hi")
+// ```
+
+struct Block {
+    let start: CharId
+    let chars: [UnicodeScalar]
+    let deleted: Bool
+}
+
+impl Block {
+    func offset(of id: CharId) -> Int? {
+        if id.site != self.start.site { return nil }
+        let offset = id.counter - self.start.counter
+        if offset < 0 || offset >= self.chars.count { return nil }
+        return .some(offset)
+    }
+
+    func head(_ count: Int) -> Block { self.copy(chars: self.chars.prefix(count)) }
+
+    func tail(from offset: Int) -> Block {
+        self.copy(start: self.start.advanced(by: offset), chars: self.chars.dropFirst(offset))
+    }
+}
+
+/// One replica of a document. Positions count Unicode scalars.
+pub struct Text {
+    pub let site: String
+    pub let version: Version
+    let clock: Int
+    let blocks: [Block]
+    let pending: [Operation]
+}
+
+impl Text {
+    /// Each replica that edits needs a `site` no other replica uses.
+    pub static func empty(site: String) -> Text {
+        Text(site: site, version: Version.empty(), clock: 0, blocks: [], pending: [])
+    }
+
+    pub func toString() -> String {
+        var parts: [String] = []
+        for block in self.blocks {
+            if !block.deleted { parts = parts.appending(textOf(block.chars)) }
+        }
+        return parts.join("")
+    }
+
+    /// Number of visible Unicode scalars.
+    pub func count() -> Int {
+        self.blocks.reduce(0) { total, block in if block.deleted { total } else { total + block.chars.count } }
+    }
+
+    /// Operations held back because something they build on has not arrived.
+    pub func pendingCount() -> Int { self.pending.count }
+
+    /// Type `text` before the character at `position`, clamped to the document.
+    /// Send the returned operation to every other replica.
+    pub func insert(_ text: String, at position: Int) -> (Text, Operation) {
+        let id = CharId(counter: self.clock + 1, site: self.site)
+        return self.perform(.insert(id: id, after: self.charBefore(position), text: text))
+    }
+
+    /// Remove `count` characters starting at `position`.
+    pub func delete(at position: Int, count: Int) -> (Text, Operation) {
+        self.perform(.delete(spans: self.spans(from: position, count: count)))
+    }
+
+    /// Apply an operation from any replica. Repeats are ignored, and one that
+    /// arrives early waits for what it depends on.
+    pub func apply(_ op: Operation) -> Text { self.apply(all: [op]) }
+
+    pub func apply(all ops: [Operation]) -> Text {
+        var doc = self
+        var waiting = self.pending.appending(contentsOf: ops)
+        var progressed = true
+        while progressed {
+            progressed = false
+            var later: [Operation] = []
+            for op in waiting {
+                if doc.version.includes(op) { continue }
+                if doc.isReady(op) {
+                    doc = doc.integrate(op)
+                    progressed = true
+                } else if !later.contains(op) {
+                    later = later.appending(op)
+                }
+            }
+            waiting = later
+        }
+        return doc.copy(pending: waiting)
+    }
+
+    // Private helpers
+
+    func perform(_ change: Change) -> (Text, Operation) {
+        let op = Operation(site: self.site, seq: self.version.seq(of: self.site) + 1, change: change)
+        return (self.apply(op), op)
+    }
+
+    func isReady(_ op: Operation) -> Bool {
+        if op.seq != self.version.seq(of: op.site) + 1 { return false }
+        return match op.change {
+            case let .insert(_, after, _) => {
+                guard let after else { return true }
+                self.blocks.contains(where: { block in block.offset(of: after).isSome })
+            }
+            case let .delete(spans) => spans.allSatisfy { span in self.holds(span) }
+        }
+    }
+
+    func holds(_ span: Span) -> Bool {
+        var found = 0
+        for block in self.blocks {
+            if block.start.site != span.start.site { continue }
+            let low = block.start.counter.max(span.start.counter)
+            let high = (block.start.counter + block.chars.count).min(span.start.counter + span.length)
+            if high > low { found += high - low }
+        }
+        return found == span.length
+    }
+
+    func integrate(_ op: Operation) -> Text {
+        let next = self.copy(version: self.version.advancing(op))
+        return match op.change {
+            case let .insert(id, after, text) => next.place(id, after, scalarsOf(text))
+            case let .delete(spans) => next.copy(blocks: spans.reduce(next.blocks) { blocks, span in erase(blocks, span) })
+        }
+    }
+
+    func place(_ id: CharId, _ after: CharId?, _ chars: [UnicodeScalar]) -> Text {
+        if chars.isEmpty { return self }
+        var blocks = self.blocks
+        var index = 0
+        if let after {
+            for (i, block) in self.blocks.enumerated() {
+                guard let offset = block.offset(of: after) else { continue }
+                index = i + 1
+                if offset + 1 < block.chars.count {
+                    blocks = blocks.replacing(at: i, with: block.head(offset + 1))
+                        .inserting(block.tail(from: offset + 1), at: index)
+                }
+                break
+            }
+        }
+        // Concurrent inserts at one spot sort newest first. Anything typed after
+        // a newer neighbour is newer still, so whole blocks can be stepped over.
+        while index < blocks.count && blocks[index].start > id { index += 1 }
+        let block = Block(start: id, chars: chars, deleted: false)
+        let clock = self.clock.max(id.counter + chars.count - 1)
+        // Continue the previous run in place, so steady typing stays one block.
+        if index > 0 {
+            let previous = blocks[index - 1]
+            if !previous.deleted && previous.start.advanced(by: previous.chars.count) == id {
+                let joined = previous.copy(chars: previous.chars.appending(contentsOf: chars))
+                return self.copy(clock: clock, blocks: blocks.replacing(at: index - 1, with: joined))
+            }
+        }
+        return self.copy(clock: clock, blocks: blocks.inserting(block, at: index))
+    }
+
+    func charBefore(_ position: Int) -> CharId? {
+        if position <= 0 { return nil }
+        var left = position
+        var last: CharId? = nil
+        for block in self.blocks {
+            if block.deleted { continue }
+            if left <= block.chars.count { return .some(block.start.advanced(by: left - 1)) }
+            left -= block.chars.count
+            last = .some(block.start.advanced(by: block.chars.count - 1))
+        }
+        return last
+    }
+
+    func spans(from position: Int, count: Int) -> [Span] {
+        var result: [Span] = []
+        var at = 0
+        let from = position.max(0)
+        for block in self.blocks {
+            if block.deleted { continue }
+            let low = from.max(at)
+            let high = (from + count).min(at + block.chars.count)
+            if high > low {
+                result = result.appending(Span(start: block.start.advanced(by: low - at), length: high - low))
+            }
+            at += block.chars.count
+        }
+        return result
+    }
+}
+
+func erase(_ blocks: [Block], _ span: Span) -> [Block] {
+    var result: [Block] = []
+    for block in blocks {
+        let low = (span.start.counter - block.start.counter).max(0)
+        let high = (span.start.counter + span.length - block.start.counter).min(block.chars.count)
+        if block.deleted || block.start.site != span.start.site || high <= low {
+            result = result.appending(block)
+            continue
+        }
+        if low > 0 { result = result.appending(block.head(low)) }
+        result = result.appending(block.head(high).tail(from: low).copy(deleted: true))
+        if high < block.chars.count { result = result.appending(block.tail(from: high)) }
+    }
+    return result
+}
+
+func scalarsOf(_ text: String) -> [UnicodeScalar] { text.scalars.toArray() }
+
+func textOf(_ chars: [UnicodeScalar]) -> String { String.fromScalars(chars) }

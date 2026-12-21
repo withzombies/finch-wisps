@@ -1,0 +1,7 @@
+[package]
+name = "folio"
+version = "0.1.0"
+
+[dependencies]
+wisp = { workspace = true }
+wisp_crdt = { workspace = true }

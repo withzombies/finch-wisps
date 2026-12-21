@@ -1,0 +1,53 @@
+// Checks for operations that come straight from an untrusted editor. An honest
+// client always passes, because it builds only on what this replica sent it.
+
+pub enum OperationError: Equatable, Debug {
+    /// The operation claims to come from another site.
+    case wrongSite(String)
+    /// Earlier edits, or text this one refers to, are missing here.
+    case outOfOrder
+    /// An id or length no honest client would produce.
+    case invalid(String)
+}
+
+impl Text {
+    /// Apply an operation sent directly by `site`, or explain the refusal.
+    /// A repeat of an applied operation succeeds and changes nothing.
+    pub func admit(_ op: Operation, from site: String) -> Result<Text, OperationError> {
+        if op.site != site { return .err(.wrongSite(op.site)) }
+        if self.version.includes(op) { return .ok(self) }
+        // Bound every number first. The replica's own arithmetic traps on overflow.
+        match op.change {
+            case let .insert(id, after, text) => {
+                if id.site != site { return .err(.wrongSite(id.site)) }
+                if text.isEmpty { return .err(.invalid("empty insert")) }
+                if id.counter <= self.lastCounter(of: site) || id.counter > self.clock + 1 {
+                    return .err(.invalid("character id out of range"))
+                }
+                if let after {
+                    if !self.isKnownCounter(after.counter) { return .err(.outOfOrder) }
+                }
+            }
+            case let .delete(spans) => {
+                for span in spans {
+                    if !self.isKnownCounter(span.start.counter) { return .err(.outOfOrder) }
+                    if span.length < 1 || span.length > self.clock - span.start.counter + 1 {
+                        return .err(.invalid("deletion length out of range"))
+                    }
+                }
+            }
+        }
+        if !self.isReady(op) { return .err(.outOfOrder) }
+        return .ok(self.integrate(op))
+    }
+
+    func isKnownCounter(_ counter: Int) -> Bool { counter >= 1 && counter <= self.clock }
+
+    func lastCounter(of site: String) -> Int {
+        var last = 0
+        for block in self.blocks {
+            if block.start.site == site { last = last.max(block.start.counter + block.chars.count - 1) }
+        }
+        return last
+    }
+}

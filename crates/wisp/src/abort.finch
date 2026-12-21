@@ -1,0 +1,197 @@
+// Errors that end a request. A handler returns `.err(Abort.notFound("bird"))`
+// or lets `?` carry one out of a helper. The kernel renders it once, as JSON
+// or HTML depending on what the client accepts.
+
+import http
+import json
+
+/// One problem with one input field, as reported by a 422 response.
+pub struct FieldError: Encode, Decode, Equatable, Debug {
+    pub let field: String
+    pub let message: String
+}
+
+/// An HTTP failure with a status, a reason for the client and optional field details.
+pub struct Abort: Equatable, Debug {
+    pub let status: Int
+    pub let reason: String
+    pub let fields: [FieldError] = []
+    pub let headers: [http.HeaderField] = []
+}
+
+impl Abort {
+    pub static func status(_ status: Int, _ reason: String) -> Abort {
+        Abort(status: status, reason: reason)
+    }
+
+    pub static func badRequest(_ reason: String) -> Abort { Abort(status: 400, reason: reason) }
+
+    pub static func unauthorized(_ reason: String = "authentication required") -> Abort {
+        Abort(status: 401, reason: reason, headers: [http.HeaderField(name: "WWW-Authenticate", value: "Bearer")])
+    }
+
+    pub static func forbidden(_ reason: String = "you may not do that") -> Abort {
+        Abort(status: 403, reason: reason)
+    }
+
+    pub static func notFound(_ what: String = "resource") -> Abort {
+        Abort(status: 404, reason: what + " not found")
+    }
+
+    pub static func methodNotAllowed(allow: String) -> Abort {
+        Abort(status: 405, reason: "method not allowed", headers: [http.HeaderField(name: "Allow", value: allow)])
+    }
+
+    pub static func conflict(_ reason: String) -> Abort { Abort(status: 409, reason: reason) }
+
+    pub static func payloadTooLarge(limit: Int) -> Abort {
+        Abort(status: 413, reason: "request body exceeds \(limit) bytes")
+    }
+
+    pub static func unprocessable(_ fields: [FieldError]) -> Abort {
+        Abort(status: 422, reason: "validation failed", fields: fields)
+    }
+
+    pub static func tooManyRequests(retryAfterSeconds: Int) -> Abort {
+        Abort(
+            status: 429,
+            reason: "rate limit exceeded",
+            headers: [http.HeaderField(name: "Retry-After", value: "\(retryAfterSeconds)")]
+        )
+    }
+
+    pub static func internal(_ reason: String) -> Abort { Abort(status: 500, reason: reason) }
+
+    pub static func unavailable(_ reason: String) -> Abort { Abort(status: 503, reason: reason) }
+
+    pub func withHeader(_ name: String, _ value: String) -> Abort {
+        self.copy(headers: self.headers.appending(http.HeaderField(name: name, value: value)))
+    }
+
+    /// Server faults hide their reason from clients outside development.
+    pub func isServerFault() -> Bool { self.status >= 500 }
+}
+
+/// An error type that knows which HTTP failure it stands for. Implement this
+/// for a domain error and `result.orAbort()?` works in every handler.
+pub trait AbortError {
+    func abort() -> Abort
+}
+
+impl AbortError for Abort {
+    func abort() -> Abort { self }
+}
+
+impl AbortError for JsonError {
+    func abort() -> Abort {
+        match self {
+            case let .missingKey(key) => Abort.unprocessable([FieldError(field: key, message: "is required")])
+            case let .unknownKey(key) => Abort.unprocessable([FieldError(field: key, message: "is not a known field")])
+            case let .duplicateKey(key) => Abort.unprocessable([FieldError(field: key, message: "appears twice")])
+            case let .invalidValue(key) => Abort.unprocessable([FieldError(field: key, message: "has the wrong type")])
+            case .invalidSyntax(_) => Abort.badRequest("request body is not valid JSON")
+            case .ambiguousNull => Abort.internal("ambiguous null while encoding JSON")
+        }
+    }
+}
+
+impl AbortError for http.HttpError {
+    func abort() -> Abort { Abort.badRequest("malformed request: \(self)") }
+}
+
+/// Adds `orAbort()` to any `Result` whose error is an `AbortError`.
+pub trait Abortable {
+    associatedtype Value
+    func orAbort() -> Result<Self.Value, Abort>
+}
+
+impl<T, E: AbortError> Abortable for Result<T, E> {
+    func orAbort() -> Result<T, Abort> {
+        self.mapError { error in error.abort() }
+    }
+}
+
+/// Adds `orNotFound("bird")` to an optional lookup result.
+pub trait Findable {
+    associatedtype Value
+    func orNotFound(_ what: String) -> Result<Self.Value, Abort>
+}
+
+impl<T> Findable for Optional<T> {
+    func orNotFound(_ what: String) -> Result<T, Abort> {
+        match self {
+            case let .some(value) => .ok(value)
+            case .none => .err(Abort.notFound(what))
+        }
+    }
+}
+
+struct ErrorDetail: Encode {
+    let status: Int
+    let reason: String
+    let fields: [FieldError]
+    let requestId: String
+}
+
+struct ErrorBody: Encode {
+    let error: ErrorDetail
+}
+
+/// Render the failure for a client. `exposeFaults` keeps 5xx reasons visible in development.
+pub func renderAbort(_ abort: Abort, requestId: String, asHtml: Bool, exposeFaults: Bool) -> http.Response {
+    let reason = if abort.isServerFault() && !exposeFaults {
+        "internal server error"
+    } else {
+        abort.reason
+    }
+    var response = if asHtml {
+        http.Response.bytes(abort.status, errorPage(abort.status, reason).utf8.toArray(), contentType: "text/html; charset=utf-8")
+    } else {
+        let detail = ErrorDetail(status: abort.status, reason: reason, fields: abort.fields, requestId: requestId)
+        let body = json.encode(ErrorBody(error: detail)).unwrapOr("{\"error\":{}}")
+        http.Response.bytes(abort.status, body.utf8.toArray(), contentType: "application/json")
+    }
+    for header in abort.headers {
+        response = response.withHeader(header.name, header.value)
+    }
+    return response
+}
+
+func errorPage(_ status: Int, _ reason: String) -> String {
+    let safe = escapeHtml(reason)
+    return "<!doctype html><html><head><meta charset=\"utf-8\"><title>\(status)</title></head>" +
+        "<body style=\"font-family:system-ui;margin:4rem auto;max-width:32rem\">" +
+        "<h1>\(status)</h1><p>\(safe)</p></body></html>"
+}
+
+/// Escape text for an HTML body or a double-quoted attribute.
+pub func escapeHtml(_ text: String) -> String {
+    text.replacing("&", with: "&amp;")
+        .replacing("<", with: "&lt;")
+        .replacing(">", with: "&gt;")
+        .replacing("\"", with: "&quot;")
+        .replacing("'", with: "&#39;")
+}
+
+@Test
+func jsonErrorsBecomeFieldErrors() {
+    let abort = JsonError.missingKey("name").abort()
+    #expect(abort.status == 422)
+    #expect(abort.fields == [FieldError(field: "name", message: "is required")])
+}
+
+@Test
+func serverFaultsAreHiddenUnlessExposed() {
+    let hidden = renderAbort(Abort.internal("disk on fire"), requestId: "r1", asHtml: false, exposeFaults: false)
+    let shown = renderAbort(Abort.internal("disk on fire"), requestId: "r1", asHtml: false, exposeFaults: true)
+    #expect(!(hidden.text().unwrapOr("")).contains("disk on fire"))
+    #expect((shown.text().unwrapOr("")).contains("disk on fire"))
+    #expect(hidden.status == 500)
+}
+
+@Test
+func optionalsBecomeNotFound() {
+    let missing: Int? = nil
+    #expect(missing.orNotFound("bird") == .err(Abort.notFound("bird")))
+    #expect(Optional.some(3).orNotFound("bird") == .ok(3))
+}

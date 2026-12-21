@@ -1,0 +1,87 @@
+// The live copy of one document. As an actor it handles one edit at a time:
+// check it, save it, then tell everyone else. Slow readers never hold it up,
+// because sending only drops a message into each peer's outbox.
+
+import wisp
+import wisp_crdt
+
+/// One connected editor.
+pub struct Peer {
+    pub let identity: Identity
+    pub let outbox: wisp.Outbox<ServerMessage>
+    /// Tells two connections from the same editor apart.
+    pub let connection: Int = 0
+}
+
+pub enum EditError: Equatable, Debug {
+    case refused(wisp_crdt.OperationError)
+    case unsaved(StoreError)
+}
+
+pub actor Document {
+    let id: String
+    let store: Store
+    var text: wisp_crdt.Text
+    var log: [wisp_crdt.Operation]
+    var peers: [Peer]
+}
+
+impl Document {
+    pub static func open(_ id: String, from store: Store) -> Result<Document, StoreError> {
+        let log = store.load(id)?
+        let text = wisp_crdt.Text.empty(site: "server").apply(all: log)
+        if text.pendingCount() != 0 { return .err(.corrupt(id)) }
+        return .ok(Document(id: id, store: store, text: text, log: log, peers: []))
+    }
+
+    /// Add an editor and queue the edits it lacks. Both happen in one turn, so
+    /// no edit can slip in between them.
+    pub func join(_ peer: Peer, having version: wisp_crdt.Version) {
+        let missing = self.log.filter { op in !version.includes(op) }
+        _ = peer.outbox.push(.welcome(identity: peer.identity, version: self.text.version, operations: missing))
+        self.peers = self.peers.filter { other in other.identity.site != peer.identity.site }.appending(peer)
+    }
+
+    /// Remove a connection. A newer one from the same editor stays.
+    pub func leave(_ leaving: Peer) {
+        self.peers = self.peers.filter { peer in peer.connection != leaving.connection }
+    }
+
+    /// Accept edits from one editor. Either all are saved and shared or none are.
+    pub func edit(_ operations: [wisp_crdt.Operation], from site: String) -> Result<Void, EditError> {
+        var next = self.text
+        var fresh: [wisp_crdt.Operation] = []
+        for op in operations {
+            if next.version.includes(op) { continue }
+            next = next.admit(op, from: site).mapError { e in EditError.refused(e) }?
+            fresh = fresh.appending(op)
+        }
+        if fresh.isEmpty { return .ok(()) }
+        self.store.append(fresh, to: self.id).mapError { e in EditError.unsaved(e) }?
+        self.text = next
+        self.log = self.log.appending(contentsOf: fresh)
+        self.peers = self.peers.filter { peer in
+            peer.identity.site == site || peer.outbox.push(.edit(operations: fresh))
+        }
+        return .ok(())
+    }
+
+    pub func contents() -> String { self.text.toString() }
+}
+
+/// Finds open documents, loading each from the store on first use.
+pub actor Library {
+    let store: Store
+    var open: [String: Document]
+}
+
+impl Library {
+    pub static func over(_ store: Store) -> Library { Library(store: store, open: [:]) }
+
+    pub func document(_ id: String) -> Result<Document, StoreError> {
+        if let found = self.open[id] { return .ok(found) }
+        let loaded = Document.open(id, from: self.store)?
+        self.open[id] = loaded
+        return .ok(loaded)
+    }
+}
