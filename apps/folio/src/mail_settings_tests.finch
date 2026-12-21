@@ -1,0 +1,38 @@
+@Test
+func mailSettingsComeFromAFileAndTheEnvironment() {
+    let text = "host = \"smtp.example.com\"\nusername = \"folio\"\npassword = \"secret\"\nfrom = \"folio@example.com\"\npublicAddress = \"https://folio.example.com/\"\n"
+    guard let settings = MailSettings.parse(text).ok() else {
+        #expect(false)
+        return
+    }
+    let post = settings.post(folder: "unused", fallback: "http://127.0.0.1:1")
+    #expect(post.ok()?.link("reset", "t") == .some("https://folio.example.com/reset#t"))
+    guard let server = settings.server("https://folio.example.com").ok() else {
+        #expect(false)
+        return
+    }
+    #expect(server.port == 587 && server.security == .startTls)
+    let other = settings.overridden(by: ["FOLIO_MAIL_SECURITY": "tls", "FOLIO_MAIL_PORT": "2465"])
+    #expect(other.ok()?.server("https://x.example.com")?.ok()?.port == .some(2465))
+}
+
+@Test
+func badMailSettingsAreRefusedWithoutQuotingThem() {
+    let changes = [
+        ["FOLIO_PUBLIC_ADDRESS": ""], ["FOLIO_PUBLIC_ADDRESS": "folio.example.com"], ["FOLIO_PUBLIC_ADDRESS": "https://x.example.com/a?b"],
+        ["FOLIO_MAIL_SECURITY": "none"], ["FOLIO_MAIL_PORT": "99999"], ["FOLIO_MAIL_USERNAME": "x"], ["FOLIO_MAIL_FROM": "nobody"],
+    ]
+    let good = ["FOLIO_MAIL_HOST": "smtp.example.com", "FOLIO_MAIL_FROM": "a@example.com", "FOLIO_PUBLIC_ADDRESS": "https://x.example.com"]
+    let post = { (environment: [String: String]) in
+        MailSettings.load(file: "", environment: environment).andThen { s in s.post(folder: "unused", fallback: "http://127.0.0.1:1") }
+    }
+    #expect(post(good).isOk)
+    for change in changes {
+        var environment = good
+        for (name, value) in change { environment[name] = value }
+        #expect(post(environment).isErr)
+    }
+    for text in ["password = secret", "password = 5", "passwort = \"secret\""] {
+        #expect(!(MailSettings.parse(text).err() ?? "secret").contains("secret"))
+    }
+}

@@ -1,6 +1,8 @@
 import cli
 import folio
 import http
+import process
+import wisp
 
 func main() -> Result<Void, String> {
     let options = cli.Command.new("folio")
@@ -9,15 +11,37 @@ func main() -> Result<Void, String> {
         .option(cli.Opt.string("database", default: "folio.sqlite", help: "where to keep documents"))
         .option(cli.Opt.string("assets", default: "apps/folio/client/public", help: "built client files"))
         .flag(cli.Flag.bool("secure-cookies", help: "send cookies over HTTPS only"))
+        .option(cli.Opt.string("mail-settings", default: "", help: "a TOML file, see mail_settings.finch"))
+        .option(cli.Opt.string("mail-folder", default: "", help: "where letters go without a mail server"))
+        .option(cli.Opt.string("trusted-proxies", default: "", help: "networks of your proxies, as in 10.0.0.0/8,127.0.0.1"))
         .parseProcess()
         .mapError { e in e.message() }?
     let store = folio.Store.open(options.string("database")).mapError { e in f"cannot open the database: {e!r}" }?
     let assets = folio.Assets.load(from: options.string("assets"))
         .mapError { e in f"cannot read the client files, run client/build.sh first: {e!r}" }?
-    let kernel = folio.app(folio.Library.over(store), store: store, assets: assets, secure: options.bool("secure-cookies"))
-        .mapError { e in e.description() }?
+    let settings = folio.MailSettings.load(file: options.string("mail-settings"), environment: process.envMap())?
     // Every open editor holds a slot for as long as it stays connected.
     let server = http.Server.bind(options.string("listen"), maxInFlight: 1024).mapError { e in e.description() }?
-    print("folio is at http://127.0.0.1:\(server.localPort())/")
-    return kernel.serve(server).mapError { e in e.description() }
+    let address = "http://127.0.0.1:\(server.localPort())"
+    let named = options.string("mail-folder")
+    let folder = if named.isEmpty { options.string("database") + "-mail" } else { named }
+    let post = settings.post(folder: folder, fallback: address)?
+    let kernel = folio.app(
+        folio.Library.over(store), store: store, assets: assets, secure: options.bool("secure-cookies"),
+        post: post, proxies: proxies(options.string("trusted-proxies"))?
+    ).mapError { e in e.description() }?
+    print("folio is at \(address)/")
+    if !settings.hasServer() { print("no mail server is configured, so letters are saved in \(folder) and not sent") }
+    return withScope { scope in
+        scope.spawn { post.queue.run() }
+        let result = kernel.serve(server).mapError { e in e.description() }
+        post.queue.close()
+        return result
+    }
+}
+
+func proxies(_ list: String) -> Result<wisp.TrustedProxies?, String> {
+    if list.isEmpty { return .ok(nil) }
+    let networks = list.split(separator: ",").map { each in each.trimmed() }
+    return .ok(.some(wisp.TrustedProxies.networks(networks).mapError { e in "trusted proxies: " + e.description() }?))
 }

@@ -5,6 +5,7 @@ import http
 import path
 import websocket
 import wisp
+import wisp_mail
 
 /// Files built from client/, read once at startup.
 pub struct Assets {
@@ -26,36 +27,59 @@ impl Assets {
 }
 
 /// The whole application: the routes inside the layers every request needs.
-pub func app(_ library: Library, store: Store, assets: Assets, secure: Bool) -> Result<wisp.Kernel, http.HttpError> {
-    let kernel = wisp.Kernel.new(routes(library, store: store, assets: assets, secure: secure))?
+///
+/// `proxies` says which proxies may name the visitor. Nil when there are none.
+pub func app(
+    _ library: Library, store: Store, assets: Assets, secure: Bool, post: Post, proxies: wisp.TrustedProxies?
+) -> Result<wisp.Kernel, http.HttpError> {
+    let kernel = wisp.Kernel.new(routes(library, store: store, assets: assets, secure: secure, post: post))?
     let headers = wisp.SecurityHeaders.new()
-    return .ok(kernel
-            .use(wisp.RequestId.new())
-            .use(wisp.AccessLog.new())
+    let observed = kernel.use(wisp.RequestId.new()).use(wisp.AccessLog.new())
+    return .ok((if let proxies { observed.use(proxies) } else { observed })
             .use(if secure { headers.servedOverHttps() } else { headers })
             .use(wisp.Compress.new())
             .use(wisp.ETag.new()))
 }
 
+/// An application whose mail goes nowhere, for tests that do not look at it.
+pub func app(_ library: Library, store: Store, assets: Assets, secure: Bool) -> Result<wisp.Kernel, http.HttpError> {
+    let queue = wisp_mail.MailQueue.new(wisp_mail.MemoryMailer.new())
+    let from = wisp_mail.Address.new("folio@folio.invalid").mapError { _ in http.HttpError.protocolError("bad sender") }?
+    let post = Post.new(queue, from: from, origin: "http://localhost")
+    return app(library, store: store, assets: assets, secure: secure, post: post, proxies: nil)
+}
+
 /// `secure` marks cookies for HTTPS only. Set it whenever a proxy adds TLS.
-pub func routes(_ library: Library, store: Store, assets: Assets, secure: Bool) -> wisp.Routes {
+pub func routes(_ library: Library, store: Store, assets: Assets, secure: Bool, post: Post) -> wisp.Routes {
+    let desk = Desk.new(library, store, post, secure: secure)
     return wisp.Routes.new()
         .get("/") { _ in wisp.html(assets.page) }
         .get("/login") { _ in wisp.html(assets.page) }
         .get("/d/{id}") { _ in wisp.html(assets.page) }
+        .get("/account") { _ in wisp.html(assets.page) }
+        .get("/forgot") { _ in wisp.html(assets.page) }
+        .get("/reset") { _ in wisp.html(assets.page) }
+        .get("/confirm") { _ in wisp.html(assets.page) }
+        .get("/invite") { _ in wisp.html(assets.page) }
         .get("/assets/elm.js") { _ in script(assets.script) }
         .get("/assets/folio.js") { _ in script(assets.editor) }
         .get("/assets/folio.css") { _ in
             .ok(http.Response.bytes(200, assets.style.utf8.toArray(), contentType: "text/css; charset=utf-8"))
         }
-        .group("/api") { inner in api(inner.use(wisp.CacheControl.noStore()).use(wisp.SameOrigin.new()).use(SignedIn(store: store)), library, store, secure) }
+        .group("/api") { inner in api(inner.use(wisp.CacheControl.noStore()).use(wisp.SameOrigin.new()).use(SignedIn(store: store)), library, store, desk) }
+        .group("/api") { inner in
+            let guarded = inner.use(wisp.CacheControl.noStore())
+                .use(wisp.SameOrigin.new())
+                .use(wisp.BodyLimit.kilobytes(16))
+            return accountApi(guarded.use(SignedIn(store: store)), desk)
+        }
         .group("/d/{id}") { inner in
             inner.use(SignedIn(store: store)).socket("/socket") { req in
                 let person = caller(req)?
                 let (id, _) = allowed(req, store, .viewer)?
                 let document = library.document(id).orAbort()?
                 return .ok(websocket.accept(req.raw) { channel in
-                    converse(channel, on: document, store: store, person: person)
+                    converse(channel, on: document, store: store, person: person, session: req.cookie(sessionCookie) ?? "")
                 })
             }
         }

@@ -39,6 +39,7 @@ impl Store {
         let connections = if path == ":memory:" { 1 } else { 4 }
         let pool = sqlite.openPool(path, maxConnections: connections).mapError { e in StoreError.database(e) }?
         _ = pool.execBatch(schema + accountSchema + accessSchema + factSchema).mapError { e in StoreError.database(e) }?
+        addSeals(to: pool)?
         let fresh = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
         _ = sql.exec(pool, "INSERT OR IGNORE INTO settings (name, value) VALUES ('secret', ?)", params: [.text(fresh)])
             .mapError { e in StoreError.database(e) }?

@@ -112,6 +112,17 @@ impl Document {
         self.tell(.pointed(site: peer.identity.site, anchor: anchor, head: head), except: peer.connection)
     }
 
+    /// Close every connection of one person. Those that still have a valid
+    /// session connect again by themselves.
+    pub func disconnect(_ account: String) {
+        let gone = self.seats.filter { seat in seat.peer.person.id == account }
+        self.seats = self.seats.filter { seat in seat.peer.person.id != account }
+        for seat in gone {
+            seat.peer.outbox.close()
+            self.tell(.departed(site: seat.peer.identity.site), except: seat.peer.connection)
+        }
+    }
+
     /// Apply changed permissions to everyone connected, at once.
     pub func recheck() {
         var stayed: [Seat] = []
@@ -205,5 +216,11 @@ impl Library {
         let loaded = Document.open(id, from: self.store)?
         self.open[id] = loaded
         return .ok(loaded)
+    }
+
+    /// Close every connection of one person on this server, once their sessions
+    /// have ended.
+    pub func disconnect(_ account: String) {
+        for (_, document) in self.open { document.disconnect(account) }
     }
 }

@@ -21,7 +21,7 @@ pub enum AccountError: Equatable, Debug {
     case store(StoreError)
 }
 
-let accountSchema = "CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, display TEXT NOT NULL, password TEXT NOT NULL, created INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account TEXT NOT NULL, expires INTEGER NOT NULL); "
+let accountSchema = "CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, display TEXT NOT NULL, password TEXT NOT NULL, created INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account TEXT NOT NULL, expires INTEGER NOT NULL, seal TEXT NOT NULL DEFAULT ''); "
 
 /// Thirty days.
 pub let sessionSeconds = 2_592_000
@@ -32,9 +32,8 @@ let decoyPassword = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$AAAAA
 impl Store {
     pub func signUp(name: String, display: String, password: String) -> Result<Person, AccountError> {
         if !isAccountName(name) { return .err(.badName) }
-        // The upper limit keeps a huge password from tying up a worker.
-        if password.utf8.count < 10 || password.utf8.count > 512 { return .err(.weakPassword) }
-        let shown = display.trimmed().prefix(60)
+        if !isStrong(password) { return .err(.weakPassword) }
+        let shown = shownName(display)
         let id = crypto.randomHex(8).mapError { _ in AccountError.store(.entropy) }?
         let hashed = crypto.hashPassword(password).mapError { _ in AccountError.store(.entropy) }?
         let person = Person(id: id, name: name, display: if shown.isEmpty { name } else { shown })
@@ -51,41 +50,54 @@ impl Store {
     }
 
     pub func checkLogin(name: String, password: String) -> Result<Person, AccountError> {
+        self.provenLogin(name: name, password: password).map { proven in proven.0 }
+    }
+
+    /// Also the seal of the password that was checked, for `startSession`. If it
+    /// is changed in between, the session is worthless from the start.
+    func provenLogin(name: String, password: String) -> Result<(Person, String), AccountError> {
         if password.utf8.count > 512 { return .err(.wrongLogin) }
         let found = sql.queryOptional(
             self.pool,
-            "SELECT id, name, display, password FROM accounts WHERE name = ?",
+            "SELECT a.id, a.name, a.display, a.password, f.value AS generation FROM accounts a " + generationJoin + "WHERE a.name = ?",
             params: [.text(name)]
-        ) { row in .ok((readPerson(row)?, row.text("password")?)) }
+        ) { row in .ok((readPerson(row)?, row.text("password")?, readSeal(row)?)) }
             .mapError { e in AccountError.store(.database(e)) }?
         guard let found else {
             _ = crypto.verifyPassword(password, against: decoyPassword)
             return .err(.wrongLogin)
         }
-        let (person, hashed) = found
+        let (person, hashed, seal) = found
         if crypto.verifyPassword(password, against: hashed) != .ok(true) { return .err(.wrongLogin) }
-        return .ok(person)
+        return .ok((person, seal))
     }
 
     /// Start a session and return the token for the browser's cookie.
     pub func startSession(for person: Person) -> Result<String, StoreError> {
+        self.startSession(for: person, seal: self.seal(of: person.id)?)
+    }
+
+    func startSession(for person: Person, seal: String) -> Result<String, StoreError> {
         let token = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
         _ = sql.exec(self.pool, "DELETE FROM sessions WHERE expires <= ?", params: [.int(now())])
             .mapError { e in StoreError.database(e) }?
         _ = sql.exec(
             self.pool,
-            "INSERT INTO sessions (token, account, expires) VALUES (?, ?, ?)",
-            params: [.text(tokenHash(token)), .text(person.id), .int(now() + sessionSeconds * 1000)]
+            "INSERT INTO sessions (token, account, expires, seal) VALUES (?, ?, ?, ?)",
+            params: [.text(tokenHash(token)), .text(person.id), .int(now() + sessionSeconds * 1000), .text(seal)]
         ).mapError { e in StoreError.database(e) }?
         return .ok(token)
     }
 
     pub func person(forSession token: String) -> Result<Person?, StoreError> {
-        sql.queryOptional(
+        let found = sql.queryOptional(
             self.pool,
-            "SELECT a.id, a.name, a.display FROM sessions s JOIN accounts a ON a.id = s.account WHERE s.token = ? AND s.expires > ?",
+            "SELECT a.id, a.name, a.display, a.password, s.seal, f.value AS generation FROM sessions s JOIN accounts a ON a.id = s.account " + generationJoin + "WHERE s.token = ? AND s.expires > ?",
             params: [.text(tokenHash(token)), .int(now())]
-        ) { row in readPerson(row) }.mapError { e in StoreError.database(e) }
+        ) { row in .ok((readPerson(row)?, row.text("seal")? == readSeal(row)?)) }
+            .mapError { e in StoreError.database(e) }?
+        guard let found, found.1 else { return .ok(nil) }
+        return .ok(.some(found.0))
     }
 
     pub func endSession(_ token: String) -> Result<Void, StoreError> {
@@ -104,6 +116,17 @@ impl Store {
 func readPerson(_ row: sql.SqlRow) -> Result<Person, sql.SqlError> {
     .ok(Person(id: row.text("id")?, name: row.text("name")?, display: row.text("display")?))
 }
+
+/// The name others see: one line, and short enough for any place it is shown.
+func shownName(_ text: String) -> String {
+    let line = text.map { ch in if ch.utf8.toArray().contains(where: { byte in byte < 32 || byte == 127 }) { " " } else { ch } }
+    // Sixty characters may be any number of bytes, since marks can be stacked.
+    let short = line.join("").trimmed().prefix(60)
+    return if short.utf8.count <= 240 { short } else { short.prefix(12) }.trimmed()
+}
+
+// The upper limit keeps a huge password from tying up a worker.
+func isStrong(_ password: String) -> Bool { password.utf8.count >= 10 && password.utf8.count <= 512 }
 
 func tokenHash(_ token: String) -> String { hash.sha256Hex(token.utf8.toArray()) }
 
