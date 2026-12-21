@@ -1,0 +1,212 @@
+// Turns a document into a file that other programs can open. Each format has a
+// file of its own. They all start from the blocks of layout.finch, so they agree
+// on what is in the document.
+//
+// Everything in a document was written by someone, perhaps someone hostile. Each
+// format escapes all text for itself, and only web and mail addresses stay links.
+
+import encoding
+
+pub enum ExportFormat: Equatable, Debug {
+    case html
+    case markdown
+    case text
+    case docx
+}
+
+impl ExportFormat {
+    pub static func named(_ name: String) -> ExportFormat? {
+        match name {
+            case "html" => .some(.html)
+            case "markdown" => .some(.markdown)
+            case "text" => .some(.text)
+            case "docx" => .some(.docx)
+            case _ => nil
+        }
+    }
+}
+
+pub enum ExportError: Equatable, Debug {
+    /// More text or more pictures than one file should hold.
+    case tooLarge
+    case failed(String)
+    case images(ImageError)
+}
+
+pub struct Picture: Equatable, Debug {
+    pub let shape: ImageShape
+    pub let data: [UInt8]
+}
+
+/// All that goes into a file. A picture that this server cannot find is missing
+/// from `pictures`, and its words stand in for it.
+pub struct Draft {
+    pub let title: String
+    pub let blocks: [Block]
+    pub let pictures: [String: Picture]
+}
+
+pub struct Exported {
+    pub let name: String
+    pub let contentType: String
+    pub let data: [UInt8]
+}
+
+/// Pictures count each time they are used, since HTML holds each one again.
+let maxExportImageBytes = 67_108_864
+
+/// Counted as `heft` does, before anything is written.
+let maxExportHeft = 33_554_432
+
+/// About how many bytes the blocks come to in a file. This is not the size of
+/// the document: one mark can put a long address on a million lines, and a file
+/// has to repeat it on each.
+func heft(_ blocks: [Block]) -> Int {
+    blocks.reduce(0) { total, block in
+        match block {
+            case let .paragraph(paragraph) => total + heft(of: paragraph)
+            case let .table(table) => table.rows.flatMap { row in row.flatMap { cell in cell } }
+                .reduce(total) { sum, paragraph in sum + heft(of: paragraph) }
+        }
+    }
+}
+
+func heft(of paragraph: Paragraph) -> Int {
+    paragraph.content.reduce(50) { total, inline in
+        match inline {
+            case let .text(words, attributes) => total + 50 + words.utf8.count + (attributes["link"] ?? "").utf8.count
+            case let .image(_, attributes) => total + 500 + 2 * (attributes["alt"] ?? "").utf8.count + (attributes["link"] ?? "").utf8.count
+        }
+    }
+}
+
+pub func export(_ draft: Draft, as format: ExportFormat) -> Result<Exported, ExportError> {
+    if heft(draft.blocks) > maxExportHeft { return .err(.tooLarge) }
+    let base = fileName(draft.title)
+    return match format {
+        case .html => .ok(Exported(name: base + ".html", contentType: "text/html; charset=utf-8", data: htmlFile(draft).utf8.toArray()))
+        case .text => .ok(Exported(name: base + ".txt", contentType: "text/plain; charset=utf-8", data: textFile(draft).utf8.toArray()))
+        case .docx => docxFile(draft).map { data in Exported(name: base + ".docx", contentType: docxType, data: data) }
+        case .markdown => {
+            let words = markdownFile(draft).utf8.toArray()
+            if draft.pictures.isEmpty {
+                return .ok(Exported(name: base + ".md", contentType: "text/markdown; charset=utf-8", data: words))
+            }
+            // Markdown cannot hold pictures, so they travel beside it.
+            let files = draft.pictures.keys().sorted().compactMap { hash in
+                draft.pictures[hash].map { picture in ("images/" + pictureName(hash, picture), picture.data) }
+            }
+            return archived([(base + ".md", words)].appending(contentsOf: files)).map { data in
+                Exported(name: base + ".zip", contentType: "application/zip", data: data)
+            }
+        }
+    }
+}
+
+/// Read the pictures that `blocks` show, as far as they are in `allowed`.
+pub func picturesIn(_ blocks: [Block], allowed: [String], from images: Images) -> Result<[String: Picture], ExportError> {
+    var permitted: [String: Bool] = [:]
+    for hash in allowed { permitted[hash] = true }
+    var found: [String: Picture] = [:]
+    var total = 0
+    for block in blocks {
+        let paragraphs = match block {
+            case let .paragraph(paragraph) => [paragraph]
+            case let .table(table) => table.rows.flatMap { row in row.flatMap { cell in cell } }
+        }
+        for inline in paragraphs.flatMap({ paragraph in paragraph.content }) {
+            guard case let .image(mark, _) = inline else { continue }
+            if permitted[mark.hash].isNone { continue }
+            if found[mark.hash].isNone {
+                guard let data = images.read(mark.hash)
+                    .mapError({ e in ExportError.images(e) })? else { continue }
+                guard let shape = imageShape(data) else { continue }
+                found[mark.hash] = Picture(shape: shape, data: data)
+            }
+            total += found[mark.hash].map { picture in picture.data.count } ?? 0
+            if total > maxExportImageBytes { return .err(.tooLarge) }
+        }
+    }
+    return .ok(found)
+}
+
+/// How wide to draw an image, in pixels: as chosen, or its own size, and never
+/// wider than `limit`. The height follows from the picture itself.
+func drawnSize(_ shape: ImageShape, _ attributes: [String: String], limit: Int) -> (Int, Int) {
+    let width = (imageWidth(attributes["width"]) ?? shape.width).min(limit)
+    return (width, (width * shape.height / shape.width).max(1).min(limit * 4))
+}
+
+/// What to say in place of a picture.
+func imageWords(_ attributes: [String: String]) -> String {
+    let words = (attributes["alt"] ?? "").trimmed()
+    return if words.isEmpty { "[image]" } else { "[image: \(words)]" }
+}
+
+func pictureName(_ hash: String, _ picture: Picture) -> String {
+    let kind = if picture.shape.format == .jpeg { "jpg" } else { picture.shape.format.name() }
+    return "\(hash.prefix(16)).\(kind)"
+}
+
+/// The address if it is safe to follow, as in client/src/Link.elm.
+func safeAddress(_ attributes: [String: String]) -> String? {
+    guard let address = attributes["link"] else { return nil }
+    for byte in address.utf8 {
+        if byte <= 32 || byte == 127 { return nil }
+    }
+    let lower = address.lowercased()
+    let known = ["http://", "https://", "mailto:"].contains(where: { scheme in lower.hasPrefix(scheme) && lower != scheme })
+    return if known { .some(address) } else { nil }
+}
+
+func indentLevel(_ style: [String: String]) -> Int {
+    guard let text = style["indent"], let level = small(text) else { return 0 }
+    return level.min(8)
+}
+
+/// `bullet` or `number`.
+func listKind(_ paragraph: Paragraph) -> String? {
+    guard let block = paragraph.style["block"], block == "bullet" || block == "number" else { return nil }
+    return .some(block)
+}
+
+/// Text without the characters that XML and HTML forbid even when escaped.
+func printable(_ text: String) -> String {
+    let clean = text.utf8.toArray().allSatisfy { byte in byte >= 32 && byte < 127 }
+    if clean { return text }
+    return String.fromScalars(text.scalars.toArray().filter { scalar in
+        let code = scalar.value()
+        return (code >= 32 && code != 127 && code != 0xFFFE && code != 0xFFFF && code != 0xFFFC) || code == 9
+    })
+}
+
+/// A name that every file system takes.
+func fileName(_ title: String) -> String {
+    // The tab and / \ : * ? " < > |
+    let taken = [9, 34, 42, 47, 58, 60, 62, 63, 92, 124]
+    let kept = printable(title).scalars.toArray().map { scalar in
+        if taken.contains(scalar.value()) {
+            " "
+        } else {
+            String.fromScalars([scalar])
+        }
+    }
+    let name = kept.join("")
+        .split(separator: " ").filter { word in !word.isEmpty }.join(" ").prefix(80)
+    let bare = trimmingDots(name)
+    return if bare.isEmpty { "Untitled" } else { bare }
+}
+
+// A leading dot hides a file, and Windows refuses one at the end.
+func trimmingDots(_ name: String) -> String {
+    var text = name.trimmed()
+    while text.hasPrefix(".") { text = text.dropFirst(1).trimmed() }
+    while text.hasSuffix(".") { text = text.dropLast(1).trimmed() }
+    return text
+}
+
+/// A download header that keeps names in any script intact.
+func attachment(_ name: String) -> String {
+    let plain = String.fromScalars(name.scalars.toArray().filter { scalar in scalar.value() < 127 && scalar.value() >= 32 })
+    return "attachment; filename=\"\(plain)\"; filename*=UTF-8''\(encoding.percentEncode(name))"
+}

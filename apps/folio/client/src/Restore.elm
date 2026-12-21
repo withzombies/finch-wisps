@@ -1,7 +1,8 @@
 module Restore exposing (Revision, restore)
 
 {-| Go back to an earlier revision by ordinary edits. Only what differs is
-changed, so comments and other people's cursors elsewhere stay put.
+changed, so comments and other people's cursors elsewhere stay put. `gone` has
+the records about removed rows and columns.
 -}
 
 import Diff
@@ -11,7 +12,7 @@ import Text exposing (Text)
 
 
 type alias Revision =
-    { runs : List { text : String, attributes : Attributes }, ending : Attributes }
+    { runs : List { text : String, attributes : Attributes }, ending : Attributes, gone : List String }
 
 
 restore : String -> Revision -> Text -> ( Text, List Operation )
@@ -44,5 +45,16 @@ restore site revision doc =
                 Style.everyName
                 { wanted = List.reverse wanted, ending = Just revision.ending }
                 rewritten
+        now =
+            List.map .key (Text.entries "table/" styled)
+
+        flag value key ( current, done ) =
+            Text.put site key value current |> Tuple.mapSecond (\operations -> done ++ operations)
+
+        shown =
+            List.foldl (flag Nothing) ( styled, [] ) (List.filter (\key -> not (List.member key revision.gone)) now)
+
+        ( finished, flags ) =
+            List.foldl (flag (Just "yes")) shown (List.filter (\key -> not (List.member key now)) revision.gone)
     in
-    ( styled, List.concat (List.reverse edits) ++ styling )
+    ( finished, List.concat (List.reverse edits) ++ styling ++ flags )

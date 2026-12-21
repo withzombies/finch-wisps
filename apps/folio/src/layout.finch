@@ -1,0 +1,145 @@
+// A document as blocks: paragraphs and tables, ready to be written in some
+// format. Tables are worked out from what the paragraphs say about themselves,
+// so anything at all in the marks still gives a table with whole rows.
+//
+// The page does the same in client/editor/content.js and the editing commands
+// in client/src/Grid.elm. The three must agree on these rules:
+//
+// 1. A paragraph is part of a table when its line break has a valid `cell`. The
+//    last paragraph has no line break and is never part of one.
+// 2. Neighbours that name the same table form one table.
+// 3. Rows come in the order in which they first appear, columns in the order of
+//    their names. Columns after the fiftieth join the fiftieth.
+// 4. Paragraphs that name the same row and column share a cell, wherever in the
+//    table they are. A cell that no paragraph names is blank.
+// 5. A row, column or table that was removed stays hidden while it is empty. If
+//    someone was writing in it at that moment it is shown, so no words vanish.
+// 6. The first row shown is a header when any paragraph in it has `head`.
+
+import wisp_crdt
+
+pub enum Inline: Equatable, Debug {
+    case text(String, [String: String])
+    case image(ImageMark, [String: String])
+}
+
+pub struct Paragraph: Equatable, Debug {
+    pub let content: [Inline]
+    /// `block`, `align` and `indent`, unchecked.
+    pub let style: [String: String]
+}
+
+pub struct Table: Equatable, Debug {
+    /// Rows of cells of paragraphs. Every row has the same number of cells.
+    pub let rows: [[[Paragraph]]]
+    pub let hasHeader: Bool
+}
+
+pub enum Block: Equatable, Debug {
+    case paragraph(Paragraph)
+    case table(Table)
+}
+
+let maxColumns = 50
+
+/// `gone` holds the keys of the records about removed rows, columns and tables.
+pub func layout(_ rendered: wisp_crdt.Rendered, gone: [String]) -> [Block] {
+    var blocks: [Block] = []
+    var open: String? = nil
+    var cells: [(CellMark, Paragraph)] = []
+    var removed: [String: Bool] = [:]
+    for key in gone { removed[key] = true }
+    for paragraph in paragraphs(rendered) {
+        let mark = cellMark(paragraph.style["cell"])
+        if open.isSome && mark?.table != open {
+            if let table = tabulate(cells, removed) { blocks = blocks.appending(.table(table)) }
+            cells = []
+        }
+        open = mark?.table
+        if let mark {
+            cells = cells.appending((mark, paragraph))
+        } else {
+            blocks = blocks.appending(.paragraph(paragraph))
+        }
+    }
+    return blocks
+}
+
+func paragraphs(_ rendered: wisp_crdt.Rendered) -> [Paragraph] {
+    var found: [Paragraph] = []
+    var content: [Inline] = []
+    for run in rendered.runs {
+        for (index, line) in run.text.split(separator: "\n").enumerated() {
+            if index > 0 {
+                found = found.appending(Paragraph(content: content, style: run.attributes))
+                content = []
+            }
+            if !line.isEmpty { content = content.appending(contentsOf: inlines(line, run.attributes)) }
+        }
+    }
+    return found.appending(Paragraph(content: content, style: rendered.ending.removing("cell")))
+}
+
+func inlines(_ line: String, _ attributes: [String: String]) -> [Inline] {
+    guard let mark = imageMark(attributes["image"]), line.contains(imageScalar) else {
+        return [.text(line, attributes)]
+    }
+    var found: [Inline] = []
+    for (index, words) in line.split(separator: imageScalar).enumerated() {
+        if index > 0 { found = found.appending(.image(mark, attributes)) }
+        if !words.isEmpty { found = found.appending(.text(words, attributes)) }
+    }
+    return found
+}
+
+func tabulate(_ cells: [(CellMark, Paragraph)], _ removed: [String: Bool]) -> Table? {
+    guard let first = cells.first else { return nil }
+    let prefix = "table/" + first.0.table + "/gone/"
+    var rows: [String] = []
+    var rowIndex: [String: Int] = [:]
+    var seen: [String: Bool] = [:]
+    for (mark, _) in cells {
+        if rowIndex[mark.row].isNone {
+            rowIndex[mark.row] = rows.count
+            rows = rows.appending(mark.row)
+        }
+        seen[mark.column] = true
+    }
+    let names = seen.keys().sorted()
+    let columns = names.prefix(maxColumns)
+    var columnIndex: [String: Int] = [:]
+    for (index, name) in names.enumerated() { columnIndex[name] = index.min(maxColumns - 1) }
+
+    var grid: [Int: [Paragraph]] = [:]
+    var written: [Int: Bool] = [:]
+    var rowHasText: [Int: Bool] = [:]
+    var columnHasText: [Int: Bool] = [:]
+    var headed: [Int: Bool] = [:]
+    for (mark, paragraph) in cells {
+        let row = rowIndex[mark.row] ?? 0
+        let column = columnIndex[mark.column] ?? 0
+        let place = row * maxColumns + column
+        grid[place] = (grid[place] ?? []).appending(paragraph)
+        if paragraph.style["head"].isSome { headed[row] = true }
+        if paragraph.content.isEmpty { continue }
+        written[0] = true
+        rowHasText[row] = true
+        columnHasText[column] = true
+    }
+    // A `var` that a closure captures is copied at every change, so the closures
+    // below get constants.
+    let (filled, rowIsWritten, columnIsWritten) = (grid, rowHasText, columnHasText)
+    if removed[prefix + first.0.table].isSome && written.isEmpty { return nil }
+    let shownRows = rows.enumerated()
+        .filter { pair in removed[prefix + pair.1].isNone || rowIsWritten[pair.0].isSome }
+        .map { pair in pair.0 }
+    let shownColumns = columns.enumerated()
+        .filter { pair in removed[prefix + pair.1].isNone || columnIsWritten[pair.0].isSome }
+        .map { pair in pair.0 }
+    guard let top = shownRows.first, !shownColumns.isEmpty else { return nil }
+    let blank = Paragraph(content: [], style: [:])
+    let drawn = shownRows.map { row in
+        shownColumns.map { column in filled[row * maxColumns + column] ?? [blank] }
+    }
+    return .some(Table(rows: drawn, hasHeader: headed[top].isSome))
+}

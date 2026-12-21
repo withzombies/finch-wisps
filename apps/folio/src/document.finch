@@ -183,11 +183,14 @@ impl Document {
     pub func revisions() -> [Revision] { revisions(self.log, self.people) }
 
     /// The document as it was after its first `position` operations.
-    pub func rendered(at position: Int) -> wisp_crdt.Rendered {
+    pub func rendered(at position: Int) -> Shown {
         let operations = self.log.prefix(position.max(0)).map { saved in saved.operation }
         let (text, _) = wisp_crdt.Text.replay(operations, site: "server")
-        return text.rendered()
+        return Shown.of(text)
     }
+
+    /// The document as it is now, for writing to a file.
+    pub func shown() -> Shown { Shown.forExport(self.text) }
 
     pub func activity() -> Result<[Event], StoreError> {
         .ok(activity(self.log, self.people, self.store.events(of: self.id)?))

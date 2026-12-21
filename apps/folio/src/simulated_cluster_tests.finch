@@ -23,7 +23,7 @@ struct Machine {
 let simulatedSecret = "a secret shared by simulated servers"
 
 func machine(_ pool: sqlite.SqlitePool, _ clock: wisp_cluster.Clock) -> Machine? {
-    guard let store = Store.over(pool, as: Part(secret: .some(simulatedSecret), others: 2), clock: clock)
+    guard let store = Store.over(pool, as: Part(secret: .some(simulatedSecret), others: 2), clock: clock, images: must(Images.inMemory().ok()))
         .ok() else { return nil }
     return .some(Machine(pool: pool, clock: clock, store: store, node: Node.new(store, Library.over(store))))
 }

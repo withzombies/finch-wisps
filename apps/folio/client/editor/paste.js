@@ -1,10 +1,10 @@
-// Text from and to other programs. What arrives is reduced to the few things
+// Text from other programs. What arrives is reduced to the few things
 // Folio knows. Everything else in it is dropped, along with anything that
 // could run.
 
 const inlineTags = { B: "bold", STRONG: "bold", I: "italic", EM: "italic", U: "underline", INS: "underline", S: "strike", STRIKE: "strike", DEL: "strike", CODE: "code", KBD: "code", SAMP: "code", TT: "code" };
 const headingTags = { H1: "h1", H2: "h2", H3: "h3", H4: "h3", H5: "h3", H6: "h3", BLOCKQUOTE: "quote", PRE: "code" };
-const blockLevel = new Set(["P", "DIV", "UL", "OL", "LI", "TABLE", "TR", "SECTION", "ARTICLE", "HEADER", "FOOTER", "MAIN", "ASIDE", "FIGURE", "FIGCAPTION", "HR", "DL", "DT", "DD", ...Object.keys(headingTags)]);
+const blockLevel = new Set(["P", "DIV", "UL", "OL", "LI", "TABLE", "TR", "SECTION", "ARTICLE", "HEADER", "FOOTER", "MAIN", "ASIDE", "FIGURE", "FIGCAPTION", "CAPTION", "HR", "DL", "DT", "DD", ...Object.keys(headingTags)]);
 const ignoredTags = new Set(["SCRIPT", "STYLE", "TEMPLATE", "HEAD", "TITLE", "NOSCRIPT", "IFRAME", "OBJECT", "SVG", "MATH", "TEXTAREA", "SELECT", "BUTTON"]);
 
 // The page's security policy keeps style attributes from taking effect, even in
@@ -31,9 +31,42 @@ const inlineStyle = (element, now) => {
   return next;
 };
 
+// A picture in pasted HTML. One from this document is used again as it is, and
+// `source` is where to copy any other from.
+const pictureRun = (element) => {
+  const source = element.getAttribute("src") ?? "";
+  const mark = element.dataset.image;
+  const image = readImage(mark);
+  const alt = cleanText(element.getAttribute("alt") ?? "").replaceAll("\n", " ").slice(0, 500);
+  const width = chosenWidth(element.getAttribute("width") ?? "");
+  const attributes = { ...(alt ? { alt } : {}), ...(width ? { width: String(width) } : {}) };
+  if (image && source === `${documentPath()}/images/${image.hash}`) return { text: imageChar, attributes: { ...attributes, image: mark } };
+  return source ? { text: imageChar, attributes, source } : null;
+};
+
+// The cells of a table in rows, with null where a wide or tall cell reaches.
+const tableRows = (table) => {
+  const rows = [];
+  [...table.rows].slice(0, 2000).forEach((row, at) => {
+    rows[at] ??= [];
+    let column = 0;
+    for (const cell of row.cells) {
+      while (rows[at][column] !== undefined) column++;
+      for (let down = 0; down < Math.min(cell.rowSpan || 1, table.rows.length - at, 100); down++) {
+        rows[at + down] ??= [];
+        for (let across = 0; across < Math.min(cell.colSpan, 60); across++) rows[at + down][column + across] = down || across ? null : cell;
+      }
+      column += Math.min(cell.colSpan, 60);
+    }
+  });
+  return rows;
+};
+
 // Parsed in a document of its own, where nothing runs and nothing loads.
 const fromHtml = (html) => {
-  const paragraphs = [];
+  let paragraphs = [];
+  let tables = 0;
+  let inCell = false;
   let runs = [];
   let style = {};
   const finish = (always) => {
@@ -57,6 +90,8 @@ const fromHtml = (html) => {
     if (node.nodeType === Node.TEXT_NODE) return add(node.data, attributes, exact);
     if (node.nodeType !== Node.ELEMENT_NODE || ignoredTags.has(node.nodeName.toUpperCase())) return;
     if (node.nodeName === "BR") return finish(true);
+    if (node.nodeName === "IMG") { const picture = pictureRun(node); if (picture) runs.push({ ...picture, attributes: { ...attributes, ...picture.attributes } }); return; }
+    if (node.nodeName === "TABLE" && !inCell && takeTable(node, attributes)) return;
     const isBlock = blockLevel.has(node.nodeName);
     const outer = style;
     if (isBlock) {
@@ -72,9 +107,41 @@ const fromHtml = (html) => {
     if (node.nodeName === "PRE") delete inside.code;
     for (const child of node.childNodes) {
       walk(child, inside, exact || node.nodeName === "PRE", isList ? (node.nodeName === "OL" ? "number" : "bullet") : list, depth + (isList ? 1 : 0));
-      if (node.nodeName === "TR" && child.nextSibling) add(" ", {}, false);
+      if (node.nodeName === "TR" && child.nodeType === Node.ELEMENT_NODE && child.nextElementSibling) add(inCell ? " " : "\t", {}, !inCell);
     }
     if (isBlock) { finish(false); style = outer; }
+  };
+  // Each cell becomes paragraphs that name it. The names are only for this one
+  // paste, since Tables.elm gives every table that arrives new ones.
+  const takeTable = (node, attributes) => {
+    const rows = tableRows(node);
+    const width = Math.max(0, ...rows.map((row) => row.length));
+    // One cell is a page's layout, and thousands are a spreadsheet, which goes
+    // in as lines with tabs.
+    if (rows.length * width < 2 || width > maxColumns || rows.length * width > 2000) return false;
+    finish(false);
+    const outer = { paragraphs, style };
+    const name = tables++;
+    inCell = true;
+    const made = [];
+    const isHeader = rows[0].some(Boolean) && rows[0].every((cell) => !cell || cell.nodeName === "TH" || cell.closest("thead"));
+    rows.forEach((row, at) => {
+      for (let column = 0; column < width; column++) {
+        paragraphs = [];
+        style = {};
+        if (row[column]) for (const child of row[column].childNodes) walk(child, inlineStyle(row[column], attributes), false, null, 0);
+        finish(!paragraphs.length);
+        const align = row[column] && styleOf(row[column]).textAlign;
+        for (const each of paragraphs) {
+          const runsHere = isHeader && at === 0 ? each.runs.map((run) => ({ ...run, attributes: { ...run.attributes, bold: undefined } })) : each.runs;
+          made.push({ runs: runsHere, style: { ...(["center", "right"].includes(align) ? { align } : {}), ...each.style, cell: `p${name}/r${at}/c${String(column).padStart(2, "0")}`, ...(isHeader && at === 0 ? { head: "on" } : {}) } });
+        }
+      }
+    });
+    inCell = false;
+    ({ paragraphs, style } = outer);
+    paragraphs.push(...made);
+    return true;
   };
   walk(new DOMParser().parseFromString(html, "text/html").body, {}, false, null, 0);
   finish(false);
@@ -82,38 +149,12 @@ const fromHtml = (html) => {
 };
 
 // As Elm wants it: runs, with each line break carrying its paragraph's style.
-const toRuns = (paragraphs) => ({
-  runs: paragraphs.flatMap(({ runs, style }, index) => [...runs, ...(index < paragraphs.length - 1 ? [{ text: "\n", attributes: style }] : [])]),
-  ending: paragraphs[paragraphs.length - 1]?.style ?? {},
-});
-
-
-// Part of the document for the clipboard, as text and as plain clean HTML.
-const toClipboard = (content, from, to) => {
-  const lines = [];
-  const html = [];
-  const first = content.indexAt(from);
-  const last = content.indexAt(to);
-  for (let index = first; index <= last; index++) {
-    const paragraph = content.paragraphs[index];
-    let at = paragraph.start;
-    let text = "";
-    const holder = document.createElement("div");
-    for (const run of paragraph.runs) {
-      const size = scalarCount(run.text);
-      const part = run.text.slice(unitsFor(run.text, Math.max(0, from - at)), unitsFor(run.text, Math.max(0, to - at)));
-      at += size;
-      if (!part) continue;
-      text += part;
-      const attributes = Object.fromEntries(Object.entries(run.attributes).filter(([name]) => !name.startsWith("comment:")));
-      holder.append(makeRun({ text: part, attributes, key: "" }).node);
-    }
-    lines.push(text);
-    const { block, align } = paragraph.style;
-    const inside = holder.innerHTML || "<br>";
-    const wrapped = block === "bullet" ? `<ul><li>${inside}</li></ul>` : block === "number" ? `<ol><li>${inside}</li></ol>`
-      : `<${blockTags[block] ?? "p"}${["center", "right", "justify"].includes(align) ? ` style="text-align:${align}"` : ""}>${inside}</${blockTags[block] ?? "p"}>`;
-    html.push(first === last ? holder.innerHTML : wrapped);
-  }
-  return { text: lines.join("\n"), html: html.join("").replaceAll("</ul><ul>", "").replaceAll("</ol><ol>", "") };
+const toRuns = (paragraphs) => {
+  // What follows a table is outside it.
+  const all = paragraphs[paragraphs.length - 1]?.style.cell ? [...paragraphs, { runs: [], style: {} }] : paragraphs;
+  const defined = (attributes) => Object.fromEntries(Object.entries(attributes).filter(([, value]) => value !== undefined));
+  return {
+    runs: all.flatMap(({ runs, style }, index) => [...runs, ...(index < all.length - 1 ? [{ text: "\n", attributes: style }] : [])]).map((run) => ({ ...run, attributes: defined(run.attributes) })),
+    ending: all[all.length - 1]?.style ?? {},
+  };
 };

@@ -357,7 +357,7 @@ short : String -> String
 short quote =
     let
         line =
-            String.join " " (String.words quote)
+            String.join " " (String.words (String.replace "\u{FFFC}" " [picture] " quote))
     in
     if String.length line > 90 then
         String.trimRight (String.left 90 line) ++ "…"

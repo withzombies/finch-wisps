@@ -206,7 +206,7 @@ func aRestoredServerFindsWhatItLost() {
             let op = typed(writer, "lost ")
             #expect(scene.here.edit([op], from: writer).isOk)
             exchange(north, south)
-            let store = must(Store.over(backup, as: Part(secret: .some(simulatedSecret), others: 2, renamed: renamed), clock: north.clock).ok())
+            let store = must(Store.over(backup, as: Part(secret: .some(simulatedSecret), others: 2, renamed: renamed), clock: north.clock, images: must(Images.inMemory().ok())).ok())
             let back = Machine(pool: backup, clock: north.clock, store: store, node: Node.new(store, Library.over(store)))
             // A new name makes it safe to write before hearing from anyone.
             if renamed { #expect(store.setFact("note", "early", .some("y")).isOk) }

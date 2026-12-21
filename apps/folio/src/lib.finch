@@ -66,7 +66,12 @@ pub func routes(_ library: Library, store: Store, assets: Assets, secure: Bool, 
         .get("/assets/folio.css") { _ in
             .ok(http.Response.bytes(200, assets.style.utf8.toArray(), contentType: "text/css; charset=utf-8"))
         }
-        .group("/api") { inner in api(inner.use(wisp.CacheControl.noStore()).use(wisp.SameOrigin.new()).use(SignedIn(store: store)), library, store, desk) }
+        .group("/api") { inner in
+            let known = inner.use(wisp.CacheControl.noStore())
+                .use(wisp.SameOrigin.new())
+                .use(SignedIn(store: store))
+            return contentApi(api(known, library, store, desk), library, store)
+        }
         .group("/api") { inner in
             let guarded = inner.use(wisp.CacheControl.noStore())
                 .use(wisp.SameOrigin.new())

@@ -18,6 +18,7 @@ import Operation exposing (Edge(..), Operation)
 import Protocol exposing (ClientMessage(..), Identity, ServerMessage(..), Welcome)
 import Rich exposing (Action(..))
 import Screen exposing (Placed, Screen)
+import Tables
 import Text exposing (Text)
 import Undo exposing (Undo)
 
@@ -67,7 +68,7 @@ init =
     , selection = Nothing
     , placed = { serial = 0, anchor = 0, head = 0 }
     , typing = Dict.empty
-    , look = { inline = Dict.empty, paragraph = Dict.empty }
+    , look = { inline = Dict.empty, paragraph = Dict.empty, table = Nothing }
     , undo = Undo.empty
     , unconfirmed = []
     , unsaved = False
@@ -414,7 +415,7 @@ perform at place action session =
                 _ ->
                     let
                         edit =
-                            Rich.perform identity.site session.typing range action shown
+                            Tables.perform identity.site session.typing range action shown
 
                         select { from, to } =
                             ( Text.caretAt from edit.doc, Text.caretAt to edit.doc )

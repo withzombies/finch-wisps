@@ -1,0 +1,116 @@
+// Pictures and downloads through the real routes.
+
+@Test
+func picturesAreForReadersOfTheirDocument() {
+    guard let kernel = site() else {
+        #expect(false)
+        return
+    }
+    let ada = visitor(kernel, "ada")
+    let lin = visitor(kernel, "lin")
+    let id = made(ada)
+    let other = made(ada)
+    let place = "/api/documents/\(id)/images"
+    let sent = ada.send(http.Request.post(place).withBytes(png(30, 20)))
+    #expect(sent.status == 201)
+    let answer: Result<Uploaded, JsonError> = json.decode(sent.text().unwrapOr(""))
+    guard case let .ok(uploaded) = answer, let mark = imageMark(.some(uploaded.image)) else {
+        #expect(false)
+        return
+    }
+    #expect(mark.width == 30 && mark.height == 20)
+    let shown = ada.get("\(place)/\(mark.hash)")
+    #expect(shown.status == 200 && shown.body == png(30, 20))
+    #expect(shown.headers.contentType() == .some("image/png") && shown.headers.get("X-Content-Type-Options") == .some("nosniff"))
+    #expect((shown.headers.get("Content-Security-Policy") ?? "").contains("sandbox"))
+    // Not in another document of the same person, nor for anyone else.
+    #expect(ada.get("/api/documents/\(other)/images/\(mark.hash)").status == 404)
+    #expect(lin.get("\(place)/\(mark.hash)").status == 404)
+    #expect(Browser(kernel: kernel, cookie: "").get("\(place)/\(mark.hash)").status == 401)
+    #expect(ada.get("\(place)/..%2f..%2fdb").status == 404)
+    #expect(lin.send(http.Request.post(place).withBytes(png(30, 20))).status == 404)
+
+    #expect(ada.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"commenter"}}"#).status == 200)
+    #expect(lin.get("\(place)/\(mark.hash)").status == 200)
+    #expect(lin.send(http.Request.post(place).withBytes(png(30, 20))).status == 403)
+
+    for hostile in ["<svg onload='alert(1)'/>", "<html>", ""] {
+        #expect(ada.send(http.Request.post(place).withHeader("Content-Type", "image/png").withBytes(words(hostile))).status == 415)
+    }
+    #expect(ada.send(http.Request.post(place).withBytes(png(50_000, 2))).status == 413)
+    let foreign = http.Request.post(place).withHeader("Host", "folio.test")
+        .withHeader("Origin", "https://evil.test")
+        .withBytes(png(3, 3))
+    #expect(ada.send(foreign).status == 403)
+}
+
+@Test
+func downloadsNeedPermission() {
+    guard let kernel = site() else {
+        #expect(false)
+        return
+    }
+    let ada = visitor(kernel, "ada")
+    let lin = visitor(kernel, "lin")
+    let id = made(ada)
+    for (format, ending) in [("html", "html"), ("markdown", "md"), ("text", "txt"), ("docx", "docx")] {
+        let file = ada.get("/api/documents/\(id)/export/\(format)")
+        #expect(file.status == 200 && !file.body.isEmpty)
+        #expect((file.headers.get("Content-Disposition") ?? "").hasPrefix("attachment; filename=\"Plan.\(ending)\""))
+        #expect(lin.get("/api/documents/\(id)/export/\(format)").status == 404)
+    }
+    #expect(ada.get("/api/documents/\(id)/export/exe").status == 404)
+}
+
+func made(_ who: Browser) -> String {
+    let reply: Result<Created, JsonError> = json.decode(who.post("/api/documents", #"{"title":"Plan"}"#).text().unwrapOr(""))
+    return reply.map { m in m.id }.unwrapOr("")
+}
+
+@Test
+func marksThatNoFileShowsCostNothing() {
+    // A few thousand comments around each other, which anyone who may comment can
+    // leave. Working out who covers what grows with the square of their number.
+    let many = 3_000
+    let first = wisp_crdt.CharId(counter: 1, site: "a")
+    var operations = [wisp_crdt.Operation(site: "a", seq: 1, change: .insert(id: first, after: nil, text: "x".repeating(2 * many)))]
+    for index in 0..<many {
+        let mark = wisp_crdt.Change.mark(
+            id: wisp_crdt.CharId(counter: 2 * many + index + 1, site: "l"), from: .before(id: first.advanced(by: index)),
+            to: .after(id: first.advanced(by: 2 * many - index - 1)), name: "comment:\(index)", value: .some("on")
+        )
+        operations = operations.appending(wisp_crdt.Operation(site: "l", seq: index + 1, change: mark))
+    }
+    let text = wisp_crdt.Text.empty(site: "server").apply(all: operations)
+    let began = now()
+    #expect(Shown.forExport(text).runs.count == 1)
+    #expect(now() - began < 1_000)
+}
+
+@Test
+func picturesAndDownloadsAreLimited() {
+    guard let store = Store.open(":memory:").ok() else {
+        #expect(false)
+        return
+    }
+    // The same picture counts each time it is shown.
+    let large = store.images.write(png(4, 4).appending(contentsOf: words("x".repeating(9_000_000))))
+    guard case let .ok(picture) = large else {
+        #expect(false)
+        return
+    }
+    let show = { (times: Int) -> [Block] in shown([[run(imageScalar.repeating(times), ["image": picture.hash + "-4x4"])]]) }
+    #expect(picturesIn(show(7), allowed: [picture.hash], from: store.images).isOk)
+    #expect(picturesIn(show(8), allowed: [picture.hash], from: store.images) == .err(.tooLarge))
+    // One that belongs to another document is left out.
+    #expect(picturesIn(show(8), allowed: [], from: store.images) == .ok([:]))
+
+    guard let kernel = site() else {
+        #expect(false)
+        return
+    }
+    let ada = visitor(kernel, "ada")
+    let id = made(ada)
+    for _ in 0..<120 { #expect(ada.get("/api/documents/\(id)/export/text").status == 200) }
+    #expect(ada.get("/api/documents/\(id)/export/text").status == 429)
+}

@@ -1,0 +1,181 @@
+// One HTML file with its pictures inside, which looks right on its own and when
+// printed. It has no scripts, and tells the browser to run and load nothing.
+
+import encoding
+import wisp
+
+let htmlStyle = """
+:root { color-scheme: light dark; }
+body { max-width: 44rem; margin: 3rem auto; padding: 0 1.25rem; font: 1.0625rem/1.6 Georgia, serif; overflow-wrap: anywhere; }
+h1, h2, h3 { line-height: 1.25; } p { white-space: pre-wrap; } img { max-width: 100%; height: auto; }
+blockquote { margin-inline: 0; padding-left: 1.1em; border-left: 3px solid #a9b2b6; font-style: italic; }
+pre, code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.875em; } pre { white-space: pre-wrap; }
+table { border-collapse: collapse; width: 100%; margin: 1em 0; } td, th { border: 1px solid #a9b2b6; padding: 0.4em 0.6em; vertical-align: top; text-align: start; }
+td > :first-child, th > :first-child { margin-top: 0; } td > :last-child, th > :last-child { margin-bottom: 0; }
+.bare { list-style: none; } .red { color: #b3261e; } .orange { color: #a14f00; } .green { color: #1f6d38; } .blue { color: #1d5fb0; } .purple { color: #6a47b8; } .gray { color: #626d72; }
+mark { color: #1d2426; } mark.red { background: #fbd9d5; } mark.orange { background: #fde0bf; } mark.green { background: #d3efd8; } mark.blue { background: #d5e6fb; } mark.purple { background: #e6dcfa; } mark.gray { background: #e2e6e8; }
+@media print { body { max-width: none; margin: 0; } tr, img { break-inside: avoid; } }
+"""
+
+func colourNames() -> [String] { ["red", "orange", "green", "blue", "purple", "gray"] }
+
+func htmlFile(_ draft: Draft) -> String {
+    let title = htmlText(draft.title)
+    return [
+        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">\n",
+        "<title>", title, "</title>\n<style>", htmlStyle, "</style>\n</head>\n<body>\n",
+        htmlBlocks(draft.blocks, draft.pictures),
+        "</body>\n</html>\n",
+    ].join("")
+}
+
+func htmlText(_ text: String) -> String { wisp.escapeHtml(printable(text)) }
+
+func htmlBlocks(_ blocks: [Block], _ pictures: [String: Picture]) -> String {
+    var parts: [String] = []
+    var together: [Paragraph] = []
+    for block in blocks {
+        match block {
+            case let .paragraph(paragraph) => { together = together.appending(paragraph) }
+            case let .table(table) => {
+                parts = parts.appending(htmlParagraphs(together, pictures))
+                    .appending(htmlTable(table, pictures))
+                together = []
+            }
+        }
+    }
+    return parts.appending(htmlParagraphs(together, pictures)).join("")
+}
+
+func htmlTable(_ table: Table, _ pictures: [String: Picture]) -> String {
+    var parts = ["<table>\n"]
+    for (index, row) in table.rows.enumerated() {
+        let isHeader = table.hasHeader && index == 0
+        let (open, close) = if isHeader {
+            ("<th scope=\"col\">", "</th>")
+        } else {
+            ("<td>", "</td>")
+        }
+        if isHeader { parts = parts.appending("<thead>") }
+        parts = parts.appending("<tr>")
+        for cell in row {
+            parts = parts.appending(open)
+                .appending(htmlParagraphs(cell, pictures))
+                .appending(close)
+        }
+        parts = parts.appending("</tr>")
+        if isHeader { parts = parts.appending("</thead>") }
+        parts = parts.appending("\n")
+    }
+    return parts.appending("</table>\n").join("")
+}
+
+// The lists that are open, outermost first, and whether each has an open item.
+struct OpenList {
+    let kind: String
+    let hasItem: Bool
+}
+
+func closing(_ list: OpenList) -> String {
+    (if list.hasItem { "</li>" } else { "" }) + (if list.kind == "number" {
+        "</ol>\n"
+    } else {
+        "</ul>\n"
+    })
+}
+
+func htmlParagraphs(_ paragraphs: [Paragraph], _ pictures: [String: Picture]) -> String {
+    var parts: [String] = []
+    var lists: [OpenList] = []
+    var inCode = false
+    for paragraph in paragraphs {
+        let content = htmlInline(paragraph.content, pictures)
+        let isCode = paragraph.style["block"] == .some("code")
+        if inCode && !isCode { parts = parts.appending("</pre>\n") }
+        guard let kind = listKind(paragraph) else {
+            for list in lists.reversed() { parts = parts.appending(closing(list)) }
+            lists = []
+            if isCode {
+                parts = parts.appending(if inCode { "\n" } else { "<pre>" }).appending(content)
+            } else {
+                let tag = match paragraph.style["block"] ?? "" {
+                    case "h1" => "h1"
+                    case "h2" => "h2"
+                    case "h3" => "h3"
+                    case "quote" => "blockquote"
+                    case _ => "p"
+                }
+                parts = parts.appending("<\(tag) dir=\"auto\"\(htmlStyleOf(paragraph, indents: true))>")
+                    .appending(if content.isEmpty { "<br>" } else { content })
+                    .appending("</\(tag)>\n")
+            }
+            inCode = isCode
+            continue
+        }
+        inCode = false
+        let depth = indentLevel(paragraph.style) + 1
+        while lists.count > depth || (lists.count == depth && lists.last?.kind != .some(kind)) {
+            if let last = lists.last { parts = parts.appending(closing(last)) }
+            lists = lists.dropLast(1)
+        }
+        while lists.count < depth {
+            if let last = lists.last, !last.hasItem {
+                // HTML wants a nested list inside an item of the outer one.
+                parts = parts.appending("<li class=\"bare\">")
+                lists = lists.dropLast(1).appending(last.copy(hasItem: true))
+            }
+            let numbering = match lists.count {
+                case 1 => " type=\"a\""
+                case 2 => " type=\"i\""
+                case _ => ""
+            }
+            parts = parts.appending(if kind == "number" { "<ol\(numbering)>" } else { "<ul>" })
+            lists = lists.appending(OpenList(kind: kind, hasItem: false))
+        }
+        if lists.last?.hasItem == .some(true) { parts = parts.appending("</li>") }
+        parts = parts.appending("<li dir=\"auto\"\(htmlStyleOf(paragraph, indents: false))>")
+            .appending(content)
+        lists = lists.dropLast(1).appending(OpenList(kind: kind, hasItem: true))
+    }
+    if inCode { parts = parts.appending("</pre>\n") }
+    for list in lists.reversed() { parts = parts.appending(closing(list)) }
+    return parts.join("")
+}
+
+func htmlStyleOf(_ paragraph: Paragraph, indents: Bool) -> String {
+    var rules: [String] = []
+    if let align = paragraph.style["align"], ["center", "right", "justify"].contains(align) {
+        rules = rules.appending("text-align: \(align)")
+    }
+    let level = indentLevel(paragraph.style)
+    if indents && level > 0 { rules = rules.appending("margin-left: \(level * 2)em") }
+    return if rules.isEmpty { "" } else { " style=\"\(rules.join("; "))\"" }
+}
+
+func htmlInline(_ content: [Inline], _ pictures: [String: Picture]) -> String {
+    content.map { inline in
+        match inline {
+            case let .text(words, attributes) => wrapped(htmlText(words), attributes)
+            case let .image(mark, attributes) => {
+                guard let picture = pictures[mark.hash] else {
+                    return wrapped(htmlText(imageWords(attributes)), attributes)
+                }
+                let (width, height) = drawnSize(picture.shape, attributes, limit: 1600)
+                let source = "data:\(picture.shape.format.contentType());base64,\(encoding.encodeBase64(picture.data))"
+                return wrapped("<img src=\"\(source)\" alt=\"\(htmlText(attributes["alt"] ?? ""))\" width=\"\(width)\" height=\"\(height)\">", attributes)
+            }
+        }
+    }.join("")
+}
+
+func wrapped(_ inner: String, _ attributes: [String: String]) -> String {
+    var text = inner
+    for (name, tag) in [("code", "code"), ("bold", "strong"), ("italic", "em"), ("underline", "u"), ("strike", "s")] {
+        if attributes[name].isSome { text = "<\(tag)>\(text)</\(tag)>" }
+    }
+    if let colour = attributes["color"], colourNames().contains(colour) { text = "<span class=\"\(colour)\">\(text)</span>" }
+    if let colour = attributes["highlight"], colourNames().contains(colour) { text = "<mark class=\"\(colour)\">\(text)</mark>" }
+    if let address = safeAddress(attributes) { text = "<a href=\"\(htmlText(address))\" rel=\"noopener noreferrer nofollow\">\(text)</a>" }
+    return text
+}

@@ -1,0 +1,186 @@
+func inlineRun(_ text: String, _ names: [String]) -> wisp_crdt.Run {
+    var attributes: [String: String] = [:]
+    for name in names { attributes[name] = "on" }
+    return run(text, attributes)
+}
+
+func draft(_ runs: [[wisp_crdt.Run]]) -> Draft { draft(runs, pictures: [:]) }
+
+func draft(_ runs: [[wisp_crdt.Run]], pictures: [String: Picture]) -> Draft {
+    Draft(title: "A <b> & \"c\"", blocks: shown(runs), pictures: pictures)
+}
+
+func pieces(_ data: [UInt8]) -> [String: String] {
+    var files: [String: String] = [:]
+    guard let archive = zip.reader(bytes.ByteReader.fromBytes(data)).ok() else { return files }
+    while let entry = archive.next().ok() ?? nil {
+        var content: [UInt8] = []
+        while let chunk = archive.read(65_536)
+            .ok(), !chunk.isEmpty { content = content.appending(contentsOf: chunk) }
+        // Pictures are not text, but it matters that they are there.
+        files[entry.name] = String.fromUtf8(content) ?? "binary"
+    }
+    return files
+}
+
+let bird = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func birdRun(_ alt: String) -> wisp_crdt.Run {
+    run(imageScalar, ["image": bird + "-40x20", "alt": alt, "width": "20"])
+}
+
+func birdPicture() -> [String: Picture] {
+    [bird: Picture(shape: ImageShape(format: .png, width: 40, height: 20), data: png(40, 20))]
+}
+
+@Test
+func htmlEscapesAndNests() {
+    let page = htmlFile(draft([
+        [run("<script>alert(1)</script>\n")],
+        [run("go", ["link": "javascript:alert(1)"]), run("on", ["link": "https://x.test/?a=\"><script>"]), run("\n", ["block": "h1", "align": "center;x:y"])],
+        [run("one"), run("\n", ["block": "bullet"]), run("deep"), run("\n", ["block": "number", "indent": "2"]), run("two"), run("\n", ["block": "bullet"])],
+        [run("a\nb"), run("\n", ["block": "code"])],
+        cell("x|y", "r", "c", ["head": "on"]),
+        [birdRun("\"><img onerror=x>"), run("\n")],
+    ], pictures: birdPicture()))
+    #expect(!page.contains("<script") && !page.contains("javascript:") && !page.contains("onerror=x>\"") && !page.contains("x:y"))
+    #expect(page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"))
+    #expect(page.contains("<h1 dir=\"auto\">go<a href=\"https://x.test/?a=&quot;&gt;&lt;script&gt;\""))
+    #expect(page.contains("<ul><li dir=\"auto\">one<ol type=\"a\"><li class=\"bare\"><ol type=\"i\"><li dir=\"auto\">deep</li></ol>\n</li></ol>\n</li><li dir=\"auto\">two</li></ul>"))
+    #expect(page.contains("<thead><tr><th scope=\"col\"><p dir=\"auto\">x|y</p>\n</th></tr></thead>"))
+    #expect(page.contains("width=\"20\" height=\"10\"") && page.contains("src=\"data:image/png;base64,iVBOR"))
+}
+
+@Test
+func markdownKeepsItsMeaning() {
+    let text = markdownFile(draft([
+        [run("# not a heading\n1. nor a list\n")],
+        [run("Title"), run("\n", ["block": "h2"])],
+        [run("a "), inlineRun("bold ", ["bold"]), run("and wo"), inlineRun("r", ["italic"]), run("d *x* \\|\n")],
+        [run("one"), run("\n", ["block": "number"]), run("deep"), run("\n", ["block": "bullet", "indent": "4"]), run("two"), run("\n", ["block": "number"])],
+        [run("a ``` b\nc", ["block": "code"]), run("\n", ["block": "code"])],
+        cell("x|y", "r1", "c1"), cell("z", "r1", "c2"), cell("p", "r2", "c1"), cell("q", "r2", "c1"),
+    ]))
+    #expect(text == """
+\\# not a heading
+
+1\\. nor a list
+
+## Title
+
+a **bold** and wo<em>r</em>d \\*x\\* \\\\\\|
+
+1. one
+    - deep
+2. two
+
+````
+a ``` b
+c
+````
+
+|   |   |
+| --- | --- |
+| x\\|y | z |
+| p<br>q |  |
+
+""")
+}
+
+@Test
+func markdownWithPicturesIsAnArchive() {
+    let made = export(draft([[birdRun("a [bird]\nhere")]], pictures: birdPicture()), as: .markdown)
+    guard case let .ok(file) = made else {
+        #expect(false)
+        return
+    }
+    #expect(file.name == "A b & c.zip")
+    let files = pieces(file.data)
+    #expect(files["A b & c.md"] == .some("![a \\[bird\\] here](images/0123456789abcdef.png)\n"))
+    #expect(files["images/0123456789abcdef.png"].isSome)
+    // Without the picture its words are left.
+    #expect(markdownFile(draft([[birdRun("a bird")]])) == "\\[image: a bird\\]\n")
+}
+
+@Test
+func plainTextKeepsTheWords() {
+    let text = textFile(draft([
+        [run("Hi \u{1}there\n"), run("one"), run("\n", ["block": "bullet", "indent": "1"])],
+        cell("a", "r1", "c1"), cell("b", "r1", "c2"), [birdRun("a bird")],
+    ]))
+    #expect(text == "Hi there\n  - one\na\tb\n[image: a bird]\n")
+}
+
+@Test
+func wordFilesHaveEveryPart() {
+    let made = export(draft([
+        [run("a & <b>\u{8}\n")],
+        [run("go", ["link": "https://x.test/a b"]), run("on", ["link": "https://x.test/é?100%"]), run("\n", ["block": "h1"])],
+        [run("one"), run("\n", ["block": "number"]), run("x\n"), run("again"), run("\n", ["block": "number"])],
+        cell("x", "r1", "c1", ["head": "on"]), [birdRun("a \"bird\"")],
+    ], pictures: birdPicture()), as: .docx)
+    guard case let .ok(file) = made else {
+        #expect(false)
+        return
+    }
+    #expect(file.name == "A b & c.docx")
+    let files = pieces(file.data)
+    let body = files["word/document.xml"] ?? ""
+    #expect(body.contains("a &amp; &lt;b&gt;</w:t>") && !body.contains("\u{8}"))
+    #expect(body.contains("<w:pStyle w:val=\"Heading1\"/>") && body.contains("<w:tblHeader/>"))
+    #expect(body.contains("<w:numId w:val=\"2\"/>") && body.contains("<w:numId w:val=\"3\"/>"))
+    #expect(body.contains("descr=\"a &quot;bird&quot;\"") && body.contains("cx=\"190500\" cy=\"95250\""))
+    let links = files["word/_rels/document.xml.rels"] ?? ""
+    #expect(links.contains("Target=\"https://x.test/%C3%A9?100%25\"") && !links.contains("a b"))
+    #expect(links.contains("media/0123456789abcdef.png") && files["word/media/0123456789abcdef.png"].isSome)
+}
+
+@Test(arguments: [
+    ("Plans", "Plans"), ("", "Untitled"), ("../../etc/passwd", "etc passwd"), ("...", "Untitled"), ("a\r\nb: \"c\"", "ab c"), ("Søren's 鳥", "Søren's 鳥"),
+])
+func fileNamesAreHarmless(_ title: String, _ name: String) {
+    #expect(fileName(title) == name)
+    #expect(!attachment(fileName(title)).contains("\n"))
+}
+
+@Test
+func longDocumentsAreWrittenInGoodTime() {
+    // Each of these once took time by the square of its length.
+    let many = 20_000
+    var mixed: [wisp_crdt.Run] = []
+    var cells: [wisp_crdt.Run] = []
+    for index in 0..<many {
+        mixed = mixed.appending(run("word", ["link": "https://x.test/\(index)"]))
+            .appending(run("\n", ["block": if index % 2 == 0 { "number" } else { "quote" }]))
+        cells = cells.appending(contentsOf: cell("w", "r\(index / 5)", "c\(index % 5)"))
+    }
+    let began = now()
+    for runs in [mixed, cells] {
+        let whole = draft([runs])
+        for format in [ExportFormat.html, .markdown, .text, .docx] { #expect(export(whole, as: format).isOk) }
+    }
+    #expect(now() - began < 15_000)
+}
+
+@Test
+func smallDocumentsCannotMakeHugeFiles() {
+    // One mark covers any number of lines or pictures, and is written with each.
+    let linked = draft([[run("a\n".repeating(20_000), ["link": "https://x.test/" + "a".repeating(60_000)])]])
+    let pictures = draft([[birdRun("x".repeating(2000)).copy(text: imageScalar.repeating(50_000))]], pictures: birdPicture())
+    let began = now()
+    for whole in [linked, pictures] {
+        for format in [ExportFormat.html, .markdown, .docx] { #expect(export(whole, as: format).map { file in file.name } == .err(.tooLarge)) }
+    }
+    #expect(now() - began < 5_000)
+}
+
+@Test
+func markdownNeighboursDoNotChangeEachOther() {
+    let link = ["link": "https://x.test/"]
+    // "!" before a link would make it a picture, fetched as soon as it is read.
+    #expect(markdownFile(draft([[run("look!"), run("here", link)]])) == "look\\![here](<https://x.test/>)\n")
+    #expect(markdownFile(draft([[run("look!", ["bold": "on"]), run("here", link)]])) == "<strong>look\\!</strong>[here](<https://x.test/>)\n")
+    // Two people's code side by side, which must not become one run of ticks.
+    let words = [run("ab", ["code": "on"]), run("c<d>", ["code": "on"]).copy(site: "t")]
+    #expect(markdownFile(draft([words])) == "<code>ab</code><code>c\\<d\\></code>\n")
+}

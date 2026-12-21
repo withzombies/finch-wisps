@@ -1,0 +1,134 @@
+// The parts of a Word document that hardly depend on what it says.
+
+import datetime
+
+let officeRelations = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+let xmlStart = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+
+let docxOpening = """
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document
+    xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+    xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>
+"""
+
+let docxClosing = """
+<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>
+"""
+
+let docxContentTypes = """
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Default Extension="png" ContentType="image/png"/>
+<Default Extension="jpg" ContentType="image/jpeg"/>
+<Default Extension="gif" ContentType="image/gif"/>
+<Default Extension="webp" ContentType="image/webp"/>
+<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>
+<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
+</Types>
+"""
+
+let docxRelations = """
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
+</Relationships>
+"""
+
+let docxStyles = """
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia" w:cs="Georgia"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="140" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
+<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>
+<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="360" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="300" w:after="100"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="30"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:b/><w:sz w:val="25"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:pBdr><w:left w:val="single" w:sz="12" w:space="10" w:color="A9B2B6"/></w:pBdr><w:ind w:left="300"/></w:pPr><w:rPr><w:i/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F3F5F6"/><w:spacing w:after="0"/></w:pPr><w:rPr><w:rFonts w:ascii="Menlo" w:hAnsi="Menlo" w:cs="Menlo"/><w:sz w:val="18"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="60"/><w:ind w:left="500"/></w:pPr></w:style>
+<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="14614F"/><w:u w:val="single"/></w:rPr></w:style>
+</w:styles>
+"""
+
+/// List 1 is bulleted. Every numbered list after it begins at 1 again.
+func docxNumbering(_ lists: Int) -> String {
+    var bullets: [String] = []
+    var numbers: [String] = []
+    for level in 0..<9 {
+        let place = "<w:pPr><w:ind w:left=\"\((level + 1) * 500)\" w:hanging=\"360\"/></w:pPr>"
+        let mark = if level == 0 { "•" } else { "◦" }
+        let format = match level {
+            case 1 => "lowerLetter"
+            case 2 => "lowerRoman"
+            case _ => "decimal"
+        }
+        bullets = bullets.appending("<w:lvl w:ilvl=\"\(level)\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\(mark)\"/><w:lvlJc w:val=\"left\"/>\(place)</w:lvl>")
+        numbers = numbers.appending("<w:lvl w:ilvl=\"\(level)\"><w:start w:val=\"1\"/><w:numFmt w:val=\"\(format)\"/><w:lvlText w:val=\"%\(level + 1).\"/><w:lvlJc w:val=\"left\"/>\(place)</w:lvl>")
+    }
+    var parts = [
+        xmlStart, "<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:abstractNum w:abstractNumId=\"1\"><w:multiLevelType w:val=\"hybridMultilevel\"/>",
+        bullets.join(""), "</w:abstractNum><w:abstractNum w:abstractNumId=\"2\"><w:multiLevelType w:val=\"hybridMultilevel\"/>",
+        numbers.join(""), "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>",
+    ]
+    for list in 0..<lists {
+        parts = parts.appending("<w:num w:numId=\"\(list + 2)\"><w:abstractNumId w:val=\"2\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"1\"/></w:lvlOverride></w:num>")
+    }
+    return parts.appending("</w:numbering>").join("")
+}
+
+func docxProperties(_ title: String) -> String {
+    let at = datetime.Instant.now().toRfc3339().prefix(19) + "Z"
+    return xmlStart + "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><dc:title>\(xmlText(title))</dc:title><dcterms:created xsi:type=\"dcterms:W3CDTF\">\(at)</dcterms:created></cp:coreProperties>"
+}
+
+func docxDocumentRelations(links: [String], pictures hashes: [String], _ pictures: [String: Picture]) -> String {
+    var parts = [
+        xmlStart, "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+        "<Relationship Id=\"rId1\" Type=\"\(officeRelations)/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId2\" Type=\"\(officeRelations)/numbering\" Target=\"numbering.xml\"/>",
+    ]
+    for (index, hash) in hashes.enumerated() {
+        guard let picture = pictures[hash] else { continue }
+        parts = parts.appending("<Relationship Id=\"picture\(index + 1)\" Type=\"\(officeRelations)/image\" Target=\"media/\(pictureName(hash, picture))\"/>")
+    }
+    for (index, address) in links.enumerated() {
+        parts = parts.appending("<Relationship Id=\"link\(index + 1)\" Type=\"\(officeRelations)/hyperlink\" Target=\"\(xmlText(strictAddress(address)))\" TargetMode=\"External\"/>")
+    }
+    return parts.appending("</Relationships>").join("")
+}
+
+/// Word calls a file damaged when a link has a character that an address may
+/// not, so those are percent-encoded.
+func strictAddress(_ address: String) -> String {
+    let allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#@!$&'()*+,;=".utf8.toArray()
+    let digits = "0123456789ABCDEFabcdef".utf8.toArray()
+    let source = address.utf8.toArray()
+    var bytes: [UInt8] = []
+    for (index, byte) in source.enumerated() {
+        let isEscape = byte == 37 && index + 2 < source.count && digits.contains(source[index + 1]) && digits.contains(source[index + 2])
+        if isEscape || allowed.contains(byte) {
+            bytes = bytes.appending(byte)
+        } else {
+            bytes = bytes.appending(contentsOf: f"%{Int(byte):02X}".utf8.toArray())
+        }
+    }
+    return String.fromUtf8(bytes) ?? ""
+}
+
+/// A picture in the line of text. Sizes are in EMU, 9525 to the pixel.
+func docxDrawing(id: Int, relation: String, words: String, width: Int, height: Int) -> String {
+    [
+        "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"\(width)\" cy=\"\(height)\"/><wp:docPr id=\"\(id)\" name=\"Picture \(id)\" descr=\"\(words)\"/>",
+        "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"\(id)\" name=\"Picture \(id)\" descr=\"\(words)\"/><pic:cNvPicPr/></pic:nvPicPr>",
+        "<pic:blipFill><a:blip r:embed=\"\(relation)\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>",
+        "<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"\(width)\" cy=\"\(height)\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>",
+    ].join("")
+}

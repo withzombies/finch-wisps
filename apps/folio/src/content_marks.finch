@@ -1,0 +1,94 @@
+// The attributes behind images and tables, and which values they may have.
+// The merge algorithm knows neither. To it an image is one character with a few
+// attributes, and a table is a row of paragraphs whose line breaks say which
+// cell they end. This file is where the server reads those attributes and
+// refuses ones that no honest page would send.
+//
+//   image   on U+FFFC: "<hash>-<width>x<height>", the file and its size in pixels
+//   alt     on the same character: what the picture shows, in words
+//   width   on the same character: how wide to draw it, in pixels
+//   cell    on a line break: "<table>/<row>/<column>"
+//   head    on a line break: "on" in the first row, when that row is a header
+//
+// The record "table/<table>/gone/<name>" says that a row or column, or with the
+// table's own name the whole table, was removed.
+
+import strings
+
+/// The character that stands for an image.
+let imageScalar = "\u{FFFC}"
+
+pub struct ImageMark: Equatable, Debug {
+    pub let hash: String
+    pub let width: Int
+    pub let height: Int
+}
+
+pub struct CellMark: Equatable, Debug {
+    let table: String
+    let row: String
+    let column: String
+}
+
+/// Whether `value` makes sense for an attribute from this file. Nil when the
+/// attribute is not one of them. Clearing one is always fine.
+func isContentMark(_ name: String, _ value: String?) -> Bool? {
+    guard ["image", "alt", "width", "cell", "head"].contains(name) else { return nil }
+    if value.isNone { return .some(true) }
+    return .some(match name {
+        case "image" => imageMark(value).isSome
+        case "alt" => (value ?? "").utf8.count <= 2000
+        case "width" => imageWidth(value).isSome
+        case "cell" => cellMark(value).isSome
+        case _ => value == .some("on")
+    })
+}
+
+/// Whether a record about tables is well formed.
+func isTableRecord(_ key: String, _ value: String?) -> Bool {
+    let parts = key.split(separator: "/")
+    if parts.count != 4 || parts[0] != "table" || parts[2] != "gone" { return false }
+    return isTableName(parts[1]) && isTableName(parts[3]) && (value.isNone || value == .some("yes"))
+}
+
+func imageMark(_ value: String?) -> ImageMark? {
+    guard let value else { return nil }
+    let parts = value.split(separator: "-")
+    if parts.count != 2 || !isHash(parts[0]) { return nil }
+    let sides = parts[1].split(separator: "x")
+    if sides.count != 2 { return nil }
+    guard let width = small(sides[0]), let height = small(sides[1]) else { return nil }
+    if width < 1 || width > maxSide || height < 1 || height > maxSide { return nil }
+    return .some(ImageMark(hash: parts[0], width: width, height: height))
+}
+
+func imageWidth(_ value: String?) -> Int? {
+    guard let value, let width = small(value), width >= 16, width <= 4000 else { return nil }
+    return .some(width)
+}
+
+func cellMark(_ value: String?) -> CellMark? {
+    guard let value else { return nil }
+    if value.utf8.count > 124 { return nil }
+    let parts = value.split(separator: "/")
+    if parts.count != 3 || !parts.allSatisfy({ part in isTableName(part) }) { return nil }
+    return .some(CellMark(table: parts[0], row: parts[1], column: parts[2]))
+}
+
+// Table, row and column names: 1 to 40 lower-case letters, digits and dashes.
+// Columns are drawn in the order of their names, compared byte by byte.
+func isTableName(_ text: String) -> Bool {
+    if text.isEmpty || text.utf8.count > 40 { return false }
+    for byte in text.utf8 {
+        let isDigit = byte >= 48 && byte <= 57
+        let isLetter = byte >= 97 && byte <= 122
+        if !isDigit && !isLetter && byte != 45 { return false }
+    }
+    return true
+}
+
+// Digits only, and few enough that the number cannot overflow anything.
+func small(_ text: String) -> Int? {
+    if text.isEmpty || text.utf8.count > 5 || !strings.isAsciiDigits(text) { return nil }
+    return strings.parseInt(text).ok()
+}

@@ -35,7 +35,7 @@ func anOldDatabaseKeepsEverything() {
     let clock = wisp_cluster.Clock.manual(at: 1_700_000_100_000)
     // The second time, there is nothing left to do.
     for _ in 0..<2 {
-        let store = must(Store.over(db, as: Part(), clock: clock).ok())
+        let store = must(Store.over(db, as: Part(), clock: clock, images: must(Images.inMemory().ok())).ok())
         let document = must(Document.open("d1", from: store).ok())
         #expect(document.contents() == "shared words")
         #expect(document.history().map { saved in saved.author } == ["a1", "b2"])

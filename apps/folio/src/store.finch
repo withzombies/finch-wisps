@@ -4,6 +4,7 @@
 import crypto
 import datetime
 import encoding
+import fs
 import hash
 import json
 import sql
@@ -15,6 +16,7 @@ pub enum StoreError: Equatable, Debug {
     case database(sql.SqlError)
     case corrupt(String)
     case entropy
+    case images(fs.FsError)
 }
 
 pub struct Store {
@@ -22,6 +24,8 @@ pub struct Store {
     /// Keys that prove a site's owner. The first one signs.
     let keys: [[UInt8]]
     pub let journal: Journal
+    /// Pictures, in a folder beside the database.
+    pub let images: Images
 }
 
 let schema = "CREATE TABLE IF NOT EXISTS operations (document TEXT NOT NULL, site TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, position INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL DEFAULT 0, stamp INTEGER NOT NULL DEFAULT 0, node TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', UNIQUE (document, site, seq)); CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL); "
@@ -68,11 +72,16 @@ impl Store {
         // Each in-memory connection is a separate database.
         let connections = if path == ":memory:" { 1 } else { 4 }
         let pool = sqlite.openPool(path, maxConnections: connections).mapError { e in StoreError.database(e) }?
-        return Store.over(pool, as: part, clock: wisp_cluster.Clock.system())
+        let images = if path == ":memory:" {
+            Images.inMemory()
+        } else {
+            Images.open(path + ".images")
+        }
+        return Store.over(pool, as: part, clock: wisp_cluster.Clock.system(), images: images.mapError { e in StoreError.images(e) }?)
     }
 
     /// Use a database that is already open.
-    static func over(_ pool: sqlite.SqlitePool, as part: Part, clock: wisp_cluster.Clock) -> Result<Store, StoreError> {
+    static func over(_ pool: sqlite.SqlitePool, as part: Part, clock: wisp_cluster.Clock, images: Images) -> Result<Store, StoreError> {
         let secret = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
         // Names this server among others, and stays the same when it restarts.
         let name = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
@@ -100,7 +109,7 @@ impl Store {
                 .mapError { _ in StoreError.entropy }?
             keys = [key].appending(contentsOf: keys)
         }
-        return .ok(Store(pool: pool, keys: keys, journal: Journal.new(node: node, clock: clock, clustered: part.secret.isSome, others: part.others)))
+        return .ok(Store(pool: pool, keys: keys, journal: Journal.new(node: node, clock: clock, clustered: part.secret.isSome, others: part.others), images: images))
     }
 
     /// Every operation of a document in the order of acceptance. None is marked

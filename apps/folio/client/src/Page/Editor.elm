@@ -418,5 +418,8 @@ onFrame msg model =
         Frame.TitleEntered ->
             onFrame Frame.TitleDone model |> Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, Ports.focusEditor ])
 
+        Frame.PrintPressed ->
+            ( model, Ports.print )
+
         Frame.NoticeClosed ->
             ( { model | session = Session.quiet model.session }, Cmd.none )

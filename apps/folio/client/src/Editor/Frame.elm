@@ -28,11 +28,13 @@ type Msg
     | TitleDone
     | TitleEntered
     | TitleLeft
+    | PrintPressed
     | NoticeClosed
 
 
 type alias Frame =
-    { title : String
+    { document : String
+    , title : String
     , canRename : Bool
     , status : Status
     , started : Bool
@@ -88,6 +90,7 @@ header frame =
                     ]
                 , panelButton frame History "history" "Version history" []
                 , panelButton frame Activity "activity" "Activity" []
+                , downloads frame.document
                 , button [ type_ "button", id "share-button", class "primary", onClick SharePressed, disabled (not frame.started) ] [ text "Share" ]
                 ]
             ]
@@ -100,6 +103,23 @@ header frame =
 
             Nothing ->
                 text ""
+        ]
+
+
+{-| The browser opens and closes this by itself, and saves what the links give.
+-}
+downloads : String -> Html Msg
+downloads document =
+    let
+        file ( format, words ) =
+            a [ href ("/api/documents/" ++ document ++ "/export/" ++ format), attribute "download" "", class "menu-item" ] [ text words ]
+    in
+    div []
+        [ button [ type_ "button", class "tool", attribute "popovertarget" "downloads", attribute "aria-label" "Download or print", title "Download or print" ] [ Icon.view "download" ]
+        , div [ id "downloads", class "popover downloads", attribute "popover" "" ]
+            (List.map file [ ( "docx", "Word document" ), ( "html", "Web page" ), ( "markdown", "Markdown" ), ( "text", "Plain text" ) ]
+                ++ [ button [ type_ "button", class "menu-item", attribute "popovertarget" "downloads", onClick PrintPressed ] [ text "Print" ] ]
+            )
         ]
 
 

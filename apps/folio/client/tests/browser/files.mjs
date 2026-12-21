@@ -1,0 +1,54 @@
+// Small files for the scenarios to paste, drop and choose.
+import { deflateSync } from "node:zlib";
+import { until } from "./harness.mjs";
+
+const crc = (bytes) => {
+  let sum = ~0;
+  for (const byte of bytes) { sum ^= byte; for (let bit = 0; bit < 8; bit++) sum = (sum >>> 1) ^ (sum & 1 ? 0xedb88320 : 0); }
+  return ~sum >>> 0;
+};
+const chunk = (name, data) => {
+  const body = Buffer.concat([Buffer.from(name), data]);
+  const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+  size.writeUInt32BE(data.length);
+  sum.writeUInt32BE(crc(body));
+  return Buffer.concat([size, body, sum]);
+};
+
+// A PNG with a gentle slope of colour, in base64.
+export const picture = (width, height, [red, green, blue] = [40, 120, 100]) => {
+  const size = Buffer.alloc(13);
+  size.writeUInt32BE(width, 0);
+  size.writeUInt32BE(height, 4);
+  size.set([8, 2, 0, 0, 0], 8);
+  const rows = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) rows.set([red + (90 * x) / width, green + (90 * y) / height, blue], y * (width * 3 + 1) + 1 + x * 3);
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", size), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]).toString("base64");
+};
+
+const asFile = ({ name, type, data }) => `new File([Uint8Array.from(atob(${JSON.stringify(data)}), (c) => c.charCodeAt(0))], ${JSON.stringify(name)}, { type: ${JSON.stringify(type)} })`;
+
+// Paste files, or drop them at a place on the screen.
+export const give = (page, files, at, texts = {}) => page.run(`(() => {
+  const data = new DataTransfer();
+  for (const file of [${files.map(asFile).join(", ")}]) data.items.add(file);
+  for (const [type, value] of Object.entries(${JSON.stringify(texts)})) data.setData(type, value);
+  const target = document.querySelector(".text");
+  const at = ${JSON.stringify(at ?? null)};
+  target.dispatchEvent(at ? new DragEvent("drop", { dataTransfer: data, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true })
+    : new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+})()`);
+
+export const png = (name, width, height, colour) => ({ name, type: "image/png", data: picture(width, height, colour) });
+
+// The document on the page, with pictures as [alt width] and each table as rows.
+export const outline = (page, sheet = ".sheet:not(.preview)") => page.run(`(() => {
+  const words = (node) => node.nodeType === 3 ? node.data : node.localName === "img" ? "[" + [node.alt, node.width].filter(Boolean).join(" ") + "]" : [...node.childNodes].map(words).join("");
+  const table = (node) => [...node.querySelectorAll("tr")].map((row) => [...row.children].map((cell) => (cell.localName === "th" ? "#" : "") + [...cell.children].map(words).join("+")).join("|")).join("/");
+  return [...document.querySelector(${JSON.stringify(sheet)} + " .text").children].map((each) => each.className === "grid" ? table(each) : words(each)).join(";");
+})()`);
+
+export const looks = (page, wanted, sheet) => until(JSON.stringify(wanted), async () => (await outline(page, sheet)) === wanted)
+  .catch(async (error) => { throw new Error(`${error.message}, got ${JSON.stringify(await outline(page, sheet))}`); });
+
+export const cell = (row, column) => `.sheet:not(.preview) .grid tr:nth-child(${row}) > :nth-child(${column}) > :last-child`;

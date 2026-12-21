@@ -139,12 +139,13 @@ pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -
         case let .mark(_, _, _, name, value) => {
             // Anchoring a comment is commenting. Removing an anchor is editing.
             if name.hasPrefix("comment:") { return role.includes(if value.isSome { .commenter } else { .editor }) }
-            return role.includes(.editor) && isFormat(name)
+            return role.includes(.editor) && (isContentMark(name, value) ?? isFormat(name))
         }
         case let .put(_, key, value) => {
             // Records stay in the history for good, so keep each one small.
             if (value ?? "").utf8.count > 16_384 { return false }
             if key == "title" { return role.includes(.editor) }
+            if key.hasPrefix("table/") { return role.includes(.editor) && isTableRecord(key, value) }
             if key.hasPrefix("resolved/") { return role.includes(.commenter) }
             // Only its author may change a comment.
             guard let site = commentSite(key) else { return false }

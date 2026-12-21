@@ -6,6 +6,8 @@ between the buttons inside, as in any toolbar.
 
 import Browser.Dom
 import Dict
+import Editor.Insert as Insert
+import Editor.Swatches as Swatches
 import Html exposing (Html, button, div, form, input, label, option, select, span, text)
 import Html.Attributes exposing (attribute, class, disabled, id, placeholder, selected, tabindex, title, type_, value)
 import Html.Events exposing (on, onClick, onFocus, onInput, onSubmit, preventDefaultOn, targetValue)
@@ -15,7 +17,6 @@ import Link
 import Look exposing (Look)
 import Ports
 import Rich exposing (Action(..))
-import Style
 import Task
 
 
@@ -26,6 +27,7 @@ type alias Model =
 type Menu
     = Colours String
     | LinkForm { address : String, problem : Maybe String }
+    | Insertion Insert.Menu
 
 
 init : Model
@@ -42,6 +44,9 @@ type Msg
     | OpenLink
     | LinkTyped String
     | LinkSubmitted
+    | OpenTable
+    | OpenImage
+    | InsertSaid Insert.Msg
     | CloseMenu
     | Undo
     | Redo
@@ -108,6 +113,30 @@ update msg look model =
                 _ ->
                     ( model, Cmd.none, Nothing )
 
+        OpenTable ->
+            openInsertion (Insert.tableMenu look) model
+
+        OpenImage ->
+            case Insert.imageMenu look of
+                Just menu ->
+                    openInsertion menu model
+
+                Nothing ->
+                    ( { model | open = Nothing }, Ports.chooseImage, Nothing )
+
+        InsertSaid inner ->
+            case model.open of
+                Just (Insertion menu) ->
+                    case Insert.update inner menu of
+                        ( Just next, _ ) ->
+                            ( { model | open = Just (Insertion next) }, Cmd.none, Nothing )
+
+                        ( Nothing, action ) ->
+                            ( { model | open = Nothing }, Ports.focusEditor, action )
+
+                _ ->
+                    ( model, Cmd.none, Nothing )
+
         CloseMenu ->
             ( { model | open = Nothing }, Ports.focusEditor, Nothing )
 
@@ -116,6 +145,16 @@ update msg look model =
 
         Redo ->
             ( model, Cmd.none, Nothing )
+
+
+openInsertion : Insert.Menu -> Model -> ( Model, Cmd Msg, Maybe Action )
+openInsertion menu model =
+    case model.open of
+        Just (Insertion _) ->
+            ( { model | open = Nothing }, Ports.focusEditor, Nothing )
+
+        _ ->
+            ( { model | open = Just (Insertion menu) }, focus (Insert.first menu), Nothing )
 
 
 isBlockChoice : Action -> Bool
@@ -135,7 +174,7 @@ focus name =
 
 order : List String
 order =
-    [ "undo", "redo", "block", "bold", "italic", "underline", "strike", "code", "color", "highlight", "link", "bullet", "number", "outdent", "indent", "left", "center", "right", "justify" ]
+    [ "undo", "redo", "block", "bold", "italic", "underline", "strike", "code", "color", "highlight", "link", "image", "table", "bullet", "number", "outdent", "indent", "left", "center", "right", "justify" ]
 
 
 view : { look : Look, canUndo : Bool, canRedo : Bool, mac : Bool } -> Model -> Html Msg
@@ -163,12 +202,35 @@ view { look, canUndo, canRedo, mac } model =
                     { name = name, label = title_, keys = "", pressed = Just (Dict.member name look.inline), off = False }
                     (ToggleColours name)
                     :: (if model.open == Just (Colours name) then
-                            [ swatches name (Dict.get name look.inline) ]
+                            [ Swatches.view onEscape (Set name >> Act) name (Dict.get name look.inline) ]
 
                         else
                             []
                        )
                 )
+
+        insertion name title_ on msg mine =
+            div [ class "tool-menu" ]
+                [ tool mac model { name = name, label = title_, keys = "", pressed = Just on, off = False } msg
+                , case model.open of
+                    Just (Insertion open) ->
+                        if mine open then
+                            Html.map InsertSaid (Insert.view (escaping Insert.Closed (Insert.Typed open)) look open)
+
+                        else
+                            text ""
+
+                    _ ->
+                        text ""
+                ]
+
+        isPictureMenu open =
+            case open of
+                Insert.Picture _ ->
+                    True
+
+                _ ->
+                    False
     in
     div [ class "toolbar-row" ]
         [ div
@@ -202,6 +264,8 @@ view { look, canUndo, canRedo, mac } model =
                         _ ->
                             text ""
                     ]
+                , insertion "image" "Picture" (Dict.member "image" look.inline) OpenImage isPictureMenu
+                , insertion "table" "Table" (look.table /= Nothing) OpenTable (not << isPictureMenu)
                 ]
             , group
                 [ block "bullet" "Bulleted list" "Mod+Shift+8"
@@ -325,40 +389,6 @@ styles model look =
         )
 
 
-swatches : String -> Maybe String -> Html Msg
-swatches name now =
-    let
-        swatch colour shown =
-            button
-                [ type_ "button"
-                , id ("swatch-" ++ name ++ "-" ++ Maybe.withDefault "none" colour)
-                , class ("swatch " ++ name ++ "-" ++ Maybe.withDefault "none" colour)
-                , attribute "aria-pressed"
-                    (if colour == now then
-                        "true"
-
-                     else
-                        "false"
-                    )
-                , onClick (Act (Set name colour))
-                ]
-                [ span [ class "swatch-sample", attribute "aria-hidden" "true" ] [ text "A" ], text shown ]
-    in
-    div [ class "popover", onEscape ]
-        (swatch Nothing "None"
-            :: List.map (\each -> swatch (Just each) (colourName each)) Style.colours
-        )
-
-
-colourName : String -> String
-colourName value =
-    if value == "gray" then
-        "Grey"
-
-    else
-        String.toUpper (String.left 1 value) ++ String.dropLeft 1 value
-
-
 linkForm : { address : String, problem : Maybe String } -> Bool -> Html Msg
 linkForm { address, problem } linked =
     form [ class "popover link-form", onSubmit LinkSubmitted, onEscape ]
@@ -393,16 +423,21 @@ linkForm { address, problem } linked =
 
 onEscape : Html.Attribute Msg
 onEscape =
+    escaping CloseMenu Focused
+
+
+escaping : msg -> msg -> Html.Attribute msg
+escaping close ignore =
     Html.Events.stopPropagationOn "keydown"
         (Decode.field "key" Decode.string
             |> Decode.andThen
                 (\key ->
                     if key == "Escape" then
-                        Decode.succeed ( CloseMenu, True )
+                        Decode.succeed ( close, True )
 
                     else if List.member key [ "ArrowLeft", "ArrowRight", "Home", "End" ] then
                         -- These belong to the field, not to the toolbar.
-                        Decode.succeed ( Focused, True )
+                        Decode.succeed ( ignore, True )
 
                     else
                         Decode.fail "not ours"

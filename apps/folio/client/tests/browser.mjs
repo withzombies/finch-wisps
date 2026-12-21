@@ -8,8 +8,11 @@ import * as writing from "./browser/writing.mjs";
 import * as together from "./browser/together.mjs";
 import * as around from "./browser/around.mjs";
 import * as accounts from "./browser/accounts.mjs";
+import * as tables from "./browser/tables.mjs";
+import * as pictures from "./browser/pictures.mjs";
+import * as exports from "./browser/exports.mjs";
 
-const scenarios = [writing, together, around, accounts].flatMap((module) => Object.entries(module));
+const scenarios = [writing, together, around, accounts, tables, pictures, exports].flatMap((module) => Object.entries(module));
 let failed = 0;
 const run = async ([name, scenario]) => {
   const title = name.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`);

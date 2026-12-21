@@ -1,4 +1,4 @@
-module Rich exposing (Action(..), Edit, Pasted, chosen, perform)
+module Rich exposing (Action(..), Command(..), Edit, Pasted, chosen, perform, setParagraph)
 
 {-| What each editing command means, as operations on the document. Every
 function works on the document the person was looking at.
@@ -6,6 +6,8 @@ function works on the document the person was looking at.
 Positions count Unicode scalars. A paragraph's own attributes sit on the line
 break that ends it, or on the end of the document for the last one, so commands
 that add or remove line breaks have to decide which paragraph keeps its look.
+
+Tables.perform comes before this and deals with whatever touches a table.
 
 -}
 
@@ -32,6 +34,26 @@ type Action
     | SetBlock String (Maybe String)
     | Indent Int
     | SetLink (Maybe String)
+    | SetPicture { alt : Maybe String, width : Maybe String }
+    | InsertTable { rows : Int, columns : Int }
+    | Table Command
+    | FillCell String
+    | Drop Pasted
+
+
+{-| What the table menu offers. These go by the cells that are selected.
+`NextRow` is Tab in the last cell, which goes on to the start of a new row.
+-}
+type Command
+    = RowAbove
+    | RowBelow
+    | ColumnLeft
+    | ColumnRight
+    | DeleteRows
+    | DeleteColumns
+    | DeleteTable
+    | HeaderRow
+    | NextRow
 
 
 {-| The document afterwards and what should be selected in it.
@@ -96,6 +118,20 @@ perform site typing range action doc =
 
         SetLink address ->
             setLink site range address doc
+
+        SetPicture { alt, width } ->
+            let
+                described =
+                    setInline site range "alt" alt doc
+
+                sized =
+                    setInline site range "width" width described.doc
+            in
+            { sized | operations = described.operations ++ sized.operations }
+
+        -- The rest is up to Tables.
+        _ ->
+            { doc = doc, operations = [], selection = Nothing }
 
 
 collapsed : Int -> Maybe Range
@@ -328,6 +364,17 @@ paste site range pasted doc =
                 { position = range.from, removed = 0, inserted = String.concat (List.map .text pasted.runs) }
                 shorter.doc
 
+        -- In a cell, every paragraph stays in that cell.
+        cell =
+            Dict.filter (\name _ -> name == "cell" || name == "head") target.attributes
+
+        kept attributes =
+            if Dict.isEmpty cell then
+                Style.clean attributes
+
+            else
+                Dict.union cell (Dict.remove "head" (Style.clean attributes))
+
         place run ( position, broken, wanted ) =
             let
                 size =
@@ -342,7 +389,7 @@ paste site range pasted doc =
                         target.attributes
 
                     else
-                        Style.clean run.attributes
+                        kept run.attributes
             in
             ( position + size, broken || isBreak, { position = position, size = size, attributes = attributes } :: wanted )
 
@@ -354,7 +401,7 @@ paste site range pasted doc =
 
         ( done, ending ) =
             if range.from == target.start && range.to == last.end && not (Dict.isEmpty pasted.ending) then
-                setParagraph site stop (Style.clean pasted.ending) styled
+                setParagraph site stop (kept pasted.ending) styled
 
             else
                 ( styled, [] )
@@ -445,7 +492,7 @@ chosen current action =
                 )
 
         Set name value ->
-            if List.member name Style.inlineNames then
+            if Style.grows name then
                 Just ( name, value )
 
             else

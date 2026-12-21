@@ -5,9 +5,10 @@ target/
 node_modules/
 elm-stuff/
 apps/folio/client/public/elm.js
+# What a server keeps: its database, and beside it pictures and unsent letters.
 *.sqlite
-apps/folio/.cluster/
 *.sqlite-shm
 *.sqlite-wal
-# Letters that a server without mail settings saved.
+*.sqlite.images/
 *.sqlite-mail/
+apps/folio/.cluster/
