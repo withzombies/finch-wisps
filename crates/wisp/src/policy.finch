@@ -1,0 +1,105 @@
+// Decisions about one particular thing: may this person edit this bird? Roles
+// cannot answer that, so a policy looks at the person and the thing together.
+//
+// ```finch,ignore
+// enum BirdAction { case view
+//     case edit }
+//
+// struct BirdPolicy {}
+// impl wisp.Policy for BirdPolicy {
+//     func decide(_ user: wisp.Principal?, _ action: BirdAction, on bird: Bird) -> wisp.Decision {
+//         match action {
+//             case .view => .allow
+//             case .edit => wisp.Decision.allowed(user?.id == .some(bird.owner))
+//         }
+//     }
+// }
+//
+// // In a handler:
+// BirdPolicy().authorize(req, .edit, on: bird)?
+// ```
+
+/// What a policy concluded.
+pub enum Decision: Equatable, Debug {
+    case allow
+    /// Refuse and say why. Strangers get a 401, since signing in may help.
+    case deny(String)
+    /// Answer 404, so the caller does not learn that the thing exists.
+    case hide
+}
+
+impl Decision {
+    /// Allow when `condition` holds, and otherwise deny without detail.
+    pub static func allowed(_ condition: Bool) -> Decision {
+        if condition {
+            .allow
+        } else {
+            .deny("you may not do that")
+        }
+    }
+
+    pub func isAllowed() -> Bool { self == .allow }
+
+    /// Nothing when allowed, or the failure that `user` should see.
+    pub func orAbort(for user: Principal?) -> Result<Void, Abort> {
+        match self {
+            case .allow => .ok(())
+            case .hide => .err(Abort.notFound())
+            case let .deny(reason) => if user.isNone {
+                .err(Abort.unauthorized())
+            } else {
+                .err(Abort.forbidden(reason))
+            }
+        }
+    }
+}
+
+/// The rules for one kind of resource. Making `Action` an enum lets the
+/// compiler check that every action has a rule.
+pub trait Policy: Send {
+    associatedtype Action
+    associatedtype Resource
+
+    /// Settle the matter before `decide`, for example for administrators.
+    func before(_ user: Principal?, _ action: Self.Action) -> Decision? { nil }
+
+    func decide(_ user: Principal?, _ action: Self.Action, on resource: Self.Resource) -> Decision
+
+    /// The decision after both steps, for example to hide a button.
+    func allows(_ user: Principal?, _ action: Self.Action, on resource: Self.Resource) -> Bool {
+        (self.before(user, action) ?? self.decide(user, action, on: resource)).isAllowed()
+    }
+
+    /// Stop the request unless its caller may act on `resource`.
+    func authorize(_ req: Request, _ action: Self.Action, on resource: Self.Resource) -> Result<Void, Abort> {
+        let decision = self.before(req.principal, action) ?? self.decide(req.principal, action, on: resource)
+        return decision.orAbort(for: req.principal)
+    }
+}
+
+/// A rule that needs only the request, for guarding a whole group of routes.
+pub trait Ability: Send {
+    func decide(_ req: Request) -> Result<Decision, Abort>
+
+    /// Shown by route listings.
+    func name() -> String { "ability" }
+}
+
+/// Lets a request through only when an `Ability` allows it.
+pub struct RequireAbility {
+    let ability: any Ability & Send
+}
+
+impl RequireAbility {
+    pub static func new<A: Ability>(_ ability: A) -> RequireAbility { RequireAbility(ability: ability) }
+}
+
+impl Middleware for RequireAbility {
+    func handle(_ req: Request, next: Next) -> Reply {
+        let decision = self.ability.decide(req)?
+        decision.orAbort(for: req.principal)?
+        return next.call(req)
+    }
+
+    func name() -> String { "require:" + self.ability.name() }
+}

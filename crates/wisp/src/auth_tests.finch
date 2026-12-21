@@ -1,0 +1,232 @@
+// Strategies, guards and policies, exercised through a router.
+
+import crypto
+import http
+
+func authWren() -> Principal { Principal(id: "7", name: "Wren", roles: ["editor"]) }
+
+struct AuthPeople {
+    let wrenHash: String = ""
+}
+
+impl TokenLookup for AuthPeople {
+    func principal(forToken token: String) -> Result<Principal?, Abort> {
+        match token {
+            case "wren-token" => .ok(.some(authWren()))
+            case "broken" => .err(Abort.unavailable("database is away"))
+            case _ => .ok(nil)
+        }
+    }
+}
+
+impl UserLookup for AuthPeople {
+    func principal(id: String) -> Result<Principal?, Abort> {
+        .ok(if id == "7" { .some(authWren()) } else { nil })
+    }
+}
+
+impl LoginLookup for AuthPeople {
+    func login(named username: String) -> Result<StoredLogin?, Abort> {
+        match username {
+            case "wren" => .ok(.some(StoredLogin.new(authWren(), passwordHash: self.wrenHash)))
+            case "damaged" => .ok(.some(StoredLogin.new(authWren(), passwordHash: "not a hash")))
+            case _ => .ok(nil)
+        }
+    }
+}
+
+func authPasswords(_ params: crypto.Argon2Params) -> PasswordLogin {
+    let hashed = crypto.hashPassword("correct horse", params: params).unwrapOr("")
+    return PasswordLogin.new(AuthPeople(wrenHash: hashed), params: params).ok()!
+}
+
+func whoami(_ req: Request) -> Reply { text(req.principal.map { user in user.id } ?? "nobody") }
+
+func authSend(_ routes: Routes, _ req: http.Request) -> http.Response { routes.build().ok()!.handle(req) }
+
+func authBody(_ response: http.Response) -> String { response.text().unwrapOr("") }
+
+@Test(arguments: [
+    ("", 200, "nobody"),
+    ("Bearer wren-token", 200, "7"),
+    ("Bearer stolen", 401, ""),
+    ("Bearer broken", 503, ""),
+    ("Basic d3Jlbjp4", 200, "nobody"),
+])
+func bearerTokensNameTheCaller(_ header: String, _ status: Int, _ body: String) {
+    let routes = Routes.new()
+        .use(Authenticate.using(BearerAuth.new(AuthPeople())))
+        .get("/", whoami)
+    var req = http.Request.get("/")
+    if !header.isEmpty { req = req.withHeader("Authorization", header) }
+    let response = authSend(routes, req)
+    #expect(response.status == status)
+    if status == 200 { #expect(authBody(response) == body) }
+    if status == 401 { #expect((response.headers.get("WWW-Authenticate") ?? "").contains("invalid_token")) }
+}
+
+struct RefusesAll {}
+impl Authenticator for RefusesAll {
+    func authenticate(_ req: Request) -> Result<Principal?, Abort> { .err(Abort.unauthorized("first")) }
+}
+
+@Test
+func laterStrategiesMayRecogniseARefusedCredential() {
+    let routes = Routes.new()
+        .use(Authenticate.using(RefusesAll()).or(BearerAuth.new(AuthPeople())))
+        .get("/", whoami)
+    #expect(authBody(authSend(routes, http.Request.get("/").withBearerToken("wren-token"))) == "7")
+    let refused = authSend(routes, http.Request.get("/").withBearerToken("nope"))
+    #expect(refused.status == 401 && authBody(refused).contains("first"))
+    #expect(authSend(routes, http.Request.get("/").withBearerToken("broken")).status == 503)
+}
+
+@Test
+func guardsSeparateStrangersFromTheUnderprivileged() {
+    let known = Routes.new().use(Authenticate.using(BearerAuth.new(AuthPeople())))
+    let req = http.Request.get("/")
+    let wren = req.withBearerToken("wren-token")
+
+    let user = known.use(RequireUser.new()).get("/", whoami)
+    #expect(authSend(user, req).status == 401)
+    #expect(authSend(user, wren).status == 200)
+
+    let editor = known.use(RequireRole.new("editor")).get("/", whoami)
+    #expect(authSend(editor, req).status == 401)
+    #expect(authSend(editor, wren).status == 200)
+
+    let admin = known.use(RequireRole.new("admin")).get("/", whoami)
+    #expect(authSend(admin, wren).status == 403)
+
+    let either = known.use(RequireAnyRole.new(["admin", "editor"])).get("/", whoami)
+    #expect(authSend(either, req).status == 401)
+    #expect(authSend(either, wren).status == 200)
+    #expect(authSend(known.use(RequireAnyRole.new([])).get("/", whoami), wren).status == 403)
+}
+
+@Test
+func readersArePointedToTheLoginPage() {
+    let routes = Routes.new()
+        .use(RequireUser.new().redirecting(to: "/login"))
+        .get("/", whoami)
+    let page = authSend(routes, http.Request.get("/").withHeader("Accept", "text/html"))
+    #expect(page.status == 303 && page.headers.get("Location") == .some("/login"))
+    #expect(authSend(routes, http.Request.get("/")).status == 401)
+}
+
+@Test
+func basicCredentialsNameTheCaller() {
+    let basic = BasicAuth.new(authPasswords(crypto.Argon2Params.fastForTesting()), realm: "the \"nest\"")
+    let routes = Routes.new()
+        .use(Authenticate.using(basic))
+        .use(RequireUser.new().challenging(basic.challenge()))
+        .get("/", whoami)
+    let req = http.Request.get("/")
+    #expect(authBody(authSend(routes, req.withBasicAuth(username: "wren", password: "correct horse"))) == "7")
+    for bad in [
+        req,
+        req.withBasicAuth(username: "wren", password: "wrong"),
+        req.withBasicAuth(username: "owl", password: "correct horse"),
+        req.withBasicAuth(username: "damaged", password: "not a hash"),
+        req.withHeader("Authorization", "Basic !!!"),
+        req.withHeader("Authorization", "Basic d3Jlbg=="),
+    ] {
+        let response = authSend(routes, bad)
+        #expect(response.status == 401)
+        #expect(response.headers.get("WWW-Authenticate") == .some("Basic realm=\"the nest\", charset=\"UTF-8\""))
+    }
+}
+
+@Test
+func unknownNamesCostAsMuchAsWrongPasswords() {
+    let passwords = authPasswords(crypto.Argon2Params.interactive())
+    let wrong = quickestCheck(passwords, "wren")
+    let unknown = quickestCheck(passwords, "owl")
+    let damaged = quickestCheck(passwords, "damaged")
+    // Skipping the hash would be thousands of times faster, so wide margins
+    // catch a mistake without failing on a busy machine.
+    #expect(unknown * 3 > wrong && wrong * 3 > unknown)
+    #expect(damaged * 3 > wrong)
+}
+
+func quickestCheck(_ passwords: PasswordLogin, _ name: String) -> Int {
+    var best = Int.max
+    for _ in 0..<5 {
+        let clock = systemClock()
+        let began = clock.nowInstant().toEpochMillis().unwrapOr(0)
+        #expect(passwords.check(username: name, password: "wrong") == .ok(nil))
+        let took = (clock.nowInstant().toEpochMillis().unwrapOr(0)) - began
+        if took < best { best = took }
+    }
+    return best
+}
+
+@Test
+func guessingIsThrottledPerName() {
+    let passwords = authPasswords(crypto.Argon2Params.fastForTesting())
+        .throttled(by: Throttle.new(limit: 2, windowMs: 3_600_000))
+    #expect(passwords.check(username: "wren", password: "correct horse").isOk)
+    #expect(passwords.check(username: "wren", password: "a") == .ok(nil))
+    #expect(passwords.check(username: "WREN ", password: "b") == .ok(nil))
+    #expect(passwords.check(username: "wren", password: "correct horse").err()?.status == .some(429))
+    #expect(passwords.check(username: "owl", password: "a") == .ok(nil))
+}
+
+enum NestAction { case look
+    case visit
+    case move }
+
+struct NestPolicy {}
+
+impl Policy for NestPolicy {
+    func before(_ user: Principal?, _ action: NestAction) -> Decision? {
+        guard let user, user.hasRole("admin") else { return nil }
+        return .some(.allow)
+    }
+
+    // The resource is the owner's id.
+    func decide(_ user: Principal?, _ action: NestAction, on owner: String) -> Decision {
+        match action {
+            case .look => .allow
+            case .visit => Decision.allowed(user?.id == .some(owner))
+            case .move => if user?.id == .some(owner) { .allow } else { .hide }
+        }
+    }
+}
+
+@Test
+func policiesDecidePerResource() {
+    let guest = Request.from(http.Request.get("/"))
+    let wren = guest.withPrincipal(authWren())
+    let admin = guest.withPrincipal(Principal(id: "1", name: "Ada", roles: ["admin"]))
+    let policy = NestPolicy()
+    #expect(policy.authorize(guest, .look, on: "7").isOk)
+    #expect(policy.authorize(guest, .visit, on: "7").err()?.status == .some(401))
+    #expect(policy.authorize(wren, .visit, on: "7").isOk)
+    #expect(policy.authorize(wren, .visit, on: "8").err()?.status == .some(403))
+    #expect(policy.authorize(wren, .move, on: "8").err()?.status == .some(404))
+    #expect(policy.authorize(admin, .move, on: "8").isOk)
+    #expect(policy.allows(wren.principal, .move, on: "7") && !policy.allows(nil, .move, on: "7"))
+}
+
+struct OnlyWren {}
+impl Ability for OnlyWren {
+    func decide(_ req: Request) -> Result<Decision, Abort> {
+        .ok(if req.principal.isSome && req.param("id") == req.principal?.id {
+            .allow
+        } else {
+            .hide
+        })
+    }
+}
+
+@Test
+func abilitiesGuardRoutes() {
+    let routes = Routes.new()
+        .use(Authenticate.using(BearerAuth.new(AuthPeople())))
+        .use(RequireAbility.new(OnlyWren()))
+        .get("/{id}", whoami)
+    #expect(authSend(routes, http.Request.get("/7").withBearerToken("wren-token")).status == 200)
+    #expect(authSend(routes, http.Request.get("/8").withBearerToken("wren-token")).status == 404)
+    #expect(authSend(routes, http.Request.get("/7")).status == 404)
+}

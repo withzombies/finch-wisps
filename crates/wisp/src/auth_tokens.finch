@@ -1,0 +1,55 @@
+// API tokens: random secrets a program sends as `Authorization: Bearer <token>`.
+
+import crypto
+import hash
+
+/// Finds the owner of a bearer token. Implement it over the table that holds
+/// your tokens, and look rows up by `SecretToken.hash(of: token)`.
+pub trait TokenLookup: Send {
+    /// The owner, or `nil` when the token is unknown, expired or revoked.
+    func principal(forToken token: String) -> Result<Principal?, Abort>
+}
+
+/// A new random credential. Show `secret` once and store only `hash`, so a
+/// leaked database lets nobody in.
+pub struct SecretToken {
+    pub let secret: String
+    pub let hash: String
+}
+
+impl SecretToken {
+    /// Draw 256 bits from the operating system.
+    pub static func generate() -> Result<SecretToken, crypto.CryptoError> {
+        let secret = crypto.randomHex(32)?
+        return .ok(SecretToken(secret: secret, hash: SecretToken.hash(of: secret)))
+    }
+
+    /// The form to store and to search by. A fast hash is enough because the
+    /// secret is random. Passwords are not, so they go through `PasswordLogin`.
+    pub static func hash(of secret: String) -> String { hash.sha256Hex(secret.utf8.toArray()) }
+}
+
+// Longer credentials are refused before any work is spent on them.
+let maxBearerBytes = 8192
+
+/// Recognises callers by bearer token.
+pub struct BearerAuth {
+    let tokens: any TokenLookup & Send
+}
+
+impl BearerAuth {
+    pub static func new<T: TokenLookup>(_ tokens: T) -> BearerAuth { BearerAuth(tokens: tokens) }
+}
+
+impl Authenticator for BearerAuth {
+    func authenticate(_ req: Request) -> Result<Principal?, Abort> {
+        guard let token = req.bearerToken() else { return .ok(nil) }
+        if token.utf8.count > maxBearerBytes { return .err(invalidToken("the token is not valid")) }
+        guard let principal = self.tokens.principal(forToken: token)? else {
+            return .err(invalidToken("the token is not valid"))
+        }
+        return .ok(.some(principal))
+    }
+}
+
+func invalidToken(_ reason: String) -> Abort { challenged("Bearer error=\"invalid_token\"", reason) }

@@ -1,0 +1,176 @@
+// Tokens that must be accepted, and the many that must not.
+
+import crypto
+import encoding
+import http
+import strings
+
+func jwtShared(_ fill: Int) -> JwtKey { JwtKey.hs256(signingSecret(fill)).ok()! }
+
+func jwtSigner(_ fill: Int) -> crypto.Ed25519SigningKey { crypto.Ed25519SigningKey.fromSeed(signingSecret(fill)).ok()! }
+
+func jwtRaw(_ header: String, _ payload: String, _ key: JwtKey) -> String {
+    let message = jwtPart(header) + "." + jwtPart(payload)
+    return message + "." + encoding.encodeBase64UrlNoPad(key.signature(over: message.utf8.toArray()).unwrapOr([]))
+}
+
+let jwtHeaderText = #"{"alg":"HS256","typ":"JWT"}"#
+
+// The example of RFC 7515, appendix A.1.
+@Test
+func agreesWithThePublishedExample() {
+    let secret = "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+    let token = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9" +
+        ".eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ" +
+        ".dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    let key = JwtKey.hs256(encoding.decodeBase64UrlNoPad(secret).unwrapOr([])).ok()!
+    let verifier = JwtVerifier.new(key).withIssuer("joe")
+    #expect(verifier.withClock(sessionClock(1_300_819_000)).verify(token).ok()?.issuer == .some("joe"))
+    #expect(verifier.verify(token) == .err(.expired))
+}
+
+// The example of RFC 8037, appendix A.4, whose payload is not JSON.
+@Test
+func checksThePublishedEdDSASignature() {
+    let verifying = encoding.decodeBase64UrlNoPad("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo")
+        .unwrapOr([])
+    let key = JwtKey.ed25519(verifying: crypto.Ed25519VerifyingKey.fromBytes(verifying).ok()!)
+    let token = "eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc" +
+        ".hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg"
+    #expect(JwtVerifier.new(key).openPayload(token) == .ok("Example of Ed25519 signing"))
+}
+
+@Test
+func issuedTokensSignPeopleIn() {
+    let signer = jwtSigner(3)
+    let issuer = JwtIssuer.new(JwtKey.ed25519(signer).named("k1"))
+        .withIssuer("nest")
+        .withAudience("birds")
+        .withAudience("eggs")
+    let verifier = JwtVerifier.new(JwtKey.ed25519(verifying: signer.publicKey()).named("k1"))
+        .withIssuer("nest")
+        .withAudience("birds")
+    let token = issuer.issue(for: authWren()).unwrapOr("")
+    #expect(verifier.verify(token).ok()?.principal() == .some(authWren()))
+    let routes = Routes.new()
+        .use(Authenticate.using(BearerAuth.new(verifier)))
+        .use(RequireRole.new("editor"))
+        .get("/", whoami)
+    #expect(authBody(authSend(routes, http.Request.get("/").withBearerToken(token))) == "7")
+    #expect(authSend(routes, http.Request.get("/").withBearerToken(token + "A")).status == 401)
+}
+
+@Test
+func timesAreJudgedWithLeeway() {
+    let key = jwtShared(1)
+    let token = jwtRaw(jwtHeaderText, #"{"sub":"7","nbf":1000,"exp":2000}"#, key)
+    let verifier = JwtVerifier.new(key).withLeeway(seconds: 30)
+    let cases: [(Int, JwtError?)] = [(969, .some(.notYetValid)), (970, nil), (2029, nil), (2030, .some(.expired))]
+    for (second, expected) in cases {
+        #expect(verifier.withClock(sessionClock(second)).verify(token).err() == expected)
+    }
+    #expect(verifier.withLeeway(seconds: 0).withClock(sessionClock(2000)).verify(token).err() == .some(.expired))
+}
+
+@Test(arguments: [
+    (#"{"sub":"7"}"#, JwtError.missingExpiry),
+    (#"{"sub":"7","exp":null}"#, JwtError.missingExpiry),
+    (#"{"sub":"7","exp":"9999"}"#, JwtError.malformed),
+    (#"{"sub":"7","exp":-9223372036854775808}"#, JwtError.expired),
+    (#"{"sub":"7","exp":5000,"nbf":9223372036854775807}"#, JwtError.notYetValid),
+    (#"{"sub":"7","exp":5000}"#, JwtError.wrongIssuer),
+    (#"{"sub":"7","exp":5000,"iss":"other","aud":"birds"}"#, JwtError.wrongIssuer),
+    (#"{"sub":"7","exp":5000,"iss":"nest"}"#, JwtError.wrongAudience),
+    (#"{"sub":"7","exp":5000,"iss":"nest","aud":["eggs"]}"#, JwtError.wrongAudience),
+    (#"{"sub":"7","exp":1,"exp":5000,"iss":"nest","aud":"birds"}"#, JwtError.malformed),
+    ("[]", JwtError.malformed),
+])
+func badClaimsAreRefused(_ payload: String, _ expected: JwtError) {
+    let verifier = JwtVerifier.new(jwtShared(1))
+        .withIssuer("nest")
+        .withAudience("birds")
+        .withClock(sessionClock(1000))
+    #expect(verifier.verify(jwtRaw(jwtHeaderText, payload, jwtShared(1))).err() == .some(expected))
+}
+
+@Test
+func anUnexpectedAudienceIsRefused() {
+    let verifier = JwtVerifier.new(jwtShared(1)).withClock(sessionClock(1000))
+    #expect(verifier.verify(jwtRaw(jwtHeaderText, #"{"exp":5000,"aud":"eggs"}"#, jwtShared(1))).err() == .some(.wrongAudience))
+}
+
+@Test
+func theHeaderCannotChooseTheAlgorithm() {
+    let signer = jwtSigner(3)
+    let publicKey = signer.publicKey()
+    let verifier = JwtVerifier.new(JwtKey.ed25519(verifying: publicKey))
+        .withClock(sessionClock(1000))
+    let payload = #"{"sub":"7","exp":5000}"#
+    // The classic attack: use the public key as if it were a shared secret.
+    let confused = JwtKey.hs256(publicKey.toBytes()).ok()!
+    #expect(verifier.verify(jwtRaw(jwtHeaderText, payload, confused)).err() == .some(.wrongAlgorithm))
+    #expect(verifier.verify(jwtRaw(#"{"alg":"EdDSA"}"#, payload, confused)).err() == .some(.badSignature))
+    #expect(verifier.verify(jwtRaw(#"{"alg":"EdDSA"}"#, payload, JwtKey.ed25519(signer))).isOk)
+    for alg in ["none", "None", "", "hs256"] {
+        let unsigned = jwtPart("{\"alg\":\"\(alg)\"}") + "." + jwtPart(payload) + "."
+        #expect(verifier.verify(unsigned).err() == .some(.wrongAlgorithm))
+        #expect(JwtVerifier.new(jwtShared(1)).verify(unsigned).err() == .some(.wrongAlgorithm))
+    }
+}
+
+@Test
+func brokenTokensAreRefused() {
+    let key = jwtShared(1)
+    let verifier = JwtVerifier.new(key).withClock(sessionClock(1000))
+    let good = jwtRaw(jwtHeaderText, #"{"sub":"7","exp":5000}"#, key)
+    #expect(verifier.verify(good).isOk)
+    let (message, _) = strings.splitLast(good, separator: ".") ?? ("", "")
+    for bad in ["", ".", "..", "a.b.c", message, message + ".", good + ".x", good + "=", strings.repeatString("a", count: 9000)] {
+        #expect(verifier.verify(bad).isErr)
+    }
+    let extended = jwtRaw(#"{"alg":"HS256","crit":["b64"],"b64":false}"#, #"{"sub":"7","exp":5000}"#, key)
+    #expect(verifier.verify(extended).err() == .some(.malformed))
+}
+
+@Test
+func keysRotate() {
+    let old = JwtIssuer.new(jwtShared(1).named("old"))
+        .issue(for: authWren())
+        .unwrapOr("")
+    let new = JwtIssuer.new(jwtShared(2).named("new"))
+        .issue(for: authWren())
+        .unwrapOr("")
+    let both = JwtVerifier.new(jwtShared(2).named("new")).accepting(jwtShared(1).named("old"))
+    #expect(both.verify(old).isOk && both.verify(new).isOk)
+    #expect(JwtVerifier.new(jwtShared(2)).verify(old).err() == .some(.badSignature))
+    #expect(JwtKey.hs256([1]).err() == .some(.tooShort(1)))
+    let onlyChecks = JwtIssuer.new(JwtKey.ed25519(verifying: jwtSigner(3).publicKey()))
+    #expect(onlyChecks.issue(for: authWren()) == .err(.cannotSign))
+}
+
+struct SeedClaims: Encode, Decode, Equatable, Debug {
+    let sub: String
+    let exp: Int
+    let seeds: Int
+}
+
+@Test
+func applicationsCanBringTheirOwnClaims() {
+    let claims = SeedClaims(sub: "7", exp: 5000, seeds: 12)
+    let token = JwtIssuer.new(jwtShared(1)).sign(claims).unwrapOr("")
+    let verifier = JwtVerifier.new(jwtShared(1))
+    let read: Result<SeedClaims, JwtError> = verifier.withClock(sessionClock(1000)).decode(token)
+    #expect(read == .ok(claims))
+    // Custom claims do not escape the usual checks.
+    let late: Result<SeedClaims, JwtError> = verifier.withClock(sessionClock(9000)).decode(token)
+    #expect(late == .err(.expired))
+}
+
+@Test
+func tokensWithoutASubjectSignNobodyIn() {
+    let verifier = JwtVerifier.new(jwtShared(1)).withClock(sessionClock(1000))
+    let token = jwtRaw(jwtHeaderText, #"{"exp":5000}"#, jwtShared(1))
+    let auth = BearerAuth.new(verifier)
+        .authenticate(Request.from(http.Request.get("/").withBearerToken(token)))
+    #expect(auth.err()?.status == .some(401))
+}
