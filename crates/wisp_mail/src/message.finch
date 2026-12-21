@@ -1,0 +1,101 @@
+// One message, from the words a program wrote to the text a server accepts.
+//
+// ```finch,ignore
+// let message = wisp_mail.Message.new(from: shop, to: [reader], subject: "Your order", text: "It is on its way.")
+//     .withHtml("<p>It is on its way.</p>")
+// mailer.send(message)?
+// ```
+
+import crypto
+import datetime
+
+/// Mail to send. There is no way to add a header by hand, and every value is
+/// cleaned on its way into one, so text from a stranger cannot add recipients.
+///
+/// It has no `Debug`, because messages carry links that must not reach a log.
+pub struct Message {
+    pub let from: Address
+    pub let to: [Address]
+    pub let subject: String
+    pub let text: String
+    pub let html: String? = nil
+    pub let replyTo: Address? = nil
+    let automatic: Bool = false
+    let stamp: Stamp? = nil
+}
+
+// What sets this message apart. A retry must repeat it, or a reader whose server
+// accepted both attempts sees two messages.
+struct Stamp {
+    let id: String
+    let boundary: String
+    let at: datetime.Instant
+}
+
+impl Message {
+    /// `text` is what readers without HTML see, so it should say everything.
+    pub static func new(from: Address, to: [Address], subject: String, text: String) -> Message {
+        Message(from: from, to: to, subject: subject, text: text)
+    }
+
+    /// Add a version in HTML. Escape whatever a stranger wrote.
+    pub func withHtml(_ html: String) -> Message { self.copy(html: .some(html)) }
+
+    pub func replying(to address: Address) -> Message { self.copy(replyTo: .some(address)) }
+
+    /// Mark mail that a program sent, so that holiday notices do not answer it.
+    pub func sentByProgram() -> Message { self.copy(automatic: true) }
+
+    /// Fix the message's id and date. Do this once before sending a message that
+    /// may be tried several times.
+    pub func stamped() -> Result<Message, MailError> {
+        if self.stamp.isSome { return .ok(self) }
+        let id = crypto.randomHex(16).mapError { _ in MailError.entropy }?
+        let boundary = crypto.randomHex(16).mapError { _ in MailError.entropy }?
+        return .ok(self.copy(stamp: .some(Stamp(id: id, boundary: boundary, at: datetime.Instant.now()))))
+    }
+
+    /// The whole message in the form of RFC 5322, with CRLF line ends.
+    pub func render() -> Result<String, MailError> {
+        let message = self.stamped()?
+        guard let stamp = message.stamp else { return .err(.entropy) }
+        if self.to.isEmpty { return .err(.badAddress("nobody to send to")) }
+        var headers = [
+            "From: " + self.from.rendered(),
+            "To: " + self.to.map { each in each.rendered() }.join(",\r\n "),
+            "Subject: " + headerText(oneLine(self.subject, maxScalars: 300)),
+            "Date: " + mailDate(stamp.at),
+            "Message-ID: <\(stamp.id)@\(self.from.domain())>",
+            "MIME-Version: 1.0",
+        ]
+        if let address = self.replyTo { headers = headers.appending("Reply-To: " + address.rendered()) }
+        if self.automatic { headers = headers.appending("Auto-Submitted: auto-generated") }
+        let top = headers.join("\r\n") + "\r\n"
+        guard let html = self.html else { return .ok(top + bodyPart(self.text, type: "text/plain")) }
+        // Readers show the last part they understand.
+        let edge = "--" + stamp.boundary
+        return .ok(top + "Content-Type: multipart/alternative;\r\n boundary=\"\(stamp.boundary)\"\r\n\r\n" +
+            edge + "\r\n" + bodyPart(self.text, type: "text/plain") +
+            edge + "\r\n" + bodyPart(html, type: "text/html") + edge + "--\r\n")
+    }
+}
+
+/// Makes `text` safe to put inside HTML, in an element or a quoted attribute.
+pub func escapeHtml(_ text: String) -> String {
+    text.replacing("&", with: "&amp;")
+        .replacing("<", with: "&lt;")
+        .replacing(">", with: "&gt;")
+        .replacing("\"", with: "&quot;")
+        .replacing("'", with: "&#39;")
+}
+
+let monthNames = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
+
+// "Mon, 21 Dec 2026 16:48:04 +0000"
+func mailDate(_ at: datetime.Instant) -> String {
+    let seconds = at.toEpochSeconds().max(0)
+    let time = seconds % 86_400
+    guard let day = datetime.CivilDate.fromDaysSinceEpoch(seconds / 86_400).ok() else { return "" }
+    let month = monthNames.split(separator: " ").get(day.month - 1) ?? "Jan"
+    return f"{day.weekday().shortName()}, {day.day:02} {month} {day.year:04} {time / 3600:02}:{time / 60 % 60:02}:{time % 60:02} +0000"
+}

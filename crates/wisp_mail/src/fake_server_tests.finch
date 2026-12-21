@@ -1,0 +1,134 @@
+// A mail server that exists only for the tests of this package. It speaks just
+// enough SMTP to accept a message, and misbehaves in the ways a test asks for.
+
+enum Quirk: Equatable {
+    case none
+    case noStartTls
+    /// Sends plain text after agreeing to STARTTLS, as an attacker would.
+    case injects
+    case refusesLogin
+    case refusesRecipient
+    case onlyLoginAuth
+    /// Accepts the connection and then says nothing.
+    case silent
+    case talksNonsense
+    /// Hangs up in place of saying goodbye.
+    case rudeAtTheEnd
+}
+
+class FakeServer {
+    let listener: io.Listener
+    let identity: tls.SelfSignedIdentity
+    let quirk: Quirk
+    let heard: Mutex<[String]>
+}
+
+impl FakeServer {
+    static func new(_ quirk: Quirk) -> FakeServer? {
+        guard let listener = io.Listener.bind("127.0.0.1:0").ok(),
+        let identity = tls.SelfSignedIdentity.generate(["localhost"]).ok() else { return nil }
+        let nothing: [String] = []
+        return .some(FakeServer(listener: listener, identity: identity, quirk: quirk, heard: Mutex(nothing)))
+    }
+
+    func client(_ security: SmtpSecurity) -> SmtpServer {
+        let base = if security == .implicit {
+            SmtpServer.implicitTls("localhost")
+        } else {
+            SmtpServer.startTls("localhost")
+        }
+        return base.on(port: self.listener.localPort())
+            .trustingOnly(rootCaPem: self.identity.certPem)
+            .signingIn(username: "app", password: "pässword")
+            .introducing(as: "client.example.com")
+            .waiting(perStep: 2000, inAll: 8000)
+    }
+
+    // Every line the client sent, with "[tls]" where the encryption began.
+    func lines() -> [String] { self.heard.read() }
+
+    func hear(_ line: String) { _ = self.heard.update { all in all.appending(line) } }
+
+    func serve(_ security: SmtpSecurity) {
+        guard let socket = self.listener.accept().ok() else { return }
+        socket.use { socket in
+            if self.quirk == .silent {
+                while !socket.read(maxBytes: 1000).unwrapOr([]).isEmpty {}
+                return
+            }
+            if security == .startTls {
+                let plain = io.SocketTransport.wrap(socket)
+                if !self.beforeTls(plain) { return }
+            }
+            guard let stream = tls.TlsAcceptor.fromIdentity(self.identity).accept(socket).ok() else {
+                self.hear("[no tls]")
+                return
+            }
+            self.hear("[tls]")
+            stream.use { stream in self.converse(stream, greets: security == .implicit) }
+        }
+    }
+
+    func beforeTls(_ wire: io.SocketTransport) -> Bool {
+        _ = wire.writeAll("220 fake.example.com ready\r\n".utf8.toArray())
+        while let line = wire.readLine().ok() {
+            self.hear(line)
+            if line == "STARTTLS" {
+                let extra = if self.quirk == .injects { "250 forged\r\n" } else { "" }
+                _ = wire.writeAll(("220 go ahead\r\n" + extra).utf8.toArray())
+                return true
+            }
+            let offer = if self.quirk == .noStartTls {
+                "250 AUTH PLAIN LOGIN\r\n"
+            } else {
+                "250 STARTTLS\r\n"
+            }
+            _ = wire.writeAll(("250-fake.example.com\r\n" + offer).utf8.toArray())
+        }
+        return false
+    }
+
+    func converse(_ wire: tls.TlsStream, greets: Bool) {
+        let say = { (text: String) in _ = wire.writeString(text + "\r\n") }
+        if greets { say(if self.quirk == .talksNonsense { "HTTP/1.1 400 Bad Request" } else { "220 fake.example.com ready" }) }
+        var inside = false
+        while let line = wire.readLine().ok() {
+            self.hear(line)
+            if inside {
+                if line == "." {
+                    inside = false
+                    say("250 2.0.0 taken")
+                }
+                continue
+            }
+            let word = (line.split(separator: " ").first ?? "").uppercased()
+            if word == "EHLO" {
+                say("250-fake.example.com\r\n250-SIZE 1000000\r\n250 AUTH " + if self.quirk == .onlyLoginAuth { "LOGIN" } else { "LOGIN PLAIN" })
+            } else if line == "AUTH PLAIN" {
+                say("334 ")
+                self.hear(wire.readLine().unwrapOr(""))
+                say(if self.quirk == .refusesLogin {
+                    "535 5.7.8 wrong password pässword"
+                } else {
+                    "235 2.7.0 welcome"
+                })
+            } else if line == "AUTH LOGIN" {
+                say("334 VXNlcm5hbWU6")
+                self.hear(wire.readLine().unwrapOr(""))
+                say("334 UGFzc3dvcmQ6")
+                self.hear(wire.readLine().unwrapOr(""))
+                say("235 2.7.0 welcome")
+            } else if word == "RCPT" && self.quirk == .refusesRecipient {
+                say("550-5.1.1 no such user\r\n550 5.1.1 see https://example.com/secret")
+            } else if word == "DATA" {
+                inside = true
+                say("354 go on")
+            } else if word == "QUIT" {
+                if self.quirk != .rudeAtTheEnd { say("221 bye") }
+                return
+            } else {
+                say("250 2.1.0 fine")
+            }
+        }
+    }
+}

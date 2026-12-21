@@ -1,0 +1,89 @@
+// Mail addresses. An `Address` can only be made by `Address.new`, which refuses
+// anything that could end a header line or an SMTP command, so whatever holds
+// one can use it without another check.
+
+import strings
+
+/// Where mail comes from or goes to, with an optional name for people to read.
+///
+/// Only plain ASCII addresses are accepted. An international domain has to be
+/// given in its `xn--` form.
+pub struct Address: Equatable {
+    let mailbox: String
+    let shown: String
+}
+
+// RFC 5321 allows 64 bytes before the @ and 254 in all.
+let maxLocalBytes = 64
+let maxAddressBytes = 254
+
+impl Address {
+    /// `name` may hold any text. Line breaks in it become spaces.
+    pub static func new(_ address: String, name: String = "") -> Result<Address, MailError> {
+        if address.utf8.count > maxAddressBytes { return .err(.badAddress("too long")) }
+        guard let parts = strings.splitLast(address, separator: "@") else { return .err(.badAddress("no @")) }
+        if !isLocalPart(parts.0) { return .err(.badAddress("the part before the @ is not valid")) }
+        if !isDomain(parts.1) { return .err(.badAddress("the part after the @ is not valid")) }
+        return .ok(Address(mailbox: address, shown: oneLine(name, maxScalars: 120)))
+    }
+
+    /// The address alone, such as `ada@example.com`.
+    pub func address() -> String { self.mailbox }
+
+    /// The name, or an empty string.
+    pub func name() -> String { self.shown }
+
+    /// What follows the `@`, in lower case.
+    pub func domain() -> String {
+        let parts = self.mailbox.split(separator: "@")
+        return (parts.last ?? "").lowercased()
+    }
+
+    /// The address in lower case, to compare with others. Strictly, a server may
+    /// treat `Ada@` and `ada@` as different people. In practice none does.
+    pub func key() -> String { self.mailbox.lowercased() }
+
+    // As it stands in a header.
+    func rendered() -> String {
+        if self.shown.isEmpty { return self.mailbox }
+        return quotedName(self.shown) + " <" + self.mailbox + ">"
+    }
+}
+
+/// Only the domain, since addresses are personal and often end up in logs.
+impl Debug for Address {
+    func debugDescription() -> String { "Address(...@\(self.domain()))" }
+}
+
+/// Whether `text` can name a host, such as `mail.example.com`.
+pub func isHostName(_ text: String) -> Bool {
+    text.utf8.count <= 253 && text.split(separator: ".").allSatisfy { label in isLabel(label) }
+}
+
+func isLetterOrDigit(_ byte: UInt8) -> Bool {
+    (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57)
+}
+
+func isLabel(_ label: String) -> Bool {
+    if label.isEmpty || label.utf8.count > 63 { return false }
+    if label.hasPrefix("-") || label.hasSuffix("-") { return false }
+    return label.utf8.toArray().allSatisfy { byte in isLetterOrDigit(byte) || byte == 45 }
+}
+
+func isDomain(_ text: String) -> Bool {
+    let labels = text.split(separator: ".")
+    return labels.count >= 2 && labels.allSatisfy { label in isLabel(label) }
+}
+
+let localSymbols = "!#$%&'*+-/=?^_`{|}~"
+
+func isAtom(_ text: String) -> Bool {
+    let symbols = localSymbols.utf8.toArray()
+    return !text.isEmpty && text.utf8.toArray().allSatisfy { byte in isLetterOrDigit(byte) || symbols.contains(byte) }
+}
+
+// Quoted local parts, as in `"a b"@example.com`, are legal, rare and a source of
+// parsing mistakes elsewhere.
+func isLocalPart(_ text: String) -> Bool {
+    text.utf8.count <= maxLocalBytes && text.split(separator: ".").allSatisfy { atom in isAtom(atom) }
+}

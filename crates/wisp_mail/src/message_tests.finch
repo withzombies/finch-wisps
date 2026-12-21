@@ -1,0 +1,127 @@
+// Messages as they go out, checked against what the mail standards allow.
+
+@Test import tempfile
+
+func postbox(_ text: String, name: String = "") -> Address {
+    Address.new(text, name: name).ok() ?? Address(mailbox: "bad", shown: "bad")
+}
+
+func letter(_ subject: String, _ text: String) -> Message {
+    Message.new(from: postbox("shop@example.com", name: "The Shop"), to: [postbox("ada@example.com")], subject: subject, text: text)
+}
+
+func headerOf(_ message: Message) -> String {
+    (message.render().unwrapOr("").split(separator: "\r\n\r\n").first ?? "").replacing("\r\n ", with: " ")
+}
+
+@Test(arguments: [
+    ("ada@example.com", true), ("a.b+tag@mail.example.org", true), ("o'neil@example.com", true),
+    ("ada", false), ("@example.com", false), ("ada@", false), ("ada@example", false),
+    ("ada@@example.com", false), ("a b@example.com", false), (".ada@example.com", false),
+    ("ada@-x.example.com", false), ("ada@example..com", false), ("<ada@example.com>", false),
+    ("ada@example.com\r\nRCPT TO:<eve@example.com>", false), ("ada\n@example.com", false),
+    ("ada@example.com, eve@example.com", false), ("\"a b\"@example.com", false), ("ádá@example.com", false),
+    ("ada@exämple.com", false), ("ada@example.com ", false),
+])
+func onlyPlainAddressesAreAccepted(_ text: String, _ good: Bool) {
+    #expect(Address.new(text).isOk == good)
+}
+
+@Test
+func longAddressesAreRefused() {
+    #expect(Address.new("a".repeating(64) + "@example.com").isOk)
+    #expect(Address.new("a".repeating(65) + "@example.com").isErr)
+    #expect(Address.new("a@" + "example.".repeating(40) + "com").isErr)
+}
+
+@Test
+func headersCannotBeInjected() {
+    let evil = "Hello\r\nBcc: eve@example.com\r\n\r\nBody\u{85}\u{2028}x"
+    let message = Message.new(
+        from: postbox("shop@example.com", name: evil),
+        to: [postbox("ada@example.com", name: "Ada\r\nBcc: eve@example.com")],
+        subject: evil,
+        text: "x"
+    ).replying(to: postbox("help@example.com", name: evil))
+    let raw = message.render().unwrapOr("")
+    #expect(!raw.isEmpty && !raw.contains("\nBcc:") && !raw.contains("\nBody"))
+    let names = headerOf(message).split(separator: "\r\n").map { line in line.split(separator: ":").first ?? "" }
+    #expect(names == [
+        "From", "To", "Subject", "Date", "Message-ID", "MIME-Version", "Reply-To", "Content-Type", "Content-Transfer-Encoding",
+    ])
+}
+
+@Test
+func namesAndSubjectsMayHoldAnyScript() {
+    let subject = "Grüße aus Köln, " + "日本語のとても長い件名です。".repeating(6)
+    let message = letter(subject, "x").copy(to: [postbox("zoe@example.com", name: "Zoë Ünal")])
+    let raw = message.render().unwrapOr("")
+    #expect(raw.utf8.toArray().allSatisfy { byte in byte < 127 })
+    for line in raw.split(separator: "\r\n") { #expect(line.utf8.count <= 78) }
+    let shown = headerOf(message)
+        .split(separator: "\r\n")
+        .first(where: { line in line.hasPrefix("Subject: ") }) ?? ""
+    #expect(decodedWords(shown.dropFirst(9)) == subject)
+    #expect(headerOf(message).contains("To: =?UTF-8?B?Wm/DqyDDnG5hbA==?= <zoe@example.com>"))
+}
+
+func decodedWords(_ text: String) -> String {
+    var bytes: [UInt8] = []
+    for word in text.split(separator: " ") {
+        bytes = bytes.appending(contentsOf: encoding.decodeBase64(word.dropFirst(10).dropLast(2)).unwrapOr([]))
+    }
+    return String.fromUtf8(bytes) ?? ""
+}
+
+@Test
+func plainHeadersStayReadable() {
+    #expect(headerOf(letter("Your order", "x")).contains("From: The Shop <shop@example.com>\r\nTo: ada@example.com\r\nSubject: Your order\r\n"))
+    #expect(quotedName("Smith, \"Al\" \\") == "\"Smith, \\\"Al\\\" \\\\\"")
+    // Text that imitates an encoded word arrives as it was typed.
+    let odd = "=?UTF-8?B?SGk=?="
+    #expect(decodedWords(headerText(odd)) == odd)
+    let long = "word ".repeating(40).trimmed()
+    #expect(headerText(long).replacing("\r\n ", with: " ") == long && headerText(long).contains("\r\n "))
+    #expect(mailDate(datetime.Instant.fromEpochSeconds(1_798_000_084)) == "Wed, 23 Dec 2026 04:28:04 +0000")
+}
+
+@Test
+func bodiesAreEncodedOnlyWhenNeeded() {
+    let link = "https://folio.example.com/reset#" + "a".repeating(90)
+    let plain = letter("Hi", "Open\n" + link + "\rbye")
+        .render()
+        .unwrapOr("")
+    #expect(plain.contains("7bit") && plain.hasSuffix("Open\r\n" + link + "\r\nbye\r\n"))
+    let accented = letter("Hi", "café = ☕ \n" + "é".repeating(60))
+        .withHtml("<p>caf&eacute;</p>")
+        .render()
+        .unwrapOr("")
+    #expect(accented.contains("caf=C3=A9 =3D =E2=98=95=20\r\n") && accented.contains("=\r\n"))
+    for line in accented.split(separator: "\r\n") { #expect(line.utf8.count <= 78) }
+    #expect(accented.contains("multipart/alternative") && accented.contains("text/html; charset=utf-8"))
+}
+
+@Test
+func aStampedMessageRendersTheSameTwice() {
+    let message = letter("Hi", "x").withHtml("<p>x</p>").sentByProgram()
+    #expect(message.render() != message.render())
+    guard let once = message.stamped().ok() else {
+        #expect(false)
+        return
+    }
+    #expect(once.render() == once.render() && headerOf(once).contains("Auto-Submitted: auto-generated"))
+    #expect(message.copy(to: []).render().isErr)
+}
+
+@Test
+func theFolderKeepsEachMessage() {
+    let outcome: Result<Int, fs.FsError> = tempfile.withTempDir { folder in
+        let place = path.join(folder.path(), "mail")
+        guard let mailer = FolderMailer.new(place).ok() else { return .ok(-1) }
+        #expect(mailer.send(letter("One", "x")).isOk && mailer.send(letter("Two", "x")).isOk)
+        let files = fs.readDir(place).unwrapOr([])
+        #expect(files.allSatisfy { file in file.name.hasSuffix(".eml") })
+        return .ok(files.count)
+    }
+    #expect(outcome.ok() == .some(2))
+}

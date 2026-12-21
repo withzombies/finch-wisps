@@ -1,0 +1,73 @@
+// The visitor's address, from the connection up to rate limits and the log.
+
+func addressKey(_ peer: String) -> String? {
+    ByClientAddress.new().key(Request.from(http.Request.get("/")).withPeer(peer))
+}
+
+@Test
+func withoutAProxyTheConnectionDecides() {
+    let forged = Request.from(http.Request.get("/").withHeader("X-Forwarded-For", "6.6.6.6"))
+    #expect(forged.clientIp().isNone && ByClientAddress.new().key(forged).isNone)
+    let real = forged.withPeer("203.0.113.9:4711")
+    #expect(real.clientIp() == .some("203.0.113.9") && ByClientAddress.new().key(real) == .some("203.0.113.9"))
+    #expect(real.withPeer("nonsense").clientIp().isNone)
+    #expect(addressKey("::ffff:203.0.113.9") == .some("203.0.113.9"))
+}
+
+@Test
+func addressesInOneSixtyFourShareAKey() {
+    #expect(addressKey("2001:db8:1:2::1").isSome)
+    #expect(addressKey("2001:db8:1:2::1") == addressKey("[2001:db8:1:2:ffff::9]:80"))
+    #expect(addressKey("2001:db8:1:2::1") != addressKey("2001:db8:1:3::1"))
+}
+
+@Test
+func anUnknownClientIsNotMistakenForTheProxy() {
+    guard let layer = TrustedProxies.networks(["10.0.0.0/8"]).ok() else {
+        #expect(false)
+        return
+    }
+    let limited = RateLimit.new(limit: 1, perSeconds: 60, by: ByClientAddress.new())
+    let router = Routes.new()
+        .use(PeerStub(address: "10.0.0.1"))
+        .use(layer)
+        .use(limited)
+        .get("/") { req in text(req.clientIp() ?? "?") }.build()
+    guard let router = router.ok() else {
+        #expect(false)
+        return
+    }
+    let asked = { (chain: String) in
+        router.handle(http.Request.get("/").withHeader("X-Forwarded-For", chain)).status
+    }
+    #expect(asked("203.0.113.9") == 200 && asked("203.0.113.9") == 429)
+    #expect(asked("6.6.6.6, 203.0.113.9") == 429)
+    #expect(asked("203.0.113.10") == 200)
+}
+
+@Test
+func theAccessLogRecordsTheClient() {
+    let (logger, sink) = log.memoryLogger(target: "http")
+    guard let kernel = Kernel.new(Routes.new().get("/") { req in text(req.clientIp() ?? "?") })
+        .ok(),
+    let proxies = TrustedProxies.networks(["127.0.0.1"]).ok() else {
+        #expect(false)
+        return
+    }
+    // The log is outermost, and learns the address from a layer inside it.
+    let app = kernel.use(AccessLog.to(logger))
+        .use(PeerStub(address: "127.0.0.1:4711"))
+        .use(proxies)
+    #expect(app.handle(http.Request.get("/")).text().ok() == .some("127.0.0.1"))
+    let proxied = http.Request.get("/").withHeader("X-Forwarded-For", "6.6.6.6, 203.0.113.9")
+    #expect(app.handle(proxied).text().ok() == .some("203.0.113.9"))
+    let logged = sink.records().map { line in line.attrs.first(where: { attr in attr.key == "client" })?.value }
+    #expect(logged == [.some(.text("127.0.0.1")), .some(.text("203.0.113.9"))])
+}
+
+// The server's own knowledge of the peer needs a standard library that has it.
+// See `connectedAddress`.
+@Test
+func aRequestNobodyDescribedHasNoClient() {
+    #expect(Request.from(http.Request.get("/")).facts().clientIp.isNone)
+}

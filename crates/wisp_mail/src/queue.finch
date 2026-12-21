@@ -1,0 +1,257 @@
+// Mail waiting for a slow or absent mail server. Whoever queues a message never
+// waits, and a failure is tried again later.
+//
+// ```finch,ignore
+// let queue = wisp_mail.MailQueue.new(mailer)
+// withScope { scope in
+//     scope.spawn { queue.run() }
+//     serveRequests(queue)
+//     queue.close()
+// }
+// ```
+
+import tasks
+
+/// A message that is written when its turn comes. Looking something up here,
+/// instead of in the request that asked for it, keeps the time that takes out of
+/// the reply, where a stranger could measure it.
+pub trait Letter: Send {
+    /// Nil when it turns out that there is nothing to send.
+    func compose() -> Message?
+}
+
+impl Letter for Message {
+    func compose() -> Message? { .some(self) }
+}
+
+/// What became of a message, for a log. It holds nothing from the message.
+pub struct MailEvent: Equatable, Debug {
+    /// Counts the messages of this queue.
+    pub let number: Int
+    /// What the caller said the message is.
+    pub let kind: String
+    pub let attempt: Int
+    pub let outcome: MailOutcome
+}
+
+pub enum MailOutcome: Equatable, Debug {
+    case sent
+    case willRetry(MailError, afterMs: Int)
+    /// Given up after a permanent error or the last attempt.
+    case failed(MailError)
+    /// The queue closed first. The server may have taken it all the same.
+    case abandoned
+}
+
+/// Told about every message as it is dealt with.
+pub trait MailLog: Send {
+    func note(_ event: MailEvent)
+}
+
+struct Waiting {
+    let number: Int
+    let kind: String
+    let letter: any Letter & Send
+    let attempt: Int
+    let dueAt: Int
+}
+
+struct QueueState {
+    let ready: [Waiting]
+    let sending: [Waiting]
+    let later: [Waiting]
+    let closed: Bool
+}
+
+/// A bounded queue in memory. Messages still in it are lost when the process
+/// ends, which the log then says.
+pub class MailQueue {
+    let mailer: any Mailer & Send
+    let log: any MailLog & Send
+    let limit: Int
+    let workers: Int
+    let delays: [Int]
+    let state: Mutex<QueueState>
+    let numbers: Atomic<Int>
+    // One permit for each worker to wake, and one for the task that watches retries.
+    let wake: Bell
+    let retry: Bell
+    let force: tasks.Cancellation
+    let drained: tasks.Cancellation
+}
+
+impl MailQueue {
+    /// Room for 1000 messages, two sent at a time, tried five times over about
+    /// an hour, and noted on standard output.
+    pub static func new<M: Mailer>(_ mailer: M) -> MailQueue {
+        MailQueue.new(mailer, log: ConsoleMailLog.new(), limit: 1000, workers: 2, delaysMs: [15_000, 60_000, 600_000, 3_000_000])
+    }
+
+    /// `delaysMs` are the pauses before the second attempt, the third and so on.
+    pub static func new<M: Mailer, L: MailLog>(
+        _ mailer: M, log: L, limit: Int, workers: Int, delaysMs: [Int]
+    ) -> MailQueue {
+        precondition(limit > 0 && workers > 0 && delaysMs.allSatisfy { delay in delay >= 0 && delay <= 86_400_000 })
+        let boxed: any Mailer & Send = mailer
+        let noted: any MailLog & Send = log
+        return MailQueue(
+            mailer: boxed, log: noted, limit: limit, workers: workers, delays: delaysMs,
+            state: Mutex(QueueState(ready: [], sending: [], later: [], closed: false)), numbers: Atomic(0),
+            wake: Bell.new(), retry: Bell.new(), force: tasks.Cancellation(), drained: tasks.Cancellation()
+        )
+    }
+
+    /// Queue a message. False when the queue is full or closed. `kind` says in
+    /// the log what it was, so do not put anything secret there.
+    pub func add<L: Letter>(_ letter: L, kind: String) -> Bool {
+        let boxed: any Letter & Send = letter
+        let entry = Waiting(number: self.numbers.add(1), kind: kind, letter: boxed, attempt: 1, dueAt: 0)
+        let taken = self.state.withLock { now in
+            if now.closed || now.ready.count + now.later.count >= self.limit { return (now, false) }
+            return (now.copy(ready: now.ready.appending(entry)), true)
+        }
+        if taken { self.wake.ring() }
+        return taken
+    }
+
+    /// Messages not yet handed to a mail server, without those being sent now.
+    pub func count() -> Int { self.state.withLock { now in (now, now.ready.count + now.later.count) } }
+
+    /// Send messages until the queue is closed. Run it in a task of its own.
+    pub func run() {
+        let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(self.force) {
+            withScope { scope in
+                for _ in 0..<self.workers { scope.spawn { self.work() } }
+                scope.spawn { self.watchRetries() }
+            }
+            return .ok(())
+        }
+        // Whatever is left has no one to send it.
+        let left = self.state.withLock { now in
+            (QueueState(ready: [], sending: [], later: [], closed: true), now.sending.appending(contentsOf: now.ready).appending(contentsOf: now.later))
+        }
+        for entry in left { self.note(entry, .abandoned) }
+        self.drained.cancel()
+    }
+
+    /// Take no more messages, and give those due now `graceMs` to be sent. Call
+    /// it only while `run` is running.
+    pub func close(graceMs: Int = 5000) {
+        _ = self.state.update { now in now.copy(closed: true) }
+        self.wake.ring()
+        self.retry.ring()
+        let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(milliseconds: graceMs) {
+            waitFor(self.drained)
+            return .ok(())
+        }
+        self.force.cancel()
+    }
+
+    func work() {
+        while true {
+            self.wake.wait()
+            let (entry, more, closed) = self.state.withLock { now in
+                let rest = now.ready.dropFirst(1)
+                let sending = if let next = now.ready.first {
+                    now.sending.appending(next)
+                } else {
+                    now.sending
+                }
+                return (now.copy(ready: rest, sending: sending), (now.ready.first, !rest.isEmpty, now.closed))
+            }
+            // Pass it on, so that another worker takes the next one meanwhile.
+            if more || closed { self.wake.ring() }
+            guard let entry else {
+                if closed { return }
+                continue
+            }
+            self.attempt(entry)
+            _ = self.state.update { now in
+                now.copy(sending: now.sending.filter { each in each.number != entry.number })
+            }
+        }
+    }
+
+    func attempt(_ entry: Waiting) {
+        guard let message = entry.letter.compose() else { return }
+        // From here on it is the same message, however often it is sent.
+        match message.stamped() {
+            case let .err(error) => self.failed(entry, error)
+            case let .ok(message) => {
+                match self.mailer.send(message) {
+                    case .ok(_) => self.note(entry, .sent)
+                    case let .err(error) => self.failed(entry.copy(letter: message), error)
+                }
+            }
+        }
+    }
+
+    func failed(_ entry: Waiting, _ error: MailError) {
+        guard !error.isPermanent(), let delay = self.delays.get(entry.attempt - 1) else {
+            self.note(entry, .failed(error))
+            return
+        }
+        self.note(entry, .willRetry(error, afterMs: delay))
+        let again = entry.copy(attempt: entry.attempt + 1, dueAt: nowMs() + delay)
+        _ = self.state.update { now in now.copy(later: now.later.appending(again)) }
+        self.retry.ring()
+    }
+
+    // Moves retries back into the queue when they are due.
+    func watchRetries() {
+        while true {
+            self.retry.wait()
+            while true {
+                let at = nowMs()
+                let (moved, next, closed) = self.state.withLock { now in
+                    let due = now.later.filter { entry in entry.dueAt <= at }
+                    let rest = now.later.filter { entry in entry.dueAt > at }
+                    let soonest = rest.map { entry in entry.dueAt - at }.reduce(1000) { a, b in a.min(b) }
+                    let pause: Int? = if rest.isEmpty { nil } else { .some(soonest) }
+                    return (now.copy(ready: now.ready.appending(contentsOf: due), later: rest), (due.count, pause, now.closed))
+                }
+                if moved > 0 { self.wake.ring() }
+                if closed { return }
+                guard let next else { break }
+                tasks.sleep(milliseconds: next)
+            }
+        }
+    }
+
+    func note(_ entry: Waiting, _ outcome: MailOutcome) {
+        self.log.note(MailEvent(number: entry.number, kind: entry.kind, attempt: entry.attempt, outcome: outcome))
+    }
+}
+
+// Wakes a waiting task. Ringing it again before anyone answers changes nothing.
+class Bell {
+    let rung: Mutex<Bool>
+    // Holds a permit exactly while `rung` is true.
+    let permit: Semaphore
+}
+
+impl Bell {
+    static func new() -> Bell {
+        let permit = Semaphore(1)
+        permit.acquire()
+        return Bell(rung: Mutex(false), permit: move permit)
+    }
+
+    func ring() {
+        if self.rung.withLock({ was in (true, !was) }) { self.permit.release() }
+    }
+
+    func wait() {
+        self.permit.acquire()
+        _ = self.rung.update { _ in false }
+    }
+}
+
+func waitFor(_ token: tasks.Cancellation) {
+    let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(token) {
+        while true { tasks.sleep(milliseconds: 3_600_000) }
+        return .ok(())
+    }
+}
+
+func nowMs() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }

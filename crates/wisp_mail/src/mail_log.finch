@@ -1,0 +1,36 @@
+// Says what became of each message. A `MailEvent` holds no address, subject or
+// text, so there is nothing here to leak.
+
+import log
+
+/// Writes a line to standard output for every message.
+pub struct ConsoleMailLog {
+    let logger: log.TextLogger
+}
+
+impl ConsoleMailLog {
+    pub static func new() -> ConsoleMailLog { ConsoleMailLog(logger: log.consoleLogger(target: "mail")) }
+}
+
+impl MailLog for ConsoleMailLog {
+    func note(_ event: MailEvent) {
+        let about = [
+            log.Attr.int("number", event.number),
+            log.Attr.str("kind", event.kind),
+            log.Attr.int("attempt", event.attempt),
+        ]
+        match event.outcome {
+            case .sent => self.logger.info("sent", attrs: about)
+            case let .willRetry(error, afterMs) => self.logger.warn(
+                "not sent, trying again later",
+                attrs: about.appending(log.Attr.str("reason", error.description()))
+                    .appending(log.Attr.int("after_ms", afterMs))
+            )
+            case let .failed(error) => self.logger.error(
+                "not sent, giving up",
+                attrs: about.appending(log.Attr.str("reason", error.description()))
+            )
+            case .abandoned => self.logger.error("not sent, the program is stopping", attrs: about)
+        }
+    }
+}

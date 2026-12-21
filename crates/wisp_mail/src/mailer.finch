@@ -1,0 +1,66 @@
+// The one thing the rest of a program needs to know about sending mail, and two
+// ways to do it without a mail server.
+
+import fs
+import path
+
+/// Sends messages, and returns once somebody else is responsible for each.
+/// That can take many seconds, so put a `MailQueue` between it and a request.
+pub trait Mailer: Send {
+    func send(_ message: Message) -> Result<Void, MailError>
+}
+
+/// Keeps messages in memory, for tests.
+pub actor MemoryMailer {
+    var kept: [Message]
+}
+
+impl MemoryMailer {
+    pub static func new() -> MemoryMailer { MemoryMailer(kept: []) }
+
+    /// Everything sent so far, oldest first.
+    pub func sent() -> [Message] { self.kept }
+
+    pub func clear() { self.kept = [] }
+}
+
+impl Mailer for MemoryMailer {
+    func send(_ message: Message) -> Result<Void, MailError> {
+        // Find the same mistakes a real server would.
+        _ = message.render()?
+        self.kept = self.kept.appending(message)
+        return .ok(())
+    }
+}
+
+/// Writes each message to a file that mail programs can open, for development.
+/// Only the current user can read them, since they hold working links.
+pub struct FolderMailer {
+    let folder: String
+}
+
+impl FolderMailer {
+    /// Create `folder` if it is missing.
+    pub static func new(_ folder: String) -> Result<FolderMailer, MailError> {
+        if !fs.isDir(folder) {
+            fs.createDirAll(folder).mapError { e in MailError.storage(e.description()) }?
+            fs.setPermissions(folder, mode: 0o700).mapError { e in MailError.storage(e.description()) }?
+        }
+        return .ok(FolderMailer(folder: folder))
+    }
+}
+
+impl Mailer for FolderMailer {
+    func send(_ message: Message) -> Result<Void, MailError> {
+        let message = message.stamped()?
+        guard let stamp = message.stamp else { return .err(.entropy) }
+        let text = message.render()?
+        let millis = stamp.at.toEpochMillis().unwrapOr(0)
+        // Sorted by name, the newest is last. The rename makes a file appear whole.
+        let name = path.join(self.folder, "\(millis)-\(stamp.id.prefix(8))")
+        fs.createNewBytes(name + ".part", []).mapError { e in MailError.storage(e.description()) }?
+        fs.setPermissions(name + ".part", mode: 0o600).mapError { e in MailError.storage(e.description()) }?
+        fs.write(name + ".part", text).mapError { e in MailError.storage(e.description()) }?
+        return fs.rename(from: name + ".part", to: name + ".eml").mapError { e in MailError.storage(e.description()) }
+    }
+}

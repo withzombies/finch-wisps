@@ -1,0 +1,112 @@
+// The queue: order of events, retries, limits and a clean stop.
+
+actor EventList {
+    var events: [MailEvent]
+}
+
+impl EventList {
+    func all() -> [MailEvent] { self.events }
+}
+
+impl MailLog for EventList {
+    func note(_ event: MailEvent) { self.events = self.events.appending(event) }
+}
+
+// Fails the first `failures` times, and keeps what arrives after that.
+class Flaky {
+    let failures: Int
+    let error: MailError
+    let tries: Atomic<Int>
+    let inner: MemoryMailer
+    let pauseMs: Int
+}
+
+impl Mailer for Flaky {
+    func send(_ message: Message) -> Result<Void, MailError> {
+        tasks.sleep(milliseconds: self.pauseMs)
+        if self.tries.add(1) <= self.failures { return .err(self.error) }
+        return self.inner.send(message)
+    }
+}
+
+struct Nothing {}
+
+impl Letter for Nothing {
+    func compose() -> Message? { nil }
+}
+
+func flaky(_ failures: Int, _ error: MailError, pauseMs: Int = 0) -> Flaky {
+    Flaky(failures: failures, error: error, tries: Atomic(0), inner: MemoryMailer.new(), pauseMs: pauseMs)
+}
+
+func quickQueue(_ mailer: Flaky, _ events: EventList, limit: Int = 10) -> MailQueue {
+    MailQueue.new(mailer, log: events, limit: limit, workers: 2, delaysMs: [5, 10])
+}
+
+func eventually(_ check: () -> Bool) -> Bool {
+    for _ in 0..<500 {
+        if check() { return true }
+        tasks.sleep(milliseconds: 5)
+    }
+    return false
+}
+
+func nobodyHeard() -> EventList { EventList(events: []) }
+
+@Test
+func failuresAreTriedAgain() {
+    let mailer = flaky(2, .timedOut)
+    let events = nobodyHeard()
+    let queue = quickQueue(mailer, events)
+    par let running = queue.run()
+    #expect(queue.add(letter("Hi", "https://example.com/#token"), kind: "reset"))
+    #expect(eventually { mailer.inner.sent().count == 1 })
+    #expect(eventually { events.all().count == 3 })
+    queue.close()
+    _ = running
+    #expect(events.all().map { event in event.outcome } == [
+        .willRetry(.timedOut, afterMs: 5), .willRetry(.timedOut, afterMs: 10), .sent,
+    ])
+    #expect(!f"{events.all()!r}".contains("token") && !f"{events.all()!r}".contains("example.com"))
+    #expect(!queue.add(letter("Late", "x"), kind: "x"))
+}
+
+@Test
+func hopelessMessagesAreGivenUp() {
+    for (error, tries) in [(MailError.refused(code: 550, status: "", during: "x"), 1), (MailError.timedOut, 3)] {
+        let mailer = flaky(100, error)
+        let events = nobodyHeard()
+        let queue = quickQueue(mailer, events)
+        par let running = queue.run()
+        #expect(queue.add(letter("Hi", "x"), kind: "x"))
+        #expect(eventually { events.all().last?.outcome == .some(.failed(error)) })
+        queue.close()
+        _ = running
+        #expect(mailer.tries.read() == tries && queue.count() == 0)
+    }
+}
+
+@Test
+func theQueueIsBoundedAndStopsCleanly() {
+    let mailer = flaky(0, .timedOut, pauseMs: 20)
+    let events = nobodyHeard()
+    let queue = quickQueue(mailer, events, limit: 4)
+    for _ in 0..<3 { #expect(queue.add(letter("Hi", "x"), kind: "x")) }
+    #expect(queue.add(Nothing(), kind: "empty") && !queue.add(letter("Hi", "x"), kind: "x"))
+    par let running = queue.run()
+    // What was accepted is still sent.
+    queue.close()
+    _ = running
+    #expect(mailer.inner.sent().count == 3 && events.all().count == 3)
+}
+
+@Test
+func aStuckServerDoesNotHoldUpTheEnd() {
+    let events = nobodyHeard()
+    let queue = quickQueue(flaky(0, .timedOut, pauseMs: 60_000), events)
+    for _ in 0..<3 { _ = queue.add(letter("Hi", "x"), kind: "x") }
+    par let running = queue.run()
+    queue.close(graceMs: 50)
+    _ = running
+    #expect(events.all().map { event in event.outcome } == [.abandoned, .abandoned, .abandoned])
+}

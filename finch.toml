@@ -2,9 +2,11 @@
 members = [
     "crates/wisp",
     "crates/wisp_crdt",
+    "crates/wisp_mail",
     "apps/folio",
 ]
 
 [workspace.dependencies]
 wisp = { path = "crates/wisp" }
 wisp_crdt = { path = "crates/wisp_crdt" }
+wisp_mail = { path = "crates/wisp_mail" }
