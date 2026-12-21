@@ -1,0 +1,151 @@
+// A document as the page shows it: paragraphs of runs, and where each
+// character came from. Everything here is arithmetic on values from Elm.
+//
+// The files in this directory are joined by build.sh into one script, in the
+// order it lists them, so they share these names without imports.
+
+// Positions count Unicode scalars, as everywhere else in Folio. JavaScript
+// strings count UTF-16 units, so every crossing goes through these three.
+const scalarCount = (text) => {
+  let count = text.length;
+  if (/[\ud800-\udbff]/.test(text)) for (const _ of text.matchAll(/[\ud800-\udbff][\udc00-\udfff]/g)) count--;
+  return count;
+};
+const unitsFor = (text, scalars) => {
+  if (!/[\ud800-\udbff]/.test(text)) return Math.min(scalars, text.length);
+  let units = 0;
+  for (const char of text) { if (scalars-- <= 0) break; units += char.length; }
+  return units;
+};
+// Text on its way to Elm: one kind of line break, no stray halves of a pair
+// and no control characters.
+const cleanText = (text) => text.replace(/\r\n?|[\u2028\u2029]/g, "\n")
+  .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "")
+  .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
+
+// Other people write the document, so an address is checked each time it is
+// drawn, whatever the document says.
+const safeLink = (address) => {
+  try {
+    const url = new URL(address);
+    return ["http:", "https:", "mailto:"].includes(url.protocol) ? url.href : null;
+  } catch { return null; }
+};
+
+const colours = ["red", "orange", "green", "blue", "purple", "gray"];
+
+// `content` is { revision, pieces, ending, placed }. A piece is { site,
+// counter, size, text, attributes }: neighbouring characters by one site that
+// look the same, numbered on from `counter`.
+class Content {
+  constructor({ revision, pieces, ending, placed }) {
+    this.revision = revision;
+    this.placed = placed;
+    this.pieces = pieces;
+    this.paragraphs = [];
+    let runs = [];
+    let start = 0;
+    let size = 0;
+    const add = (text, key, attributes) => {
+      if (!text) return;
+      size += scalarCount(text);
+      const last = runs[runs.length - 1];
+      if (last && last.key === key) last.text += text;
+      else runs.push({ text, key, attributes });
+    };
+    const end = (attributes) => {
+      const style = { block: attributes.block, align: attributes.align, indent: attributes.indent };
+      const key = JSON.stringify(style) + runs.map((run) => `\u0001${run.key}\u0002${run.text}`).join("");
+      this.paragraphs.push({ start, size, runs, style, key, element: null, nodes: [] });
+      start += size + 1;
+      size = 0;
+      runs = [];
+    };
+    for (const { text, attributes } of pieces) {
+      const key = JSON.stringify(attributes);
+      const lines = text.split("\n");
+      lines.forEach((line, index) => { add(line, key, attributes); if (index < lines.length - 1) end(attributes); });
+    }
+    end(ending);
+    this.size = start - 1;
+  }
+
+  text() { return this.paragraphs.map(paragraphText).join("\n"); }
+
+  // The index of the paragraph holding a position.
+  indexAt(position) {
+    let low = 0;
+    let high = this.paragraphs.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (this.paragraphs[middle].start <= position) low = middle; else high = middle - 1;
+    }
+    return low;
+  }
+
+  // Where each site's characters are now, for `follow`.
+  extents() {
+    if (this.sites) return this.sites;
+    this.sites = new Map();
+    let at = 0;
+    for (const { site, counter, size } of this.pieces) {
+      if (!this.sites.has(site)) this.sites.set(site, []);
+      this.sites.get(site).push({ counter, size, at });
+      at += size;
+    }
+    for (const list of this.sites.values()) list.sort((a, b) => a.counter - b.counter);
+    return this.sites;
+  }
+
+  // Where a place in this document is in a later one: after the same character,
+  // or after the nearest one before it that is still there.
+  follow(position, later) {
+    const sites = later.extents();
+    let at = this.size;
+    for (let index = this.pieces.length - 1; index >= 0; index--) {
+      const { site, counter, size } = this.pieces[index];
+      at -= size;
+      if (at >= position) continue;
+      const last = counter + Math.min(size, position - at) - 1;
+      const extents = sites.get(site) ?? [];
+      let low = 0;
+      let high = extents.length;
+      while (low < high) { const middle = (low + high) >> 1; if (extents[middle].counter <= last) low = middle + 1; else high = middle; }
+      const found = extents[low - 1];
+      if (!found) continue;
+      const nearest = Math.min(last, found.counter + found.size - 1);
+      if (nearest >= counter) return found.at + nearest - found.counter + 1;
+    }
+    return 0;
+  }
+}
+
+const paragraphText = (paragraph) => paragraph.runs.map((run) => run.text).join("");
+
+// The one replacement that turns `before` into `after`. It starts no later than
+// `from`, where the caret was, so that a repeated letter is counted as typed
+// where it was typed.
+const spliceBetween = (before, after, from) => {
+  const a = [...before];
+  const b = [...after];
+  const most = Math.min(a.length, b.length, from);
+  let start = 0;
+  while (start < most && a[start] === b[start]) start++;
+  let end = 0;
+  while (end < Math.min(a.length, b.length) - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  return { from: start, to: a.length - end, text: b.slice(start, b.length - end).join("") };
+};
+
+const segmenter = globalThis.Intl?.Segmenter ? new Intl.Segmenter() : null;
+// The scalars in the visible character just before or just after a place.
+const characterBefore = (text) => {
+  if (!text) return 0;
+  const tail = text.slice(-64);
+  const parts = segmenter ? [...segmenter.segment(tail)].map((part) => part.segment) : [...tail];
+  return scalarCount(parts[parts.length - 1]);
+};
+const characterAfter = (text) => {
+  if (!text) return 0;
+  const head = text.slice(0, 64);
+  return scalarCount(segmenter ? segmenter.segment(head)[Symbol.iterator]().next().value.segment : [...head][0]);
+};

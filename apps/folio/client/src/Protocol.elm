@@ -1,12 +1,14 @@
-module Protocol exposing (ClientMessage(..), Identity, ServerMessage(..), encodeClientMessage, encodeOperation, operationDecoder, serverMessageDecoder)
+module Protocol exposing (ClientMessage(..), Identity, ServerMessage(..), Welcome, encodeClientMessage, encodeOperation, operationDecoder, serverMessageDecoder)
 
 {-| The JSON messages of src/protocol.finch. The server rejects unknown and
 missing keys, so these must match it exactly.
 -}
 
+import Access exposing (Person, Role, personDecoder, roleDecoder)
+import Dict exposing (Dict)
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode exposing (Value)
-import Text exposing (Change(..), CharId, Edge(..), Operation, Span, Version)
+import Operation exposing (Change(..), CharId, Edge(..), Operation, Span, Version)
 
 
 type alias Identity =
@@ -16,12 +18,30 @@ type alias Identity =
 type ClientMessage
     = Hello (Maybe Identity) Version
     | Edit (List Operation)
+    | Point Edge Edge
+
+
+{-| `people` names who is behind each site that ever wrote here, and `present`
+lists the other sites connected now.
+-}
+type alias Welcome =
+    { identity : Identity
+    , role : Role
+    , version : Version
+    , operations : List Operation
+    , people : Dict String Person
+    , present : List String
+    }
 
 
 type ServerMessage
-    = Welcome Identity Version (List Operation)
+    = Welcomed Welcome
     | Edited (List Operation)
     | Refused String
+    | AccessChanged Role
+    | Arrived String Person
+    | Departed String
+    | Pointed String Edge Edge
 
 
 encodeClientMessage : ClientMessage -> Value
@@ -35,6 +55,9 @@ encodeClientMessage message =
 
         Edit operations ->
             variant "edit" [ ( "operations", Encode.list encodeOperation operations ) ]
+
+        Point anchor head ->
+            variant "point" [ ( "anchor", encodeEdge anchor ), ( "head", encodeEdge head ) ]
 
 
 identity_ : a -> a
@@ -114,13 +137,29 @@ serverMessageDecoder : Decoder ServerMessage
 serverMessageDecoder =
     byCase
         [ ( "welcome"
-          , Decode.map3 Welcome
-                (Decode.field "identity" identityDecoder)
-                (Decode.at [ "version", "seen" ] (Decode.dict Decode.int))
-                (Decode.field "operations" (Decode.list operationDecoder))
+          , -- Finch names a payload without a label after its position.
+            Decode.map Welcomed
+                (Decode.field "_0" <|
+                    Decode.map6 Welcome
+                        (Decode.field "identity" identityDecoder)
+                        (Decode.field "role" roleDecoder)
+                        (Decode.at [ "version", "seen" ] (Decode.dict Decode.int))
+                        (Decode.field "operations" (Decode.list operationDecoder))
+                        (Decode.field "people" (Decode.dict personDecoder))
+                        (Decode.field "present" (Decode.list Decode.string))
+                )
           )
         , ( "edit", Decode.map Edited (Decode.field "operations" (Decode.list operationDecoder)) )
         , ( "refused", Decode.map Refused (Decode.field "reason" Decode.string) )
+        , ( "access", Decode.map AccessChanged (Decode.field "role" roleDecoder) )
+        , ( "arrived", Decode.map2 Arrived (Decode.field "site" Decode.string) (Decode.field "person" personDecoder) )
+        , ( "departed", Decode.map Departed (Decode.field "site" Decode.string) )
+        , ( "pointed"
+          , Decode.map3 Pointed
+                (Decode.field "site" Decode.string)
+                (Decode.field "anchor" edgeDecoder)
+                (Decode.field "head" edgeDecoder)
+          )
         ]
 
 

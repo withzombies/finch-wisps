@@ -5,9 +5,10 @@ import Expect
 import Fuzz
 import Json.Decode as Decode
 import Json.Encode as Encode
+import Operation exposing (Operation)
 import Protocol
 import Test exposing (Test, describe, fuzz, fuzz3, test)
-import Text exposing (Operation)
+import Text
 import Vectors
 
 
