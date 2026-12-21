@@ -68,7 +68,7 @@ impl Kernel {
     }
 
     /// The path of a named route with its parameters filled in and escaped.
-    /// Nil when no route has that name or a parameter is missing or empty.
+    /// Nil when no route has that name or a parameter is missing, empty, `.` or `..`.
     pub func url(for name: String, with params: [String: String]) -> String? {
         guard !name.isEmpty, let route = self.table.first(where: { info in info.name == name }) else { return nil }
         var parts: [String] = []
@@ -77,8 +77,9 @@ impl Kernel {
                 parts = parts.appending(segment)
                 continue
             }
-            // An empty segment would not match the route again.
-            guard let value = params[segment.dropFirst(1).dropLast(1)], !value.isEmpty else { return nil }
+            // An empty segment would not match the route again, and clients
+            // resolve dot segments to another path before sending them.
+            guard let value = params[segment.dropFirst(1).dropLast(1)], !value.isEmpty, value != ".", value != ".." else { return nil }
             parts = parts.appending(encoding.percentEncodePathSegment(value))
         }
         return .some(parts.join("/"))
@@ -107,7 +108,13 @@ impl Kernel {
 
     func dispatch(_ req: Request) -> Reply {
         let exchange = Exchange.of(req)
-        return exchange.reply(self.slot.withValue(.some(exchange)) { self.router.handle(req.raw) })
+        return self.slot.withValue(.some(exchange)) {
+            let reply = exchange.reply(self.router.handle(req.raw))
+            // A HEAD with no route of its own is answered as a GET, whose body
+            // the server leaves out. The handler still sees the method HEAD.
+            guard req.method() == .head, exchange.matched.read() == 0, allows(reply, "GET") else { return reply }
+            return exchange.reply(self.router.handle(req.raw.copy(method: .get)))
+        }
     }
 
     func open(_ req: Request) -> Result<http.UpgradeReply, Abort> {
@@ -127,6 +134,13 @@ impl Kernel {
     func render(_ req: Request, _ abort: Abort) -> http.Response {
         renderAbort(abort, requestId: req.facts().id, asHtml: req.wantsHtml(), exposeFaults: self.exposeFaults)
     }
+}
+
+// Whether the router refused only the method and has a route for `method`.
+func allows(_ reply: Reply, _ method: String) -> Bool {
+    guard case let .err(abort) = reply, abort.status == 405 else { return false }
+    let allow = http.Headers(entries: abort.headers).get("Allow") ?? ""
+    return allow.split(separator: ", ").contains(method)
 }
 
 impl http.HttpHandler for Kernel {

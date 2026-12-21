@@ -26,7 +26,9 @@ struct Pair: Equatable, Debug {
 pub struct Request {
     /// The parsed wire request: method, target, headers and body bytes.
     pub let raw: http.Request
-    /// Target without its query string, still percent-encoded.
+    /// The target's path, still percent-encoded and without the query string.
+    /// `/%61dmin` reaches the route `/admin`, so guard a group of routes with
+    /// `Routes.use` instead of comparing paths.
     pub let path: String
     /// Correlation id set by `RequestId`, empty when that middleware is absent.
     pub let id: String = ""
@@ -41,6 +43,11 @@ pub struct Request {
 impl Request {
     /// Split the target and decode its query string.
     pub static func from(_ raw: http.Request) -> Request {
+        // A target may be a whole URL. The router matches its path alone, so a
+        // check on `path` has to see the same.
+        if !raw.url.hasPrefix("/"), let url = http.Url.parse(raw.url).ok() {
+            return Request(raw: raw, path: url.path, queryPairs: decodePairs(url.query ?? ""))
+        }
         let (path, query) = strings.splitOnce(raw.url, separator: "?") ?? (raw.url, "")
         return Request(raw: raw, path: path, queryPairs: decodePairs(query))
     }

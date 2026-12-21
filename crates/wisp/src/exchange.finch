@@ -29,7 +29,13 @@ impl Exchange {
             case 405 => "method not allowed"
             case _ => "malformed request path"
         }
-        return .err(Abort(status: response.status, reason: reason, headers: response.headers.entries))
+        var headers = response.headers
+        if let allow = headers.get("Allow") {
+            // The kernel answers HEAD wherever there is a GET.
+            let methods = allow.split(separator: ", ")
+            if methods.contains("GET") && !methods.contains("HEAD") { headers = headers.set("Allow", allow + ", HEAD") }
+        }
+        return .err(Abort(status: response.status, reason: reason, headers: headers.entries))
     }
 }
 

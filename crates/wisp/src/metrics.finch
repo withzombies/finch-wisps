@@ -41,7 +41,9 @@ impl MetricStore {
         let key = CountKey(series: series, status: status)
         self.requests[key] = (self.requests[key] ?? 0) + 1
         let old = self.durations[series] ?? emptyHistogram(boundsMs)
-        let slot = boundsMs.firstIndex { bound in micros <= bound * 1000 } ?? boundsMs.count
+        // Rounded up. Scaling the bound instead could overflow and trap.
+        let millis = micros / 1000 + if micros % 1000 == 0 { 0 } else { 1 }
+        let slot = boundsMs.firstIndex { bound in millis <= bound } ?? boundsMs.count
         self.durations[series] = Histogram(
             counts: old.counts.replacing(at: slot, with: old.counts[slot] + 1),
             sumMicros: old.sumMicros &+ micros

@@ -1,7 +1,6 @@
 // One log entry per request. Clients choose most of what is written, so
 // every value is made harmless first.
 
-import http
 import log
 
 /// Logs the method, path, status, duration, request id and signed-in user.
@@ -72,14 +71,10 @@ func replyStatus(_ reply: Reply) -> Int {
     }
 }
 
-// A target may be a whole URL, whose authority can hold a password.
+// Anything but a path is a target that did not parse. It may be a URL with a
+// password in it.
 func loggedPath(_ req: Request) -> String {
-    if !req.path.hasPrefix("/") {
-        return match http.Url.parse(req.raw.url) {
-            case let .ok(url) => url.path
-            case .err(_) => "(invalid)"
-        }
-    }
+    if !req.path.hasPrefix("/") { return "(invalid)" }
     return req.path.split(separator: "#").first ?? "/"
 }
 
@@ -95,7 +90,7 @@ func printable(_ text: String) -> String {
         let code = scalar.value()
         let control = code < 0x20 || (code >= 0x7f && code <= 0x9f)
         let reorders = (code >= 0x200b && code <= 0x200f) || (code >= 0x2028 && code <= 0x202e) ||
-            (code >= 0x2060 && code <= 0x2069) || code == 0xfeff
+            (code >= 0x2060 && code <= 0x2069) || code == 0xfeff || code == 0x061c
         safe = safe + if control || reorders { f"<U+{code:04X}>" } else { String.fromScalars([scalar]) }
     }
     return safe

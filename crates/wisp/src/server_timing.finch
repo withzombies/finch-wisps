@@ -46,7 +46,7 @@ impl Middleware for ServerTiming {
         let value = spans.map { span in f"{span.name};dur={Float64(span.micros) / 1000.0:.3f}" }.join(", ")
         return match reply {
             case let .ok(response) => .ok(response.copy(headers: response.headers.append("Server-Timing", value)))
-            case let .err(abort) => .err(abort.withHeader("Server-Timing", value))
+            case let .err(abort) => .err(abort.addingHeader("Server-Timing", value))
         }
     }
 

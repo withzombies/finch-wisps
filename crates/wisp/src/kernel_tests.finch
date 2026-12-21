@@ -62,7 +62,7 @@ func globalMiddlewareWrapsEverything() {
     let missing = kernel.handle(http.Request.get("/nowhere"))
     #expect(missing.status == 404 && missing.headers.get("X-Outer") == .some("404"))
     let wrong = kernel.handle(http.Request.post("/seen"))
-    #expect(wrong.status == 405 && wrong.headers.get("Allow") == .some("GET"))
+    #expect(wrong.status == 405 && wrong.headers.get("Allow") == .some("GET, HEAD"))
     #expect(wrong.headers.get("X-Outer") == .some("405"))
     #expect(kernel.handle(http.Request.options("/seen")).status == 204)
     #expect(kernel.handle(http.Request.get("/%zz")).status == 400)
