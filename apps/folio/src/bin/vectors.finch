@@ -8,6 +8,8 @@ import wisp_crdt
 struct Vector: Encode {
     let operations: [wisp_crdt.Operation]
     let text: String
+    let rendered: wisp_crdt.Rendered
+    let entries: [wisp_crdt.Entry]
 }
 
 func main() -> Result<Void, String> {
@@ -23,7 +25,7 @@ func main() -> Result<Void, String> {
         var log: [wisp_crdt.Operation] = []
         for _ in 0..<40 {
             let who = roll(3)
-            let kind = roll(10)
+            let kind = roll(14)
             let at = roll(docs[who].count() + 1)
             if kind < 5 || log.isEmpty {
                 let (doc, op) = docs[who].insert(alphabet[roll(alphabet.count)], at: at)
@@ -33,6 +35,19 @@ func main() -> Result<Void, String> {
                 let (doc, op) = docs[who].delete(at: at, count: 1 + roll(3))
                 docs[who] = doc
                 log = log.appending(op)
+            } else if kind < 9 {
+                let value: String? = if roll(4) == 0 { nil } else { .some("\(roll(3))") }
+                let (doc, op) = docs[who].format(at: at, count: roll(5), ["bold", "link", "heading"][roll(3)], value, grows: roll(2) == 0)
+                docs[who] = doc
+                log = log.appending(op)
+            } else if kind == 9 {
+                let (doc, op) = docs[who].put("note/\(roll(4))", if roll(4) == 0 {
+                    nil
+                } else {
+                    .some("\(roll(9))")
+                })
+                docs[who] = doc
+                log = log.appending(op)
             } else {
                 docs[who] = docs[who].apply(all: log)
             }
@@ -40,10 +55,8 @@ func main() -> Result<Void, String> {
         // Deliver out of order so that waiting for dependencies is covered too.
         var shuffled: [wisp_crdt.Operation] = []
         for op in log { shuffled = shuffled.inserting(op, at: roll(shuffled.count + 1)) }
-        let text = wisp_crdt.Text.empty(site: "check")
-            .apply(all: shuffled)
-            .toString()
-        vectors = vectors.appending(Vector(operations: shuffled, text: text))
+        let doc = wisp_crdt.Text.empty(site: "check").apply(all: shuffled)
+        vectors = vectors.appending(Vector(operations: shuffled, text: doc.toString(), rendered: doc.rendered(), entries: doc.entries()))
     }
     let encoded = json.encode(vectors).mapError { _ in "cannot encode vectors" }?
     print("module Vectors exposing (source)\n\n\nsource : String\nsource =")

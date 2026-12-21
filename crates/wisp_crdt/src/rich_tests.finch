@@ -1,0 +1,45 @@
+@Test
+func boldGrowsAndLinksDoNot() {
+    let (typed, _) = Text.empty(site: "a").insert("ab cd", at: 0)
+    let (bold, _) = typed.format(at: 0, count: 2, "bold", .some("on"), grows: true)
+    let (linked, _) = bold.format(at: 3, count: 1, "link", .some("/x"), grows: false)
+    let (one, _) = linked.insert("L", at: 4)
+    let (two, _) = one.insert("B", at: 2)
+    let runs = two.rendered().runs
+    #expect(runs.map { run in run.text } == ["abB", " ", "c", "Ld"])
+    #expect(runs[0].attributes == ["bold": "on"] && runs[2].attributes == ["link": "/x"])
+    #expect(runs[1].attributes.isEmpty && runs[3].attributes.isEmpty)
+}
+
+@Test
+func formattingCoversTextAnotherEditorTypedInside() {
+    let (base, first) = Text.empty(site: "a").insert("one two", at: 0)
+    let other = Text.empty(site: "b").apply(first)
+    let (bold, mark) = base.format(at: 0, count: 7, "bold", .some("on"), grows: true)
+    let (typed, insertion) = other.insert("and ", at: 4)
+    let merged = bold.apply(insertion)
+    #expect(merged.rendered() == typed.apply(mark).rendered())
+    #expect(merged.rendered().runs.allSatisfy { run in run.attributes == ["bold": "on"] })
+    #expect(merged.toString() == "one and two")
+}
+
+@Test
+func theLastParagraphKeepsAttributes() {
+    let (typed, _) = Text.empty(site: "a").insert("Title", at: 0)
+    let (heading, _) = typed.format(at: 5, count: 1, "block", .some("h1"), grows: false)
+    #expect(heading.rendered().ending == ["block": "h1"])
+    #expect(heading.rendered().runs[0].attributes.isEmpty)
+    let (cleared, _) = heading.format(at: 5, count: 1, "block", nil, grows: false)
+    #expect(cleared.rendered().ending.isEmpty)
+}
+
+@Test
+func theLatestRecordWins() {
+    let (one, first) = Text.empty(site: "a").put("title", .some("Plan"))
+    let (two, second) = Text.empty(site: "b")
+        .apply(first)
+        .put("title", .some("Better plan"))
+    #expect(one.apply(second).entries(prefix: "ti").map { e in e.value } == ["Better plan"])
+    let (gone, _) = two.put("title", nil)
+    #expect(gone.entries().isEmpty)
+}

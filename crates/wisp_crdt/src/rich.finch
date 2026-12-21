@@ -1,0 +1,215 @@
+// Formatting and records. A mark is an attribute stretched between two edges
+// of the text. Marks are never merged or cut: what each character looks like is
+// worked out when the document is drawn, which is why every replica agrees.
+//
+// Paragraph attributes sit on the line break that ends the paragraph. The last
+// paragraph has no line break, so its attributes sit on the end of the document.
+
+/// A stretch of text by one site with one set of attributes.
+pub struct Run: Encode, Decode, Equatable, Debug {
+    pub let text: String
+    pub let site: String
+    pub let attributes: [String: String]
+}
+
+/// A document ready to draw. `ending` holds the last paragraph's attributes.
+pub struct Rendered: Encode, Decode, Equatable, Debug {
+    pub let runs: [Run]
+    pub let ending: [String: String]
+}
+
+/// A named value beside the text. `id.site` is the site that last set it.
+pub struct Entry: Encode, Decode, Equatable, Debug {
+    pub let key: String
+    pub let value: String
+    pub let id: CharId
+}
+
+impl Text {
+    /// Set an attribute on `count` characters, or clear it when `value` is nil.
+    /// A range that reaches past the last character includes the end of the
+    /// document. With `grows`, text typed at the end of the range joins it.
+    pub func format(at position: Int, count: Int, _ name: String, _ value: String?, grows: Bool) -> (Text, Operation) {
+        let start = position.max(0)
+        let stop = start + count.max(0)
+        let to = if stop > self.count() || (grows && stop == self.count()) {
+            Edge.end
+        } else if grows || stop == start {
+            self.edgeBefore(stop)
+        } else {
+            match self.charBefore(stop) {
+                case let .some(id) => .after(id: id)
+                case .none => .end
+            }
+        }
+        return self.perform(.mark(id: self.nextId(), from: self.edgeBefore(start), to: to, name: name, value: value))
+    }
+
+    /// Set the record `key`, or clear it when `value` is nil.
+    pub func put(_ key: String, _ value: String?) -> (Text, Operation) {
+        self.perform(.put(id: self.nextId(), key: key, value: value))
+    }
+
+    /// Records whose key begins with `prefix`, in key order.
+    pub func entries(prefix: String = "") -> [Entry] {
+        let keys = self.records.keys().filter { key in key.hasPrefix(prefix) }.sorted()
+        return keys.compactMap { key in
+            guard let record = self.records[key], let value = record.value else { return nil }
+            return .some(Entry(key: key, value: value, id: record.id))
+        }
+    }
+
+    /// The visible text cut wherever its attributes or its author change.
+    pub func rendered() -> Rendered {
+        let map = SlotMap.of(self.blocks)
+        var turns: [Turn] = []
+        for mark in self.marks {
+            let low = map.slot(of: mark.from, closing: false)
+            let high = map.slot(of: mark.to, closing: true)
+            if low >= high { continue }
+            turns = turns.appending(Turn(slot: low, opens: true, mark: mark))
+                .appending(Turn(slot: high, opens: false, mark: mark))
+        }
+        turns = turns.sorted(by: { a, b in a.slot < b.slot })
+        var runs: [Run] = []
+        var active: [Mark] = []
+        var attributes: [String: String] = [:]
+        var next = 0
+        var slot = 0
+        for block in self.blocks {
+            var offset = 0
+            while offset < block.chars.count {
+                let before = next
+                while next < turns.count && turns[next].slot <= slot + offset {
+                    active = turns[next].applied(to: active)
+                    next += 1
+                }
+                if next != before { attributes = winners(active) }
+                var stop = block.chars.count
+                if next < turns.count { stop = stop.min(turns[next].slot - slot) }
+                if !block.deleted {
+                    let text = textOf(block.chars.prefix(stop).dropFirst(offset))
+                    runs = joined(runs, Run(text: text, site: block.start.site, attributes: attributes))
+                }
+                offset = stop
+            }
+            slot += block.chars.count
+        }
+        while next < turns.count && turns[next].slot <= slot {
+            active = turns[next].applied(to: active)
+            next += 1
+        }
+        return Rendered(runs: runs, ending: winners(active))
+    }
+
+    func nextId() -> CharId { CharId(counter: self.clock + 1, site: self.site) }
+
+    func edgeBefore(_ position: Int) -> Edge {
+        var left = position
+        for block in self.blocks {
+            if block.deleted { continue }
+            if left < block.chars.count { return .before(id: block.start.advanced(by: left)) }
+            left -= block.chars.count
+        }
+        return .end
+    }
+
+    func knows(_ edge: Edge) -> Bool {
+        match edge {
+            case .end => true
+            case let .before(id) => self.holds(Span(start: id, length: 1))
+            case let .after(id) => self.holds(Span(start: id, length: 1))
+        }
+    }
+}
+
+// Where a mark starts or stops applying.
+struct Turn {
+    let slot: Int
+    let opens: Bool
+    let mark: Mark
+}
+
+impl Turn {
+    func applied(to active: [Mark]) -> [Mark] {
+        if self.opens {
+            active.appending(self.mark)
+        } else {
+            active.filter { mark in mark.id != self.mark.id }
+        }
+    }
+}
+
+func winners(_ active: [Mark]) -> [String: String] {
+    var best: [String: Mark] = [:]
+    for mark in active {
+        if let other = best[mark.name] {
+            if other.id > mark.id { continue }
+        }
+        best = best.inserting(mark, forKey: mark.name)
+    }
+    var result: [String: String] = [:]
+    for name in best.keys() {
+        guard let mark = best[name], let value = mark.value else { continue }
+        result = result.inserting(value, forKey: name)
+    }
+    return result
+}
+
+func joined(_ runs: [Run], _ run: Run) -> [Run] {
+    guard let last = runs.last, last.site == run.site, last.attributes == run.attributes else {
+        return runs.appending(run)
+    }
+    return runs.replacing(at: runs.count - 1, with: last.copy(text: last.text + run.text))
+}
+
+struct Extent {
+    let counter: Int
+    let count: Int
+    let slot: Int
+}
+
+// Finds a character's place among all characters, deleted ones included. The
+// end of the document has the slot after the last character.
+struct SlotMap {
+    let sites: [String: [Extent]]
+    let total: Int
+}
+
+impl SlotMap {
+    static func of(_ blocks: [Block]) -> SlotMap {
+        var sites: [String: [Extent]] = [:]
+        var slot = 0
+        for block in blocks {
+            let extent = Extent(counter: block.start.counter, count: block.chars.count, slot: slot)
+            sites = sites.inserting((sites[block.start.site] ?? []).appending(extent), forKey: block.start.site)
+            slot += block.chars.count
+        }
+        let sorted = sites.mapValues { extents in extents.sorted(by: { a, b in a.counter < b.counter }) }
+        return SlotMap(sites: sorted, total: slot)
+    }
+
+    func slot(of edge: Edge, closing: Bool) -> Int {
+        match edge {
+            case .end => if closing { self.total + 1 } else { self.total }
+            case let .before(id) => self.slot(id)
+            case let .after(id) => self.slot(id) + 1
+        }
+    }
+
+    func slot(_ id: CharId) -> Int {
+        let extents = self.sites[id.site] ?? []
+        var low = 0
+        var high = extents.count
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if extents[middle].counter <= id.counter {
+                low = middle
+            } else {
+                high = middle
+            }
+        }
+        if extents.isEmpty { return self.total }
+        return extents[low].slot + id.counter - extents[low].counter
+    }
+}

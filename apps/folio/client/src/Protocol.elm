@@ -6,7 +6,7 @@ missing keys, so these must match it exactly.
 
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode exposing (Value)
-import Text exposing (Change(..), CharId, Operation, Span, Version)
+import Text exposing (Change(..), CharId, Edge(..), Operation, Span, Version)
 
 
 type alias Identity =
@@ -60,8 +60,34 @@ encodeOperation op =
 
                 Delete targets ->
                     variant "delete" [ ( "spans", Encode.list encodeSpan targets ) ]
+
+                SetMark mark ->
+                    variant "mark"
+                        [ ( "id", encodeId mark.id )
+                        , ( "from", encodeEdge mark.from )
+                        , ( "to", encodeEdge mark.to )
+                        , ( "name", Encode.string mark.name )
+                        , ( "value", nullable Encode.string mark.value )
+                        ]
+
+                Put id key value ->
+                    variant "put"
+                        [ ( "id", encodeId id ), ( "key", Encode.string key ), ( "value", nullable Encode.string value ) ]
           )
         ]
+
+
+encodeEdge : Edge -> Value
+encodeEdge edge =
+    case edge of
+        Before id ->
+            variant "before" [ ( "id", encodeId id ) ]
+
+        After id ->
+            variant "after" [ ( "id", encodeId id ) ]
+
+        End ->
+            Encode.object [ ( "case", Encode.string "end" ) ]
 
 
 encodeId : CharId -> Value
@@ -121,6 +147,39 @@ changeDecoder =
                 (Decode.field "text" Decode.string)
           )
         , ( "delete", Decode.map Delete (Decode.field "spans" (Decode.list spanDecoder)) )
+        , ( "mark"
+          , Decode.map5 (\id from to name value -> SetMark { id = id, from = from, to = to, name = name, value = value })
+                (Decode.field "id" idDecoder)
+                (Decode.field "from" edgeDecoder)
+                (Decode.field "to" edgeDecoder)
+                (Decode.field "name" Decode.string)
+                (Decode.field "value" (Decode.nullable Decode.string))
+          )
+        , ( "put"
+          , Decode.map3 Put
+                (Decode.field "id" idDecoder)
+                (Decode.field "key" Decode.string)
+                (Decode.field "value" (Decode.nullable Decode.string))
+          )
+        ]
+
+
+edgeDecoder : Decoder Edge
+edgeDecoder =
+    Decode.oneOf
+        [ byCase
+            [ ( "before", Decode.map Before (Decode.field "id" idDecoder) )
+            , ( "after", Decode.map After (Decode.field "id" idDecoder) )
+            ]
+        , Decode.field "case" Decode.string
+            |> Decode.andThen
+                (\name ->
+                    if name == "end" then
+                        Decode.succeed End
+
+                    else
+                        Decode.fail ("unknown edge " ++ name)
+                )
         ]
 
 

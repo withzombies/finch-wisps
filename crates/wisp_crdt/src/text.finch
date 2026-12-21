@@ -32,6 +32,19 @@ impl Block {
     }
 }
 
+struct Mark {
+    let id: CharId
+    let from: Edge
+    let to: Edge
+    let name: String
+    let value: String?
+}
+
+struct Record {
+    let id: CharId
+    let value: String?
+}
+
 /// One replica of a document. Positions count Unicode scalars.
 pub struct Text {
     pub let site: String
@@ -39,12 +52,16 @@ pub struct Text {
     let clock: Int
     let blocks: [Block]
     let pending: [Operation]
+    let marks: [Mark]
+    let records: [String: Record]
+    // The highest counter each site has used, so none can be used twice.
+    let issued: [String: Int]
 }
 
 impl Text {
     /// Each replica that edits needs a `site` no other replica uses.
     pub static func empty(site: String) -> Text {
-        Text(site: site, version: Version.empty(), clock: 0, blocks: [], pending: [])
+        Text(site: site, version: Version.empty(), clock: 0, blocks: [], pending: [], marks: [], records: [:], issued: [:])
     }
 
     pub func toString() -> String {
@@ -66,8 +83,7 @@ impl Text {
     /// Type `text` before the character at `position`, clamped to the document.
     /// Send the returned operation to every other replica.
     pub func insert(_ text: String, at position: Int) -> (Text, Operation) {
-        let id = CharId(counter: self.clock + 1, site: self.site)
-        return self.perform(.insert(id: id, after: self.charBefore(position), text: text))
+        self.perform(.insert(id: self.nextId(), after: self.charBefore(position), text: text))
     }
 
     /// Remove `count` characters starting at `position`.
@@ -115,6 +131,8 @@ impl Text {
                 self.blocks.contains(where: { block in block.offset(of: after).isSome })
             }
             case let .delete(spans) => spans.allSatisfy { span in self.holds(span) }
+            case let .mark(_, from, to, _, _) => self.knows(from) && self.knows(to)
+            case .put(_, _, _) => true
         }
     }
 
@@ -132,9 +150,31 @@ impl Text {
     func integrate(_ op: Operation) -> Text {
         let next = self.copy(version: self.version.advancing(op))
         return match op.change {
-            case let .insert(id, after, text) => next.place(id, after, scalarsOf(text))
+            case let .insert(id, after, text) => {
+                let chars = scalarsOf(text)
+                next.issuing(id, count: chars.count).place(id, after, chars)
+            }
             case let .delete(spans) => next.copy(blocks: spans.reduce(next.blocks) { blocks, span in erase(blocks, span) })
+            case let .mark(id, from, to, name, value) => {
+                let mark = Mark(id: id, from: from, to: to, name: name, value: value)
+                next.issuing(id, count: 1).copy(marks: next.marks.appending(mark))
+            }
+            case let .put(id, key, value) => {
+                let after = next.issuing(id, count: 1)
+                if let current = after.records[key] {
+                    if current.id > id { return after }
+                }
+                after.copy(records: after.records.inserting(Record(id: id, value: value), forKey: key))
+            }
         }
+    }
+
+    // Note that a site has used `count` ids from `id`, and move the clock past them.
+    func issuing(_ id: CharId, count: Int) -> Text {
+        if count == 0 { return self }
+        let last = id.counter + count - 1
+        let highest = last.max(self.issued[id.site] ?? 0)
+        return self.copy(clock: self.clock.max(last), issued: self.issued.inserting(highest, forKey: id.site))
     }
 
     func place(_ id: CharId, _ after: CharId?, _ chars: [UnicodeScalar]) -> Text {
@@ -156,16 +196,15 @@ impl Text {
         // a newer neighbour is newer still, so whole blocks can be stepped over.
         while index < blocks.count && blocks[index].start > id { index += 1 }
         let block = Block(start: id, chars: chars, deleted: false)
-        let clock = self.clock.max(id.counter + chars.count - 1)
         // Continue the previous run in place, so steady typing stays one block.
         if index > 0 {
             let previous = blocks[index - 1]
             if !previous.deleted && previous.start.advanced(by: previous.chars.count) == id {
                 let joined = previous.copy(chars: previous.chars.appending(contentsOf: chars))
-                return self.copy(clock: clock, blocks: blocks.replacing(at: index - 1, with: joined))
+                return self.copy(blocks: blocks.replacing(at: index - 1, with: joined))
             }
         }
-        return self.copy(clock: clock, blocks: blocks.inserting(block, at: index))
+        return self.copy(blocks: blocks.inserting(block, at: index))
     }
 
     func charBefore(_ position: Int) -> CharId? {

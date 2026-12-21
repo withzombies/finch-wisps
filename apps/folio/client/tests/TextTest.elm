@@ -1,5 +1,6 @@
 module TextTest exposing (suite)
 
+import Dict
 import Expect
 import Fuzz
 import Json.Decode as Decode
@@ -11,16 +12,33 @@ import Vectors
 
 
 type alias Vector =
-    { operations : List Operation, text : String }
+    { operations : List Operation, text : String, rendered : Text.Rendered, entries : List ( String, String ) }
 
 
 vectors : Result Decode.Error (List Vector)
 vectors =
     Decode.decodeString
         (Decode.list
-            (Decode.map2 Vector
+            (Decode.map4 Vector
                 (Decode.field "operations" (Decode.list Protocol.operationDecoder))
                 (Decode.field "text" Decode.string)
+                (Decode.field "rendered"
+                    (Decode.map2 Text.Rendered
+                        (Decode.field "runs"
+                            (Decode.list
+                                (Decode.map3 Text.Run
+                                    (Decode.field "text" Decode.string)
+                                    (Decode.field "site" Decode.string)
+                                    (Decode.field "attributes" (Decode.dict Decode.string))
+                                )
+                            )
+                        )
+                        (Decode.field "ending" (Decode.dict Decode.string))
+                    )
+                )
+                (Decode.field "entries"
+                    (Decode.list (Decode.map2 Tuple.pair (Decode.field "key" Decode.string) (Decode.field "value" Decode.string)))
+                )
             )
         )
         Vectors.source
@@ -39,8 +57,36 @@ suite =
                         Expect.fail "no vectors"
 
                     Ok all ->
-                        List.map (\v -> Text.toString (Text.apply v.operations Text.empty)) all
-                            |> Expect.equal (List.map .text all)
+                        List.map
+                            (\v ->
+                                let
+                                    doc =
+                                        Text.apply v.operations Text.empty
+                                in
+                                { v
+                                    | text = Text.toString doc
+                                    , rendered = Text.rendered doc
+                                    , entries = List.map (\e -> ( e.key, e.value )) (Text.entries "" doc)
+                                }
+                            )
+                            all
+                            |> Expect.equal all
+        , test "bold grows as you type and a link does not" <|
+            \_ ->
+                let
+                    ( typed, _ ) =
+                        Text.edit "a" "ab" Text.empty
+
+                    with name grows =
+                        Text.format "a" { position = 0, count = 1, name = name, value = Just "x", grows = grows } typed
+                            |> Tuple.first
+                            |> Text.edit "a" "a!b"
+                            |> Tuple.first
+                            |> Text.rendered
+                            |> .runs
+                            |> List.map (\run -> ( run.text, Dict.size run.attributes ))
+                in
+                Expect.equal ( [ ( "a!", 1 ), ( "b", 0 ) ], [ ( "a", 1 ), ( "!b", 0 ) ] ) ( with "bold" True, with "link" False )
         , test "operations survive encoding" <|
             \_ ->
                 let

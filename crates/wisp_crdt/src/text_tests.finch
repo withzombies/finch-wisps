@@ -84,7 +84,7 @@ func replicasConverge(_ seed: Int) {
     var log: [Operation] = []
     for step in 0..<150 {
         let (d1, who) = dice.roll(3)
-        let (d2, kind) = d1.roll(10)
+        let (d2, kind) = d1.roll(12)
         let (d3, where_) = d2.roll(docs[who].count() + 1)
         let (d4, size) = d3.roll(4)
         dice = d4
@@ -93,6 +93,20 @@ func replicasConverge(_ seed: Int) {
             let piece = "\(step % 10)xyz".prefix(size + 1)
             let (doc, op) = docs[who].insert(piece, at: where_)
             #expect(doc.toString() == naiveInsert(before, piece, where_))
+            docs[who] = doc
+            log = log.appending(op)
+        } else if kind == 6 {
+            let value: String? = if size == 0 { nil } else { .some("\(step)") }
+            let (doc, op) = docs[who].format(at: where_, count: size, "m\(step % 3)", value, grows: step % 2 == 0)
+            #expect(doc.toString() == before)
+            docs[who] = doc
+            log = log.appending(op)
+        } else if kind == 7 {
+            let (doc, op) = docs[who].put("k\(step % 4)", if size == 0 {
+                nil
+            } else {
+                .some("\(step)")
+            })
             docs[who] = doc
             log = log.appending(op)
         } else if kind < 6 {
@@ -110,5 +124,9 @@ func replicasConverge(_ seed: Int) {
     #expect(docs[0].toString() == docs[1].toString())
     #expect(docs[1].toString() == docs[2].toString())
     #expect(docs[0].version == docs[1].version)
+    let drawn = docs[0].rendered()
+    #expect(drawn == docs[1].rendered() && drawn == docs[2].rendered())
+    #expect(drawn.runs.map { run in run.text }.join("") == docs[0].toString())
+    #expect(docs[0].entries() == docs[1].entries() && docs[0].entries() == docs[2].entries())
     #expect(docs.allSatisfy { doc in doc.pendingCount() == 0 })
 }

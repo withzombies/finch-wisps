@@ -19,11 +19,8 @@ impl Text {
         // Bound every number first. The replica's own arithmetic traps on overflow.
         match op.change {
             case let .insert(id, after, text) => {
-                if id.site != site { return .err(.wrongSite(id.site)) }
+                self.checkId(id, site)?
                 if text.isEmpty { return .err(.invalid("empty insert")) }
-                if id.counter <= self.lastCounter(of: site) || id.counter > self.clock + 1 {
-                    return .err(.invalid("character id out of range"))
-                }
                 if let after {
                     if !self.isKnownCounter(after.counter) { return .err(.outOfOrder) }
                 }
@@ -36,6 +33,15 @@ impl Text {
                     }
                 }
             }
+            case let .mark(id, from, to, name, value) => {
+                self.checkId(id, site)?
+                checkSizes(name, value)?
+                if !self.isBounded(from) || !self.isBounded(to) { return .err(.outOfOrder) }
+            }
+            case let .put(id, key, value) => {
+                self.checkId(id, site)?
+                checkSizes(key, value)?
+            }
         }
         if !self.isReady(op) { return .err(.outOfOrder) }
         return .ok(self.integrate(op))
@@ -43,11 +49,26 @@ impl Text {
 
     func isKnownCounter(_ counter: Int) -> Bool { counter >= 1 && counter <= self.clock }
 
-    func lastCounter(of site: String) -> Int {
-        var last = 0
-        for block in self.blocks {
-            if block.start.site == site { last = last.max(block.start.counter + block.chars.count - 1) }
+    func isBounded(_ edge: Edge) -> Bool {
+        match edge {
+            case .end => true
+            case let .before(id) => self.isKnownCounter(id.counter)
+            case let .after(id) => self.isKnownCounter(id.counter)
         }
-        return last
     }
+
+    // Reusing an id would let replicas disagree about which change is newest.
+    func checkId(_ id: CharId, _ site: String) -> Result<Void, OperationError> {
+        if id.site != site { return .err(.wrongSite(id.site)) }
+        if id.counter <= (self.issued[site] ?? 0) || id.counter > self.clock + 1 {
+            return .err(.invalid("id out of range"))
+        }
+        return .ok(())
+    }
+}
+
+func checkSizes(_ name: String, _ value: String?) -> Result<Void, OperationError> {
+    if name.isEmpty || name.utf8.count > 128 { return .err(.invalid("bad name")) }
+    if (value ?? "").utf8.count > 65_536 { return .err(.invalid("value too long")) }
+    return .ok(())
 }

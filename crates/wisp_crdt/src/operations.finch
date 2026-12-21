@@ -33,6 +33,23 @@ pub enum Change: Encode, Decode, Equatable, Debug {
     /// Its characters take consecutive ids beginning at `id`.
     case insert(id: CharId, after: CharId?, text: String)
     case delete(spans: [Span])
+    /// Set the attribute `name` on everything between two edges, or clear it
+    /// when `value` is nil. For each character the mark with the highest id wins.
+    case mark(id: CharId, from: Edge, to: Edge, name: String, value: String?)
+    /// Set a named record beside the text, or clear it. The highest id wins.
+    case put(id: CharId, key: String, value: String?)
+}
+
+/// A place between characters that keeps its meaning as text around it changes.
+/// Ending a mark `before` the next character lets it grow when someone types at
+/// its end, as bold should. Ending it `after` its last character does not, as
+/// suits a link.
+pub enum Edge: Encode, Decode, Equatable, Debug {
+    case before(id: CharId)
+    case after(id: CharId)
+    /// The end of the document. A mark from `end` to `end` describes the last
+    /// paragraph, which has no line break to carry its attributes.
+    case end
 }
 
 /// One edit. `seq` counts a site's edits from 1 with no gaps, which is what

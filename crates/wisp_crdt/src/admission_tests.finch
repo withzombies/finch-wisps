@@ -24,4 +24,11 @@ func hostileOperationsAreRefused() {
     #expect(server.admit(removal(1, 0), from: "a").isErr)
     #expect(server.admit(removal(2, 2), from: "a").isOk)
     #expect(server.admit(insertion(4, after: nil), from: "a").isOk)
+    let bold = Change.mark(id: CharId(counter: 4, site: "a"), from: .end, to: .end, name: "bold", value: nil)
+    #expect(server.admit(Operation(site: "a", seq: 2, change: bold), from: "a").isOk)
+    let reused = Change.put(id: CharId(counter: 3, site: "a"), key: "title", value: nil)
+    #expect(server.admit(Operation(site: "a", seq: 2, change: reused), from: "a").isErr)
+    let far = CharId(counter: Int.max, site: "a")
+    let lost = Change.mark(id: CharId(counter: 4, site: "a"), from: .before(id: far), to: .end, name: "bold", value: nil)
+    #expect(server.admit(Operation(site: "a", seq: 2, change: lost), from: "a").isErr)
 }
