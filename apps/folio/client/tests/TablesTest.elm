@@ -5,11 +5,11 @@ import Expect
 import Fuzz exposing (Fuzzer)
 import Grid
 import Look exposing (Range)
+import Names
 import Operation exposing (Operation)
 import Restore
 import Rich exposing (Action(..), Command(..))
 import Set
-import TableEdit
 import Tables
 import Test exposing (Test, describe, fuzz, fuzz3, test)
 import Text exposing (Text)
@@ -128,7 +128,7 @@ suite =
             , test "names between names" <|
                 \_ ->
                     [ ( "", Just "i-x" ), ( "i-a", Just "i-b" ), ( "z-a", Nothing ), ( "", Just "0" ), ( "i", Just "i-0" ), ( "a-1", Just "a-10" ) ]
-                        |> List.map (\( low, high ) -> TableEdit.between "u" low high |> Maybe.map (\found -> low < found && Maybe.withDefault True (Maybe.map ((<) found) high)))
+                        |> List.map (\( low, high ) -> Names.between "u" low high |> Maybe.map (\found -> low < found && Maybe.withDefault True (Maybe.map ((<) found) high)))
                         |> Expect.equal (List.repeat 6 (Just True))
             ]
         , describe "Writing and deleting"

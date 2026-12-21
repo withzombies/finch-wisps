@@ -6,17 +6,17 @@ between the buttons inside, as in any toolbar.
 
 import Browser.Dom
 import Dict
+import Editor.Insert as Insert
+import Editor.Swatches as Swatches
 import Html exposing (Html, button, div, form, input, label, option, select, span, text)
 import Html.Attributes exposing (attribute, class, disabled, id, placeholder, selected, tabindex, title, type_, value)
 import Html.Events exposing (on, onClick, onFocus, onInput, onSubmit, preventDefaultOn, targetValue)
-import Editor.Insert as Insert
 import Icon
 import Json.Decode as Decode
 import Link
 import Look exposing (Look)
 import Ports
 import Rich exposing (Action(..))
-import Style
 import Task
 
 
@@ -202,7 +202,7 @@ view { look, canUndo, canRedo, mac } model =
                     { name = name, label = title_, keys = "", pressed = Just (Dict.member name look.inline), off = False }
                     (ToggleColours name)
                     :: (if model.open == Just (Colours name) then
-                            [ swatches name (Dict.get name look.inline) ]
+                            [ Swatches.view onEscape (Set name >> Act) name (Dict.get name look.inline) ]
 
                         else
                             []
@@ -387,40 +387,6 @@ styles model look =
         (List.map choice
             [ ( "", "Text" ), ( "h1", "Heading 1" ), ( "h2", "Heading 2" ), ( "h3", "Heading 3" ), ( "quote", "Quote" ), ( "bullet", "Bulleted list" ), ( "number", "Numbered list" ), ( "code", "Code block" ) ]
         )
-
-
-swatches : String -> Maybe String -> Html Msg
-swatches name now =
-    let
-        swatch colour shown =
-            button
-                [ type_ "button"
-                , id ("swatch-" ++ name ++ "-" ++ Maybe.withDefault "none" colour)
-                , class ("swatch " ++ name ++ "-" ++ Maybe.withDefault "none" colour)
-                , attribute "aria-pressed"
-                    (if colour == now then
-                        "true"
-
-                     else
-                        "false"
-                    )
-                , onClick (Act (Set name colour))
-                ]
-                [ span [ class "swatch-sample", attribute "aria-hidden" "true" ] [ text "A" ], text shown ]
-    in
-    div [ class "popover", onEscape ]
-        (swatch Nothing "None"
-            :: List.map (\each -> swatch (Just each) (colourName each)) Style.colours
-        )
-
-
-colourName : String -> String
-colourName value =
-    if value == "gray" then
-        "Grey"
-
-    else
-        String.toUpper (String.left 1 value) ++ String.dropLeft 1 value
 
 
 linkForm : { address : String, problem : Maybe String } -> Bool -> Html Msg

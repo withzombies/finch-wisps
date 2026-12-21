@@ -1,5 +1,3 @@
-@Test import encoding
-
 func header(_ parts: [[UInt8]]) -> [UInt8] { parts.flatMap { part in part } }
 
 func words(_ text: String) -> [UInt8] { text.utf8.toArray() }

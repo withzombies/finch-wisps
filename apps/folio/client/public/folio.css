@@ -169,6 +169,7 @@ folio-editor { display: block; }
 .grid .picked { background: color-mix(in srgb, var(--act) 22%, var(--page)); }
 .picking .grid ::selection { background: transparent; }
 .picture { max-width: 100%; height: auto; vertical-align: bottom; border-radius: 2px; cursor: default; }
+.picture::selection { background: transparent; }
 .picture.missing { border: 1px dashed var(--field); background: var(--well); color: var(--quiet); font: 0.875rem/1.4 var(--sans); }
 .text h1 { font-size: 1.9em; line-height: 1.2; font-weight: 600; margin: 0.9em 0 0.4em; }
 .text h2 { font-size: 1.45em; line-height: 1.25; font-weight: 600; margin: 1.1em 0 0.4em; }
@@ -278,7 +279,7 @@ dialog p { margin-top: 0.5rem; }
 @media print {
   .top, .tools, .side, .limited, .preview-bar, .overlay, .uploads, dialog { display: none; }
   :root { color-scheme: light; --page: #ffffff; --ink: #000000; --quiet: #4a5458; --line: #c4cbce; --field: #87939a; --well: #f3f5f6; }
-  body { background: none; } .sheet { box-shadow: none; max-width: none; } .desk, .text { padding: 0; } .editor { display: block; } .text { min-height: 0; }
+  body { background: none; } .sheet { box-shadow: none; max-width: none; } .desk, .text { padding: 0; } .editor { display: block; } .text, .text:focus-visible { min-height: 0; box-shadow: none; caret-color: transparent; }
   .grid { overflow: visible; } .grid tr, .picture { break-inside: avoid; } .picture { max-height: 100vh; width: auto; }
   h1, h2, h3 { break-after: avoid; } .anchor.open { background: none; border: 0; } .grid .picked { background: none; } .text.empty > p:first-child::before { content: none; }
 }

@@ -107,15 +107,17 @@ class FolioEditor extends HTMLElement {
     if (!selection.rangeCount || !this.root.contains(selection.anchorNode) || !this.root.contains(selection.focusNode)) return;
     const anchor = positionOf(this.root, this.shown, selection.anchorNode, selection.anchorOffset);
     const head = positionOf(this.root, this.shown, selection.focusNode, selection.focusOffset);
-    if (anchor === null || head === null) {
-      const node = selection.focusNode;
-      const blank = (node.closest ? node : node.parentElement).closest("[data-cell]");
-      if (blank && selection.isCollapsed && !quietly) this.intend("fill-cell", { from: 0, to: 0 }, { value: blank.dataset.cell });
-      return;
-    }
+    if (anchor === null || head === null) return quietly || this.fillCell();
     this.selection = { anchor, head };
     this.markPicked();
     if (!quietly) this.report();
+  }
+
+  // Make the cell that the caret is in, when no one has written there yet.
+  fillCell() {
+    const { focusNode, isCollapsed } = getSelection();
+    const blank = isCollapsed && (focusNode?.closest ? focusNode : focusNode?.parentElement)?.closest("[data-cell]");
+    if (blank && this.root.contains(blank)) this.intend("fill-cell", { from: 0, to: 0 }, { value: blank.dataset.cell });
   }
 
   // Tell Elm which revision is on screen and what is selected in it.
@@ -202,7 +204,7 @@ class FolioEditor extends HTMLElement {
     return true;
   }
 
-  chooseImages() { this.uploads.choose(this.range().to); }
+  chooseImages() { this.uploads.choose(); }
 
   // Go to the next or the previous cell, or on to a new row after the last.
   moveCell(step) {
@@ -234,6 +236,7 @@ class FolioEditor extends HTMLElement {
     if (event.isComposing || /Composition/.test(inputType) || !event.cancelable) return;
     event.preventDefault();
     if (this.kind !== "edit") return;
+    this.fillCell();
     this.readSelection(true);
     const range = this.range();
     const target = event.getTargetRanges?.()[0];
@@ -376,6 +379,7 @@ class FolioEditor extends HTMLElement {
 
   onpaste(event) {
     event.preventDefault();
+    this.fillCell();
     this.readSelection(true);
     this.take(event.clipboardData, this.range());
   }
@@ -388,8 +392,7 @@ class FolioEditor extends HTMLElement {
     // Copying a picture gives both the file and some HTML around its address.
     const isPicture = files.length && !pasted.runs.some((run) => (run.text !== imageChar || run.attributes.image) && run.text.trim());
     if (isPicture || pasted.runs.some((run) => run.source)) {
-      if (range.to > range.from) this.intend("remove", range);
-      if (isPicture) this.uploads.addFiles(files, range.from); else this.uploads.addText(pasted, range.from);
+      if (isPicture) this.uploads.addFiles(files, range); else this.uploads.addText(pasted, range);
     } else if (paragraphs.length) this.intend("paste", range, pasted);
     else {
       const text = cleanText(data.getData("text/plain"));

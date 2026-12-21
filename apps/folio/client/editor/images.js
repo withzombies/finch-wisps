@@ -68,7 +68,8 @@ const fetchPicture = async (source) => {
 };
 
 // Work in progress, with a line for each piece of it below the text. `at` is
-// where it will go, which moves as people edit.
+// where it will go, which moves as people edit. What was selected up to `to` is
+// replaced, but only once there is something to replace it with.
 class Uploads {
   constructor(editor) {
     this.editor = editor;
@@ -79,20 +80,19 @@ class Uploads {
     this.list.setAttribute("role", "status");
   }
 
-  follow(old, next) { for (const job of this.jobs) job.at = old.follow(Math.min(job.at, old.size), next); }
+  follow(old, next) { for (const job of this.jobs) for (const end of ["at", "to"]) job[end] = old.follow(Math.min(job[end], old.size), next); }
 
-  addFiles(files, at) {
-    for (const file of files) {
-      const alt = "";
-      this.start({ name: file.name || "the picture", at, make: async (progress) => [{ text: imageChar, attributes: { image: await sendImage(await prepareImage(file), progress), alt } }] });
+  addFiles(files, { from, to }) {
+    for (const [index, file] of [...files].entries()) {
+      this.start({ name: file.name || "the picture", at: from, to: index ? from : to, make: async (progress) => [{ text: imageChar, attributes: { image: await sendImage(await prepareImage(file), progress) } }] });
     }
   }
 
   // Pasted text that has pictures in it. The words go in whatever happens.
-  addText({ runs, ending }, at) {
+  addText({ runs, ending }, { from, to }) {
     const wanted = runs.filter((run) => run.source);
     this.start({
-      name: wanted.length === 1 ? "a picture" : `${wanted.length} pictures`, at, ending,
+      name: wanted.length === 1 ? "a picture" : `${wanted.length} pictures`, at: from, to, ending,
       make: async (progress) => {
         let lost = 0;
         const known = new Map();
@@ -132,11 +132,12 @@ class Uploads {
     this.turn = this.turn.then(async () => {
       try {
         const runs = await job.make((part) => { bar.value = part; });
+        if (job.to > job.at) this.editor.intend("remove", { from: job.at, to: job.to });
         this.jobs = this.jobs.filter((each) => each !== job);
         const { at } = job;
         const size = runs.reduce((sum, run) => sum + scalarCount(run.text), 0);
         if (!this.editor.insertAt(at, { runs, ending: job.ending ?? {} })) throw new Error("You can no longer edit this document.");
-        for (const each of this.jobs) if (each.at === at) each.at += size;
+        for (const each of this.jobs) if (each.at === at) { each.at += size; each.to = Math.max(each.to, each.at); }
         job.row.remove();
       } catch (error) { this.fail(job, error.message); }
     });
@@ -177,13 +178,13 @@ class Uploads {
     this.list.append(row);
   }
 
-  choose(at) {
+  choose() {
     const field = document.createElement("input");
     field.type = "file";
     field.accept = "image/*";
     field.multiple = true;
     field.hidden = true;
-    field.onchange = () => { this.addFiles(field.files, this.editor.shown.size < at ? this.editor.shown.size : at); field.remove(); };
+    field.onchange = () => { this.addFiles(field.files, this.editor.range()); field.remove(); };
     field.oncancel = () => { field.remove(); this.editor.focusText(); };
     this.editor.querySelector("input[type=file]")?.remove();
     this.editor.append(field);

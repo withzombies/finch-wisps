@@ -1,5 +1,3 @@
-@Test import zip
-
 func inlineRun(_ text: String, _ names: [String]) -> wisp_crdt.Run {
     var attributes: [String: String] = [:]
     for name in names { attributes[name] = "on" }

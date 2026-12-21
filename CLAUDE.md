@@ -98,6 +98,14 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - The names an attribute may have are in `access.finch`, `Style.elm` and `editor/draw.js`. Change them together.
 - A payload without a label in a Finch enum is encoded as `_0`, as in `welcome`.
 
+### Pictures, tables and files
+
+- **A picture is one character, U+FFFC**, with the attributes `image` (`<sha256>-<width>x<height>`), `alt` and `width`. The bytes are in `<database>.images/`, named by hash. `Images.hashes`, `read` and `write` in `images.finch` are what copies them between servers. A fact of kind `image` says which document a picture belongs to, and that decides who may fetch it.
+- **A table is not stored.** The line break that ends each paragraph in a cell has `cell` = `<table>/<row>/<column>`, all three unique names. Column names sort into column order, and rows come in the order they first appear. The rules are listed in `src/layout.finch` and exist three times: there, in `client/src/Grid.elm` and in `client/editor/grid.js`. The `strangeTables` browser scenario compares the page with the server on random marks.
+- **Removing a row or column** empties its cells and sets the record `table/<table>/gone/<name>`. It is shown again if someone wrote in it meanwhile, so no words vanish.
+- **`Tables.perform` is where every editing command starts.** It handles what touches more than one cell and leaves the rest to `Rich.perform`. `Cut.elm` decides which line breaks a deletion may take.
+- **Exports** (`export*.finch`) all start from the blocks of `layout.finch`. Each escapes everything itself. Element order in `export_docx.finch` matters to Word.
+
 ## Finch constraints that shape this code
 
 - `Semaphore` traps when released above its starting count, so `Semaphore(0)` cannot be a signal. See `Outbox`.

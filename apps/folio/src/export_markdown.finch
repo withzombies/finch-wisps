@@ -25,43 +25,18 @@ func markdownFile(_ draft: Draft) -> String {
 func markdownParagraphs(_ paragraphs: [Paragraph], _ pictures: [String: Picture]) -> [String] {
     var parts: [String] = []
     var index = 0
-    var numbers: [Int] = []
     while index < paragraphs.count {
         let paragraph = paragraphs[index]
         let kind = paragraph.style["block"] ?? ""
         if kind == "code" || kind == "quote" || listKind(paragraph).isSome {
-            var lines: [String] = []
-            var last = -1
-            numbers = []
-            while index < paragraphs.count && sameGroup(kind, paragraphs[index]) {
-                let line = paragraphs[index]
-                index += 1
-                if kind == "code" {
-                    lines = lines.appending(plainInline(line.content))
-                } else if kind == "quote" {
-                    if !lines.isEmpty { lines = lines.appending(">") }
-                    lines = lines.appending("> " + markdownLine(line, pictures))
-                } else {
-                    // A list more than one level deeper would read as code.
-                    let level = indentLevel(line.style).min(last + 1)
-                    last = level
-                    numbers = numbers.prefix(level + 1)
-                    while numbers.count <= level { numbers = numbers.appending(0) }
-                    let isNumber = listKind(line) == .some("number")
-                    numbers = numbers.replacing(at: level, with: if isNumber {
-                        numbers[level] + 1
-                    } else {
-                        0
-                    })
-                    let marker = if isNumber { "\(numbers[level]). " } else { "- " }
-                    lines = lines.appending("    ".repeating(level) + marker + markdownLine(line, pictures))
-                }
-            }
-            if kind == "code" {
-                let fence = "`".repeating((longestTicks(lines.join("\n")) + 1).max(3))
-                lines = [fence].appending(contentsOf: lines).appending(fence)
-            }
-            parts = parts.appending(lines.join("\n"))
+            let start = index
+            while index < paragraphs.count && sameGroup(kind, paragraphs[index]) { index += 1 }
+            let group = paragraphs.prefix(index).dropFirst(start)
+            parts = parts.appending(match kind {
+                case "code" => markdownCode(group)
+                case "quote" => group.map { line in "> " + markdownLine(line, pictures) }.join("\n>\n")
+                case _ => markdownList(group, pictures)
+            })
             continue
         }
         let heading = match kind {
@@ -75,6 +50,34 @@ func markdownParagraphs(_ paragraphs: [Paragraph], _ pictures: [String: Picture]
         index += 1
     }
     return parts
+}
+
+func markdownCode(_ group: [Paragraph]) -> String {
+    let words = group.map { line in plainInline(line.content) }.join("\n")
+    let fence = "`".repeating((longestTicks(words) + 1).max(3))
+    return [fence, words, fence].join("\n")
+}
+
+func markdownList(_ group: [Paragraph], _ pictures: [String: Picture]) -> String {
+    var lines: [String] = []
+    // How far each level has counted, down to the current one.
+    var numbers: [Int] = []
+    for line in group {
+        // A list more than one level deeper would read as code.
+        let level = indentLevel(line.style).min(numbers.count)
+        let isNumber = listKind(line) == .some("number")
+        let count = if !isNumber {
+            0
+        } else if level < numbers.count {
+            numbers[level] + 1
+        } else {
+            1
+        }
+        numbers = numbers.prefix(level).appending(count)
+        let marker = if isNumber { "\(count). " } else { "- " }
+        lines = lines.appending("    ".repeating(level) + marker + markdownLine(line, pictures))
+    }
+    return lines.join("\n")
 }
 
 func sameGroup(_ kind: String, _ paragraph: Paragraph) -> Bool {
@@ -246,16 +249,14 @@ func textFile(_ draft: Draft) -> String {
                 }
                 lines = lines.appending(marker + plainInline(paragraph.content))
             }
-            // Tabs between cells, as spreadsheets paste.
-            case let .table(table) => {
-                for row in table.rows {
-                    let cells = row.map { cell in
-                        cell.map { paragraph in plainInline(paragraph.content).replacing("\t", with: " ") }.join(" ")
-                    }
-                    lines = lines.appending(cells.join("\t"))
-                }
-            }
+            case let .table(table) => { lines = lines.appending(contentsOf: table.rows.map(textRow)) }
         }
     }
     return lines.join("\n") + "\n"
+}
+
+// Tabs between cells, as spreadsheets paste.
+func textRow(_ row: [[Paragraph]]) -> String {
+    let cells = row.map { cell in cell.map { paragraph in plainInline(paragraph.content) }.join(" ") }
+    return cells.map { words in words.replacing("\t", with: " ") }.join("\t")
 }

@@ -23,11 +23,15 @@ func sketch(_ blocks: [Block]) -> String {
     blocks.map { block in
         match block {
             case let .paragraph(paragraph) => plainInline(paragraph.content)
-            case let .table(table) => (if table.hasHeader { "#" } else { "" }) + table.rows.map { row in
-                row.map { cell in cell.map { paragraph in plainInline(paragraph.content) }.join("+") }.join("|")
-            }.join("/")
+            case let .table(table) => (if table.hasHeader { "#" } else { "" }) + table.rows.map(sketchRow)
+                .join("/")
         }
     }.join(";")
+}
+
+func sketchRow(_ row: [[Paragraph]]) -> String {
+    let cells = row.map { cell in cell.map { paragraph in plainInline(paragraph.content) } }
+    return cells.map { lines in lines.join("+") }.join("|")
 }
 
 @Test

@@ -1,0 +1,103 @@
+// Documents as files, earlier versions, and marks no page of ours would send.
+import assert from "node:assert/strict";
+import { sleep, until } from "./harness.mjs";
+import { writer } from "./people.mjs";
+import { cell, give, looks, outline, png } from "./files.mjs";
+
+const exported = (page, format) => page.run(`fetch("/api/documents/" + location.pathname.split("/")[2] + "/export/${format}").then(async (reply) => ({ status: reply.status, name: reply.headers.get("Content-Disposition"), text: await reply.text() }))`);
+
+export const downloadingADocument = async (world) => {
+  const ada = await writer(world);
+  await ada.fill("#title", "Oak & ash");
+  await ada.press("Enter");
+  await ada.select(0);
+  await ada.paste({ "text/html": `<h1>Trees</h1><ol><li>one<ul><li>deep</li></ul></li></ol><table><tr><th>Name</th><th>Size</th></tr><tr><td>Oak</td><td>20|m</td></tr></table><p><a href="https://x.test/">more</a> &lt;b&gt;</p>` });
+  await give(ada, [png("a.png", 20, 10)]);
+  await looks(ada, "Trees;one;deep;#Name|#Size/Oak|20|m;more <b>[20]");
+  await sleep(200);
+  const html = await exported(ada, "html");
+  assert.match(html.name, /attachment; filename="Oak & ash.html"/);
+  assert.match(html.text, /<h1 dir="auto">Trees<\/h1>/);
+  assert.match(html.text, /&lt;b&gt;<img src="data:image\/png;base64,/);
+  assert.match((await exported(ada, "text")).text, /Name\tSize\nOak\t20\|m\nmore <b>\[image\]/);
+  assert.equal((await exported(ada, "docx")).status, 200);
+  await ada.click("Download or print");
+  await until("the menu", () => ada.run(`document.querySelector("#downloads").matches(":popover-open")`));
+  assert.equal(await ada.run(`document.querySelectorAll("#downloads a[download]").length`), 4);
+};
+
+export const versionsWithTables = async (world) => {
+  const ada = await writer(world);
+  await ada.paste({ "text/html": `<p>top</p><table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table><p>end</p>` });
+  await looks(ada, "top;a|b/c|d;end");
+  // Seconds apart, edits by one person are one version, so set the clock back.
+  await sleep(200);
+  const position = await ada.run(`fetch("/api/documents/" + location.pathname.split("/")[2] + "/revisions").then((reply) => reply.json()).then((all) => all.at(-1).position)`);
+  await ada.clickOn(cell(1, 1));
+  await ada.click("Table");
+  await ada.click("Delete row");
+  await looks(ada, "top;c|d;end");
+  await sleep(200);
+  const read = (at) => ada.run(`fetch("/api/documents/" + location.pathname.split("/")[2] + "/revisions/${at}").then((reply) => reply.json())`);
+  assert.deepEqual((await read(position)).gone, []);
+  await ada.click("Version history");
+  await ada.clickOn(".revision");
+  await looks(ada, "top;c|d;end", ".sheet.preview");
+  assert.equal((await read(1_000_000)).gone.length, 1);
+};
+
+// Another client may send any marks that the server accepts. The page and the
+// server must still agree on what the tables are, and both must survive.
+export const strangeTables = async (world) => {
+  const ada = await writer(world);
+  await ada.type("abcdef");
+  await sleep(200);
+  const seed = Math.floor(Math.random() * 1e9);
+  let state = seed;
+  const pick = (count) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor((state / 2147483648) * count); };
+  const lines = Array.from({ length: 160 }, (_, index) => ({ words: pick(3) ? "" : `w${index}`, cell: pick(12) ? `${["t", "u"][Number(pick(20) === 0)]}/r${pick(9)}/${pick(4) ? `c${pick(4)}` : `x${pick(70)}`}` : null, head: pick(6) === 0 }));
+  const gone = ["t", "u", ...Array.from({ length: 9 }, (_, n) => `r${n}`), "c0", "c1", "c2", "c3"].filter(() => pick(3) === 0).flatMap((name) => [`table/t/gone/${name}`, `table/u/gone/${name}`]);
+  const refused = await ada.run(`(async () => {
+    const lines = ${JSON.stringify(lines)}, gone = ${JSON.stringify(gone)};
+    const open = async () => {
+      const socket = new WebSocket(location.href.replace("http", "ws") + "/socket");
+      const welcome = await new Promise((done) => { socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} } } })); socket.onmessage = ({ data }) => done(JSON.parse(data).data._0); });
+      return { socket, site: welcome.identity.site, top: Math.max(...welcome.operations.map(({ change }) => (change.data.id?.counter ?? 0) + Math.max(0, (change.data.text?.length ?? 0) - 1))) };
+    };
+    const { socket, site, top } = await open();
+    const operations = [];
+    const add = (change) => operations.push({ site, seq: operations.length + 1, change });
+    const text = lines.map((line) => line.words + "\\n").join("");
+    add({ case: "insert", data: { id: { counter: top + 1, site }, after: null, text } });
+    let counter = top + text.length;
+    let at = top;
+    for (const line of lines) {
+      at += line.words.length + 1;
+      for (const [name, value] of [["cell", line.cell], ["head", line.head ? "on" : null]]) if (value) add({ case: "mark", data: { id: { counter: ++counter, site }, from: { case: "before", data: { id: { counter: at, site } } }, to: { case: "after", data: { id: { counter: at, site } } }, name, value } });
+    }
+    for (const key of gone) add({ case: "put", data: { id: { counter: ++counter, site }, key, value: "yes" } });
+    socket.send(JSON.stringify({ case: "edit", data: { operations } }));
+    await new Promise((done) => setTimeout(done, 500));
+    socket.close();
+    // Values that make no sense are turned away.
+    const other = await open();
+    const answer = new Promise((done) => { other.socket.onmessage = ({ data }) => { const message = JSON.parse(data); if (message.case === "refused") done(true); }; setTimeout(() => done(false), 2000); });
+    other.socket.send(JSON.stringify({ case: "edit", data: { operations: [{ site: other.site, seq: 1, change: { case: "put", data: { id: { counter: other.top + 1, site: other.site }, key: "table/<b>/gone/x", value: "yes" } } }] } }));
+    const refused = await answer;
+    other.socket.close();
+    return refused;
+  })()`);
+  assert.equal(refused, true);
+  await until("the tables", async () => (await outline(ada)).includes("|"));
+  const { text } = await exported(ada, "html");
+  const there = await ada.run(`(() => {
+    const page = new DOMParser().parseFromString(${JSON.stringify(text)}, "text/html");
+    const table = (node) => [...node.querySelectorAll("tr")].map((row) => [...row.children].map((cell) => (cell.localName === "th" ? "#" : "") + [...cell.children].map((each) => each.textContent).join("+")).join("|")).join("/");
+    return [...page.body.children].map((each) => each.localName === "table" ? table(each) : each.textContent).join(";");
+  })()`);
+  assert.equal(await outline(ada), there, `seed ${seed}`);
+  // And it can still be written in.
+  await ada.clickOn(".grid td p, .grid th p");
+  await ada.type("still here");
+  await until("words in a cell", () => ada.run(`document.querySelector(".grid").textContent.includes("still here")`)).catch(async (error) => { throw new Error(`${error.message}, seed ${seed}, got ${await outline(ada)}`); });
+};

@@ -36,6 +36,8 @@ impl Shown {
 func contentApi(_ routes: wisp.Routes, _ library: Library, _ store: Store) -> wisp.Routes {
     // Enough to paste a long illustrated report, and too few to fill a disk.
     let uploads = wisp.Throttle.new(limit: 200, windowMs: 3_600_000)
+    // A document full of pictures takes real work to put together.
+    let exports = wisp.Throttle.new(limit: 120, windowMs: 3_600_000)
     return routes
         .post("/documents/{id}/images") { req in
             let person = caller(req)?
@@ -67,7 +69,9 @@ func contentApi(_ routes: wisp.Routes, _ library: Library, _ store: Store) -> wi
                     .withHeader("ETag", "\"\(hash)\""))
         }
         .get("/documents/{id}/export/{format}") { req in
+            let person = caller(req)?
             let (id, _) = allowed(req, store, .viewer)?
+            exports.use(person.id, now: now())?
             guard let format = ExportFormat.named(req.param("format") ?? "") else { return .err(wisp.Abort.notFound("format")) }
             let blocks = (library.document(id).orAbort()?).shown().blocks()
             let pictures = picturesIn(blocks, allowed: store.images(of: id).orAbort()?, from: store.images).orAbort()?
