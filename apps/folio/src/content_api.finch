@@ -20,11 +20,12 @@ pub struct Shown: Encode, Decode, Equatable, Debug {
 }
 
 impl Shown {
-    static func of(_ text: wisp_crdt.Text) -> Shown { Shown.of(text, text.rendered()) }
-
-    /// With the attributes that files can show, and no comments.
-    static func forExport(_ text: wisp_crdt.Text) -> Shown {
-        Shown.of(text, text.rendered(showing: { name in isFormat(name) || isContentMark(name, nil).isSome }))
+    /// With the attributes that files can show and no comments. Open suggestions
+    /// are left out: proposed text is not there, and text proposed for removal is.
+    static func forExport(_ text: wisp_crdt.Text, _ claims: [Claim]) -> Shown {
+        let insertions = claims.filter { claim in claim.name.hasPrefix(insertPrefix) }
+        let whole = rendered(text, insertions, showing: { name in isFormat(name) || isContentMark(name, nil).isSome })
+        return Shown.of(text, withoutSuggestions(whole))
     }
 
     static func of(_ text: wisp_crdt.Text, _ rendered: wisp_crdt.Rendered) -> Shown {

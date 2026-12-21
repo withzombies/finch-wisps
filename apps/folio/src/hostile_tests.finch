@@ -1,0 +1,153 @@
+// Thousands of random batches from someone who may only suggest. Whatever the
+// server lets through, the accepted text and other people's proposals must be
+// exactly as they were. This knows nothing of how the rule works.
+
+// A simple generator, so that a failure can be repeated from its seed.
+class Dice {
+    var state: Int
+}
+
+impl Dice {
+    func pick(_ count: Int) -> Int {
+        self.state = (self.state * 1_103_515_245 + 12_345) % 2_147_483_648
+        return self.state / 65_536 % count
+    }
+}
+
+// What a batch by Lin must never change: the accepted text with its look, and
+// everything that Ada proposed.
+func untouchable(_ desk: Room) -> [String] {
+    let whole = desk.document.rendered(at: desk.history().count)
+    let settled = withoutSuggestions(wisp_crdt.Rendered(runs: whole.runs, ending: whole.ending))
+    var lines = [looks(settled.ending)]
+    for run in settled.runs {
+        lines = lines.appending(contentsOf: run.text.scalars.toArray().map { char in String.fromScalars([char]) + looks(run.attributes) })
+    }
+    for run in whole.runs {
+        // Letter by letter, because words put between them cut a run in two.
+        let own = run.attributes.keys().filter { name in name.contains(desk.ada.identity.site) }.sorted()
+            .join(" ")
+        if !own.isEmpty { lines = lines.appending(contentsOf: run.text.scalars.toArray().map { char in String.fromScalars([char]) + own }) }
+    }
+    return lines
+}
+
+func looks(_ attributes: [String: String]) -> String {
+    let names = attributes.keys().sorted().map { name in name + "=" + (attributes[name] ?? "") }
+    return if names.isEmpty { "" } else { "[" + names.join(",") + "]" }
+}
+
+// One change to try, or a few that belong together. `fresh` is the next new id.
+func attempt(_ desk: Room, _ dice: Dice, _ fresh: Int) -> [Craft] {
+    let kind = dice.pick(10)
+    let byAda = dice.pick(2) == 0
+    let who = if byAda { desk.ada } else { desk.lin }
+    // Real characters for the most part, and some ids that are nobody's.
+    let low = dice.pick(if byAda { 13 } else { fresh + 4 }) + 1
+    let length = dice.pick(4) + 1
+    let suggester = if dice.pick(4) == 0 { desk.ada } else { desk.lin }
+    let named = desk.named(suggester, ["insert", "delete", "format"][dice.pick(3)], dice.pick(3))
+    let value = if named.contains("format") { #"{"at":1,"set":{"bold":"on"}}"# } else { "1" }
+    let given: String? = if dice.pick(3) == 0 { nil } else { .some(value) }
+    let from = wisp_crdt.Edge.before(id: desk.at(who, low))
+    let askew: wisp_crdt.Edge = if length > 2 { .end } else { .before(id: desk.at(desk.ada, low)) }
+    return match kind {
+        case 0 => [desk.cut(who, low, length)]
+        case 1 => [desk.over(who, low, low + length - 1, named, given)]
+        case 2 => [.mark("bold", .some("on"), from, .after(id: desk.at(desk.lin, fresh)))]
+        case 3 => [.mark(named, given, from, askew)]
+        case _ => proposal(desk, dice, fresh, length, after: desk.at(who, low))
+    }
+}
+
+// Honest in form, though the claim may be a letter short, or the look may begin
+// in someone else's text.
+func proposal(_ desk: Room, _ dice: Dice, _ fresh: Int, _ length: Int, after place: wisp_crdt.CharId) -> [Craft] {
+    let last = fresh + length - 1
+    let slip = if dice.pick(8) == 0 { 1 } else { 0 }
+    let proposed = [insertion("xyzw".prefix(length), after: .some(place)), desk.over(desk.lin, fresh, last - slip, desk.named(desk.lin, "insert", dice.pick(3)), .some("1"))]
+    if dice.pick(3) > 0 { return proposed }
+    let start = if dice.pick(3) == 0 { place } else { desk.at(desk.lin, fresh) }
+    return proposed.appending(.mark("italic", .some("on"), .before(id: start), .after(id: desk.at(desk.lin, last))))
+}
+
+func idsUsed(_ crafts: [Craft]) -> Int {
+    crafts.reduce(0) { total, craft in
+        match craft {
+            case let .insert(text, _) => total + text.scalars.toArray().count
+            case .delete(_) => total
+            case _ => total + 1
+        }
+    }
+}
+
+// Ada writes, suggests and decides in between.
+func meanwhile(_ desk: Room, _ dice: Dice) {
+    let new = desk.next()
+    let at = dice.pick(new) + 1
+    let place = desk.at(if dice.pick(2) == 0 { desk.ada } else { desk.lin }, at)
+    _ = match dice.pick(6) {
+        case 0 => desk.sends(desk.ada, [insertion("AB", after: .some(place))])
+        case 1 => desk.sends(desk.ada, [insertion("CD", after: .some(place)), desk.over(desk.ada, new, new + 1, desk.named(desk.ada, "insert"), .some("1"))])
+        case 2 => desk.sends(desk.ada, [desk.over(desk.lin, at, at, desk.named(desk.lin, "insert", dice.pick(3)), nil)])
+        case 3 => desk.sends(desk.ada, [desk.over(desk.ada, at, at, desk.named(desk.ada, "delete"), .some("1"))])
+        case _ => .ok(())
+    }
+}
+
+@Test
+func nothingACommenterSendsChangesAcceptedText() {
+    var allowed = 0
+    for seed in 1..<40 {
+        guard let desk = desk() else {
+            #expect(false)
+            return
+        }
+        let dice = Dice(state: seed * 7_919)
+        for _ in 0..<60 {
+            let first = desk.next()
+            var crafts: [Craft] = []
+            for _ in 0..<(dice.pick(dice.pick(4) + 1) + 1) {
+                crafts = crafts.appending(contentsOf: attempt(desk, dice, first + idsUsed(crafts)))
+            }
+            let before = untouchable(desk)
+            if desk.sends(desk.lin, crafts).isOk { allowed += 1 }
+            #expect(untouchable(desk) == before)
+            meanwhile(desk, dice)
+        }
+    }
+    // Enough of it was honest for the rest to mean something.
+    #expect(allowed > 300)
+}
+
+@Test
+func proposedTextNeverTravelsWithoutItsMark() {
+    // Two insertions first and both marks after them, as undo sends them. Whoever
+    // got only the first part would be shown proposed text as if accepted.
+    let id = { (n: Int) -> wisp_crdt.CharId in wisp_crdt.CharId(counter: n, site: "l") }
+    let word = "x".repeating(1_000)
+    let over = { (n: Int, low: Int) -> wisp_crdt.Change in
+        .mark(id: id(n), from: .before(id: id(low)), to: .after(id: id(low + 999)), name: "suggest-insert:l-1", value: .some("1"))
+    }
+    let changes: [wisp_crdt.Change] = [
+        .insert(id: id(1), after: nil, text: word), .insert(id: id(1_001), after: nil, text: word), over(2_001, 1), over(2_002, 1_001), .insert(id: id(2_003), after: nil, text: word),
+        over(3_003, 2_003),
+    ]
+    let batch = changes.enumerated().map { pair in wisp_crdt.Operation(site: "l", seq: pair.0 + 1, change: pair.1) }
+    #expect(wouldCount(batch, as: .commenter, after: []))
+    let parts = inParts(batch, limit: 2_500)
+    #expect(parts.map { part in part.count } == [4, 2])
+    #expect(parts.flatMap { part in part } == batch)
+}
+
+@Test
+func aRevisionBetweenTextAndItsMarkStillShowsAProposal() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    _ = desk.proposes(" and")
+    // Anyone can ask for any position, not only those in the list of revisions.
+    let names = desk.document.rendered(at: desk.history().count - 1).runs.map { run in run.attributes.keys() }
+    #expect(names == [[], [desk.named(desk.lin, "insert")], []])
+}

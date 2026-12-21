@@ -1,4 +1,4 @@
-module Style exposing (Attributes, Wanted, clean, colours, everyName, grows, inlineNames, isComment, match, paragraphNames)
+module Style exposing (Attributes, Wanted, clean, colours, everyName, grows, inlineNames, isComment, isContent, match, matchWith, paragraphNames)
 
 {-| The attributes the editor understands, and how to change a stretch of text
 from the attributes it has to the ones it should have.
@@ -41,6 +41,14 @@ everyName =
 colours : List String
 colours =
     [ "red", "orange", "green", "blue", "purple", "gray" ]
+
+
+{-| Whether an attribute says what is there, a picture or a cell, and not how it
+looks. Those cannot be suggested.
+-}
+isContent : String -> Bool
+isContent name =
+    List.member name [ "image", "alt", "width", "cell", "head" ]
 
 
 isComment : String -> Bool
@@ -106,7 +114,14 @@ is for the last paragraph, when it matters. Attributes not in `names` are left
 alone.
 -}
 match : String -> List String -> { wanted : List Wanted, ending : Maybe Attributes } -> Text -> ( Text, List Operation )
-match site names { wanted, ending } doc =
+match site =
+    matchWith (\change -> Text.format site { position = change.from, count = change.to - change.from, name = change.name, value = change.value, grows = grows change.name })
+
+
+{-| As `match`, with the caller deciding how to set an attribute.
+-}
+matchWith : (Difference -> Text -> ( Text, List Operation )) -> List String -> { wanted : List Wanted, ending : Maybe Attributes } -> Text -> ( Text, List Operation )
+matchWith put names { wanted, ending } doc =
     let
         drawing =
             Text.drawing doc
@@ -142,14 +157,7 @@ match site names { wanted, ending } doc =
         set change ( current, done ) =
             let
                 ( next, operations ) =
-                    Text.format site
-                        { position = change.from
-                        , count = change.to - change.from
-                        , name = change.name
-                        , value = change.value
-                        , grows = grows change.name
-                        }
-                        current
+                    put change current
             in
             ( next, done ++ operations )
     in
@@ -220,7 +228,11 @@ lineBreaks drawing =
         |> List.reverse
 
 
-differences : String -> List Cell -> List { name : String, from : Int, to : Int, value : Maybe String }
+type alias Difference =
+    { name : String, from : Int, to : Int, value : Maybe String }
+
+
+differences : String -> List Cell -> List Difference
 differences name cells =
     let
         step cell done =

@@ -1,14 +1,18 @@
-module Rewind exposing (redo, restore, undo)
+module Rewind exposing (redo, restore, settle, undo)
 
 {-| Going back: undo and redo of our own edits, and restoring a revision. All of
-it is new edits, sent like any others.
+it is new edits, sent like any others. Settling suggestions is here too, since
+it can be undone in one step.
 -}
 
+import Decide exposing (Verdict)
 import Dict
+import Operation exposing (Operation)
 import Protocol exposing (ClientMessage)
 import Restore exposing (Revision)
 import Screen
-import Session exposing (Session, canEdit, change, commit)
+import Session exposing (Session, canComment, canEdit, change, commit)
+import Suggest.Mark
 import Text exposing (Text)
 import Undo exposing (Undo)
 
@@ -16,29 +20,54 @@ import Undo exposing (Undo)
 {-| Return to an earlier revision, as one step that can be undone.
 -}
 restore : Revision -> Session -> ( Session, List ClientMessage )
-restore revision session =
+restore revision =
+    undoable (\site -> Restore.restore site revision)
+
+
+{-| Accept, reject or withdraw a suggestion, or every one when it has no name.
+This works from the text on screen, so nothing is accepted unseen.
+-}
+settle : Verdict -> Maybe String -> Session -> ( Session, List ClientMessage )
+settle verdict name session =
+    let
+        seen =
+            Screen.current session.screen
+
+        chosen each =
+            name == Nothing || name == Just each
+
+        decided site doc =
+            Decide.decide site verdict chosen seen
+                |> Tuple.second
+                |> (\operations -> ( Text.apply operations doc, operations ))
+    in
+    undoable decided session
+
+
+undoable : (String -> Text -> ( Text, List Operation )) -> Session -> ( Session, List ClientMessage )
+undoable make session =
     let
         ( next, messages ) =
-            change (\site -> Restore.restore site revision) session
+            change make session
     in
     ( { next | undo = Undo.record 0 (List.drop (List.length session.unconfirmed) next.unconfirmed) session.undo }, messages )
 
 
 undo : Session -> ( Session, List ClientMessage )
 undo =
-    travel Undo.undo
+    travel Undo.undoAs
 
 
 redo : Session -> ( Session, List ClientMessage )
 redo =
-    travel Undo.redo
+    travel Undo.redoAs
 
 
-travel : (String -> Undo -> Text -> Maybe Undo.Reversal) -> Session -> ( Session, List ClientMessage )
+travel : (Undo.By -> Undo -> Text -> Maybe Undo.Reversal) -> Session -> ( Session, List ClientMessage )
 travel step session =
-    case ( canEdit session, session.identity ) of
+    case ( canComment session, session.identity ) of
         ( True, Just identity ) ->
-            case step identity.site session.undo session.screen.doc of
+            case step { site = identity.site, strictly = not (canEdit session), mine = Suggest.Mark.mine session } session.undo session.screen.doc of
                 Just back ->
                     let
                         select { from, to } =

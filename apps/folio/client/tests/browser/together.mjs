@@ -74,13 +74,13 @@ export const accessChangesApplyAtOnce = async (world) => {
   await ada.type("shared words");
   await both(ada, lin, "shared words");
   assert.equal(await changeRole(ada, "lin", "commenter"), 200);
-  await lin.sees("You can now read and comment");
+  await lin.sees("You can now comment and suggest changes");
+  // From now on what they type is a suggestion.
   await lin.select(0);
   await lin.type("x");
+  await until("a suggestion", () => ada.run(`document.querySelector("ins")?.textContent === "x"`));
   await lin.press("Backspace");
-  await lin.press("Enter");
-  await lin.paste({ "text/plain": "nope" });
-  assert.equal(await lin.text(), "shared words");
+  await both(ada, lin, "shared words");
   await lin.selectWords("shared");
   await lin.click("Comment");
   await lin.fill("#new-comment", "From a commenter");
@@ -133,6 +133,8 @@ export const comments = async (world) => {
   await lin.click("1 resolved");
   await lin.click("Reopen");
   await until("the anchor again", () => ada.run(`!!document.querySelector(".anchor.open")`));
+  // Lin's thread moves out of the resolved list, and its buttons with it.
+  await until("the thread to reopen", () => lin.run(`!!document.querySelector(".anchor.open") && ![...document.querySelectorAll("button")].some((each) => each.textContent === "Reopen")`));
   await lin.click("Delete");
   await until("one message", () => ada.run(`document.querySelectorAll(".messages li").length === 1`));
   await ada.selectWords("worth ");

@@ -1,4 +1,4 @@
-module Grid exposing (Cell, Grid, Rectangle, at, cellAt, grids, picked, recordKey, removed, rowStart, spot)
+module Grid exposing (Cell, Grid, Rectangle, at, cellAt, grids, picked, ranges, recordKey, removed, rowStart, spot)
 
 {-| Where the tables in a document are, worked out from what each paragraph says
 about itself. Nothing else is stored, so there is no history in which a table is
@@ -207,6 +207,14 @@ picked range grid =
             )
             (cellAt range.from grid)
             (cellAt range.to grid)
+
+
+{-| The text of each cell in a block, one paragraph at a time.
+-}
+ranges : Grid -> Rectangle -> List Range
+ranges grid { rows, columns } =
+    List.filter (\cell -> List.member cell.row rows && List.member cell.column columns) grid.cells
+        |> List.map (\{ paragraph } -> { from = paragraph.start, to = paragraph.end })
 
 
 between : String -> String -> List String -> List String

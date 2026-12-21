@@ -49,17 +49,16 @@ class FolioEditor extends HTMLElement {
     this.observer.disconnect();
   }
 
-  // "edit", "comment" or "read". Someone who may only comment still gets a
-  // caret, so that they can select text with the keyboard.
+  // "edit", "suggest" or "read". Elm decides what an intent becomes, so
+  // suggesting differs here only in where deleting starts from.
   set mode(kind) {
     this.kind = kind;
     const { root } = this;
     root.contentEditable = kind === "read" ? "false" : "true";
     root.setAttribute("role", kind === "read" ? "document" : "textbox");
     if (kind === "read") root.removeAttribute("aria-multiline"); else root.setAttribute("aria-multiline", "true");
-    if (kind === "edit") root.setAttribute("aria-description", "In a table, Tab goes to the next cell. Press Escape and then Tab to leave the text."); else root.removeAttribute("aria-description");
-    if (kind === "comment") root.setAttribute("aria-readonly", "true"); else root.removeAttribute("aria-readonly");
-    root.inputMode = kind === "comment" ? "none" : "";
+    root.setAttribute("aria-label", kind === "suggest" ? "Document text. Your changes are suggestions." : "Document text");
+    if (kind === "read") root.removeAttribute("aria-description"); else root.setAttribute("aria-description", "In a table, Tab goes to the next cell. Press Escape and then Tab to leave the text.");
     root.tabIndex = 0;
   }
 
@@ -113,12 +112,15 @@ class FolioEditor extends HTMLElement {
     if (!quietly) this.report();
   }
 
-  // Make the cell that the caret is in, when no one has written there yet.
+  // Make the cell that the caret is in, when no one has written there yet. False
+  // when nothing can be written there.
   fillCell() {
     const { focusNode, isCollapsed } = getSelection();
     const blank = isCollapsed && (focusNode?.closest ? focusNode : focusNode?.parentElement)?.closest("[data-cell]");
     const block = blank && this.shown.blocks.find((each) => each.table && each.element.contains(blank));
-    if (block) this.makeCell(block, blank.dataset.cell);
+    // Whoever may only suggest cannot change a table, and this would.
+    if (block && this.kind === "edit") this.makeCell(block, blank.dataset.cell);
+    return !block || this.kind === "edit";
   }
 
   // The position says which table, since one that was cut in two has its name twice.
@@ -198,7 +200,7 @@ class FolioEditor extends HTMLElement {
   // --- Intents
 
   intend(kind, { from, to }, more) {
-    if (this.kind !== "edit" || !this.shown) return;
+    if (this.kind === "read" || !this.shown) return;
     this.dispatchEvent(new CustomEvent("intent", { bubbles: true, detail: { kind, from, to, revision: this.shown.revision, time: performance.now(), ...more } }));
   }
 
@@ -218,7 +220,8 @@ class FolioEditor extends HTMLElement {
     const here = placeInTable(this.shown, this.selection?.head ?? 0);
     const { block, at } = here;
     const next = block.cells[at + step];
-    if (!next && step < 0) return;
+    const missing = next ? !next.paragraphs.length : true;
+    if (missing && (this.kind !== "edit" || (!next && step < 0))) return;
     if (!next) this.intend("next-row", this.range());
     else if (!next.paragraphs.length) this.makeCell(block, next.address);
     else {
@@ -242,8 +245,7 @@ class FolioEditor extends HTMLElement {
     // is read back when it has finished.
     if (event.isComposing || /Composition/.test(inputType) || !event.cancelable) return;
     event.preventDefault();
-    if (this.kind !== "edit") return;
-    this.fillCell();
+    if (this.kind === "read" || !this.fillCell()) return;
     this.readSelection(true);
     const range = this.range();
     const target = event.getTargetRanges?.()[0];
@@ -274,18 +276,22 @@ class FolioEditor extends HTMLElement {
 
   erase(inputType, range, aimed) {
     if (range.to > range.from) return this.intend("remove", range);
-    const at = range.from;
+    // Text proposed for removal is still there, so step over it.
+    const back = /Backward/.test(inputType);
+    const suggesting = this.kind === "suggest";
+    const at = suggesting ? this.shown.pastRemovals(range.from, back ? -1 : 1) : range.from;
+    const ahead = suggesting ? "remove-forward" : "remove";
     const paragraph = this.shown.paragraphs[this.shown.indexAt(at)];
     const text = paragraphText(paragraph);
     const split = unitsFor(text, at - paragraph.start);
-    if (/Backward/.test(inputType)) {
+    if (back) {
       if (at === paragraph.start) return this.intend("backspace", { from: Math.max(0, at - 1), to: at });
       if (/Content/.test(inputType) || !aimed || aimed.from >= at) return this.intend("backspace", { from: at - characterBefore(text.slice(0, split)), to: at });
       return this.intend("remove", { from: aimed.from, to: at });
     }
-    if (at === paragraph.start + paragraph.size) return this.intend("remove", { from: at, to: Math.min(this.shown.size, at + 1) });
-    if (/Content/.test(inputType) || !aimed || aimed.to <= at) return this.intend("remove", { from: at, to: at + characterAfter(text.slice(split)) });
-    this.intend("remove", { from: at, to: aimed.to });
+    if (at === paragraph.start + paragraph.size) return this.intend(ahead, { from: at, to: Math.min(this.shown.size, at + 1) });
+    if (/Content/.test(inputType) || !aimed || aimed.to <= at) return this.intend(ahead, { from: at, to: at + characterAfter(text.slice(split)) });
+    this.intend(ahead, { from: at, to: aimed.to });
   }
 
   onkeydown(event) {
@@ -296,7 +302,7 @@ class FolioEditor extends HTMLElement {
     if (event.key === "Escape") { this.leaving = true; return; }
     if (event.key === "Tab" && this.leaving) return;
     if (event.key !== "Shift") this.leaving = false;
-    if (event.key === "Tab" && this.kind === "edit") {
+    if (event.key === "Tab" && this.kind !== "read") {
       this.readSelection(true);
       if (placeInTable(this.shown, this.range().from)) return done(() => this.moveCell(event.shiftKey ? -1 : 1));
       const { block, indent } = this.shown.paragraphs[this.shown.indexAt(this.range().from)].style;
@@ -386,7 +392,7 @@ class FolioEditor extends HTMLElement {
 
   onpaste(event) {
     event.preventDefault();
-    this.fillCell();
+    if (this.kind === "read" || !this.fillCell()) return;
     this.readSelection(true);
     this.take(event.clipboardData, this.range());
   }
@@ -398,7 +404,12 @@ class FolioEditor extends HTMLElement {
     const files = [...data.files].filter((file) => file.type.startsWith("image/"));
     // Copying a picture gives both the file and some HTML around its address.
     const isPicture = files.length && !pasted.runs.some((run) => (run.text !== imageChar || run.attributes.image) && run.text.trim());
-    if (isPicture || pasted.runs.some((run) => run.source)) {
+    if (this.kind === "suggest" && (isPicture || pasted.runs.some((run) => run.source))) {
+      this.uploads.tell("Pictures cannot be suggested. Ask someone who can edit to add them.");
+      if (isPicture) return;
+      pasted.runs = pasted.runs.filter((run) => !run.source);
+      if (pasted.runs.length) this.intend("paste", range, pasted);
+    } else if (isPicture || pasted.runs.some((run) => run.source)) {
       if (isPicture) this.uploads.addFiles(files, range); else this.uploads.addText(pasted, range);
     } else if (paragraphs.length) this.intend("paste", range, pasted);
     else {
@@ -427,7 +438,7 @@ class FolioEditor extends HTMLElement {
   // named before either happened, so only dropping from elsewhere is offered.
   ondragstart(event) { event.preventDefault(); }
 
-  ondragover(event) { if (this.kind === "edit") event.preventDefault(); }
+  ondragover(event) { if (this.kind !== "read") event.preventDefault(); }
 
   ondrop(event) {
     event.preventDefault();
@@ -448,11 +459,15 @@ class FolioEditor extends HTMLElement {
     const link = event.target.closest("a");
     if (link) {
       event.preventDefault();
-      if (this.kind !== "edit" || event.metaKey || event.ctrlKey) open(link.href, "_blank", "noopener,noreferrer");
+      if (this.kind === "read" || event.metaKey || event.ctrlKey) open(link.href, "_blank", "noopener,noreferrer");
       return;
     }
     const anchor = event.target.closest(".anchor.open");
-    if (anchor && getSelection().isCollapsed) {
+    const suggested = event.target.closest(".text .suggested");
+    // Of a suggestion and a comment, the one drawn closer to the words.
+    if (suggested && !(anchor && suggested.contains(anchor)) && getSelection().isCollapsed) {
+      this.dispatchEvent(new CustomEvent("press-comment", { detail: { thread: JSON.parse(suggested.dataset.suggestions)[0] } }));
+    } else if (anchor && getSelection().isCollapsed) {
       const open = JSON.parse(anchor.dataset.threads).filter((thread) => this.openThreads?.has(thread));
       this.dispatchEvent(new CustomEvent("press-comment", { detail: { thread: open[open.length - 1] } }));
     }

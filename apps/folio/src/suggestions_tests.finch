@@ -1,0 +1,394 @@
+// Attempts to get past the rule that a commenter's text is only a suggestion.
+// Each goes through a real document, as if from a browser that lies.
+
+struct Room {
+    let document: Document
+    let ada: Peer
+    let lin: Peer
+}
+
+// Whether all of a batch would count after this history, whose edits are by
+// commenters unless `before` says otherwise.
+func wouldCount(_ batch: [wisp_crdt.Operation], as role: Role, after history: [wisp_crdt.Operation], before: Role = .commenter) -> Bool {
+    let site = batch[0].site
+    let past = history.map { op in Entry.of(op, by: op.site, as: .some(if op.site == site { before } else { .owner })) }
+    let new = batch.map { op in Entry.of(op, by: op.site, as: .some(role)) }
+    return verdicts(past.appending(contentsOf: new)).dropFirst(past.count).allSatisfy { counts in counts }
+}
+
+// Ada owns the document, which reads "one two three", and Lin may comment.
+func desk() -> Room? {
+    guard let store = Store.open(":memory:").ok() else { return nil }
+    let owner = person(store, "ada")
+    let guest = person(store, "lin")
+    let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")
+    #expect(store.share(id, with: guest, as: .some(.commenter)).isOk)
+    guard let document = Library.over(store)
+        .document(id)
+        .ok() else { return nil }
+    let desk = Room(document: document, ada: enter(document, store, owner), lin: enter(document, store, guest))
+    #expect(desk.sends(desk.ada, [insertion("one two three", after: nil)]) == .ok(()))
+    return .some(desk)
+}
+
+// A change that still needs its place in the history. Characters are named by
+// how far from the batch's first new id they are, or exactly.
+enum Craft {
+    case insert(String, wisp_crdt.CharId?)
+    case mark(String, String?, wisp_crdt.Edge, wisp_crdt.Edge)
+    case delete([wisp_crdt.Span])
+    case put(String, String?)
+}
+
+func insertion(_ text: String, after: wisp_crdt.CharId?) -> Craft { .insert(text, after) }
+
+impl Room {
+    func history() -> [wisp_crdt.Operation] { self.document.history().map { saved in saved.operation } }
+
+    // The next id anyone would use.
+    func next() -> Int {
+        self.history().reduce(0) { highest, op in highest.max(match op.change {
+            case let .insert(id, _, text) => id.counter + text.scalars.toArray().count - 1
+            case let .mark(id, _, _, _, _) => id.counter
+            case let .put(id, _, _) => id.counter
+            case .delete(_) => 0
+        }) } + 1
+    }
+
+    func numbered(_ peer: Peer, _ crafts: [Craft]) -> [wisp_crdt.Operation] {
+        let site = peer.identity.site
+        var seq = self.history().filter { op in op.site == site }.count
+        var counter = self.next()
+        var result: [wisp_crdt.Operation] = []
+        for craft in crafts {
+            let id = wisp_crdt.CharId(counter: counter, site: site)
+            seq += 1
+            let change: wisp_crdt.Change = match craft {
+                case let .insert(text, after) => .insert(id: id, after: after, text: text)
+                case let .mark(name, value, from, to) => .mark(id: id, from: from, to: to, name: name, value: value)
+                case let .delete(spans) => .delete(spans: spans)
+                case let .put(key, value) => .put(id: id, key: key, value: value)
+            }
+            match craft {
+                case let .insert(text, _) => { counter += text.scalars.toArray().count }
+                case .delete(_) => {}
+                case _ => { counter += 1 }
+            }
+            result = result.appending(wisp_crdt.Operation(site: site, seq: seq, change: change))
+        }
+        return result
+    }
+
+    func sends(_ peer: Peer, _ crafts: [Craft]) -> Result<Void, EditError> {
+        self.document.edit(self.numbered(peer, crafts), from: peer)
+    }
+
+    // Lin tries this, and nothing may come of it.
+    func refuses(_ crafts: [Craft]) -> Bool {
+        let before = self.history().count
+        return self.sends(self.lin, crafts) == .err(.forbidden) && self.history().count == before
+    }
+
+    func at(_ peer: Peer, _ counter: Int) -> wisp_crdt.CharId { wisp_crdt.CharId(counter: counter, site: peer.identity.site) }
+
+    func over(_ peer: Peer, _ low: Int, _ high: Int, _ name: String, _ value: String?) -> Craft {
+        .mark(name, value, .before(id: self.at(peer, low)), .after(id: self.at(peer, high)))
+    }
+
+    func cut(_ peer: Peer, _ low: Int, _ count: Int) -> Craft {
+        .delete([wisp_crdt.Span(start: self.at(peer, low), length: count)])
+    }
+
+    // The name of a suggestion by this person, as in "suggest-insert:<name>".
+    func named(_ peer: Peer, _ kind: String, _ number: Int = 1) -> String { "suggest-\(kind):\(peer.identity.site)-\(number)" }
+
+    // Lin proposes a word after Ada's third letter. Answers with its first id.
+    func proposes(_ text: String) -> Int {
+        let first = self.next()
+        let last = first + text.scalars.toArray().count - 1
+        #expect(self.sends(self.lin, [
+            insertion(text, after: .some(self.at(self.ada, 3))), self.over(self.lin, first, last, self.named(self.lin, "insert"), .some("7"))
+        ]) == .ok(()))
+        return first
+    }
+
+    func accepts(_ low: Int, _ high: Int) -> Bool {
+        self.sends(self.ada, [self.over(self.lin, low, high, self.named(self.lin, "insert"), nil)]).isOk
+    }
+
+    func shape() -> [String] {
+        self.document.rendered(at: self.history().count).runs.map { run in
+            let names = run.attributes.keys().map { name in name.split(separator: ":")[0] }.sorted()
+                .join(" ")
+            return if names.isEmpty { run.text } else { "\(run.text)[\(names)]" }
+        }
+    }
+}
+
+@Test
+func aCommenterMaySuggestAndWithdraw() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    let first = desk.proposes(" and")
+    #expect(desk.shape() == ["one", " and[suggest-insert]", " two three"])
+    #expect(desk.sends(desk.lin, [desk.over(desk.ada, 5, 7, desk.named(desk.lin, "delete"), .some("8"))]).isOk)
+    #expect(desk.sends(desk.lin, [desk.over(desk.ada, 9, 13, desk.named(desk.lin, "format"), .some(#"{"at":9,"set":{"bold":"on","link":null}}"#))]).isOk)
+    #expect(desk.shape() == ["one", " and[suggest-insert]", " ", "two[suggest-delete]", " ", "three[suggest-format]"])
+    #expect(desk.document.contents() == "one and two three")
+    // Part of their own text, then the rest of the suggestion.
+    #expect(desk.sends(desk.lin, [desk.cut(desk.lin, first + 1, 2)]).isOk)
+    #expect(desk.sends(desk.lin, [
+        desk.cut(desk.lin, first, 4), desk.over(desk.ada, 5, 7, desk.named(desk.lin, "delete"), nil), desk.over(desk.ada, 9, 13, desk.named(desk.lin, "format"), nil),
+        .put("suggestion/\(desk.lin.identity.site)-1/decision", .some("withdrawn"))
+    ]).isOk)
+    #expect(desk.shape() == ["one two three"])
+}
+
+@Test
+func textMustArriveWithItsMark() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    let n = desk.next()
+    let mine = desk.named(desk.lin, "insert")
+    let after: wisp_crdt.CharId? = .some(desk.at(desk.ada, 3))
+    let word = insertion("abc", after: after)
+    #expect(desk.refuses([word]))
+    // Split over two batches: the first half never gets in.
+    #expect(desk.sends(desk.lin, [desk.over(desk.lin, n, n + 2, mine, .some("1"))]) == .err(.refused(.outOfOrder)))
+    // The mark before its text.
+    #expect(desk.sends(desk.lin, [desk.over(desk.lin, n + 1, n + 3, mine, .some("1")), word]) == .err(.refused(.outOfOrder)))
+    // Marks that fall short, reach too far, or are cleared.
+    #expect(desk.refuses([word, desk.over(desk.lin, n, n + 1, mine, .some("1"))]))
+    #expect(desk.refuses([word, desk.over(desk.lin, n + 1, n + 2, mine, .some("1"))]))
+    #expect(desk.refuses([word, .mark(mine, .some("1"), .before(id: desk.at(desk.lin, n)), .end)]))
+    #expect(desk.refuses([word, .mark(mine, .some("1"), .before(id: desk.at(desk.ada, 1)), .after(id: desk.at(desk.lin, n + 2)))]))
+    #expect(desk.refuses([word, .mark(mine, .some("1"), .before(id: desk.at(desk.lin, n)), .before(id: desk.at(desk.ada, 4)))]))
+    #expect(desk.refuses([word, .mark(mine, .some("1"), .after(id: desk.at(desk.lin, n)), .after(id: desk.at(desk.lin, n + 2)))]))
+    #expect(desk.refuses([word, desk.over(desk.lin, n, n + 2, mine, nil)]))
+    #expect(desk.refuses([word, desk.over(desk.lin, n, n + 2, mine, .some("1")), desk.over(desk.lin, n, n + 2, mine, nil)]))
+    // Two insertions and one mark, and a claim on what someone else wrote.
+    #expect(desk.refuses([word, insertion("d", after: after), desk.over(desk.lin, n, n + 2, mine, .some("1"))]))
+    #expect(desk.refuses([desk.over(desk.ada, 1, 3, mine, .some("1"))]))
+    #expect(desk.refuses([word, desk.over(desk.lin, n, n + 2, mine, .some("1")), desk.over(desk.ada, 1, 3, mine, .some("1"))]))
+    // The same text claimed twice, or by something that is not a suggestion.
+    #expect(desk.refuses([word, desk.over(desk.lin, n, n + 2, mine, .some("1")), desk.over(desk.lin, n, n + 2, desk.named(desk.lin, "insert", 2), .some("1"))]))
+    for name in ["suggest-insert:", "suggest-insert:x", "suggest-insert:\(desk.lin.identity.site)", "suggest-insert:\(desk.lin.identity.site)-1:x", "suggest-other:\(desk.lin.identity.site)-1", "suggest-delete:\(desk.lin.identity.site)-1", "comment:t"] {
+        #expect(desk.refuses([word, desk.over(desk.lin, n, n + 2, name, .some("1"))]))
+    }
+    for value in ["", "on", "-1", "1e3", "1234567890123456"] {
+        #expect(desk.refuses([word, desk.over(desk.lin, n, n + 2, mine, .some(value))]))
+    }
+    #expect(desk.document.contents() == "one two three")
+    // Nothing above used up a number, and the honest one still fits.
+    #expect(desk.proposes("abc") == n)
+}
+
+@Test
+func aSuggestionBelongsToItsAuthor() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    let n = desk.next()
+    let word = insertion("abc", after: .some(desk.at(desk.ada, 3)))
+    // In Ada's name.
+    #expect(desk.refuses([word, desk.over(desk.lin, n, n + 2, desk.named(desk.ada, "insert"), .some("1"))]))
+    // Ada suggests too. Lin may not clear, narrow, take over, extend or remove it.
+    let hers = desk.named(desk.ada, "insert")
+    let struck = desk.named(desk.ada, "delete")
+    let looks = desk.named(desk.ada, "format")
+    #expect(desk.sends(desk.ada, [
+        insertion("new", after: .some(desk.at(desk.ada, 3))), desk.over(desk.ada, n, n + 2, hers, .some("1")), desk.over(desk.ada, 1, 3, struck, .some("1")),
+        desk.over(desk.ada, 1, 3, looks, .some(#"{"at":1,"set":{"bold":"on"}}"#))
+    ]).isOk)
+    for name in [hers, struck, looks] {
+        #expect(desk.refuses([desk.over(desk.ada, 1, 3, name, nil)]))
+        #expect(desk.refuses([desk.over(desk.ada, n, n + 2, name, nil)]))
+        #expect(desk.refuses([desk.over(desk.ada, n, n + 2, name, .some("1"))]))
+    }
+    #expect(desk.refuses([desk.over(desk.ada, n, n + 2, desk.named(desk.lin, "insert"), .some("1"))]))
+    #expect(desk.refuses([desk.cut(desk.ada, n, 3)]))
+    let site = desk.ada.identity.site
+    for value in ["accepted", "rejected", "withdrawn"] { #expect(desk.refuses([.put("suggestion/\(site)-1/decision", .some(value))])) }
+    #expect(desk.refuses([.put("suggestion/\(site)-1/reply/\(site)/1", .some("forged"))]))
+    #expect(desk.sends(desk.lin, [.put("suggestion/\(site)-1/reply/\(desk.lin.identity.site)/1", .some("why?"))]).isOk)
+    #expect(desk.shape() == ["one[suggest-delete suggest-format]", "new[suggest-insert]", " two three"])
+}
+
+@Test
+func aSuggestionInsideAnotherStaysSeparate() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    let n = desk.next()
+    #expect(desk.sends(desk.ada, [insertion("abcd", after: .some(desk.at(desk.ada, 3))), desk.over(desk.ada, n, n + 3, desk.named(desk.ada, "insert"), .some("1"))]).isOk)
+    let inside = desk.next()
+    let word = insertion("XY", after: .some(desk.at(desk.ada, n + 1)))
+    #expect(desk.refuses([word]))
+    #expect(desk.refuses([word, .mark(desk.named(desk.lin, "insert"), .some("1"), .before(id: desk.at(desk.ada, n)), .after(id: desk.at(desk.ada, n + 3)))]))
+    #expect(desk.sends(desk.lin, [word, desk.over(desk.lin, inside, inside + 1, desk.named(desk.lin, "insert"), .some("1"))]).isOk)
+    // Accepting the outer one leaves the inner one proposed, and Lin may still
+    // take back only the inner one.
+    #expect(desk.sends(desk.ada, [desk.over(desk.ada, n, n + 3, desk.named(desk.ada, "insert"), nil)]).isOk)
+    #expect(desk.shape() == ["oneab", "XY[suggest-insert]", "cd two three"])
+    #expect(desk.refuses([desk.cut(desk.lin, inside, 2), desk.cut(desk.ada, n, 1)]))
+    #expect(desk.sends(desk.lin, [desk.cut(desk.lin, inside, 2)]).isOk)
+    #expect(desk.document.contents() == "oneabcd two three")
+}
+
+@Test
+func acceptedTextIsOutOfReach() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    let first = desk.proposes("abcd")
+    let mine = desk.named(desk.lin, "insert")
+    #expect(desk.refuses([desk.over(desk.lin, first, first + 3, mine, nil)]))
+    #expect(desk.refuses([.put("suggestion/\(desk.lin.identity.site)-1/decision", .some("accepted"))]))
+    #expect(desk.accepts(first, first + 1))
+    #expect(desk.shape() == ["one", "ab", "cd[suggest-insert]", " two three"])
+    #expect(desk.refuses([desk.cut(desk.lin, first, 1)]))
+    #expect(desk.refuses([desk.cut(desk.lin, first + 1, 2)]))
+    #expect(desk.refuses([desk.cut(desk.lin, first + 2, 2), desk.cut(desk.lin, first, 4)]))
+    // Claiming it again, under the old name or a new one, to delete it after.
+    for name in [mine, desk.named(desk.lin, "insert", 2)] {
+        #expect(desk.refuses([desk.over(desk.lin, first, first + 1, name, .some("1"))]))
+        #expect(desk.refuses([desk.over(desk.lin, first, first + 1, name, .some("1")), desk.cut(desk.lin, first, 2)]))
+    }
+    #expect(desk.sends(desk.lin, [desk.cut(desk.lin, first + 2, 2)]).isOk)
+    #expect(desk.document.contents() == "oneab two three")
+    // An old name on new text is a new proposal, not accepted already.
+    let again = desk.proposes("ef")
+    #expect(desk.shape() == ["one", "ef[suggest-insert]", "ab", " two three"])
+    #expect(desk.sends(desk.lin, [desk.cut(desk.lin, again, 2)]).isOk)
+}
+
+@Test
+func acceptingCannotCoverWordsNobodySaw() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    let first = desk.proposes("ac")
+    // Lin adds a letter in the middle while Ada accepts what she sees. Ada's
+    // clock is ahead, so in place and in age her mark covers the letter.
+    let late = desk.next()
+    #expect(desk.sends(desk.lin, [insertion("b", after: .some(desk.at(desk.lin, first))), desk.over(desk.lin, late, late, desk.named(desk.lin, "insert"), .some("1"))]).isOk)
+    #expect(desk.accepts(first, first + 1))
+    #expect(desk.shape() == ["one", "a", "b[suggest-insert]", "c", " two three"])
+}
+
+@Test
+func otherPeoplesTextIsOutOfReach() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    let n = desk.next()
+    #expect(desk.refuses([desk.cut(desk.ada, 1, 3)]))
+    #expect(desk.refuses([.delete([wisp_crdt.Span(start: desk.at(desk.ada, 1), length: 1)])]))
+    for name in ["bold", "block", "link"] { #expect(desk.refuses([desk.over(desk.ada, 1, 3, name, .some("on"))])) }
+    #expect(desk.refuses([.mark("block", .some("h1"), .end, .end)]))
+    #expect(desk.refuses([.put("title", .some("Mine"))]))
+    // New text may have a look, which must not spill over its edges.
+    let word = insertion("abc", after: .some(desk.at(desk.ada, 3)))
+    let marked = desk.over(desk.lin, n, n + 2, desk.named(desk.lin, "insert"), .some("1"))
+    #expect(desk.refuses([word, marked, .mark("bold", .some("on"), .before(id: desk.at(desk.lin, n)), .before(id: desk.at(desk.ada, 4)))]))
+    #expect(desk.refuses([word, marked, .mark("bold", .some("on"), .before(id: desk.at(desk.lin, n)), .end)]))
+    #expect(desk.refuses([word, marked, .mark("bold", .some("on"), .before(id: desk.at(desk.ada, 1)), .after(id: desk.at(desk.lin, n)))]))
+    #expect(desk.refuses([word, marked, desk.over(desk.lin, n, n + 2, "onclick", .some("x"))]))
+    // From one insertion to another, with Ada's words between them.
+    let last = insertion("z", after: .some(desk.at(desk.ada, 13)))
+    #expect(desk.refuses([word, last, desk.over(desk.lin, n, n + 3, desk.named(desk.lin, "insert"), .some("1")), desk.over(desk.lin, n, n + 3, "bold", .some("on"))]))
+    #expect(desk.sends(desk.lin, [word, marked, desk.over(desk.lin, n + 1, n + 2, "bold", .some("on"))]).isOk)
+    #expect(desk.shape() == ["one", "a[suggest-insert]", "bc[bold suggest-insert]", " two three"])
+    // The same look later would be an edit, even to their own text.
+    #expect(desk.refuses([desk.over(desk.lin, n, n, "bold", .some("on"))]))
+}
+
+@Test
+func hugeNumbersAreRefusedBeforeAnyArithmetic() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    let most = 9_223_372_036_854_775_807
+    #expect(desk.sends(desk.lin, [desk.cut(desk.lin, 1, most)]).isErr)
+    #expect(desk.sends(desk.lin, [desk.cut(desk.lin, most, 1)]).isErr)
+    #expect(desk.sends(desk.lin, [desk.over(desk.lin, 1, most, desk.named(desk.lin, "delete"), .some("1"))]).isErr)
+    #expect(desk.sends(desk.lin, [desk.over(desk.ada, 3, 1, desk.named(desk.lin, "delete"), .some("1"))]) == .err(.forbidden))
+    #expect(desk.sends(desk.lin, [desk.over(desk.ada, 1, 3, desk.named(desk.lin, "format"), .some(#"{"at":1,"set":{"onclick":"x"}}"#))]) == .err(.forbidden))
+    #expect(desk.document.contents() == "one two three")
+}
+
+@Test
+func aDemotedEditorKeepsNoHoldOnTheirText() {
+    // Lin wrote this text while an editor, so it was never a proposal.
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    let n = desk.next()
+    let operations = desk.numbered(desk.lin, [insertion("mine", after: nil)])
+    let history = desk.history().appending(contentsOf: operations)
+    let site = desk.lin.identity.site
+    let cut = wisp_crdt.Operation(site: site, seq: 2, change: .delete(spans: [wisp_crdt.Span(start: desk.at(desk.lin, n), length: 4)]))
+    #expect(wouldCount([cut], as: .editor, after: history, before: .editor))
+    #expect(!wouldCount([cut], as: .commenter, after: history, before: .editor))
+    #expect(!wouldCount(desk.numbered(desk.lin, [insertion("x", after: nil), desk.over(desk.lin, n, n, desk.named(desk.lin, "insert"), .some("1"))]), as: .viewer, after: history, before: .editor))
+}
+
+@Test
+func theVerdictDoesNotDependOnTheOrderOfHistory() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    let first = desk.proposes("abcd")
+    #expect(desk.accepts(first, first + 1))
+    let site = desk.lin.identity.site
+    let cut = { (low: Int) -> [wisp_crdt.Operation] in desk.numbered(desk.lin, [desk.cut(desk.lin, low, 1)]) }
+    // Another server may have learned of the acceptance before the proposal.
+    let backwards = desk.history().reversed()
+    for history in [desk.history(), backwards] {
+        #expect(!wouldCount(cut(first), as: .commenter, after: history))
+        #expect(wouldCount(cut(first + 2), as: .commenter, after: history))
+    }
+}
+
+@Test
+func exportsLeaveProposalsOut() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    _ = desk.proposes(" and")
+    #expect(desk.sends(desk.lin, [desk.over(desk.ada, 5, 7, desk.named(desk.lin, "delete"), .some("8"))]).isOk)
+    let settled = desk.document.shown()
+    #expect(settled.runs.map { run in run.text }.join("") == "one two three")
+    #expect(settled.runs.allSatisfy { run in run.attributes.isEmpty })
+    // The activity list calls it a suggestion, not an edit.
+    let kinds = desk.document.activity().unwrapOr([]).map { event in event.kind }
+    #expect(kinds == ["edited", "suggested"])
+}
+
+@Test
+func manySuggestionsAreCheckedQuickly() {
+    // A long session of suggested typing, then taking back its last letter.
+    var history: [wisp_crdt.Operation] = []
+    for n in 0..<20_000 {
+        let id = wisp_crdt.CharId(counter: 2 * n + 1, site: "s")
+        history = history.appending(wisp_crdt.Operation(site: "s", seq: 2 * n + 1, change: .insert(id: id, after: nil, text: "x")))
+        history = history.appending(wisp_crdt.Operation(site: "s", seq: 2 * n + 2, change: .mark(id: id.advanced(by: 1), from: .before(id: id), to: .after(id: id), name: "suggest-insert:s-1", value: .some("1"))))
+    }
+    let cut = wisp_crdt.Operation(site: "s", seq: 40_001, change: .delete(spans: [wisp_crdt.Span(start: wisp_crdt.CharId(counter: 39_999, site: "s"), length: 1)]))
+    let began = now()
+    #expect(wouldCount([cut], as: .commenter, after: history))
+    #expect(now() - began < 3_000)
+}

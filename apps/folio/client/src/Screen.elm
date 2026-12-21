@@ -13,6 +13,7 @@ does not say.
 
 -}
 
+import Claims
 import Dict exposing (Dict)
 import Grid
 import Operation exposing (Edge, Operation)
@@ -119,7 +120,7 @@ draw : Screen -> Screen
 draw screen =
     let
         drawing =
-            Text.drawing screen.doc
+            Claims.annotate screen.doc
 
         gone =
             Grid.removed screen.doc

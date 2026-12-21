@@ -41,6 +41,17 @@ const safeLink = (address) => {
   } catch { return null; }
 };
 
+// The suggestions about some text, by what they propose: { insert, delete,
+// format }, each a list of names. Undefined when there are none.
+const suggestionsIn = (attributes) => {
+  let found;
+  for (const name of Object.keys(attributes)) {
+    const [, kind, suggestion] = /^suggest-(insert|delete|format):(.+)$/.exec(name) ?? [];
+    if (kind) ((found ??= {})[kind] ??= []).push(suggestion);
+  }
+  return found;
+};
+
 const colours = ["red", "orange", "green", "blue", "purple", "gray"];
 
 // `content` is { revision, pieces, ending, gone, placed }. `gone` has the keys
@@ -69,7 +80,7 @@ class Content {
       else runs.push({ text, key, attributes });
     };
     const end = (attributes) => {
-      const style = { block: attributes.block, align: attributes.align, indent: attributes.indent, cell: attributes.cell, head: attributes.head };
+      const style = { block: attributes.block, align: attributes.align, indent: attributes.indent, cell: attributes.cell, head: attributes.head, suggested: suggestionsIn(attributes) };
       const key = JSON.stringify(style) + runs.map((run) => `\u0001${run.key}\u0002${run.text}`).join("");
       this.paragraphs.push({ start, size, runs, style, key, element: null, nodes: [] });
       start += size + 1;
@@ -97,6 +108,31 @@ class Content {
       if (this.paragraphs[middle].start <= position) low = middle; else high = middle - 1;
     }
     return low;
+  }
+
+  // The nearest place at or beyond `position` whose next character, in the
+  // direction of `step`, is not already proposed for removal.
+  pastRemovals(position, step) {
+    for (;;) {
+      const paragraph = this.paragraphs[this.indexAt(position)];
+      const edge = step < 0 ? paragraph.start : paragraph.start + paragraph.size;
+      let next = position;
+      if (position === edge) {
+        // The line break before this paragraph belongs to the one it ends.
+        const ended = step < 0 ? this.paragraphs[this.indexAt(position) - 1] : paragraph;
+        if (ended?.style.suggested?.delete && position + step <= this.size) next = position + step;
+      } else {
+        let at = paragraph.start;
+        for (const { text, attributes } of paragraph.runs) {
+          const end = at + scalarCount(text);
+          const inside = step < 0 ? at < position && position <= end : at <= position && position < end;
+          if (inside && suggestionsIn(attributes)?.delete) next = step < 0 ? at : end;
+          at = end;
+        }
+      }
+      if (next === position) return position;
+      position = next;
+    }
   }
 
   // Where each site's characters are now, for `follow`.

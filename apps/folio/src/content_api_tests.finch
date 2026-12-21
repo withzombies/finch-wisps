@@ -83,7 +83,7 @@ func marksThatNoFileShowsCostNothing() {
     }
     let text = wisp_crdt.Text.empty(site: "server").apply(all: operations)
     let began = now()
-    #expect(Shown.forExport(text).runs.count == 1)
+    #expect(Shown.forExport(text, []).runs.count == 1)
     #expect(now() - began < 1_000)
 }
 

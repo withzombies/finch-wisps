@@ -9,9 +9,12 @@ import Access exposing (Role(..))
 import Api exposing (Problem)
 import Browser.Dom
 import Browser.Navigation as Nav
+import Connection
 import Editor.Frame as Frame exposing (Panel(..))
 import Editor.History as History
 import Editor.Layout exposing (Model, Msg(..), title)
+import Editor.Mode as Mode
+import Editor.Proposals as Proposals
 import Editor.Remarks as Remarks
 import Editor.Sharing as Sharing
 import Editor.Surface as Surface exposing (Event(..))
@@ -40,6 +43,7 @@ init { key, origin, mac } id =
       , toolbar = Toolbar.init
       , panel = Nothing
       , remarks = Remarks.init
+      , lens = Nothing
       , history = History.init id
       , sharing = Nothing
       , createdAs = Nothing
@@ -81,8 +85,14 @@ subscriptions _ =
 
 
 update : Clock -> Msg -> Model -> ( Model, Cmd Msg )
-update clock msg model =
+update clock msg before =
     let
+        session =
+            before.session
+
+        model =
+            { before | session = { session | now = clock.now } }
+
         ( next, cmd ) =
             step clock msg model
     in
@@ -164,6 +174,25 @@ step clock msg model =
             in
             ( { next | remarks = remarks }, Cmd.batch [ Cmd.map RemarksSaid cmd, more ] )
 
+        ProposalsSaid (Proposals.Settled verdict name) ->
+            apply (Rewind.settle verdict name model.session) model
+
+        ProposalsSaid (Proposals.Chose name) ->
+            step clock (RemarksSaid (Remarks.Chose name)) model
+
+        ProposalsSaid (Proposals.Said inner) ->
+            step clock (RemarksSaid inner) model
+
+        ModeChosen (Mode.Preview verdict) ->
+            ( { model | lens = Just verdict }, Cmd.none )
+
+        ModeChosen mode ->
+            let
+                session =
+                    model.session
+            in
+            ( { model | lens = Nothing, session = { session | suggesting = mode == Mode.Suggesting } }, Ports.focusEditor )
+
         HistorySaid inner ->
             let
                 ( history, cmd, outcome ) =
@@ -231,10 +260,10 @@ onSocket : Socket -> Model -> ( Model, Cmd Msg )
 onSocket event model =
     case event of
         Opened ->
-            apply (Session.opened model.session) model
+            apply (Connection.opened model.session) model
 
         Closed wasOpen ->
-            ( { model | session = Session.disconnected model.session }
+            ( { model | session = Connection.disconnected model.session }
             , if wasOpen then
                 Cmd.none
 
@@ -247,7 +276,7 @@ onSocket event model =
                 Ok message ->
                     let
                         ( next, cmd ) =
-                            apply (Session.received message model.session) model
+                            apply (Connection.received message model.session) model
 
                         untitled =
                             model.session.identity == Nothing && List.isEmpty (Text.entries "title" next.session.screen.doc)
@@ -261,14 +290,14 @@ onSocket event model =
                     )
 
                 Err _ ->
-                    apply (Session.stop "the server sent something this page cannot read" model.session) model
+                    apply (Connection.stop "the server sent something this page cannot read" model.session) model
 
 
 refused : Problem -> Model -> ( Model, Cmd Msg )
 refused problem model =
     if Api.isSignedOut problem then
         if unsaved model then
-            ( { model | session = Session.signedOut model.session }, Cmd.none )
+            ( { model | session = Connection.signedOut model.session }, Cmd.none )
 
         else
             ( model, Nav.replaceUrl model.key (Route.login (Route.Document model.id)) )
@@ -278,7 +307,7 @@ refused problem model =
             ( { model | missing = True }, Ports.closeSocket (socketPath model.id) )
 
         else
-            apply (Session.stop "you no longer have access to this document" model.session) model
+            apply (Connection.stop "you no longer have access to this document" model.session) model
 
     else
         ( model, Cmd.none )

@@ -5,6 +5,7 @@ all of them have them, and take back edits that turn out not to count.
 -}
 
 import Access exposing (Role(..))
+import Connection
 import Expect
 import Protocol exposing (ClientMessage(..), ServerMessage(..))
 import Session exposing (Session, Status(..))
@@ -23,7 +24,7 @@ suite =
                         begin "cat" |> typing 0 "a" |> typing 0 "b"
 
                     moved seen session =
-                        Session.received (heldBy 0 (( "seed", 1 ) :: seen)) session |> Tuple.second |> sent
+                        Connection.received (heldBy 0 (( "seed", 1 ) :: seen)) session |> Tuple.second |> sent
                 in
                 Expect.equal
                     ( [ 1, 2 ], [ 2 ], [] )
@@ -93,7 +94,7 @@ typing at letters session =
 
 hear : ServerMessage -> Session -> Session
 hear message session =
-    Session.received message session |> Tuple.first
+    Connection.received message session |> Tuple.first
 
 
 seqs : Session -> List Int

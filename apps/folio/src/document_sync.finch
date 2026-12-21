@@ -20,10 +20,18 @@ pub struct Visitor: Encode, Decode, Equatable, Debug {
 let maxWaiting = 2_000
 
 /// Build a document from a log that has been judged.
-func rebuilt(_ log: [Saved]) -> (wisp_crdt.Text, [Saved]) {
+func rebuilt(_ log: [Saved]) -> Rebuilt {
     let (text, applied) = wisp_crdt.Text.replay(log.map { saved in saved.operation }, site: "server")
-    // One bad editor can make an edit apply in a repaired form. See `replay`.
-    return (text, log.enumerated().map { pair in pair.1.copy(operation: applied[pair.0]) })
+    let isMended = applied.enumerated().contains(where: { pair in pair.1 != log[pair.0].operation })
+    return Rebuilt(text: text, log: log.enumerated().map { pair in pair.1.copy(operation: applied[pair.0]) }, isMended: isMended)
+}
+
+struct Rebuilt {
+    let text: wisp_crdt.Text
+    let log: [Saved]
+    /// One bad editor can make an edit apply in a repaired form. See `replay`.
+    /// Verdicts are about edits as they were sent, which are in the store.
+    let isMended: Bool
 }
 
 impl Document {
@@ -42,7 +50,15 @@ impl Document {
             // or, from a dishonest editor, even the edit.
             if let mine, saved.isBefore(mine) { return self.reload() }
         }
-        let judged = self.access.judged(fresh.sorted(by: { a, b in a.isBefore(b) }))
+        fresh = fresh.sorted(by: { a, b in a.isBefore(b) })
+        // Suggestions may change the verdict on edits that came before them.
+        self.hasProposals = self.hasProposals || self.access.hasProposals(fresh)
+        var judged = self.access.judged(fresh)
+        if self.hasProposals {
+            let all = self.access.judged(merged(self.log, fresh))
+            if self.isMended || self.isOverruled(by: all) { return self.reload() }
+            judged = all.filter { saved in !self.text.version.includes(saved.operation) }
+        }
         var next = self.text
         let later = self.textAfter(judged)
         for saved in judged {
@@ -55,7 +71,7 @@ impl Document {
         self.alone = self.alone.appending(contentsOf: judged)
         self.introduce(judged)
         self.retitle(judged)
-        self.tell(.edit(operations: judged.map { saved in saved.operation }), except: 0)
+        for part in inParts(judged.map { saved in saved.operation }) { self.tell(.edit(operations: part), except: 0) }
         self.confirm()
         self.retry()
     }
@@ -78,9 +94,12 @@ impl Document {
             .ok(), let log = self.store.load(self.id).ok() else { return }
         let before = self.log
         self.access = access
-        let (text, now) = rebuilt(access.judged(log))
-        self.text = text
+        let built = rebuilt(access.judged(log))
+        let now = built.log
+        self.text = built.text
         self.log = now
+        self.isMended = built.isMended
+        self.hasProposals = access.hasProposals(now)
         self.alone = self.store.journal.unsafe(now)
         self.introduce(now)
         self.retitle(now)
@@ -96,7 +115,7 @@ impl Document {
             }
         }
         if !changed.isEmpty { self.rule(changed) }
-        if !fresh.isEmpty { self.tell(.edit(operations: fresh), except: 0) }
+        for part in inParts(fresh) { self.tell(.edit(operations: part), except: 0) }
         self.reassure()
         self.retry()
     }
@@ -106,14 +125,36 @@ impl Document {
     func judgeAgain() -> [Saved] {
         guard let access = self.store.accessHistory(of: self.id).ok() else { return [] }
         self.access = access
-        let changed = self.log.filter { saved in access.permits(saved) == saved.operation.void }
-            .map { saved in saved.copy(operation: saved.operation.copy(void: !saved.operation.void)) }
+        self.hasProposals = access.hasProposals(self.log)
+        let log = if self.isMended && self.hasProposals {
+            self.store.load(self.id).unwrapOr(self.log)
+        } else {
+            self.log
+        }
+        let judged = access.judged(log)
+        let changed = judged.enumerated().filter { pair in pair.1.operation.void != self.log[pair.0].operation.void }
+            .map { pair in pair.0 }
         if changed.isEmpty { return [] }
-        let (text, now) = rebuilt(access.judged(self.log))
-        self.text = text
-        self.log = now
-        self.retitle(now)
-        return changed
+        let built = rebuilt(judged)
+        self.text = built.text
+        self.log = built.log
+        self.isMended = self.isMended || built.isMended
+        self.retitle(self.log)
+        return changed.map { index in self.log[index] }
+    }
+
+    // Whether any edit that is here has another verdict in `judged`.
+    func isOverruled(by judged: [Saved]) -> Bool {
+        var old: [EditId: Bool] = [:]
+        for saved in self.log { old[editId(saved)] = saved.operation.void }
+        return judged.contains(where: { saved in old[editId(saved)].map { void in void != saved.operation.void } ?? false })
+    }
+
+    // The mark that calls some text proposed may only now have followed it.
+    func reconsider(_ saved: [Saved]) {
+        self.hasProposals = self.hasProposals || self.access.hasProposals(saved)
+        if !self.hasProposals || !saved.contains(where: { each in claim(each.operation.change).isSome }) { return }
+        if self.log.contains(where: { each in each.operation.void }) && self.isOverruled(by: self.access.judged(self.log)) { self.reload() }
     }
 
     /// Tell every editor of verdicts that changed.
@@ -123,8 +164,10 @@ impl Document {
 
     func rule(_ changed: [Saved], for peer: Peer) {
         if changed.isEmpty { return }
-        let notice = if lost(changed, by: peer.person) {
+        let notice = if self.lost(changed, by: peer.person) {
             "Your access to this document changed before this page heard of it. What you wrote since then was not kept."
+        } else if changed.contains(where: { saved in saved.operation.void && saved.author == peer.person.id }) {
+            "Someone settled a suggestion of yours while you were changing it. Your last changes to it were not kept."
         } else if changed.contains(where: { saved in saved.operation.void }) {
             "Some changes were undone, because whoever made them no longer had access at the time."
         } else {
@@ -133,12 +176,23 @@ impl Document {
         for part in inParts(changed.map { saved in saved.operation }) { _ = peer.outbox.push(.ruled(operations: part, notice: notice)) }
     }
 
+    // Whether edits of this person stopped counting because their access did not
+    // allow them, and not because somebody else was quicker.
+    func lost(_ changed: [Saved], by person: Person) -> Bool {
+        self.access.entries(changed.filter { saved in saved.operation.void && saved.author == person.id })
+            .contains(where: { entry in !entry.isConditional })
+    }
+
     /// Edits that a returning page has with another verdict than this server.
-    func disputed(_ version: wisp_crdt.Version, _ void: [EditId]) -> [Saved] {
+    /// Text whose mark the page is about to send is not one of them.
+    func disputed(_ version: wisp_crdt.Version, _ void: [EditId], by own: String) -> [Saved] {
         var theirs: [EditId: Bool] = [:]
         for id in void { theirs[id] = true }
         return self.log.filter { saved in
-            version.includes(saved.operation) && saved.operation.void != (theirs[editId(saved)] ?? false)
+            let site = saved.operation.site
+            if !version.includes(saved.operation) || saved.operation.void == (theirs[editId(saved)] ?? false) { return false }
+            let isIncomplete = saved.operation.void && site == own && version.seq(of: site) > self.text.version.seq(of: site)
+            return !(isIncomplete && self.access.hasProposals([saved]))
         }
     }
 
@@ -207,11 +261,11 @@ impl Document {
 
     // Edits that wait
 
-    /// Whether a change is to a comment whose author this server has not heard
-    /// of. It may be the same person in another tab, so the answer has to wait.
+    /// Whether a change is to a record, such as a comment, whose owner this
+    /// server has not heard of. It may be the same person in another tab, so the answer has to wait.
     func mayBecomeAllowed(_ role: Role, _ change: wisp_crdt.Change) -> Bool {
-        guard self.store.journal.clustered, case let .put(_, key, _) = change, allows(role, change) else { return false }
-        return self.people[commentSite(key) ?? ""].isNone
+        guard self.store.journal.clustered, case let .put(_, key, value) = change, allows(role, change) else { return false }
+        return self.people[recordSite(key, value) ?? ""].isNone
     }
 
     func held(by peer: Peer) -> [wisp_crdt.Operation] {
@@ -353,10 +407,6 @@ impl LaterText {
             return saved.isBefore(run.0) && id.counter < start.counter + run.1 && start.counter < id.counter + length
         })
     }
-}
-
-func lost(_ changed: [Saved], by person: Person) -> Bool {
-    changed.contains(where: { saved in saved.operation.void && saved.author == person.id })
 }
 
 // Names from a page end up on every server, so keep them short.

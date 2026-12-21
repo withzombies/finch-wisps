@@ -1,4 +1,4 @@
-module Access exposing (Person, Role(..), canComment, canEdit, encodeRole, permits, personDecoder, roleDecoder, roleName, unknownPerson)
+module Access exposing (Person, Role(..), ability, canComment, canEdit, encodeRole, permits, personDecoder, roleDecoder, roleName, unknownPerson)
 
 {-| Who may do what, matching src/access.finch. The server decides. This side
 only avoids offering what would be refused.
@@ -35,13 +35,34 @@ canComment role =
     role /= Viewer
 
 
-{-| Whether the server would accept an operation of our own.
+{-| For telling someone what they may do now.
+-}
+ability : Role -> String
+ability role =
+    case role of
+        Viewer ->
+            "only read this document"
+
+        Commenter ->
+            "comment and suggest changes, but not edit"
+
+        _ ->
+            "edit this document"
+
+
+{-| Whether the server would accept an operation of our own, whatever else is
+sent with it. `Proposed.lawful` is about the rest of what a commenter may do.
 -}
 permits : Role -> Operation -> Bool
 permits role op =
     case op.change of
         SetMark mark ->
-            canEdit role || (String.startsWith "comment:" mark.name && mark.value /= Nothing && canComment role)
+            canEdit role
+                || (canComment role
+                        && (List.any (\kind -> String.startsWith kind mark.name) [ "suggest-delete:", "suggest-format:" ]
+                                || (mark.value /= Nothing && String.startsWith "comment:" mark.name)
+                           )
+                   )
 
         Put _ key _ ->
             canEdit role || (key /= "title" && not (String.startsWith "table/" key) && canComment role)

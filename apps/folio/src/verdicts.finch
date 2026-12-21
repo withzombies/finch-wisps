@@ -1,0 +1,254 @@
+// Which edits count. An edit by someone who may only suggest depends on others:
+// their text needs the mark that calls it a proposal, and they may take back
+// only what nobody has accepted. Those edits may reach a server in pieces, and
+// two servers may take edits that contradict each other. So the verdict on each
+// edit is worked out here from the whole log, in its order, and servers with the
+// same log agree. Accepting an edit asks the same question, see
+// `Document.edit`.
+//
+// What a commenter may do, beyond what `allows` says:
+//
+// 1. Insert text, when all of it is claimed by marks "suggest-insert" from the
+//    same page. The marks may come later in the log. Until they do, the text
+//    does not count.
+// 2. Claim text of their own that has not been claimed before. Clearing such a
+//    mark is accepting, which takes an editor.
+// 3. Delete text that is still proposed in their name. If an editor accepted it
+//    earlier in the log, even on another server, it stays.
+// 4. Give such text a look or a cell with a mark that ends on it, unless someone
+//    else has written inside it.
+// 5. Propose a removal or a change of look for any text.
+
+import wisp_crdt
+
+/// An edit, its author, and what they could do when it was accepted.
+struct Entry {
+    let operation: wisp_crdt.Operation
+    let author: String
+    let role: Role?
+    /// Set when it calls text proposed, or accepts it.
+    let claim: Claim?
+    /// Whether the verdict depends on other edits.
+    let isConditional: Bool
+}
+
+impl Entry {
+    static func of(_ operation: wisp_crdt.Operation, by author: String, as role: Role?) -> Entry {
+        let found = claim(operation.change)
+        let isInsertion = found.map { claim in claim.name.hasPrefix(insertPrefix) } ?? false
+        return Entry(
+            operation: operation,
+            author: author,
+            role: role,
+            claim: if isInsertion { found } else { nil },
+            isConditional: role == .some(.commenter) && !allows(.commenter, operation.change) && maySuggest(operation.change)
+        )
+    }
+}
+
+/// Whether a change could be part of a suggestion, whatever is around it.
+func maySuggest(_ change: wisp_crdt.Change) -> Bool {
+    match change {
+        case .insert(_, _, _) => true
+        case .delete(_) => true
+        case let .mark(_, from, to, name, value) => {
+            if isSuggestion(name) {
+                guard let claim = claim(change) else { return false }
+                return claim.value.isSome || !name.hasPrefix(insertPrefix)
+            }
+            return isLook(name, value) && stretch(from, to).isSome
+        }
+        case .put(_, _, _) => false
+    }
+}
+
+// New text may say which cell it is in, but pictures cannot be suggested.
+func isLook(_ name: String, _ value: String?) -> Bool {
+    isFormat(name) || (["cell", "head"].contains(name) && isContentMark(name, value) == .some(true))
+}
+
+func stretch(_ from: wisp_crdt.Edge, _ to: wisp_crdt.Edge) -> Stretch? {
+    guard case let (.before(low), .after(high)) = (from, to), low.site == high.site, low.counter <= high.counter else { return nil }
+    return .some(Stretch(site: low.site, low: low.counter, high: high.counter))
+}
+
+/// Whether every look in a batch is for text of the same batch.
+func stylesOwn(_ batch: [wisp_crdt.Operation]) -> Bool {
+    let own = joined(batch.compactMap { op in
+        guard case let .insert(id, _, text) = op.change else { return nil }
+        return .some(Stretch(site: id.site, low: id.counter, high: id.counter + text.scalars.toArray().count - 1))
+    })
+    return batch.allSatisfy { op in
+        guard case let .mark(_, from, to, name, value) = op.change, isLook(name, value) else { return true }
+        return stretch(from, to).map { stretch in isWithin(stretch, own) } ?? false
+    }
+}
+
+/// Whether each edit counts. `entries` are a whole log in order.
+func verdicts(_ entries: [Entry]) -> [Bool] {
+    var counts = entries.map { entry in entry.role.map { role in allows(role, entry.operation.change) } ?? false }
+    if !entries.contains(where: { entry in entry.isConditional }) { return counts }
+    let ledger = Ledger.of(entries)
+    // Which text is claimed comes first, since a mark may follow its text.
+    for (index, entry) in entries.enumerated() {
+        guard let claim = entry.claim, claim.value.isSome else { continue }
+        if entry.isConditional { counts[index] = ledger.mayClaim(claim, entry) }
+        if counts[index] && claim.site == entry.operation.site { ledger.take(claim.stretch()) }
+    }
+    for (index, entry) in entries.enumerated() {
+        if entry.isConditional { counts[index] = ledger.permits(entry, at: index, claimed: counts[index]) }
+        if counts[index] { ledger.note(entry) }
+    }
+    return counts
+}
+
+/// One insertion, and what was said about it.
+class Written {
+    let stretch: Stretch
+    /// Where in the log it is.
+    let index: Int
+    /// Continues the text of the same site just before it.
+    let isChained: Bool
+    let isConditional: Bool
+    // The parts that marks from its own page call proposed.
+    var taken: [Stretch] = []
+    // Every mark so far that proposes or accepts part of it.
+    var claims: [Claim] = []
+    // After which characters someone wrote something else, and when.
+    var inner: [(Int, Int)] = []
+}
+
+/// The text that suggestions are about, by site and in order.
+class Ledger {
+    let written: [String: [Written]]
+    let owners: [String: String]
+}
+
+impl Ledger {
+    static func of(_ entries: [Entry]) -> Ledger {
+        var owners: [String: String] = [:]
+        var relevant: [String: Bool] = [:]
+        for entry in entries {
+            owners[entry.operation.site] = entry.author
+            if entry.isConditional { relevant[entry.operation.site] = true }
+            if let claim = entry.claim { relevant[claim.site] = true }
+        }
+        var all: [Written] = []
+        for (index, entry) in entries.enumerated() {
+            guard case let .insert(id, after, text) = entry.operation.change, relevant[id.site] == .some(true) else { continue }
+            let stretch = Stretch(site: id.site, low: id.counter, high: id.counter + text.scalars.toArray().count - 1)
+            let isChained = after == .some(wisp_crdt.CharId(counter: id.counter - 1, site: id.site))
+            all = all.appending(Written(stretch: stretch, index: index, isChained: isChained, isConditional: entry.isConditional))
+        }
+        all = all.sorted(by: { a, b in
+            if a.stretch.site != b.stretch.site { return a.stretch.site < b.stretch.site }
+            return if a.stretch.low == b.stretch.low {
+                a.index < b.index
+            } else {
+                a.stretch.low < b.stretch.low
+            }
+        })
+        var written: [String: [Written]] = [:]
+        var start = 0
+        for index in 0..<all.count {
+            if index + 1 < all.count && all[index + 1].stretch.site == all[index].stretch.site { continue }
+            written[all[index].stretch.site] = all.prefix(index + 1).dropFirst(start)
+            start = index + 1
+        }
+        let ledger = Ledger(written: written, owners: owners)
+        for (index, entry) in entries.enumerated() {
+            guard case let .insert(id, after, _) = entry.operation.change, let after, relevant[after.site] == .some(true) else { continue }
+            if after.site == id.site && after.counter + 1 == id.counter { continue }
+            for each in ledger.touching(Stretch(site: after.site, low: after.counter, high: after.counter)) {
+                each.inner = each.inner.appending((after.counter, index))
+            }
+        }
+        return ledger
+    }
+
+    func touching(_ stretch: Stretch) -> [Written] {
+        let all = self.written[stretch.site] ?? []
+        var next = firstAtOrAfter(stretch, all.count) { index in all[index].stretch }
+        var found: [Written] = []
+        while next < all.count && all[next].stretch.low <= stretch.high {
+            found = found.appending(all[next])
+            next += 1
+        }
+        return found
+    }
+
+    /// The insertions that hold a stretch, or nil if part of it was never
+    /// written.
+    func holding(_ stretch: Stretch) -> [Written]? {
+        let found = self.touching(stretch)
+        var next = stretch.low
+        for each in found {
+            if each.stretch.low > next { return nil }
+            next = next.max(each.stretch.high + 1)
+        }
+        return if next > stretch.high { .some(found) } else { nil }
+    }
+
+    func isOwn(_ name: String, _ author: String) -> Bool {
+        guard let site = suggester(name) else { return false }
+        return self.owners[site] == .some(author)
+    }
+
+    func mayClaim(_ claim: Claim, _ entry: Entry) -> Bool {
+        let stretch = claim.stretch()
+        if claim.site != entry.operation.site || !self.isOwn(claim.name, entry.author) { return false }
+        guard let found = self.holding(stretch) else { return false }
+        return found.allSatisfy { each in each.isConditional && !each.taken.contains(where: { other in other.touches(stretch) }) }
+    }
+
+    func take(_ stretch: Stretch) {
+        for each in self.touching(stretch) {
+            if let part = each.stretch.shared(with: stretch) { each.taken = each.taken.appending(part) }
+        }
+    }
+
+    /// Remember an edit that counts, for the ones after it.
+    func note(_ entry: Entry) {
+        guard let claim = entry.claim else { return }
+        for each in self.touching(claim.stretch()) { each.claims = each.claims.appending(claim) }
+    }
+
+    func permits(_ entry: Entry, at index: Int, claimed: Bool) -> Bool {
+        match entry.operation.change {
+            case let .insert(id, _, _) => {
+                let place = Stretch(site: id.site, low: id.counter, high: id.counter)
+                guard let written = self.touching(place)
+                    .first(where: { each in each.index == index }) else { return false }
+                return isWithin(written.stretch, joined(written.taken))
+            }
+            case let .delete(spans) => {
+                return !spans.isEmpty && spans.allSatisfy { span in
+                    self.isOpen(Stretch(site: span.start.site, low: span.start.counter, high: span.start.counter + span.length - 1), for: entry.author)
+                }
+            }
+            case let .mark(_, from, to, name, _) => {
+                if name.hasPrefix(insertPrefix) { return claimed }
+                if isSuggestion(name) { return self.isOwn(name, entry.author) }
+                guard let stretch = stretch(from, to), let found = self.holding(stretch) else { return false }
+                if stretch.site != entry.operation.site || !self.isOpen(stretch, for: entry.author) { return false }
+                return found.enumerated().allSatisfy { pair in
+                    let (place, each) = pair
+                    return each.isConditional && (place == 0 || each.isChained) && !each.inner.contains(where: { other in
+                        other.1 < index && other.0 >= stretch.low && other.0 < stretch.high
+                    })
+                }
+            }
+            case .put(_, _, _) => { return false }
+        }
+    }
+
+    /// Whether all of it is proposed in the author's name at this point.
+    func isOpen(_ stretch: Stretch, for author: String) -> Bool {
+        guard let found = self.holding(stretch) else { return false }
+        return found.allSatisfy { each in
+            guard let part = each.stretch.shared(with: stretch) else { return true }
+            let open = proposed(each.claims.filter { claim in claim.stretch().touches(part) && self.isOwn(claim.name, author) })
+            return isWithin(part, joined(open))
+        }
+    }
+}

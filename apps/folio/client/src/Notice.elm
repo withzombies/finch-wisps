@@ -1,4 +1,4 @@
-module Notice exposing (demoted, lost, nowYouCan, offlineLost, or, waiting)
+module Notice exposing (demoted, lost, nowYouCan, offlineLost, offlineSettled, or, settled, waiting)
 
 {-| What an editing session tells the person about their access and their work.
 -}
@@ -23,6 +23,18 @@ offlineLost =
     "your access changed while you were offline, so your latest edits could not be saved"
 
 
+{-| A suggestion was accepted while its author was still changing it.
+-}
+settled : String
+settled =
+    "That text had just been accepted or changed, so your last edit was not saved."
+
+
+offlineSettled : String
+offlineSettled =
+    "a suggestion you changed offline had been accepted, so your latest edits could not be saved"
+
+
 waiting : String
 waiting =
     "Your latest edits build on text that has not reached this server yet. They are safe on this page and will be saved when it arrives, so keep the page open."
@@ -35,7 +47,7 @@ nowYouCan role =
             "You can now only read this document."
 
         Commenter ->
-            "You can now read and comment, but not edit."
+            "You can now comment and suggest changes, but not edit."
 
         _ ->
             "You can now edit this document."

@@ -1,4 +1,4 @@
-module Undo exposing (Reversal, Undo, canRedo, canUndo, empty, record, redo, undo)
+module Undo exposing (By, Reversal, Undo, canRedo, canUndo, empty, record, redo, redoAs, undo, undoAs)
 
 {-| Undo that reverses only this person's own changes. A step remembers which
 characters and marks it made, never a position or an old copy of the text, so
@@ -7,17 +7,21 @@ it still means the same thing after other people have edited around it.
 Nothing is ever taken back from a merged document. Reversing a step is itself
 an ordinary edit: inserted characters are deleted, deleted ones return as
 copies, and new marks give the text the look it would have had without the
-marks that were cancelled.
+marks that were cancelled. Suggestions are marks too: a returned proposal is a
+proposal still, and undoing an acceptance makes the text one again.
 
 -}
 
-import Copies exposing (Copy, buried, expand, visible)
+import Claims
+import Copies exposing (Copy, buried, expand, overlap, visible)
 import Dict
 import Look exposing (Range)
 import Operation exposing (Change(..), CharId, Edge(..), Operation, Span, advance)
+import Proposed
 import Set exposing (Set)
 import Style
 import Text exposing (Text)
+import Text.Block as Block
 
 
 {-| To reverse a step, delete `erase`, bring back `return` and cancel `marks`,
@@ -50,6 +54,14 @@ type alias Marks =
 
 type Undo
     = Undo State
+
+
+{-| Who is going back. `strictly` is for someone who may only suggest: nothing
+they do may touch other text, not even with the edge of a mark, and what others
+have accepted stays. `mine` says whether a suggestion is theirs.
+-}
+type alias By =
+    { site : String, strictly : Bool, mine : String -> Bool }
 
 
 type alias Reversal =
@@ -133,7 +145,7 @@ stepOf at operations =
                         step
 
         last =
-            case operations of
+            case essence operations of
                 [ op ] ->
                     case op.change of
                         Insert id _ text ->
@@ -146,6 +158,13 @@ stepOf at operations =
                         Delete [ _ ] ->
                             Erased
 
+                        SetMark mark ->
+                            if String.startsWith "suggest-delete:" mark.name then
+                                Erased
+
+                            else
+                                Other
+
                         _ ->
                             Other
 
@@ -153,6 +172,28 @@ stepOf at operations =
                     Other
     in
     List.foldl add { erase = [], return = [], marks = [], flags = [], last = last, at = at } operations
+
+
+{-| A keystroke without the marks that make it a suggestion, so that suggested
+typing is undone in the same steps as any other.
+-}
+essence : List Operation -> List Operation
+essence operations =
+    case operations of
+        first :: (next :: _) ->
+            case ( first.change, next.change ) of
+                ( Insert _ _ _, SetMark mark ) ->
+                    if String.startsWith "suggest-insert:" mark.name then
+                        [ first ]
+
+                    else
+                        operations
+
+                _ ->
+                    operations
+
+        _ ->
+            operations
 
 
 joined : Step -> Step -> List Operation -> Maybe Step
@@ -167,7 +208,7 @@ joined previous step operations =
             }
 
         follows =
-            case ( previous.last, step.last, List.map .change operations ) of
+            case ( previous.last, step.last, List.map .change (essence operations) ) of
                 ( Typed id, Typed _, [ Insert _ after _ ] ) ->
                     after == Just id
 
@@ -204,12 +245,27 @@ scalars =
 
 
 undo : String -> Undo -> Text -> Maybe Reversal
-undo site (Undo state) doc =
+undo =
+    undoAs << anEditor
+
+
+redo : String -> Undo -> Text -> Maybe Reversal
+redo =
+    redoAs << anEditor
+
+
+anEditor : String -> By
+anEditor site =
+    { site = site, strictly = False, mine = always False }
+
+
+undoAs : By -> Undo -> Text -> Maybe Reversal
+undoAs by (Undo state) doc =
     case state.past of
         step :: earlier ->
             let
                 ( back, reversed ) =
-                    reverse site step { state | past = earlier, cancelled = Set.union state.cancelled (ids step.marks) } doc
+                    reverse by step { state | past = earlier, cancelled = Set.union state.cancelled (ids step.marks) } doc
             in
             Just (finish (\next -> { next | future = back :: next.future }) reversed)
 
@@ -217,13 +273,13 @@ undo site (Undo state) doc =
             Nothing
 
 
-redo : String -> Undo -> Text -> Maybe Reversal
-redo site (Undo state) doc =
+redoAs : By -> Undo -> Text -> Maybe Reversal
+redoAs by (Undo state) doc =
     case state.future of
         step :: later ->
             let
                 ( back, reversed ) =
-                    reverse site step { state | future = later, cancelled = Set.diff state.cancelled (ids step.marks) } doc
+                    reverse by step { state | future = later, cancelled = Set.diff state.cancelled (ids step.marks) } doc
             in
             Just (finish (\next -> { next | past = back :: next.past }) reversed)
 
@@ -250,29 +306,47 @@ key id =
     ( id.counter, id.site )
 
 
-reverse : String -> Step -> State -> Text -> ( Step, Work )
-reverse site step state doc =
+reverse : By -> Step -> State -> Text -> ( Step, Work )
+reverse by step state doc =
     let
-        gone =
+        found =
             visible (expand state.copies step.erase) (Text.blocks doc)
 
+        gone =
+            if by.strictly then
+                Proposed.stillProposed by.mine doc found
+
+            else
+                found
+
         ( erased, erasing ) =
-            Text.erase site gone doc
+            Text.erase by.site gone doc
 
         returned =
-            List.foldl (return site)
+            List.foldl (return by.site)
                 { doc = erased, operations = erasing, state = state, selection = Nothing }
                 (buried step.return (Text.blocks erased))
+
+        fresh =
+            List.drop (List.length state.copies) returned.state.copies
+                |> List.map (\copy -> { start = copy.new, length = copy.old.length })
 
         ( styled, styling ) =
             if List.isEmpty step.marks && List.isEmpty step.return then
                 ( returned.doc, [] )
 
             else
-                patch site returned.state returned.doc
+                patch by fresh returned.state returned.doc |> restate by fresh returned.state
 
         ( flagged, flagging ) =
-            List.foldl (turn site) ( styled, [] ) step.flags
+            List.foldl (turn by.site)
+                ( styled, [] )
+                (if by.strictly then
+                    []
+
+                 else
+                    step.flags
+                )
 
         next =
             returned.state
@@ -355,10 +429,11 @@ return site group work =
 
 
 {-| Give the text the look it ought to have. Where someone else has changed the
-look since, theirs is the newer mark either way and stays.
+look since, theirs is the newer mark either way and stays. `fresh` are the
+copies just made, the only text that someone who may only suggest can style.
 -}
-patch : String -> State -> Text -> ( Text, List Operation )
-patch site state doc =
+patch : By -> List Span -> State -> Text -> ( Text, List Operation )
+patch by fresh state doc =
     let
         hidden =
             Set.union state.cancelled state.patches
@@ -369,11 +444,17 @@ patch site state doc =
                 (List.filter (\mark -> not (Set.member (key mark.id) hidden)) (Text.marks doc))
 
         comments =
-            pieces
-                |> List.concatMap (.attributes >> Dict.keys)
-                |> List.filter Style.isComment
-                |> Set.fromList
-                |> Set.toList
+            if by.strictly then
+                []
+
+            else
+                commentsIn pieces
+
+        commentsIn =
+            List.concatMap (.attributes >> Dict.keys)
+                >> List.filter Style.isComment
+                >> Set.fromList
+                >> Set.toList
 
         ( _, reversed ) =
             List.foldl
@@ -383,4 +464,43 @@ patch site state doc =
                 ( 0, [] )
                 pieces
     in
-    Style.match site (Style.everyName ++ comments) { wanted = List.reverse reversed, ending = Just ending } doc
+    (if by.strictly then
+        Style.matchWith (exactly by.site fresh)
+
+     else
+        Style.match by.site
+    )
+        (Style.everyName ++ comments)
+        { wanted = List.reverse reversed, ending = Just ending }
+        doc
+
+
+{-| Set an attribute on the characters of `fresh` alone, with marks that end on
+them.
+-}
+exactly : String -> List Span -> { a | from : Int, to : Int, name : String, value : Maybe String } -> Text -> ( Text, List Operation )
+exactly site fresh { from, to, name, value } doc =
+    List.foldl
+        (\{ start, length } ( current, done ) ->
+            Text.mark site { from = Before start, to = After (advance (length - 1) start), name = name, value = value } current
+                |> Tuple.mapSecond (\more -> done ++ more)
+        )
+        ( doc, [] )
+        (Block.spans from (to - from) (Text.blocks doc) |> List.concatMap (\span -> List.filterMap (overlap span) fresh))
+
+
+{-| Make the suggestions what they ought to be, as `patch` does for looks.
+-}
+restate : By -> List Span -> State -> ( Text, List Operation ) -> ( Text, List Operation )
+restate by fresh state ( doc, done ) =
+    let
+        hidden =
+            Set.union state.cancelled state.patches
+
+        wanted =
+            Claims.readThrough state.copies (List.filter (\mark -> not (Set.member (key mark.id) hidden)) (Text.marks doc))
+
+        ( restated, operations ) =
+            Proposed.match by { wanted = wanted, fresh = fresh } doc
+    in
+    ( restated, done ++ operations )

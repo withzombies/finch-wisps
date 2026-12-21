@@ -116,7 +116,7 @@ across site typing range action doc =
             erase site range doc
 
         _ ->
-            case Grid.at range.from doc |> Maybe.andThen (\grid -> Maybe.map (cellRanges grid) (Grid.picked range grid)) of
+            case Grid.at range.from doc |> Maybe.andThen (\grid -> Maybe.map (Grid.ranges grid) (Grid.picked range grid)) of
                 Just ranges ->
                     eachCell site typing ranges (settled ranges action doc) doc
 
@@ -131,12 +131,6 @@ erase site range doc =
             Cut.clear site range doc
     in
     { doc = cleared.doc, operations = cleared.operations, selection = Just (Range cleared.position cleared.position) }
-
-
-cellRanges : Grid -> Grid.Rectangle -> List Range
-cellRanges grid { rows, columns } =
-    List.filter (\cell -> List.member cell.row rows && List.member cell.column columns) grid.cells
-        |> List.map (\{ paragraph } -> Range paragraph.start paragraph.end)
 
 
 eachCell : String -> Dict String (Maybe String) -> List Range -> Action -> Text -> Edit

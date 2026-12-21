@@ -1,4 +1,4 @@
-module Comments exposing (Message, Place, Thread, anchors, delete, edit, places, reply, resolve, start, threads)
+module Comments exposing (Message, Place, Thread, anchors, delete, edit, messages, path, places, reply, resolve, start, threads)
 
 {-| Conversations beside the text. A thread is anchored by the mark
 `comment:<thread>`. Each message is a record `comment/<thread>/<site>/<number>`
@@ -31,12 +31,27 @@ type alias Place =
     { position : Int, quote : String }
 
 
-threads : Records -> List Thread
-threads records =
+{-| What was said about each thing of a kind, oldest first: comments are kept as
+`comment/<thread>/<site>/<number>`, and replies to suggestions as
+`suggestion/<name>/reply/<site>/<number>`.
+-}
+messages : String -> Records -> Dict String (List Message)
+messages kind records =
     let
+        about key =
+            case String.split "/" key of
+                [ "comment", thread, site, number ] ->
+                    Just { kind = "comment", thread = thread, site = site, number = number }
+
+                [ "suggestion", name, "reply", site, number ] ->
+                    Just { kind = "suggestion", thread = name, site = site, number = number }
+
+                _ ->
+                    Nothing
+
         note key record found =
-            case ( String.split "/" key, record.value ) of
-                ( [ "comment", thread, site, number ], Just value ) ->
+            case ( about key, record.value ) of
+                ( Just { thread, site, number }, Just value ) ->
                     case ( String.toInt number, Decode.decodeString bodyDecoder value ) of
                         ( Just order, Ok body ) ->
                             Dict.update thread
@@ -53,7 +68,15 @@ threads records =
 
                 _ ->
                     found
+    in
+    Dict.filter (\key _ -> Maybe.map .kind (about key) == Just kind) records
+        |> Dict.foldl note Dict.empty
+        |> Dict.map (\_ -> List.sortBy (\message -> ( message.number, message.site )))
 
+
+threads : Records -> List Thread
+threads records =
+    let
         isResolved thread =
             case Dict.get ("resolved/" ++ thread) records of
                 Just record ->
@@ -62,15 +85,9 @@ threads records =
                 Nothing ->
                     False
     in
-    Dict.foldl note Dict.empty records
+    messages "comment" records
         |> Dict.toList
-        |> List.map
-            (\( thread, messages ) ->
-                { id = thread
-                , resolved = isResolved thread
-                , messages = List.sortBy (\message -> ( message.number, message.site )) messages
-                }
-            )
+        |> List.map (\( thread, said ) -> { id = thread, resolved = isResolved thread, messages = said })
 
 
 places : Drawing -> Dict String Place
@@ -144,15 +161,24 @@ start site { from, to, text, at } doc =
             Text.mark site { from = from, to = to, name = "comment:" ++ thread, value = Just "on" } doc
 
         ( done, saying ) =
-            reply site thread { text = text, at = at } marked
+            reply site (path thread) { text = text, at = at } marked
     in
     ( thread, ( done, marking ++ saying ) )
 
 
+{-| The beginning of the names of a thread's messages.
+-}
+path : String -> String
+path thread =
+    "comment/" ++ thread
+
+
+{-| Add a message to the conversation kept under a path.
+-}
 reply : String -> String -> { text : String, at : Int } -> Text -> ( Text, List Operation )
-reply site thread { text, at } doc =
+reply site under { text, at } doc =
     Text.put site
-        (String.join "/" [ "comment", thread, site, String.fromInt (Text.clock doc + 1) ])
+        (String.join "/" [ under, site, String.fromInt (Text.clock doc + 1) ])
         (Just (encodeBody { text = text, at = at, edited = False }))
         doc
 

@@ -1,7 +1,7 @@
-module Session exposing (Session, Status(..), canComment, canEdit, change, commit, disconnected, init, opened, perform, positions, quiet, received, selected, signedOut, stop, toolbar)
+module Session exposing (Session, Status(..), canComment, canEdit, change, commit, examine, hasStopped, init, perform, pointing, positions, quiet, selected, suggests, toolbar)
 
-{-| An editing session, apart from how it is drawn or connected. Each function
-returns the messages to send.
+{-| An editing session, apart from how it is drawn. Each function returns the
+messages to send. What the server says is up to Connection.
 
 The editor can be behind the document. Every event from it names the revision
 the person was looking at, and the edit is worked out against that screen and
@@ -10,14 +10,16 @@ therefore never mistaken for something the person deleted.
 
 -}
 
-import Access exposing (Person, Role(..))
+import Access exposing (Person, Role(..), ability)
 import Dict exposing (Dict)
 import Look exposing (Look, Range)
-import Notice
 import Operation exposing (Edge(..), Operation)
-import Protocol exposing (ClientMessage(..), Identity, ServerMessage(..), Welcome)
+import Proposed
+import Protocol exposing (ClientMessage(..), Identity)
 import Rich exposing (Action(..))
 import Screen exposing (Placed, Screen)
+import Suggest
+import Suggest.Mark
 import Tables
 import Text exposing (Text)
 import Undo exposing (Undo)
@@ -33,7 +35,8 @@ type Status
 {-| `unconfirmed` holds our own edits until every server has them, since the next
 server this page connects to may lack what the last one had. `waiting` is set
 while some of them build on text that this server has yet to receive.
-`placed` is where an edit of ours last put the selection.
+`placed` is where an edit of ours last put the selection. `suggesting` is what
+an editor chose, and `now` is the time for dating suggestions.
 -}
 type alias Session =
     { status : Status
@@ -53,9 +56,13 @@ type alias Session =
     , waiting : Bool
     , demoted : Bool
     , notice : Maybe String
+    , suggesting : Bool
+    , now : Int
     }
 
 
+{-| Before the server has answered.
+-}
 init : Session
 init =
     { status = Connecting
@@ -75,6 +82,8 @@ init =
     , waiting = False
     , demoted = False
     , notice = Nothing
+    , suggesting = False
+    , now = 0
     }
 
 
@@ -94,17 +103,17 @@ rangeOf { anchor, head } =
 
 canEdit : Session -> Bool
 canEdit =
-    may Access.canEdit
+    isAllowed Access.canEdit
 
 
 canComment : Session -> Bool
 canComment =
-    may Access.canComment
+    isAllowed Access.canComment
 
 
-may : (Role -> Bool) -> Session -> Bool
-may allowed session =
-    not (hasStopped session) && Maybe.map allowed session.role == Just True && session.identity /= Nothing
+isAllowed : (Role -> Bool) -> Session -> Bool
+isAllowed can session =
+    not (hasStopped session) && Maybe.map can session.role == Just True && session.identity /= Nothing
 
 
 hasStopped : Session -> Bool
@@ -117,143 +126,12 @@ hasStopped session =
             False
 
 
-
--- THE CONNECTION
-
-
-opened : Session -> ( Session, List ClientMessage )
-opened session =
-    if hasStopped session then
-        ( session, [] )
-
-    else
-        ( session, [ Hello session.identity (Text.version session.screen.doc) (Text.voids session.screen.doc) ] )
-
-
-disconnected : Session -> Session
-disconnected session =
-    if hasStopped session then
-        session
-
-    else
-        { session | status = Offline, present = [], cursors = Dict.empty }
-
-
-{-| The sign-in ended. The text stays, because it may hold unsent work.
+{-| Whether what is typed becomes a suggestion, as it always does for commenters.
 -}
-signedOut : Session -> Session
-signedOut session =
-    { session | notice = Just "You are signed out. Sign in again in another tab and this page will reconnect." }
+suggests : Session -> Bool
+suggests session =
+    canComment session && (session.suggesting || not (canEdit session))
 
-
-received : ServerMessage -> Session -> ( Session, List ClientMessage )
-received message session =
-    case message of
-        Welcomed welcome ->
-            welcomed welcome session
-
-        Edited operations ->
-            ( examine (merge operations session), [] )
-
-        Ruled operations notice ->
-            ( examine
-                { session
-                    | screen = Screen.merge operations session.screen
-                    , notice = Notice.or session.notice notice
-                }
-            , []
-            )
-
-        Kept seq ->
-            ( { session | unconfirmed = List.filter (\op -> op.seq > seq) session.unconfirmed }, [] )
-
-        Waiting True ->
-            ( { session | waiting = True, notice = Just Notice.waiting }, [] )
-
-        Waiting False ->
-            ( { session
-                | waiting = False
-                , notice =
-                    if session.notice == Just Notice.waiting then
-                        Nothing
-
-                    else
-                        session.notice
-              }
-            , []
-            )
-
-        Known people ->
-            ( { session | people = Dict.union people session.people }, [] )
-
-        Refused reason ->
-            if session.demoted && not (String.contains "no longer" reason) then
-                -- An edit crossed with the change of access. Start over from
-                -- the server's copy, since that edit exists only here. It used
-                -- up a number, so start over under another name too.
-                ( { init
-                    | status = Offline
-                    , role = session.role
-                    , people = session.people
-                    , screen = Screen.restart session.screen
-                    , placed = session.placed
-                    , notice = Just Notice.demoted
-                  }
-                , []
-                )
-
-            else
-                stop reason session
-
-        AccessChanged role ->
-            ( { session
-                | role = Just role
-                , demoted = session.demoted || Maybe.map Access.canEdit session.role == Just True && not (Access.canEdit role)
-                , notice = Just (Notice.nowYouCan role)
-              }
-            , []
-            )
-
-        Arrived site person ->
-            ( { session
-                | people = Dict.insert site person session.people
-                , present = site :: List.filter ((/=) site) session.present
-              }
-            , -- A newcomer does not know where anyone is.
-              pointing session.selection
-            )
-
-        Departed site ->
-            ( { session | present = List.filter ((/=) site) session.present, cursors = Dict.remove site session.cursors }, [] )
-
-        Pointed site anchor head ->
-            ( { session | cursors = Dict.insert site ( anchor, head ) session.cursors }, [] )
-
-
-{-| Take in edits, and say so if some of ours among them have no effect.
--}
-merge : List Operation -> Session -> Session
-merge operations session =
-    let
-        isLost op =
-            op.void && Maybe.map .site session.identity == Just op.site
-    in
-    { session
-        | screen = Screen.merge operations session.screen
-        , notice =
-            if List.any isLost operations then
-                Just Notice.lost
-
-            else
-                session.notice
-    }
-
-
-{-| End editing for good, with the reason. The text stays so it can be copied.
--}
-stop : String -> Session -> ( Session, List ClientMessage )
-stop reason session =
-    ( { session | status = Stopped reason, present = [], cursors = Dict.empty, unsaved = False }, [] )
 
 
 {-| The person has read the notice.
@@ -263,52 +141,8 @@ quiet session =
     { session | notice = Nothing }
 
 
-welcomed : Welcome -> Session -> ( Session, List ClientMessage )
-welcomed welcome session =
-    let
-        seen =
-            Maybe.withDefault 0 (Dict.get welcome.identity.site welcome.version)
-
-        unsent =
-            List.filter (\op -> op.seq > seen) session.unconfirmed
-
-        current =
-            merge welcome.operations session
-
-        joined =
-            { current
-                | status = Live
-                , identity = Just welcome.identity
-                , role = Just welcome.role
-                , people = Dict.union welcome.people session.people
-                , present = welcome.present
-                , unconfirmed = List.filter (\op -> op.seq > welcome.kept) session.unconfirmed
-                , unsaved = False
-                , waiting = False
-                , demoted = False
-                , notice =
-                    if current.notice /= session.notice || session.demoted || Dict.isEmpty session.screen.shown then
-                        current.notice
-
-                    else
-                        Nothing
-            }
-    in
-    if List.all (Access.permits welcome.role) unsent then
-        ( examine joined
-        , (if List.isEmpty unsent then
-            []
-
-           else
-            [ Edit unsent ]
-          )
-            ++ pointing session.selection
-        )
-
-    else
-        ( { joined | screen = session.screen, status = Stopped Notice.offlineLost, present = [] }, [] )
-
-
+{-| Say where our selection is, if it is anywhere.
+-}
 pointing : Maybe ( Edge, Edge ) -> List ClientMessage
 pointing selection =
     case selection of
@@ -406,7 +240,7 @@ perform at place action session =
                 ( Nothing, Nothing ) ->
                     ( session.screen.revision, { from = session.screen.drawing.size, to = session.screen.drawing.size } )
     in
-    case ( canEdit session, session.identity, Screen.at revision session.screen ) of
+    case ( canComment session, session.identity, Screen.at revision session.screen ) of
         ( True, Just identity, Just shown ) ->
             case ( Rich.chosen (toolbar session) action, range.from == range.to ) of
                 ( Just ( name, value ), True ) ->
@@ -415,7 +249,11 @@ perform at place action session =
                 _ ->
                     let
                         edit =
-                            Tables.perform identity.site session.typing range action shown
+                            if suggests session then
+                                Suggest.perform { site = identity.site, mine = Suggest.Mark.mine session, now = session.now } session.typing range action shown
+
+                            else
+                                Tables.perform identity.site session.typing range action shown
 
                         select { from, to } =
                             ( Text.caretAt from edit.doc, Text.caretAt to edit.doc )
@@ -428,7 +266,14 @@ perform at place action session =
                             }
                     in
                     if List.isEmpty edit.operations then
-                        ( session, [] )
+                        ( case ( suggests session, Suggest.refusal range action shown ) of
+                            ( True, Just reason ) ->
+                                { session | notice = Just reason }
+
+                            _ ->
+                                session
+                        , []
+                        )
 
                     else
                         commit edit.operations
@@ -484,10 +329,10 @@ change make session =
 
         ( _, Just identity ) ->
             let
-                ( _, operations ) =
+                ( doc, operations ) =
                     make identity.site session.screen.doc
             in
-            if List.isEmpty operations || not (List.all (\op -> Maybe.map (\role -> Access.permits role op) session.role == Just True) operations) then
+            if List.isEmpty operations || not (Maybe.map (\role -> Proposed.lawful role (Suggest.Mark.mine session) doc operations) session.role == Just True) then
                 ( session, [] )
 
             else

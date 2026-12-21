@@ -1,6 +1,7 @@
 module SessionTest exposing (begin, look, revision, suite, text, type_, welcome)
 
 import Access exposing (Role(..))
+import Connection
 import Dict
 import Expect
 import Look exposing (Range)
@@ -32,7 +33,7 @@ welcome role seen operations =
 
 begin : String -> Session
 begin start =
-    Session.received (welcome Editor [ ( "seed", 1 ) ] (Text.edit "seed" start Text.empty |> Tuple.second)) Session.init
+    Connection.received (welcome Editor [ ( "seed", 1 ) ] (Text.edit "seed" start Text.empty |> Tuple.second)) Session.init
         |> Tuple.first
         |> look Nothing
 
@@ -68,7 +69,7 @@ suite =
                     shown =
                         begin "cat"
                 in
-                Session.received (Edited (other "a dog, cat" "cat")) shown
+                Connection.received (Edited (other "a dog, cat" "cat")) shown
                     |> Tuple.first
                     |> type_ (revision shown) 0 "b"
                     |> type_ (revision shown) 1 "i"
@@ -82,7 +83,7 @@ suite =
                     shown =
                         begin "cat"
                 in
-                Session.received (Edited (other "caXt" "cat")) shown
+                Connection.received (Edited (other "caXt" "cat")) shown
                     |> Tuple.first
                     |> Session.perform 0 (Just ( revision shown, Range 0 3 )) Remove
                     |> Tuple.first
@@ -97,7 +98,7 @@ suite =
                             |> Tuple.second
 
                     after =
-                        List.foldl (\ops session -> Session.received (Edited ops) session |> Tuple.first) (begin "") (more 50)
+                        List.foldl (\ops session -> Connection.received (Edited ops) session |> Tuple.first) (begin "") (more 50)
                 in
                 Expect.all
                     [ \session -> Dict.size session.screen.shown |> Expect.atMost 2
@@ -108,7 +109,7 @@ suite =
             \_ ->
                 begin "cat"
                     |> look (Just { anchor = 3, head = 3 })
-                    |> Session.received (Edited (other "a cat" "cat"))
+                    |> Connection.received (Edited (other "a cat" "cat"))
                     |> Tuple.first
                     |> look Nothing
                     |> Session.positions
@@ -120,10 +121,10 @@ suite =
                         begin "cat"
 
                     ( offline, quiet ) =
-                        Session.disconnected start |> Session.perform 0 (Just ( revision start, Range 3 3 )) (Insert "s")
+                        Connection.disconnected start |> Session.perform 0 (Just ( revision start, Range 3 3 )) (Insert "s")
 
                     resend seen =
-                        Session.received (welcome Editor seen []) offline |> Tuple.second |> List.filter isEdit
+                        Connection.received (welcome Editor seen []) offline |> Tuple.second |> List.filter isEdit
                 in
                 Expect.equal
                     ( [], [ Edit offline.unconfirmed ], [] )
@@ -132,9 +133,9 @@ suite =
             \_ ->
                 let
                     ( after, messages ) =
-                        Session.disconnected (begin "cat")
+                        Connection.disconnected (begin "cat")
                             |> type_ 1 3 "s"
-                            |> Session.received (welcome Viewer [ ( "seed", 1 ) ] [])
+                            |> Connection.received (welcome Viewer [ ( "seed", 1 ) ] [])
                 in
                 case after.status of
                     Stopped _ ->
@@ -152,18 +153,18 @@ suite =
                         type_ (revision start) 3 "s" start
 
                     step message session =
-                        Session.received message session |> Tuple.first
+                        Connection.received message session |> Tuple.first
                 in
                 typed
                     |> step (AccessChanged Viewer)
                     |> step (Refused "you may not make that change")
-                    |> Session.disconnected
+                    |> Connection.disconnected
                     |> step (welcome Viewer [ ( "seed", 1 ) ] (Text.edit "seed" "cat" Text.empty |> Tuple.second))
                     |> (\session -> ( text session, session.status, Session.canEdit session ))
                     |> Expect.equal ( "cat", Live, False )
         , test "a viewer cannot change anything" <|
             \_ ->
-                Session.received (AccessChanged Viewer) (begin "cat")
+                Connection.received (AccessChanged Viewer) (begin "cat")
                     |> Tuple.first
                     |> type_ 1 0 "x"
                     |> text

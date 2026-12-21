@@ -56,16 +56,21 @@ impl AccessHistory {
         return found
     }
 
-    /// Whether an edit counts. The server that accepted it checked everything
-    /// else about it, such as whose comment it changes.
-    func permits(_ saved: Saved) -> Bool {
-        guard let role = self.role(of: saved.author, at: saved.stamp, on: saved.node) else { return false }
-        return allows(role, saved.operation.change)
+    func entries(_ log: [Saved]) -> [Entry] {
+        log.map { saved in
+            Entry.of(saved.operation, by: saved.author, as: self.role(of: saved.author, at: saved.stamp, on: saved.node))
+        }
     }
 
-    /// The same edits, each marked void or not.
+    func hasProposals(_ log: [Saved]) -> Bool {
+        self.entries(log).contains(where: { entry in entry.isConditional })
+    }
+
+    /// The same edits, each marked void or not. Takes a whole log, unless none
+    /// of these edits depends on others.
     func judged(_ log: [Saved]) -> [Saved] {
-        log.map { saved in saved.copy(operation: saved.operation.copy(void: !self.permits(saved))) }
+        let counts = verdicts(self.entries(log))
+        return log.enumerated().map { pair in pair.1.copy(operation: pair.1.operation.copy(void: !counts[pair.0])) }
     }
 }
 

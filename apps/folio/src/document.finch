@@ -38,6 +38,9 @@ pub actor Document {
     var people: [String: Person]
     var seats: [Seat]
     var access: AccessHistory
+    /// Whether the verdict on some edit depends on others. See verdicts.finch.
+    var hasProposals: Bool
+    var isMended: Bool
     /// Edits that some server is not known to hold, oldest first.
     var alone: [Saved]
     /// People connected to other servers, by server and connection.
@@ -47,16 +50,18 @@ pub actor Document {
 impl Document {
     pub static func open(_ id: String, from store: Store) -> Result<Document, StoreError> {
         let access = store.accessHistory(of: id)?
-        let (text, log) = rebuilt(access.judged(store.load(id)?))
+        let built = rebuilt(access.judged(store.load(id)?))
         let document = Document(
             id: id,
             store: store,
-            text: text,
-            log: log,
+            text: built.text,
+            log: built.log,
             people: store.authors(of: id)?,
             seats: [],
             access: access,
-            alone: store.journal.unsafe(log),
+            hasProposals: access.hasProposals(built.log),
+            isMended: built.isMended,
+            alone: store.journal.unsafe(built.log),
             visitors: [:]
         )
         return .ok(document)
@@ -72,7 +77,7 @@ impl Document {
         self.seats = self.seats.filter { seat in seat.peer.identity.site != site }
         self.people[site] = peer.person
         let kept = self.keptSeq(of: site)
-        self.rule(self.disputed(version, void), for: peer)
+        self.rule(self.disputed(version, void, by: site), for: peer)
         self.send(to: peer, as: role, kept: kept, having: version)
         self.tell(.arrived(site: site, person: peer.person), except: peer.connection)
         self.seats = self.seats.appending(Seat(peer: peer, role: role, kept: kept))
@@ -97,7 +102,7 @@ impl Document {
         var waiting: [wisp_crdt.Operation] = []
         for op in self.held(by: peer).appending(contentsOf: operations) {
             if next.version.includes(op) { continue }
-            if !permits(role, op.change, ownSites: ownSites) {
+            if !permits(role, op.change, ownSites: ownSites) && !(role == .commenter && maySuggest(op.change)) {
                 if !self.mayBecomeAllowed(role, op.change) { return .err(.forbidden) }
                 waiting = waiting.appending(op)
                 continue
@@ -111,6 +116,14 @@ impl Document {
                 case let .err(error) => { return .err(.refused(error)) }
             }
         }
+        if role == .commenter {
+            let sound = self.soundPart(of: fresh, by: peer, before: waiting)?
+            if sound < fresh.count {
+                waiting = fresh.dropFirst(sound).appending(contentsOf: waiting)
+                fresh = fresh.prefix(sound)
+                next = self.text.apply(all: fresh)
+            }
+        }
         self.hold(waiting, for: peer)
         if fresh.isEmpty { return .ok(()) }
         let saved = self.store.append(fresh, by: peer.person.id, to: self.id).mapError { e in EditError.unsaved(e) }?
@@ -120,6 +133,7 @@ impl Document {
         self.retitle(saved)
         self.tell(.edit(operations: fresh), except: peer.connection)
         self.accepted(saved)
+        self.reconsider(saved)
         // A page may bring what edits from other pages are waiting for.
         self.retry()
         return .ok(())
@@ -130,6 +144,33 @@ impl Document {
         if self.role(of: peer).isNone || !isPlace(anchor) || !isPlace(head) { return }
         self.tell(.pointed(site: peer.identity.site, anchor: anchor, head: head), except: peer.connection)
         self.announce(peer, at: .some((anchor, head)))
+    }
+
+    // How many of these edits, from the first, count as suggestions. The rest may
+    // build on something this server has yet to receive.
+    func soundPart(of fresh: [wisp_crdt.Operation], by peer: Peer, before waiting: [wisp_crdt.Operation]) -> Result<Int, EditError> {
+        let new = fresh.map { op in Entry.of(op, by: peer.person.id, as: .some(.commenter)) }
+        if !new.contains(where: { entry in entry.isConditional }) { return .ok(fresh.count) }
+        let known = self.access.entries(self.log)
+        let isClustered = self.store.journal.clustered
+        // Only a page whose edits got here in part has reason to style older text.
+        if !isClustered && !stylesOwn(fresh) { return .err(.forbidden) }
+        var sound = fresh.count
+        while true {
+            let counts = verdicts(known.appending(contentsOf: new.prefix(sound))).dropFirst(known.count)
+            guard let bad = counts.firstIndex(where: { each in !each }) else { return .ok(sound) }
+            let rest = fresh.dropFirst(bad)
+            if !isClustered || (waiting.isEmpty && !self.namesStranger(rest)) { return .err(.forbidden) }
+            sound = bad
+        }
+    }
+
+    // Whether a suggestion is named after a page this server has not heard from.
+    func namesStranger(_ operations: [wisp_crdt.Operation]) -> Bool {
+        operations.contains(where: { op in
+            guard let claim = claim(op.change), let site = suggester(claim.name) else { return false }
+            return site != op.site && self.text.version.seq(of: site) == 0
+        })
     }
 
     /// Close every connection of one person. Those that still have a valid
@@ -160,7 +201,7 @@ impl Document {
         var stayed: [Seat] = []
         for seat in self.seats {
             guard let role = self.store.role(of: seat.peer.person.id, in: self.id).unwrapOr(nil) else {
-                let lost = if lost(changed, by: seat.peer.person) {
+                let lost = if self.lost(changed, by: seat.peer.person) {
                     ". What you wrote after losing it was not kept"
                 } else {
                     ""
@@ -178,19 +219,27 @@ impl Document {
         if !changed.isEmpty { self.rule(changed) }
     }
 
+    /// Everything ever written, proposed text included.
     pub func contents() -> String { self.text.toString() }
 
     pub func revisions() -> [Revision] { revisions(self.log, self.people) }
 
-    /// The document as it was after its first `position` operations.
+    /// The document as it was after its first `position` operations. Text that
+    /// was only proposed carries a `suggest-insert` attribute.
     pub func rendered(at position: Int) -> Shown {
-        let operations = self.log.prefix(position.max(0)).map { saved in saved.operation }
-        let (text, _) = wisp_crdt.Text.replay(operations, site: "server")
-        return Shown.of(text)
+        let operations = self.log.map { saved in saved.operation }
+        let end = position.max(0).min(operations.count)
+        let (text, _) = wisp_crdt.Text.replay(operations.prefix(end), site: "server")
+        // A position between some text and its mark must not show the text as if
+        // accepted. Any other mark about it is newer than a number of 0.
+        let ahead = operations.dropFirst(end).filter { op in !op.void }.compactMap { op in
+            claim(op.change).map { found in found.copy(id: found.id.copy(counter: 0)) }
+        }.filter { claim in claim.value.isSome && claim.name.hasPrefix(insertPrefix) && claim.id.site == claim.site }
+        return Shown.of(text, rendered(text, claims(operations.prefix(end)).appending(contentsOf: ahead)))
     }
 
     /// The document as it is now, for writing to a file.
-    pub func shown() -> Shown { Shown.forExport(self.text) }
+    pub func shown() -> Shown { Shown.forExport(self.text, claims(self.log.map { saved in saved.operation })) }
 
     pub func activity() -> Result<[Event], StoreError> {
         .ok(activity(self.log, self.people, self.store.events(of: self.id)?))
@@ -216,9 +265,10 @@ func inParts(_ operations: [wisp_crdt.Operation], limit: Int = 2_097_152) -> [[w
     var parts: [[wisp_crdt.Operation]] = []
     var start = 0
     var size = 0
+    let bonds = bonds(operations)
     for (index, op) in operations.enumerated() {
         let bytes = weight(op.change)
-        if size + bytes > limit && index > start {
+        if index > start && size + bytes > limit && bonds[index] < index {
             parts = parts.appending(operations.prefix(index).dropFirst(start))
             start = index
             size = 0

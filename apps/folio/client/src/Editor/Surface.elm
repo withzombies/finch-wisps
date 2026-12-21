@@ -1,9 +1,11 @@
-module Editor.Surface exposing (Event(..), Mode(..), overlay, preview, view)
+module Editor.Surface exposing (Event(..), Mode(..), overlay, preview, settled, view)
 
 {-| The page of text itself, drawn by the `folio-editor` element in
 client/editor. It keeps the caret and reports what the person means to do.
 -}
 
+import Access exposing (Person)
+import Claims
 import Dict exposing (Dict)
 import Html exposing (Html, node)
 import Html.Attributes exposing (attribute, class, property)
@@ -21,7 +23,7 @@ import Text exposing (Drawing)
 
 type Mode
     = Editing
-    | Commenting
+    | Suggesting
     | Reading
 
 
@@ -95,10 +97,10 @@ preview =
                         [ ( "revision", Encode.int position )
                         , ( "pieces"
                           , Encode.list
-                                (\run -> Encode.object [ ( "text", Encode.string run.text ), ( "attributes", attributes run.attributes ) ])
+                                (\run -> Encode.object [ ( "text", Encode.string run.text ), ( "attributes", attributes (Claims.dressed run.attributes) ) ])
                                 revision.runs
                           )
-                        , ( "ending", attributes revision.ending )
+                        , ( "ending", attributes (Claims.dressed revision.ending) )
                         , ( "gone", Encode.list Encode.string revision.gone )
                         ]
                     )
@@ -118,18 +120,32 @@ modeName mode =
         Editing ->
             "edit"
 
-        Commenting ->
-            "comment"
+        Suggesting ->
+            "suggest"
 
         Reading ->
             "read"
 
 
-{-| Other people's carets and which comments to mark, laid over the text. It
-must directly follow the surface.
+{-| The text with every suggestion settled, to look at only.
 -}
-overlay : { peers : List Peer, threads : List String, active : Maybe String } -> Html msg
-overlay { peers, threads, active } =
+settled : List String -> Drawing -> Html msg
+settled =
+    Html.Lazy.lazy2
+        (\gone drawing ->
+            preview 0
+                { runs = List.map (\piece -> { text = piece.text, attributes = piece.attributes }) drawing.pieces
+                , ending = drawing.ending
+                , gone = gone
+                }
+        )
+
+
+{-| Other people's carets, which comments to mark and whose suggestions are
+whose, laid over the text. It must directly follow the surface.
+-}
+overlay : { peers : List Peer, threads : List String, active : Maybe String, suggesters : Dict String Person } -> Html msg
+overlay { peers, threads, active, suggesters } =
     node "folio-overlay"
         [ class "overlay"
         , attribute "aria-hidden" "true"
@@ -149,6 +165,11 @@ overlay { peers, threads, active } =
                         peers
                   )
                 , ( "threads", Encode.list Encode.string threads )
+                , ( "suggesters"
+                  , Encode.dict identity
+                        (\person -> Encode.object [ ( "name", Encode.string person.display ), ( "colour", Encode.int (Peers.colour person) ) ])
+                        suggesters
+                  )
                 , ( "active", Maybe.withDefault Encode.null (Maybe.map Encode.string active) )
                 ]
             )
@@ -206,6 +227,9 @@ actionDecoder kind =
 
         "backspace" ->
             Decode.succeed Backspace
+
+        "remove-forward" ->
+            Decode.succeed RemoveForward
 
         "toggle" ->
             Decode.map Toggle (Decode.field "value" Decode.string)

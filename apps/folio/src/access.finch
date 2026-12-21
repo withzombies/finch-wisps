@@ -130,8 +130,8 @@ impl Store {
     }
 }
 
-/// Whether someone with `role`, writing as `site`, may make this change.
-/// `ownSites` are all the sites of the same person.
+/// Whether someone with `role` may make this change on its own. `ownSites` are
+/// all the sites of the same person. Suggestions are up to verdicts.finch.
 pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -> Bool {
     match change {
         case .insert(_, _, _) => role.includes(.editor)
@@ -139,6 +139,8 @@ pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -
         case let .mark(_, _, _, name, value) => {
             // Anchoring a comment is commenting. Removing an anchor is editing.
             if name.hasPrefix("comment:") { return role.includes(if value.isSome { .commenter } else { .editor }) }
+            // What a commenter may do with these is in verdicts.finch.
+            if isSuggestion(name) { return role.includes(.editor) && claim(change).isSome }
             return role.includes(.editor) && (isContentMark(name, value) ?? isFormat(name))
         }
         case let .put(_, key, value) => {
@@ -147,8 +149,11 @@ pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -
             if key == "title" { return role.includes(.editor) }
             if key.hasPrefix("table/") { return role.includes(.editor) && isTableRecord(key, value) }
             if key.hasPrefix("resolved/") { return role.includes(.commenter) }
-            // Only its author may change a comment.
-            guard let site = commentSite(key) else { return false }
+            if key.hasPrefix("suggestion/") && (value == .some("accepted") || value == .some("rejected")) {
+                return role.includes(.editor) && isDecision(key)
+            }
+            // The rest may be changed only by whoever it belongs to.
+            guard let site = recordSite(key, value) else { return false }
             return role.includes(.commenter) && ownSites.contains(site)
         }
     }
@@ -157,14 +162,31 @@ pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -
 /// Whether `role` alone allows a change. For edits whose other conditions were
 /// checked when they were accepted.
 func allows(_ role: Role, _ change: wisp_crdt.Change) -> Bool {
-    let claimed = if case let .put(_, key, _) = change { key.split(separator: "/") } else { [] }
+    let claimed = if case let .put(_, key, value) = change, let site = recordSite(key, value) {
+        [site]
+    } else {
+        []
+    }
     return permits(role, change, ownSites: claimed)
 }
 
-/// Whose comment a record is: comment/<thread>/<site>/<number>.
-func commentSite(_ key: String) -> String? {
+/// Whose record it is, for those that belong to one person:
+///
+///   comment/<thread>/<site>/<number>
+///   suggestion/<name>/reply/<site>/<number>
+///   suggestion/<name>/decision, when it says "withdrawn"
+func recordSite(_ key: String, _ value: String?) -> String? {
     let parts = key.split(separator: "/")
-    return if parts.count == 4 && parts[0] == "comment" { .some(parts[2]) } else { nil }
+    if parts.count == 4 && parts[0] == "comment" { return .some(parts[2]) }
+    if parts.count == 5 && parts[0] == "suggestion" && parts[2] == "reply" && suggester(parts[1]).isSome { return .some(parts[3]) }
+    return if value == .some("withdrawn") && isDecision(key) { suggester(parts[1]) } else { nil }
+}
+
+// How a suggestion ended, for the list of activity. Nothing else reads it: marks
+// alone decide what is accepted.
+func isDecision(_ key: String) -> Bool {
+    let parts = key.split(separator: "/")
+    return parts.count == 3 && parts[0] == "suggestion" && parts[2] == "decision" && suggester(parts[1]).isSome
 }
 
 /// Attributes the editor understands. Others are refused.

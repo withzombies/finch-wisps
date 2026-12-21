@@ -11,7 +11,7 @@ const copyParagraph = (paragraph, from, to) => {
     at += size;
     if (!part) continue;
     text += run.image ? run.attributes.alt ?? "" : part;
-    const attributes = Object.fromEntries(Object.entries(run.attributes).filter(([name]) => !name.startsWith("comment:")));
+    const attributes = Object.fromEntries(Object.entries(run.attributes).filter(([name]) => !/^(comment|suggest-\w+):/.test(name)));
     holder.append(makeRun({ text: part, attributes, key: "", image: run.image }).node);
   }
   return { text, inside: holder.innerHTML };

@@ -1,4 +1,4 @@
-module Copies exposing (Copy, buried, draw, expand, visible)
+module Copies exposing (Copy, buried, draw, expand, overlap, visible)
 
 {-| Characters that undo brought back. A deleted character stays deleted in a
 merged document, so a copy takes its place, and this keeps track of which copy
@@ -130,6 +130,8 @@ extentOf { start, size } =
     { start = start, length = size }
 
 
+{-| The characters that two spans share.
+-}
 overlap : Span -> Span -> Maybe Span
 overlap a b =
     let

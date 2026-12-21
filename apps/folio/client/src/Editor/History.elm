@@ -209,6 +209,18 @@ happened event =
         "edited" ->
             "edited the text"
 
+        "suggested" ->
+            "suggested a change"
+
+        "accepted" ->
+            "accepted a suggestion"
+
+        "rejected" ->
+            "rejected a suggestion"
+
+        "withdrawn" ->
+            "withdrew a suggestion"
+
         "commented" ->
             "commented"
 
@@ -238,7 +250,7 @@ happened event =
                 role ->
                     "let anyone with the link open it as " ++ role
 
-        "rejected" ->
+        "undone" ->
             "made changes after losing access, which were not kept"
 
         other ->
