@@ -173,3 +173,14 @@ func smallDocumentsCannotMakeHugeFiles() {
     }
     #expect(now() - began < 5_000)
 }
+
+@Test
+func markdownNeighboursDoNotChangeEachOther() {
+    let link = ["link": "https://x.test/"]
+    // "!" before a link would make it a picture, fetched as soon as it is read.
+    #expect(markdownFile(draft([[run("look!"), run("here", link)]])) == "look\\![here](<https://x.test/>)\n")
+    #expect(markdownFile(draft([[run("look!", ["bold": "on"]), run("here", link)]])) == "<strong>look\\!</strong>[here](<https://x.test/>)\n")
+    // Two people's code side by side, which must not become one run of ticks.
+    let words = [run("ab", ["code": "on"]), run("c<d>", ["code": "on"]).copy(site: "t")]
+    #expect(markdownFile(draft([words])) == "<code>ab</code><code>c\\<d\\></code>\n")
+}

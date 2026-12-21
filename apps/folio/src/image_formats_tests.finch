@@ -53,3 +53,20 @@ func picturesAreKeptByContent() {
     #expect(images.write(png(10_000, 10_000)) == .err(.tooManyPixels))
     #expect(images.write(png(4, 4).appending(contentsOf: words("x".repeating(maxImageBytes)))) == .err(.tooLarge))
 }
+
+func gif(_ screen: Int, _ frame: Int) -> [UInt8] {
+    let low = { (side: Int) -> [UInt8] in [UInt8(side % 256), UInt8(side / 256)] }
+    return header([
+        words("GIF89a"), low(screen), low(screen), [0x80, 0, 0], [0, 0, 0, 255, 255, 255],
+        // How long a frame shows, then a frame with one block of data.
+        [0x21, 0xF9, 4, 0, 0, 0, 0, 0], [0x2C, 0, 0, 0, 0], low(frame), low(frame), [0, 2, 2, 0x44, 1, 0, 0x3B],
+    ])
+}
+
+@Test
+func aFrameMayNotOutgrowItsPicture() {
+    // Browsers draw a GIF as large as its first frame, whatever it says first.
+    #expect(imageShape(gif(20, 10)) == .some(ImageShape(format: .gif, width: 20, height: 20)))
+    #expect(imageShape(gif(1, 60_000)) == .some(ImageShape(format: .gif, width: 60_000, height: 60_000)))
+    for length in 0..<40 { _ = imageShape(gif(9, 9).prefix(length)) }
+}

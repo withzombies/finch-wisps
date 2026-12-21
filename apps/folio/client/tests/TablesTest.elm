@@ -214,6 +214,50 @@ suite =
                         |> Tuple.first
                         |> sketch
                         |> Expect.equal (sketch sample)
+            , fuzz3 stepsFuzzer stepsFuzzer (Fuzz.pair stepsFuzzer (Fuzz.intRange 0 4)) "words show wherever they end up, for three people who also undo" <|
+                \mine theirs ( others, back ) ->
+                    let
+                        make site steps =
+                            List.foldl
+                                (\step ( doc, done, steps_ ) ->
+                                    let
+                                        edit =
+                                            act site step doc
+                                    in
+                                    ( edit.doc, done ++ edit.operations, Undo.record 0 edit.operations steps_ )
+                                )
+                                ( sample, [], Undo.empty )
+                                steps
+
+                        ( one, fromOne, mySteps ) =
+                            make "one" mine
+
+                        ( two, fromTwo, _ ) =
+                            make "two" theirs
+
+                        ( _, fromThree, _ ) =
+                            make "three" others
+
+                        -- One hears of the others, and only then undoes.
+                        takeBack left ( doc, done, state ) =
+                            case ( left > 0, Undo.undo "one" state doc ) of
+                                ( True, Just reversal ) ->
+                                    takeBack (left - 1) ( reversal.doc, done ++ reversal.operations, reversal.undo )
+
+                                _ ->
+                                    ( doc, done )
+
+                        ( here, undoing ) =
+                            takeBack back ( Text.apply fromThree (Text.apply fromTwo one), [], mySteps )
+
+                        there =
+                            Text.apply undoing (Text.apply fromOne (Text.apply fromThree two))
+                    in
+                    Expect.all
+                        [ \_ -> sketch there |> Expect.equal (sketch here)
+                        , \_ -> letters (sketch here) |> Expect.equal (letters (Text.toString here))
+                        ]
+                        ()
             , fuzz3 stepsFuzzer stepsFuzzer stepFuzzer "two people always end with whole tables" <|
                 \mine theirs last ->
                     let
@@ -247,6 +291,13 @@ suite =
         ]
 
 
+{-| All the words, whatever order the page shows them in.
+-}
+letters : String -> List Char
+letters text =
+    String.filter Char.isAlpha text |> String.toList |> List.sort
+
+
 merged : String -> ( Range, Action ) -> ( Range, Action ) -> String -> Test
 merged name ( oneRange, one ) ( twoRange, two ) expected =
     test name <|
@@ -264,7 +315,8 @@ merged name ( oneRange, one ) ( twoRange, two ) expected =
 
 
 {-| Writing and deleting never costs a table one of its cells, unless all of it
-goes.
+goes. Words written at the same moment as a row or column beside them can cut a
+table in two, and then one part may go without the other.
 -}
 cellsKept : ( Range, Action ) -> Text -> Expect.Expectation
 cellsKept (( _, action ) as step) doc =
@@ -278,8 +330,11 @@ cellsKept (( _, action ) as step) doc =
         now =
             cells (act "me" step doc).doc
 
+        isWhole table =
+            List.length (List.filter (.table >> (==) table) (Grid.grids doc)) == 1
+
         lost =
-            Set.diff (cells doc) now |> Set.filter (\( table, _, _ ) -> Set.member table (tables now))
+            Set.diff (cells doc) now |> Set.filter (\( table, _, _ ) -> isWhole table && Set.member table (tables now))
     in
     case action of
         Table _ ->

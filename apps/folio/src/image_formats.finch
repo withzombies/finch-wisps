@@ -38,7 +38,7 @@ pub func imageShape(_ data: [UInt8]) -> ImageShape? {
     } else if data.hasPrefix([0xFF, 0xD8, 0xFF]) {
         jpegShape(data)
     } else if data.hasPrefix("GIF87a".utf8.toArray()) || data.hasPrefix("GIF89a".utf8.toArray()) {
-        shape(.gif, little(data, 6, 2), little(data, 8, 2))
+        gifShape(data)
     } else if data.hasPrefix("RIFF".utf8.toArray()) && tag(data, 8) == "WEBP" {
         webpShape(data)
     } else {
@@ -81,6 +81,32 @@ func tag(_ data: [UInt8], _ start: Int) -> String {
 func pngShape(_ data: [UInt8]) -> ImageShape? {
     if tag(data, 12) != "IHDR" { return nil }
     return shape(.png, big(data, 16, 4), big(data, 20, 4))
+}
+
+// A GIF says how large it is, but browsers make room for a first frame that is
+// larger than that.
+func gifShape(_ data: [UInt8]) -> ImageShape? {
+    let (width, height) = (little(data, 6, 2), little(data, 8, 2))
+    let flags = at(data, 10)
+    var place = 13 + colourTableSize(flags)
+    // Extensions, such as timing and comments: each a label and a chain of blocks.
+    while at(data, place) == 0x21 {
+        place += 2
+        while at(data, place) != 0 { place += at(data, place) + 1 }
+        place += 1
+    }
+    if at(data, place) != 0x2C { return shape(.gif, width, height) }
+    return shape(
+        .gif, width.max(little(data, place + 1, 2) + little(data, place + 5, 2)),
+        height.max(little(data, place + 3, 2) + little(data, place + 7, 2))
+    )
+}
+
+func colourTableSize(_ flags: Int) -> Int {
+    if flags < 128 { return 0 }
+    var entries = 2
+    for _ in 0..<(flags % 8) { entries *= 2 }
+    return 3 * entries
 }
 
 // A JPEG is a chain of segments. The size is in the one that starts a frame.

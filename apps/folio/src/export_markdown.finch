@@ -150,7 +150,13 @@ func markdownWords(_ words: String, _ attributes: [String: String], _ before: St
     let head = words.slice(utf8: 0..<start) ?? ""
     let tail = words.slice(utf8: (start + core.utf8.count)..<words.utf8.count) ?? ""
     var text = escapedMarkdown(core)
-    if attributes["code"].isSome {
+    // Before a link it would make the link a picture.
+    if text.hasSuffix("!") && after == "*" { text = text.dropLast(1) + "\\!" }
+    let isCode = attributes["code"].isSome
+    if isCode && (before == "*" || after == "*") {
+        // Ticks beside other ticks would count as one longer row.
+        text = "<code>" + text + "</code>"
+    } else if isCode {
         let ticks = "`".repeating(longestTicks(core) + 1)
         let pad = if core.hasPrefix("`") || core.hasSuffix("`") { " " } else { "" }
         text = ticks + pad + core + pad + ticks
@@ -159,7 +165,7 @@ func markdownWords(_ words: String, _ attributes: [String: String], _ before: St
     let isItalic = attributes["italic"].isSome
     let leftFree = !head.isEmpty || isApart(before)
     let rightFree = !tail.isEmpty || isApart(after)
-    let plainEnds = attributes["code"].isSome || (isWordy(core.prefix(1)) && isWordy(core.suffix(1)))
+    let plainEnds = isCode || (isWordy(core.prefix(1)) && isWordy(core.suffix(1)))
     let alone = attributes["strike"].isNone && attributes["underline"].isNone && attributes["highlight"].isNone
     if leftFree && rightFree && plainEnds && alone {
         let marker = if isBold && isItalic {
