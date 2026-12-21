@@ -44,7 +44,7 @@ permits role op =
             canEdit role || (String.startsWith "comment:" mark.name && mark.value /= Nothing && canComment role)
 
         Put _ key _ ->
-            canEdit role || (key /= "title" && canComment role)
+            canEdit role || (key /= "title" && not (String.startsWith "version/" key) && canComment role)
 
         _ ->
             canEdit role

@@ -54,7 +54,7 @@ class Content {
       else runs.push({ text, key, attributes });
     };
     const end = (attributes) => {
-      const style = { block: attributes.block, align: attributes.align, indent: attributes.indent };
+      const style = { block: attributes.block, align: attributes.align, indent: attributes.indent, restyled: attributes["change:restyled"] };
       const key = JSON.stringify(style) + runs.map((run) => `\u0001${run.key}\u0002${run.text}`).join("");
       this.paragraphs.push({ start, size, runs, style, key, element: null, nodes: [] });
       start += size + 1;

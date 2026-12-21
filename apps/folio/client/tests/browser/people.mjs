@@ -2,8 +2,8 @@
 import { until } from "./harness.mjs";
 
 // Someone with a new document open.
-export const writer = async (world, name = "ada", display = "Ada Lovelace") => {
-  const page = await world.signUp(name, display);
+export const writer = async (world, name = "ada", display = "Ada Lovelace", options) => {
+  const page = await world.signUp(name, display, "/", options);
   await page.click("New document");
   await page.ready();
   page.address = await page.run("location.pathname");

@@ -36,6 +36,7 @@ type alias Frame =
     , canRename : Bool
     , status : Status
     , started : Bool
+    , kept : Bool
     , notice : Maybe String
     , me : Maybe Person
     , others : List Person
@@ -130,8 +131,14 @@ describe frame =
             "Connected"
 
         Offline ->
-            if frame.started then
+            if frame.started && frame.kept then
+                "Offline. Your edits are kept in this browser and sent when you reconnect."
+
+            else if frame.started then
                 "Offline. Keep this page open and your edits will be sent when you reconnect."
+
+            else if frame.title /= "Untitled" then
+                "Offline. You can read this copy, and edit once you reconnect."
 
             else
                 "Cannot reach the server. Retrying…"

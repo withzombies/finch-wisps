@@ -1,0 +1,352 @@
+// The whole history of one document, laid out so that any moment of it can be
+// drawn in one pass. Replaying a long log costs more with every edit in it.
+// Here every character that ever was is put in its final order once, with the
+// edit that made it and the edits that deleted it. A version is then a filter.
+//
+// Characters form a tree: each was typed after another. Reading the tree depth
+// first, newest branch first, gives the order `wisp_crdt.Text` arrives at.
+
+import wisp_crdt
+
+// Characters typed by one insertion. Sites are numbered in the order of their
+// names, so comparing numbers compares names.
+struct Strand {
+    let site: Int
+    let first: Int
+    let seq: Int
+    let parent: wisp_crdt.CharId?
+    let chars: [UnicodeScalar]
+}
+
+// Something that happens to part of a strand. `site` and `seq` name the edit.
+struct Death {
+    let strand: Int
+    let from: Int
+    let to: Int
+    let site: Int
+    let seq: Int
+}
+
+struct Branch {
+    let strand: Int
+    let offset: Int
+    let child: Int
+}
+
+// A stretch of a strand with nothing inside it but characters of one fate.
+struct Piece {
+    let strand: Int
+    let from: Int
+    let to: Int
+    let deaths: [Death]
+    // Branches that grow from its last character.
+    let branches: [Branch]
+}
+
+struct Styling {
+    let id: wisp_crdt.CharId
+    let site: Int
+    let seq: Int
+    let from: wisp_crdt.Edge
+    let to: wisp_crdt.Edge
+    let name: String
+    let value: String?
+}
+
+struct Title {
+    let id: wisp_crdt.CharId
+    let site: Int
+    let seq: Int
+    let value: String?
+}
+
+/// Every character a document ever had, in order.
+pub struct Chronicle {
+    /// How many operations it was made from.
+    let count: Int
+    let version: wisp_crdt.Version
+    let names: [String]
+    let sites: [String: Int]
+    let strands: [Strand]
+    let pieces: [Piece]
+    // Pieces in the order of the document, and the slot each begins at. A slot
+    // is a place among all characters, deleted ones included.
+    let order: [Int]
+    let slots: [Int]
+    let total: Int
+    // Strands sorted by site and first counter, and where each strand's pieces begin.
+    let sorted: [Int]
+    let starts: [Int]
+    let stylings: [Styling]
+    let titles: [Title]
+}
+
+impl Chronicle {
+    /// Lay out every edit in `log`, whose order does not matter.
+    pub static func of(_ log: [Saved]) -> Chronicle {
+        var seen: [String: Int] = [:]
+        for saved in log {
+            let op = saved.operation
+            seen[op.site] = (seen[op.site] ?? 0).max(op.seq)
+        }
+        let names = seen.keys().sorted()
+        var sites: [String: Int] = [:]
+        for (index, name) in names.enumerated() { sites[name] = index }
+
+        var strands: [Strand] = []
+        var stylings: [Styling] = []
+        var titles: [Title] = []
+        for saved in log {
+            let op = saved.operation
+            let site = sites[op.site] ?? 0
+            match op.change {
+                case let .insert(id, after, text) => {
+                    strands = strands.appending(Strand(site: site, first: id.counter, seq: op.seq, parent: after, chars: text.scalars.toArray()))
+                }
+                case let .mark(id, from, to, name, value) => {
+                    // What was commented on is not part of how a version looks.
+                    if !name.hasPrefix("comment:") {
+                        stylings = stylings.appending(Styling(id: id, site: site, seq: op.seq, from: from, to: to, name: name, value: value))
+                    }
+                }
+                case let .put(id, "title", value) => { titles = titles.appending(Title(id: id, site: site, seq: op.seq, value: value)) }
+                case _ => {}
+            }
+        }
+        let sorted = strands.enumerated().map { each in each.0 }.sorted(by: { a, b in
+            if strands[a].site != strands[b].site { return strands[a].site < strands[b].site }
+            return strands[a].first < strands[b].first
+        })
+        let finder = Finder(sites: sites, strands: strands, sorted: sorted)
+        let deaths = finder.deaths(log)
+        let branches = finder.branches()
+        let (pieces, starts) = cut(strands, branches, deaths)
+        let order = arrange(strands, pieces, starts, finder.roots())
+        var slots: [Int] = pieces.map { _ in 0 }
+        var total = 0
+        for index in order {
+            slots[index] = total
+            total += pieces[index].to - pieces[index].from
+        }
+        return Chronicle(
+            count: log.count,
+            version: wisp_crdt.Version(seen: seen),
+            names: names,
+            sites: sites,
+            strands: strands,
+            pieces: pieces,
+            order: order,
+            slots: slots,
+            total: total,
+            sorted: sorted,
+            starts: starts,
+            stylings: stylings,
+            titles: titles
+        )
+    }
+
+    /// Whether every edit `version` speaks of is in here.
+    func covers(_ version: wisp_crdt.Version) -> Bool {
+        version.seen.keys().allSatisfy { site in version.seq(of: site) <= self.version.seq(of: site) }
+    }
+
+    /// How much of each numbered site a version includes.
+    func reach(_ version: wisp_crdt.Version) -> [Int] { self.names.map { name in version.seq(of: name) } }
+
+    func slot(_ edge: wisp_crdt.Edge, closing: Bool) -> Int {
+        match edge {
+            case .end => if closing { self.total + 1 } else { self.total }
+            case let .before(id) => self.slot(of: id)
+            case let .after(id) => self.slot(of: id) + 1
+        }
+    }
+
+    func slot(of id: wisp_crdt.CharId) -> Int {
+        let finder = Finder(sites: self.sites, strands: self.strands, sorted: self.sorted)
+        guard let place = finder.find(id) else { return self.total }
+        let (strand, offset) = place
+        var low = self.starts[strand]
+        var high = self.starts[strand + 1]
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if self.pieces[middle].from <= offset {
+                low = middle
+            } else {
+                high = middle
+            }
+        }
+        return self.slots[low] + offset - self.pieces[low].from
+    }
+
+    func title(at reach: [Int]) -> String? {
+        var newest: Title? = nil
+        for title in self.titles {
+            if title.seq > reach[title.site] { continue }
+            if let best = newest {
+                if best.id > title.id { continue }
+            }
+            newest = .some(title)
+        }
+        return newest?.value
+    }
+}
+
+struct Finder {
+    let sites: [String: Int]
+    let strands: [Strand]
+    let sorted: [Int]
+}
+
+impl Finder {
+    // The last strand of `site` that begins at or before `counter`, by its
+    // place in `sorted`. May belong to an earlier site, or be -1.
+    func rank(_ site: Int, _ counter: Int) -> Int {
+        var low = -1
+        var high = self.sorted.count
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            let strand = self.strands[self.sorted[middle]]
+            if strand.site < site || (strand.site == site && strand.first <= counter) {
+                low = middle
+            } else {
+                high = middle
+            }
+        }
+        return low
+    }
+
+    // The strand a character is in and its place there.
+    func find(_ id: wisp_crdt.CharId) -> (Int, Int)? {
+        guard let site = self.sites[id.site] else { return nil }
+        let rank = self.rank(site, id.counter)
+        if rank < 0 { return nil }
+        let strand = self.strands[self.sorted[rank]]
+        if strand.site != site || id.counter - strand.first >= strand.chars.count { return nil }
+        return .some((self.sorted[rank], id.counter - strand.first))
+    }
+
+    func branches() -> [Branch] {
+        var result: [Branch] = []
+        for (index, strand) in self.strands.enumerated() {
+            guard let parent = strand.parent, let place = self.find(parent) else { continue }
+            let (at, offset) = place
+            result = result.appending(Branch(strand: at, offset: offset, child: index))
+        }
+        return result.sorted(by: { a, b in
+            if a.strand != b.strand { return a.strand < b.strand }
+            if a.offset != b.offset { return a.offset < b.offset }
+            return isNewer(self.strands[a.child], self.strands[b.child])
+        })
+    }
+
+    // Strands that begin the document, newest first. A strand whose neighbour
+    // has not reached this server yet waits among them.
+    func roots() -> [Int] {
+        self.strands.enumerated().map { each in each.0 }.filter { index in
+            guard let parent = self.strands[index].parent else { return true }
+            return self.find(parent).isNone
+        }.sorted(by: { a, b in isNewer(self.strands[a], self.strands[b]) })
+    }
+
+    func deaths(_ log: [Saved]) -> [Death] {
+        var result: [Death] = []
+        for saved in log {
+            guard case let .delete(spans) = saved.operation.change else { continue }
+            let by = self.sites[saved.operation.site] ?? 0
+            for span in spans {
+                guard let site = self.sites[span.start.site] else { continue }
+                let end = span.start.counter + span.length
+                var rank = self.rank(site, span.start.counter).max(0)
+                while rank < self.sorted.count {
+                    let index = self.sorted[rank]
+                    let strand = self.strands[index]
+                    if strand.site > site || (strand.site == site && strand.first >= end) { break }
+                    let from = (span.start.counter - strand.first).max(0)
+                    let to = (end - strand.first).min(strand.chars.count)
+                    if strand.site == site && from < to {
+                        result = result.appending(Death(strand: index, from: from, to: to, site: by, seq: saved.operation.seq))
+                    }
+                    rank += 1
+                }
+            }
+        }
+        return result.sorted(by: { a, b in
+            if a.strand != b.strand { return a.strand < b.strand }
+            return a.from < b.from
+        })
+    }
+}
+
+func isNewer(_ a: Strand, _ b: Strand) -> Bool { a.first > b.first || (a.first == b.first && a.site > b.site) }
+
+// Cut every strand where a branch grows or a deletion begins or ends. Returns
+// the pieces and, for each strand, where its own begin, with one more at the end.
+func cut(_ strands: [Strand], _ branches: [Branch], _ deaths: [Death]) -> ([Piece], [Int]) {
+    var pieces: [Piece] = []
+    var starts: [Int] = []
+    var branch = 0
+    var death = 0
+    for (index, strand) in strands.enumerated() {
+        starts = starts.appending(pieces.count)
+        var active: [Death] = []
+        var from = 0
+        while from < strand.chars.count {
+            while death < deaths.count && deaths[death].strand == index && deaths[death].from <= from {
+                active = active.appending(deaths[death])
+                death += 1
+            }
+            active = active.filter { each in each.to > from }
+            var to = strand.chars.count
+            if death < deaths.count && deaths[death].strand == index { to = to.min(deaths[death].from) }
+            for each in active { to = to.min(each.to) }
+            var growing: [Branch] = []
+            while branch < branches.count && branches[branch].strand == index && branches[branch].offset < to {
+                to = branches[branch].offset + 1
+                growing = growing.appending(branches[branch])
+                branch += 1
+            }
+            pieces = pieces.appending(Piece(strand: index, from: from, to: to, deaths: active, branches: growing))
+            from = to
+        }
+    }
+    return (pieces, starts.appending(pieces.count))
+}
+
+// Put the pieces in the order of the document.
+func arrange(_ strands: [Strand], _ pieces: [Piece], _ starts: [Int], _ roots: [Int]) -> [Int] {
+    var order: [Int] = []
+    // Pieces still to visit, the next one last. Popping only moves `top`.
+    var stack: [Int] = []
+    var top = 0
+    let push = { (piece: Int) -> Void in
+        if top < stack.count {
+            stack[top] = piece
+        } else {
+            stack = stack.appending(piece)
+        }
+        top += 1
+    }
+    for root in roots.reversed() {
+        if starts[root] < starts[root + 1] { push(starts[root]) }
+    }
+    while top > 0 {
+        top -= 1
+        let index = stack[top]
+        let piece = pieces[index]
+        order = order.appending(index)
+        let strand = strands[piece.strand]
+        let continues = piece.to < strand.chars.count
+        // The rest of the strand is a branch like any other, and as new as the
+        // character that begins it.
+        let rest = Strand(site: strand.site, first: strand.first + piece.to, seq: 0, parent: nil, chars: [])
+        let newer = if continues {
+            piece.branches.filter { each in isNewer(strands[each.child], rest) }
+        } else {
+            piece.branches
+        }
+        for each in piece.branches.dropFirst(newer.count).reversed() { push(starts[each.child]) }
+        if continues { push(index + 1) }
+        for each in newer.reversed() { push(starts[each.child]) }
+    }
+    return order
+}

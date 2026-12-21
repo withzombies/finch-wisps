@@ -1,0 +1,203 @@
+// A version of a document as it looked, and what had changed since another one.
+
+import wisp_crdt
+
+/// What became of a stretch of text between two versions.
+pub enum Fate: Encode, Decode, Equatable, Debug {
+    case same
+    case added
+    case removed
+    /// The same words with other formatting.
+    case restyled
+}
+
+pub struct Passage: Encode, Decode, Equatable, Debug {
+    pub let text: String
+    pub let attributes: [String: String]
+    pub let fate: Fate
+    /// Who did it, as an index into `people`. Nil when nothing happened.
+    pub let by: Int?
+}
+
+pub struct Comparison: Encode, Decode, Equatable, Debug {
+    /// The title at this version, or nil if nobody had set one.
+    pub let title: String?
+    /// The title at the version compared with.
+    pub let formerTitle: String?
+    pub let passages: [Passage]
+    /// Attributes of the last paragraph.
+    pub let ending: [String: String]
+    pub let people: [Person]
+}
+
+// A styling starts or stops here.
+struct Bend {
+    let slot: Int
+    let opens: Bool
+    let styling: Int
+}
+
+// How the text at one place looked before and looks now.
+struct Look {
+    let was: [String: String]
+    let now: [String: String]
+    // The site that made it look different, if it does.
+    let by: Int?
+}
+
+struct Shown {
+    let parts: [String]
+    let look: Look
+    let fate: Fate
+    let by: Int?
+}
+
+impl Chronicle {
+    /// Draw `version`. With `base`, also show what was removed since then and
+    /// mark what was added or changed.
+    pub func compare(_ version: wisp_crdt.Version, with base: wisp_crdt.Version?, _ people: [String: Person]) -> Comparison {
+        let after = self.reach(version)
+        let before = self.reach(base ?? version)
+        let bends = self.bends(before, after)
+        var active: [String: [Int]] = [:]
+        var look = Look(was: [:], now: [:], by: nil)
+        var next = 0
+        var shown: [Shown] = []
+        for index in self.order {
+            let piece = self.pieces[index]
+            let strand = self.strands[piece.strand]
+            let size = piece.to - piece.from
+            let slot = self.slots[index]
+            let here = strand.seq <= after[strand.site] && !isDead(piece, after)
+            let there = strand.seq <= before[strand.site] && !isDead(piece, before)
+            var offset = 0
+            while offset < size {
+                let first = next
+                while next < bends.count && bends[next].slot <= slot + offset {
+                    active = self.bent(active, bends[next])
+                    next += 1
+                }
+                if next != first { look = self.look(active, before, after) }
+                var stop = size
+                if next < bends.count { stop = stop.min(bends[next].slot - slot) }
+                if here || there {
+                    let text = String.fromScalars(strand.chars.slice((piece.from + offset)..<(piece.from + stop)))
+                    let (fate, by): (Fate, Int?) = if !there {
+                        (.added, .some(strand.site))
+                    } else if !here {
+                        (.removed, killer(piece, after))
+                    } else if look.by.isSome {
+                        (.restyled, look.by)
+                    } else {
+                        (.same, nil)
+                    }
+                    if let last = shown.last, last.fate == fate, last.by == by, last.look.now == look.now, last.look.was == look.was {
+                        shown[shown.count - 1] = last.copy(parts: last.parts.appending(text))
+                    } else {
+                        shown = shown.appending(Shown(parts: [text], look: look, fate: fate, by: by))
+                    }
+                }
+                offset = stop
+            }
+        }
+        while next < bends.count && bends[next].slot <= self.total {
+            active = self.bent(active, bends[next])
+            next += 1
+        }
+        let ending = self.look(active, before, after).now
+        return self.named(shown, ending, people).copy(
+            title: self.title(at: after),
+            formerTitle: self.title(at: before)
+        )
+    }
+
+    // Turn sites into people, who may have written from several.
+    func named(_ shown: [Shown], _ ending: [String: String], _ people: [String: Person]) -> Comparison {
+        var everyone: [Person] = []
+        var places: [Int: Int] = [:]
+        var passages: [Passage] = []
+        for each in shown {
+            var by: Int? = nil
+            if let site = each.by {
+                if places[site].isNone {
+                    let person = author(self.names[site], people)
+                    let known = everyone.firstIndex(of: person)
+                    if known.isNone { everyone = everyone.appending(person) }
+                    places[site] = known ?? (everyone.count - 1)
+                }
+                by = places[site]
+            }
+            let attributes = if each.fate == .removed { each.look.was } else { each.look.now }
+            let text = each.parts.join("")
+            if let last = passages.last, last.fate == each.fate, last.by == by, last.attributes == attributes {
+                passages[passages.count - 1] = last.copy(text: last.text + text)
+            } else {
+                passages = passages.appending(Passage(text: text, attributes: attributes, fate: each.fate, by: by))
+            }
+        }
+        return Comparison(title: nil, formerTitle: nil, passages: passages, ending: ending, people: everyone)
+    }
+
+    func bends(_ before: [Int], _ after: [Int]) -> [Bend] {
+        var result: [Bend] = []
+        for (index, styling) in self.stylings.enumerated() {
+            if styling.seq > before[styling.site] && styling.seq > after[styling.site] { continue }
+            let low = self.slot(styling.from, closing: false)
+            let high = self.slot(styling.to, closing: true)
+            if low >= high { continue }
+            result = result.appending(Bend(slot: low, opens: true, styling: index))
+                .appending(Bend(slot: high, opens: false, styling: index))
+        }
+        return result.sorted(by: { a, b in a.slot < b.slot })
+    }
+
+    func bent(_ active: [String: [Int]], _ bend: Bend) -> [String: [Int]] {
+        let name = self.stylings[bend.styling].name
+        let now = active[name] ?? []
+        return active.inserting(if bend.opens {
+            now.appending(bend.styling)
+        } else {
+            now.filter { each in each != bend.styling }
+        }, forKey: name)
+    }
+
+    func look(_ active: [String: [Int]], _ before: [Int], _ after: [Int]) -> Look {
+        var was: [String: String] = [:]
+        var now: [String: String] = [:]
+        var blamed: Styling? = nil
+        for name in active.keys() {
+            let old = self.newest(active[name] ?? [], before)
+            let new = self.newest(active[name] ?? [], after)
+            if let value = old?.value { was[name] = value }
+            if let value = new?.value { now[name] = value }
+            if was[name] == now[name] { continue }
+            guard let new else { continue }
+            if let other = blamed {
+                if other.id > new.id { continue }
+            }
+            blamed = .some(new)
+        }
+        return Look(was: was, now: now, by: blamed.map { each in each.site })
+    }
+
+    func newest(_ stylings: [Int], _ reach: [Int]) -> Styling? {
+        var best: Styling? = nil
+        for index in stylings {
+            let each = self.stylings[index]
+            if each.seq > reach[each.site] { continue }
+            if let other = best {
+                if other.id > each.id { continue }
+            }
+            best = .some(each)
+        }
+        return best
+    }
+}
+
+func isDead(_ piece: Piece, _ reach: [Int]) -> Bool {
+    piece.deaths.contains(where: { death in death.seq <= reach[death.site] })
+}
+
+func killer(_ piece: Piece, _ reach: [Int]) -> Int? {
+    piece.deaths.first(where: { death in death.seq <= reach[death.site] }).map { death in death.site }
+}

@@ -1,4 +1,4 @@
-module Session exposing (Session, Status(..), canComment, canEdit, change, commit, disconnected, init, opened, perform, positions, quiet, received, selected, signedOut, stop, toolbar)
+module Session exposing (Session, Status(..), canComment, canEdit, change, commit, disconnected, init, kept, opened, perform, positions, quiet, recalled, received, selected, signedOut, stop, toolbar, unsaved)
 
 {-| An editing session, apart from how it is drawn or connected. Each function
 returns the messages to send.
@@ -29,7 +29,8 @@ type Status
     | Stopped String
 
 
-{-| `unconfirmed` holds our own edits until the server reports them.
+{-| `unconfirmed` holds our own edits until the server reports them, and `kept`
+is the number of the latest that this browser has stored.
 `placed` is where an edit of ours last put the selection.
 -}
 type alias Session =
@@ -46,7 +47,7 @@ type alias Session =
     , look : Look
     , undo : Undo
     , unconfirmed : List Operation
-    , unsaved : Bool
+    , kept : Int
     , demoted : Bool
     , notice : Maybe String
     }
@@ -74,7 +75,7 @@ init =
     , look = { inline = Dict.empty, paragraph = Dict.empty }
     , undo = Undo.empty
     , unconfirmed = []
-    , unsaved = False
+    , kept = 0
     , demoted = False
     , notice = Nothing
     }
@@ -117,8 +118,44 @@ canComment session =
             Maybe.map Access.canComment role == Just True && session.identity /= Nothing
 
 
+{-| Whether leaving now would lose something: an edit that is neither on the
+server nor stored in this browser.
+-}
+unsaved : Session -> Bool
+unsaved session =
+    List.any (\op -> op.seq > session.kept) session.unconfirmed
+
+
 
 -- THE CONNECTION
+
+
+{-| This browser has stored our edits up to a number.
+-}
+kept : String -> Int -> Session -> Session
+kept site seq session =
+    if Maybe.map .site session.identity == Just site then
+        { session | kept = max seq session.kept }
+
+    else
+        session
+
+
+{-| Open the browser's own copy, because the server cannot be reached.
+-}
+recalled : { a | identity : Maybe Identity, role : Role, people : Dict String Person, operations : List Operation } -> Session -> Session
+recalled copy session =
+    if session.role == Nothing then
+        { session
+            | status = Offline
+            , identity = copy.identity
+            , role = Just copy.role
+            , people = copy.people
+            , screen = Screen.merge copy.operations session.screen
+        }
+
+    else
+        session
 
 
 opened : Session -> ( Session, List ClientMessage )
@@ -156,6 +193,9 @@ received message session =
 
         Edited operations ->
             ( examine { session | screen = Screen.merge operations session.screen }, [] )
+
+        Saved seq ->
+            ( { session | unconfirmed = List.filter (\op -> op.seq > seq) session.unconfirmed }, [] )
 
         Refused reason ->
             if session.demoted && not (String.contains "no longer" reason) then
@@ -205,7 +245,7 @@ received message session =
 -}
 stop : String -> Session -> ( Session, List ClientMessage )
 stop reason session =
-    ( { session | status = Stopped reason, present = [], cursors = Dict.empty, unsaved = False }, [] )
+    ( { session | status = Stopped reason, present = [], cursors = Dict.empty }, [] )
 
 
 {-| The person has read the notice.
@@ -245,7 +285,6 @@ welcomed welcome session =
                 , people = Dict.union welcome.people session.people
                 , present = welcome.present
                 , unconfirmed = unsent
-                , unsaved = False
                 , demoted = False
                 , notice =
                     if session.demoted || Dict.isEmpty session.screen.shown then
@@ -454,7 +493,7 @@ commit operations selection session =
                     session
 
         next =
-            { placed | screen = Screen.draw session.screen, unconfirmed = session.unconfirmed ++ operations, unsaved = session.unsaved || not live }
+            { placed | screen = Screen.draw session.screen, unconfirmed = session.unconfirmed ++ operations }
     in
     ( examine next
     , if live then

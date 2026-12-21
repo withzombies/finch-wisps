@@ -1,18 +1,27 @@
 // Revisions and activity. Both are read from the log of edits, so there is
 // nothing extra to save and nothing that can disagree with the text.
 
+import json
 import wisp_crdt
 
-/// Edits made close together. `position` counts the operations up to its end.
+/// Everything written in a document so far.
+pub struct History {
+    pub let log: [Saved]
+    pub let people: [String: Person]
+}
+
+/// Edits made close together. The version of the document after them is the
+/// one before with `seen` laid over it. Edits can reach a server late, so a
+/// version is never named by a place in the log.
 pub struct Revision: Encode, Decode, Equatable, Debug {
-    pub let position: Int
+    pub let seen: [String: Int]
     pub let began: Int
     pub let ended: Int
     pub let people: [Person]
 }
 
 /// One line of the activity panel. `kind` is edited, commented, resolved,
-/// renamed, created, shared, unshared or link.
+/// renamed, named, created, shared, unshared or link.
 pub struct Event: Encode, Decode, Equatable, Debug {
     pub let person: Person
     pub let kind: String
@@ -20,8 +29,15 @@ pub struct Event: Encode, Decode, Equatable, Debug {
     pub let at: Int
 }
 
-/// A pause this long starts a new revision.
+// A pause this long starts a new revision.
 let pauseMs = 600_000
+// So does a shorter one when someone else carries on.
+let handoverMs = 60_000
+
+// The same two for the steps inside a revision.
+let stepPauseMs = 3_000
+let stepHandoverMs = 500
+let maxSteps = 500
 
 let nobody = "unknown"
 
@@ -29,22 +45,68 @@ func author(_ site: String, _ people: [String: Person]) -> Person {
     people[site] ?? Person(id: nobody, name: nobody, display: "Someone")
 }
 
-func revisions(_ log: [Saved], _ people: [String: Person]) -> [Revision] {
-    var result: [Revision] = []
-    for (index, saved) in log.enumerated() {
-        let person = author(saved.operation.site, people)
-        if let last = result.last, saved.at - last.ended < pauseMs {
-            let names = if last.people.contains(person) {
-                last.people
-            } else {
-                last.people.appending(person)
-            }
-            result = result.replacing(at: result.count - 1, with: last.copy(position: index + 1, ended: saved.at, people: names))
-        } else {
-            result = result.appending(Revision(position: index + 1, began: saved.at, ended: saved.at, people: [person]))
-        }
+/// Group a history at its pauses, and where someone else takes over.
+pub func revisions(_ history: History) -> [Revision] { grouped(history.log, history.people, pauseMs, handoverMs) }
+
+/// What a revision is made of: the edits in `version` that are not in `base`.
+func steps(_ history: History, from base: wisp_crdt.Version, to version: wisp_crdt.Version) -> [Revision] {
+    let part = history.log.filter { saved in version.includes(saved.operation) && !base.includes(saved.operation) }
+    var pause = stepPauseMs
+    var handover = stepHandoverMs
+    var result = grouped(part, history.people, pause, handover)
+    // Somebody who typed for hours gets coarser steps instead of thousands.
+    for _ in 0..<20 {
+        if result.count <= maxSteps { return result }
+        pause *= 2
+        handover *= 2
+        result = grouped(part, history.people, pause, handover)
     }
-    return result
+    return result.suffix(maxSteps)
+}
+
+func grouped(_ log: [Saved], _ people: [String: Person], _ pause: Int, _ handover: Int) -> [Revision] {
+    var result: [Revision] = []
+    var open: Revision? = nil
+    var last = ""
+    // Edits that do not show, such as comments, belong to whatever comes next.
+    var seen: [String: Int] = [:]
+    for saved in log {
+        let op = saved.operation
+        seen[op.site] = (seen[op.site] ?? 0).max(op.seq)
+        if !shows(op.change) { continue }
+        let person = author(op.site, people)
+        let quiet = if let now = open { saved.at - now.ended } else { 0 }
+        if let now = open {
+            if quiet >= pause || (quiet >= handover && person.id != last) {
+                result = result.appending(now)
+                open = nil
+            }
+        }
+        if let now = open {
+            var all = now.seen
+            for site in seen.keys() { all[site] = seen[site] ?? 0 }
+            let names = if now.people.contains(person) {
+                now.people
+            } else {
+                now.people.appending(person)
+            }
+            // Clocks of different servers may disagree a little.
+            open = .some(Revision(seen: all, began: now.began, ended: saved.at.max(now.ended), people: names))
+        } else {
+            open = .some(Revision(seen: seen, began: saved.at, ended: saved.at, people: [person]))
+        }
+        seen = [:]
+        last = person.id
+    }
+    return if let now = open { result.appending(now) } else { result }
+}
+
+func shows(_ change: wisp_crdt.Change) -> Bool {
+    match change {
+        case let .mark(_, _, _, name, _) => !name.hasPrefix("comment:")
+        case let .put(_, key, _) => key == "title"
+        case _ => true
+    }
 }
 
 func activity(_ log: [Saved], _ people: [String: Person], _ others: [Event]) -> [Event] {
@@ -67,9 +129,21 @@ func summary(_ change: wisp_crdt.Change) -> (String, String) {
         case let .put(_, key, value) => {
             if key == "title" { return ("renamed", value ?? "") }
             if key.hasPrefix("resolved/") { return (if value.isSome { "resolved" } else { "reopened" }, "") }
+            if key.hasPrefix("version/") { return ("named", value.map { text in versionName(text) } ?? "") }
             // Deleting a comment is not news.
             return (if value.isSome { "commented" } else { "" }, value ?? "")
         }
         case _ => ("edited", "")
     }
+}
+
+struct NamedVersion: Decode {
+    let name: String
+    let at: Int
+    let seen: [String: Int]
+}
+
+func versionName(_ record: String) -> String {
+    let read: Result<NamedVersion, JsonError> = json.decode(record)
+    return read.map { found in found.name.prefix(100) }.unwrapOr("")
 }

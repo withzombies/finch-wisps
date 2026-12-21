@@ -1,12 +1,14 @@
 #!/bin/sh
 # Compile the Elm client and its custom elements into public/elm.js, where the
 # server reads it at startup. The server serves one script for each, so the
-# files in editor/ are joined here instead of being imported.
+# files in editor/ and device/ are joined here instead of being imported.
 set -eu
 cd "$(dirname "$0")"
 elm make src/Main.elm --optimize --output=public/elm.js
 {
   printf '(() => {\n"use strict";\n'
   cat editor/content.js editor/draw.js editor/paste.js editor/editor.js editor/overlay.js
+  printf '})();\n(() => {\n"use strict";\n'
+  cat device/rows.js device/device.js
   printf '})();\n'
 } >> public/elm.js

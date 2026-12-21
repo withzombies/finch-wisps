@@ -162,6 +162,10 @@ pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -
             return role.includes(.editor) && isFormat(name)
         }
         case let .put(_, key, value) => {
+            // version/<id> names a moment, by the last edit of each site then.
+            if key.hasPrefix("version/") {
+                return role.includes(.editor) && key.split(separator: "/").count == 2 && (value ?? "").utf8.count <= maxVersionBytes
+            }
             // Records stay in the history for good, so keep each one small.
             if (value ?? "").utf8.count > 16_384 { return false }
             if key == "title" { return role.includes(.editor) }
@@ -173,6 +177,9 @@ pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -
         }
     }
 }
+
+/// A long-lived document has been written from many sites.
+let maxVersionBytes = 60_000
 
 /// Attributes the editor understands. Others are refused.
 func isFormat(_ name: String) -> Bool {

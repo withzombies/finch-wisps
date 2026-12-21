@@ -44,11 +44,18 @@ func strangersSeeNothing() {
     let id = made.map { m in m.id }.unwrapOr("")
     #expect(!id.isEmpty)
     let stranger = Browser(kernel: kernel, cookie: "")
-    for path in ["", "/sharing", "/revisions", "/revisions/1", "/activity"] {
+    for path in ["", "/sharing", "/versions", "/activity"] {
         if path.isEmpty { continue }
         #expect(stranger.get("/api/documents/\(id)\(path)").status == 401)
         #expect(lin.get("/api/documents/\(id)\(path)").status == 404)
         #expect(ada.get("/api/documents/\(id)\(path)").status == 200)
+    }
+    let whole = #"{"version":{"seen":{}},"base":null}"#
+    for path in ["/versions/view", "/versions/steps", "/identity", "/unsent"] {
+        let body = if path == "/unsent" { #"{"identities":[],"operations":[]}"# } else { whole }
+        #expect(stranger.post("/api/documents/\(id)\(path)", body).status == 401)
+        #expect(lin.post("/api/documents/\(id)\(path)", body).status == 404)
+        #expect(ada.post("/api/documents/\(id)\(path)", body).status == 200)
     }
     #expect(lin.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"editor"}}"#).status == 404)
     #expect(ada.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"owner"}}"#).status == 400)

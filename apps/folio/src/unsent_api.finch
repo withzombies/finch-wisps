@@ -1,0 +1,49 @@
+// For pages that work without a connection. They ask for a site name ahead of
+// time, and later hand over edits that a closed page never sent.
+
+import wisp
+import wisp_crdt
+
+struct Unsent: Encode, Decode {
+    let identities: [Identity]
+    let operations: [wisp_crdt.Operation]
+}
+
+struct Delivered: Encode, Decode { let saved: Int }
+
+func unsentApi(_ routes: wisp.Routes, _ library: Library, _ store: Store) -> wisp.Routes {
+    return routes
+        .post("/identity") { req in
+            _ = allowed(req, store, .viewer)?
+            return wisp.json(store.newIdentity(for: caller(req)?).orAbort()?)
+        }
+        .post("/unsent") { req in
+            let person = caller(req)?
+            let (id, _) = allowed(req, store, .commenter)?
+            let unsent: Unsent = req.json()?
+            // More than anyone has pages, and few enough to check.
+            if unsent.identities.count > 200 { return .err(wisp.Abort.badRequest("too many sites")) }
+            for each in unsent.identities {
+                if !store.owns(each, person) { return .err(wisp.Abort.forbidden("unknown identity")) }
+            }
+            for op in unsent.operations {
+                if weight(op.change) > maxEditBytes * 2 { return .err(wisp.Abort.badRequest("that change is too large")) }
+            }
+            let sites = unsent.identities.map { each in each.site }
+            (library.document(id).orAbort()?).deliver(unsent.operations, as: sites, from: person)
+                .orAbort()?
+            return wisp.json(Delivered(saved: unsent.operations.count))
+        }
+}
+
+impl wisp.AbortError for EditError {
+    func abort() -> wisp.Abort {
+        let reason = describe(self)
+        return match self {
+            case let .unsaved(e) => e.abort()
+            case .forbidden => wisp.Abort.forbidden(reason)
+            case .notPresent => wisp.Abort.conflict(reason)
+            case .refused(_) => wisp.Abort.conflict(reason)
+        }
+    }
+}

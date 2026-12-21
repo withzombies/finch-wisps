@@ -83,16 +83,46 @@ impl Document {
     /// Accept edits from one editor. Either all are saved and shared or none are.
     pub func edit(_ operations: [wisp_crdt.Operation], from peer: Peer) -> Result<Void, EditError> {
         guard let role = self.role(of: peer) else { return .err(.notPresent) }
+        self.accept(operations, sites: [peer.identity.site], person: peer.person, role: role, except: peer.connection)?
         let site = peer.identity.site
-        let ownSites = self.people.keys().filter { other in self.people[other]?.id == .some(peer.person.id) }
+        // So that the page can stop holding on to them.
+        _ = peer.outbox.push(.saved(seq: self.text.version.seq(of: site)))
+        return .ok(())
+    }
+
+    /// Accept edits `person` made earlier as `sites`, in pages that closed
+    /// before they were sent. Sending the same ones again does no harm.
+    pub func deliver(_ operations: [wisp_crdt.Operation], as sites: [String], from person: Person) -> Result<Void, EditError> {
+        guard let role = self.store.role(of: person.id, in: self.id)
+            .unwrapOr(nil) else { return .err(.forbidden) }
+        self.accept(operations, sites: sites, person: person, role: role, except: 0)?
+        for site in sites {
+            if self.people[site].isSome { continue }
+            self.people[site] = person
+            // Everyone learns who wrote it, and that nobody is there now.
+            self.tell(.arrived(site: site, person: person), except: 0)
+            self.tell(.departed(site: site), except: 0)
+        }
+        return .ok(())
+    }
+
+    func accept(
+        _ operations: [wisp_crdt.Operation],
+        sites: [String],
+        person: Person,
+        role: Role,
+        except connection: Int
+    ) -> Result<Void, EditError> {
+        let ownSites = self.people.keys().filter { other in self.people[other]?.id == .some(person.id) }.appending(contentsOf: sites)
         var next = self.text
         var fresh: [Saved] = []
         var title: String? = nil
         let at = now()
         for op in operations {
+            if !sites.contains(op.site) { return .err(.refused(.wrongSite(op.site))) }
             if next.version.includes(op) { continue }
             if !permits(role, op.change, ownSites: ownSites) { return .err(.forbidden) }
-            next = next.admit(op, from: site).mapError { e in EditError.refused(e) }?
+            next = next.admit(op, from: op.site).mapError { e in EditError.refused(e) }?
             fresh = fresh.appending(Saved(operation: op, at: at))
             if case let .put(_, "title", value) = op.change { title = .some((value ?? "Untitled").prefix(200)) }
         }
@@ -102,7 +132,7 @@ impl Document {
         self.log = self.log.appending(contentsOf: fresh)
         // The edit is safe by now, and lists of documents may lag behind.
         _ = self.store.touch(self.id, title: title)
-        self.tell(.edit(operations: fresh.map { saved in saved.operation }), except: peer.connection)
+        self.tell(.edit(operations: fresh.map { saved in saved.operation }), except: connection)
         return .ok(())
     }
 
@@ -131,19 +161,9 @@ impl Document {
 
     pub func contents() -> String { self.text.toString() }
 
-    pub func revisions() -> [Revision] { revisions(self.log, self.people) }
-
-    /// The document as it was after its first `position` operations.
-    pub func rendered(at position: Int) -> wisp_crdt.Rendered {
-        let operations = self.log.prefix(position.max(0)).map { saved in saved.operation }
-        return wisp_crdt.Text.empty(site: "server")
-            .apply(all: operations)
-            .rendered()
-    }
-
-    pub func activity() -> Result<[Event], StoreError> {
-        .ok(activity(self.log, self.people, self.store.events(of: self.id)?))
-    }
+    /// The log as it is now. Read it outside this actor's turn, so that nobody
+    /// studying the past holds up people who are writing.
+    pub func history() -> History { History(log: self.log, people: self.people) }
 
     func role(of peer: Peer) -> Role? {
         self.seats.first(where: { seat in seat.peer.connection == peer.connection }).map { seat in seat.role }
@@ -192,18 +212,41 @@ func weight(_ change: wisp_crdt.Change) -> Int {
 }
 
 /// Finds open documents, loading each from the store on first use.
-pub actor Library {
+pub struct Library {
     let store: Store
-    var open: [String: Document]
+    let shelf: Shelf
 }
 
 impl Library {
-    pub static func over(_ store: Store) -> Library { Library(store: store, open: [:]) }
+    pub static func over(_ store: Store) -> Library { Library(store: store, shelf: Shelf(places: [:])) }
 
-    pub func document(_ id: String) -> Result<Document, StoreError> {
-        if let found = self.open[id] { return .ok(found) }
-        let loaded = Document.open(id, from: self.store)?
-        self.open[id] = loaded
+    pub func document(_ id: String) -> Result<Document, StoreError> { self.shelf.place(for: id).open(id, from: self.store) }
+}
+
+actor Shelf {
+    var places: [String: Place]
+}
+
+impl Shelf {
+    func place(for id: String) -> Place {
+        if let found = self.places[id] { return found }
+        let made = Place(document: nil)
+        self.places[id] = made
+        return made
+    }
+}
+
+// Where one document goes. Loading a long one takes a while, and only those who
+// want the same one wait for it.
+actor Place {
+    var document: Document?
+}
+
+impl Place {
+    func open(_ id: String, from store: Store) -> Result<Document, StoreError> {
+        if let found = self.document { return .ok(found) }
+        let loaded = Document.open(id, from: store)?
+        self.document = .some(loaded)
         return .ok(loaded)
     }
 }

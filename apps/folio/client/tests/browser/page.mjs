@@ -20,6 +20,8 @@ export class Page {
     await until("the page", () => this.run(`location.origin === ${JSON.stringify(this.world.base)} && document.readyState === "complete"`));
   }
 
+  close() { return this.world.call("Target.closeTarget", { targetId: this.targetId }); }
+
   look({ width = 1280, height = 860, dark = false }) {
     return Promise.all([
       this.call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: width < 600 }),

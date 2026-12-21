@@ -12,8 +12,8 @@ import Html.Lazy exposing (lazy4)
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode exposing (Value)
 import Look exposing (Range)
+import Past exposing (Comparison, Fate(..))
 import Peers exposing (Peer)
-import Restore
 import Rich exposing (Action(..))
 import Session exposing (Session)
 import Text exposing (Drawing)
@@ -81,28 +81,74 @@ surface mode drawing revision placed =
         []
 
 
-{-| An earlier revision, to look at only.
+{-| An earlier version, to look at only. `serial` must change with the rest.
+Changes are drawn as attributes that no document can hold, since the server
+refuses names it does not know.
 -}
-preview : Int -> Restore.Revision -> Html msg
+preview : Int -> Bool -> Comparison -> Html msg
 preview =
-    Html.Lazy.lazy2
-        (\position revision ->
+    Html.Lazy.lazy3
+        (\serial changes version ->
+            let
+                passages =
+                    if changes then
+                        version.passages
+
+                    else
+                        List.filter (.fate >> (/=) Removed) version.passages
+
+                people =
+                    Dict.fromList (List.indexedMap Tuple.pair version.people)
+
+                -- The colour, then the name.
+                marked passage =
+                    case ( changes, passage.by |> Maybe.andThen (\index -> Dict.get index people), fateName passage.fate ) of
+                        ( True, Just person, Just name ) ->
+                            Dict.insert name (String.fromInt (Peers.colour person) ++ " " ++ person.display) passage.attributes
+
+                        _ ->
+                            passage.attributes
+
+                -- A paragraph that is gone must not split one that is not.
+                words passage =
+                    if passage.fate == Removed then
+                        String.replace "\n" "¶" passage.text
+
+                    else
+                        passage.text
+            in
             node "folio-editor"
                 [ property "mode" (Encode.string "read")
                 , property "content"
                     (Encode.object
-                        [ ( "revision", Encode.int position )
+                        [ ( "revision", Encode.int serial )
                         , ( "pieces"
                           , Encode.list
-                                (\run -> Encode.object [ ( "text", Encode.string run.text ), ( "attributes", attributes run.attributes ) ])
-                                revision.runs
+                                (\passage -> Encode.object [ ( "text", Encode.string (words passage) ), ( "attributes", attributes (marked passage) ) ])
+                                passages
                           )
-                        , ( "ending", attributes revision.ending )
+                        , ( "ending", attributes version.ending )
                         ]
                     )
                 ]
                 []
         )
+
+
+fateName : Fate -> Maybe String
+fateName fate =
+    case fate of
+        Added ->
+            Just "change:added"
+
+        Removed ->
+            Just "change:removed"
+
+        Restyled ->
+            Just "change:restyled"
+
+        Same ->
+            Nothing
 
 
 attributes : Dict String String -> Value

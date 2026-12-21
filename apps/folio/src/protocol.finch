@@ -35,6 +35,8 @@ pub struct Welcome: Encode, Decode, Equatable, Debug {
 pub enum ServerMessage: Encode, Decode, Equatable, Debug {
     case welcome(Welcome)
     case edit(operations: [wisp_crdt.Operation])
+    /// This client's own edits are safe here up to `seq`.
+    case saved(seq: Int)
     case refused(reason: String)
     /// The owner changed what this person may do.
     case access(role: Role)
