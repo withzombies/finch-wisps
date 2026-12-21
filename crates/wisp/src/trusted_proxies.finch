@@ -58,6 +58,10 @@ impl TrustedProxies {
         if secret.utf8.count < 16 {
             return .err(SecurityConfigError(setting: "secret", problem: "needs at least 16 bytes"))
         }
+        // Such as the line break at the end of a secret read from a file.
+        if secret != secret.trimmed() || secret.utf8.toArray().contains(where: { byte in byte < 32 || byte == 127 }) {
+            return .err(SecurityConfigError(setting: "secret", problem: "has characters a header cannot carry"))
+        }
         return checkedHops(TrustedProxies(evidence: .secret(header, secret.utf8.toArray()), hops: hops))
     }
 
@@ -132,7 +136,7 @@ impl Middleware for TrustedProxies {
             }
         }
         let address = trail.client.map { found in "\(found)" } ?? ""
-        return next.call(req.copy(raw: req.raw.copy(headers: headers)).withClient(address, scheme.lowercased()))
+        return next.call(req.copy(raw: req.raw.copy(headers: headers)).withClient(address, pageScheme(scheme.lowercased())))
     }
 
     func name() -> String { "trusted-proxies" }
@@ -165,6 +169,9 @@ impl Request {
     }
 }
 
+// Some proxies, such as Traefik, report a WebSocket's own scheme.
+func pageScheme(_ scheme: String) -> String { if scheme == "wss" { "https" } else { scheme } }
+
 func checkedHops(_ layer: TrustedProxies) -> Result<TrustedProxies, SecurityConfigError> {
     if layer.hops < 1 { return .err(SecurityConfigError(setting: "hops", problem: "must be at least 1")) }
     return .ok(layer)
@@ -189,8 +196,16 @@ func inNetworks(_ prefixes: [ip.IpPrefix], _ address: ip.IpAddress) -> Bool {
 }
 
 func parseNetwork(_ text: String) -> ip.IpPrefix? {
-    if text.contains("/") { return ip.IpPrefix.parse(text).ok() }
-    guard let address = ip.IpAddress.parse(text).ok() else { return nil }
+    if text.contains("/") {
+        guard let prefix = ip.IpPrefix.parse(text).ok() else { return nil }
+        // Peers are compared unmapped, so a mapped network must be too.
+        let base = prefix.network().unmapped()
+        if base == prefix.network() || prefix.length() < 96 { return .some(prefix) }
+        return ip.IpPrefix.containing(base, length: prefix.length() - 96).ok()
+    }
+    guard let address = ip.IpAddress.parse(text)
+        .ok()
+        ?.unmapped() else { return nil }
     return ip.IpPrefix.containing(address, length: address.bytes().count * 8).ok()
 }
 

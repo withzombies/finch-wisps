@@ -25,6 +25,9 @@ import strings
 /// a URL-encoded form. A multipart form must use the header, because this
 /// layer does not parse multipart bodies. Scope it to the routes that
 /// browsers use: a client with a bearer token has no need for it.
+///
+/// Replies become `Cache-Control: private` unless a handler says otherwise. A
+/// handler must not mark a page that contains a token `public`.
 pub struct Csrf {
     let secret: [UInt8]
     let sessionCookie: String
@@ -46,6 +49,8 @@ impl Csrf {
 
     /// Mark the visitor cookie `Secure` and give it the `__Host-` prefix, which
     /// stops a sibling subdomain from planting one. Browsers drop it over HTTP.
+    /// The session cookie needs that prefix too: this layer cannot tell a real
+    /// session from a planted one and issues tokens for either.
     pub func servedOverHttps() -> Csrf { self.copy(secure: true) }
 
     func visitorCookie() -> String { if self.secure { "__Host-wisp-visitor" } else { "wisp-visitor" } }
@@ -65,6 +70,9 @@ impl Csrf {
     func accepts(_ token: String, _ binding: String) -> Bool {
         guard let parts = strings.splitOnce(token, separator: ".") else { return false }
         let (salt, mac) = parts
+        // The random part has a fixed size. Otherwise text could move between it
+        // and the binding, and one mac would vouch for several cookies.
+        if salt.utf8.count != 32 || !onlyBytes(salt, "0123456789abcdef") { return false }
         guard let tag = encoding.decodeHex(mac).ok() else { return false }
         return hash.verifyHmacSha256(key: self.secret, data: tokenData(salt, binding), expectedTag: tag)
     }
@@ -78,7 +86,10 @@ impl Middleware for Csrf {
                 return .err(Abort.forbidden("this form has expired, reload the page and try again"))
             }
         }
-        if let bound { return next.call(req.withLocal(csrfTokenKey, self.token(bound)?)) }
+        if let bound {
+            // Whoever reads the token from a shared cache could forge this visitor's forms.
+            return defaultingHeader(next.call(req.withLocal(csrfTokenKey, self.token(bound)?)), "Cache-Control", "private")
+        }
 
         // Only a page can hold a form. Giving images and scripts a cookie as
         // well would let their replies overwrite the one the page is bound to.
@@ -86,8 +97,9 @@ impl Middleware for Csrf {
         let visitor = randomCsrfText()?
         let token = self.token("visitor:" + visitor)?
         let cookie = Cookie(name: self.visitorCookie(), value: visitor, secure: self.secure)
-        // A shared cache must not hand this visitor's token to somebody else.
-        let reply = defaultingHeader(next.call(req.withLocal(csrfTokenKey, token)), "Cache-Control", "no-store")
+        // A shared cache must not hand this cookie to somebody else, even when
+        // the handler called its page public without knowing about the cookie.
+        let reply = settingHeader(next.call(req.withLocal(csrfTokenKey, token)), "Cache-Control", "no-store")
         return withCookie(reply, cookie)
     }
 

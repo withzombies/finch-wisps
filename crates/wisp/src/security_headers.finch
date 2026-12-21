@@ -100,6 +100,7 @@ impl SecurityHeaders {
 
     /// Tell browsers to use only HTTPS from now on. They remember this for
     /// `maxAgeSeconds`, so begin with a short time: it cannot be taken back.
+    /// Left out when `TrustedProxies` found that a request came over plain HTTP.
     pub func servedOverHttps(maxAgeSeconds: Int = 15552000, includeSubdomains: Bool = false) -> SecurityHeaders {
         let age = if maxAgeSeconds < 0 { 0 } else { maxAgeSeconds }
         return self.copy(transport: "max-age=\(age)" + if includeSubdomains { "; includeSubDomains" } else { "" })
@@ -143,7 +144,13 @@ impl Middleware for SecurityHeaders {
             inner = req.withLocal(cspNonceKey, nonce)
         }
         var reply = next.call(inner)
+        // Browsers ignore strict transport over plain HTTP, and RFC 6797 forbids sending it.
+        let plain = req.local(schemeKey).isSome && !req.isSecure()
+        // A 304 updates the stored headers, but the stored page keeps its old nonce.
+        let unchanged = !nonce.isEmpty && reply.ok()?.status == .some(304)
         for field in self.headers(nonce: nonce) {
+            if plain && field.name == "Strict-Transport-Security" { continue }
+            if unchanged && field.name == self.policy.headerName() { continue }
             reply = defaultingHeader(reply, field.name, field.value)
         }
         return reply

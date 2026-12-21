@@ -63,3 +63,34 @@ func reportOnlyBlocksNothing() {
     #expect(headers.get("Content-Security-Policy") == nil)
     #expect(headers.get("Content-Security-Policy-Report-Only") != nil)
 }
+
+@Test
+func strictTransportIsNeverSentOverPlainHttp() {
+    // RFC 6797, section 7.2.
+    let router = TrustedProxies.assumingOnlyProxiesConnect().ok().andThen { proxies in
+        Routes.new()
+            .use(proxies)
+            .use(SecurityHeaders.new().servedOverHttps())
+            .get("/") { _ in noContent() }.build().ok()
+    }
+    let request = http.Request.get("/")
+    let plain = router?.handle(request.withHeader("X-Forwarded-Proto", "http"))
+    #expect(plain?.status == .some(204))
+    #expect(plain?.headers?.contains("Strict-Transport-Security") == .some(false))
+    let secure = router?.handle(request.withHeader("X-Forwarded-Proto", "https"))
+    #expect(secure?.headers?.contains("Strict-Transport-Security") == .some(true))
+}
+
+@Test
+func anUnchangedPageKeepsItsNonce() {
+    // A 304 updates the stored headers, and the stored body has the old nonce.
+    let router = SecurityHeaders.new().withPolicy(ContentSecurityPolicy.strict()).ok().andThen { layer in
+        Routes.new()
+            .use(layer)
+            .get("/") { _ in .ok(http.Response.statusOnly(304)) }.build().ok()
+    }
+    let reply = router?.handle(http.Request.get("/"))
+    #expect(reply?.status == .some(304))
+    #expect(reply?.headers?.contains("Content-Security-Policy") == .some(false))
+    #expect(reply?.headers?.get("X-Content-Type-Options") == .some("nosniff"))
+}

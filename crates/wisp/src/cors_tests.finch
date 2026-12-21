@@ -36,6 +36,7 @@ let allowOrigin = "Access-Control-Allow-Origin"
     ("https://evil.test/.wild.test:81", false),
     ("https://evil.test@a.wild.test:81", false),
     ("https://notwild.test:81", false),
+    ("https://\u{301}a.wild.test:81", false),
     ("null", false),
 ])
 func onlyListedOriginsAreNamed(_ origin: String, _ allowed: Bool) {

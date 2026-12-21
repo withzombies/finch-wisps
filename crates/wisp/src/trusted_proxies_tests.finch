@@ -68,3 +68,21 @@ func proxySettingsAreChecked() {
     #expect(TrustedProxies.sharedSecret(header: "X-Key", secret: "short").isErr)
     #expect(TrustedProxies.assumingOnlyProxiesConnect(hops: 0).isErr)
 }
+
+@Test
+func socketsBehindTlsAreSecure() {
+    // Traefik names the scheme of the socket itself.
+    let request = forwardedRequest("203.0.113.9").withHeader("X-Forwarded-Proto", "wss")
+    #expect(seenThroughProxy(TrustedProxies.assumingOnlyProxiesConnect(), peer: "", request) == "203.0.113.9 true inner")
+}
+
+@Test
+func settingsThatCouldNeverMatchAreCaught() {
+    for secret in ["0123456789abcdef\n", " 0123456789abcdef", "0123456789\u{0}abcdef"] {
+        #expect(TrustedProxies.sharedSecret(header: "X-Key", secret: secret).isErr)
+    }
+    let request = forwardedRequest("203.0.113.9")
+    for network in ["::ffff:10.0.0.1", "::ffff:10.0.0.0/104"] {
+        #expect(seenThroughProxy(TrustedProxies.networks([network]), peer: "10.0.0.1", request) == "203.0.113.9 true inner")
+    }
+}

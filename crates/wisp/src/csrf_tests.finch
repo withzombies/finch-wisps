@@ -70,3 +70,58 @@ func httpsCookiesArePinnedToTheHost() {
 func weakSecretsAreRefused() {
     #expect(Csrf.new(secret: [1, 2, 3], sessionCookie: "session").isErr)
 }
+
+func csrfSite(_ cache: String) -> http.Router? {
+    let secret = "0123456789abcdef0123456789abcdef".utf8.toArray()
+    guard let csrf = Csrf.new(secret: secret, sessionCookie: "session").ok() else { return nil }
+    return Routes.new().use(csrf).get("/form") { _ in
+        if cache.isEmpty {
+            noContent()
+        } else {
+            settingHeader(noContent(), "Cache-Control", cache)
+        }
+    }.build().ok()
+}
+
+@Test
+func sharedCachesNeverKeepAVisitorCookie() {
+    // The handler cannot know that this layer adds a cookie to its public page.
+    let first = csrfSite("public, max-age=60")?.handle(csrfPage(""))
+    #expect(first?.headers?.contains("Set-Cookie") == .some(true))
+    #expect(first?.headers?.getAll("Cache-Control") == .some(["no-store"]))
+    let later = csrfSite("public, max-age=60")?.handle(csrfPage("session=s1"))
+    #expect(later?.headers?.get("Cache-Control") == .some("public, max-age=60"))
+}
+
+@Test
+func sharedCachesNeverKeepASessionToken() {
+    let page = csrfSite("")?.handle(csrfPage("session=s1"))
+    #expect(page?.headers?.get("Cache-Control") == .some("private"))
+}
+
+@Test
+func tokensCannotBeCutDifferently() {
+    guard let router = csrfRouter() else {
+        #expect(false)
+        return
+    }
+    // The session's text moved into the random part would name another cookie.
+    let issued = router.handle(csrfPage("session=x:visitor:victim"))
+        .text()
+        .unwrapOr("")
+    let recut = issued.replacing(".", with: ":session:x.")
+    #expect(router.handle(csrfSubmit("wisp-visitor=victim", recut)).status == 403)
+    #expect(router.handle(csrfSubmit("session=x:visitor:victim", issued)).status == 204)
+}
+
+@Test(arguments: [http.Method.post, .put, .patch, .delete])
+func everyWriteNeedsAToken(_ method: http.Method) {
+    let secret = "0123456789abcdef0123456789abcdef".utf8.toArray()
+    let router = Csrf.new(secret: secret, sessionCookie: "session").ok().andThen { csrf in
+        Routes.new()
+            .use(csrf)
+            .on(method, "/x") { _ in noContent() }.build().ok()
+    }
+    let request = http.Request.new(method, "/x").withHeader("Cookie", "session=s1")
+    #expect(router?.handle(request)?.status == .some(403))
+}
