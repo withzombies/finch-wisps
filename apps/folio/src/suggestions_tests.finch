@@ -381,6 +381,5 @@ func manySuggestionsAreCheckedQuickly() {
     let cut = wisp_crdt.Operation(site: "s", seq: 40_001, change: .delete(spans: [wisp_crdt.Span(start: wisp_crdt.CharId(counter: 39_999, site: "s"), length: 1)]))
     let began = now()
     #expect(permitsBatch(.commenter, [cut], after: history, ownSites: ["s"]))
-    #expect(now() - began < 5_000)
-    print("        20000 proposals checked in \(now() - began) ms")
+    #expect(now() - began < 3_000)
 }

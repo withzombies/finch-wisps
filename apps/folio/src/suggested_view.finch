@@ -8,11 +8,7 @@ import wisp_crdt
 func rendered(_ text: wisp_crdt.Text, _ claims: [Claim]) -> wisp_crdt.Rendered {
     let plain = text.rendered()
     if claims.isEmpty { return plain }
-    var sites: [String: [Segment]] = [:]
-    for segment in segments(claims) {
-        let site = segment.stretch.site
-        sites[site] = (sites[site] ?? []).appending(segment)
-    }
+    let known = segments(claims)
     // Deleting everything, in a copy that is thrown away, names every character.
     let (_, naming) = text.delete(at: 0, count: text.count())
     guard case let .delete(spans) = naming.change else { return plain }
@@ -26,7 +22,7 @@ func rendered(_ text: wisp_crdt.Text, _ claims: [Claim]) -> wisp_crdt.Rendered {
         while at < chars.count && span < spans.count {
             let first = spans[span].start.counter + used
             let count = (chars.count - at).min(spans[span].length - used)
-            for part in cut(Stretch(site: run.site, low: first, high: first + count - 1), sites[run.site] ?? []) {
+            for part in cut(Stretch(site: run.site, low: first, high: first + count - 1), known) {
                 let from = at + part.stretch.low - first
                 let to = at + part.stretch.high - first + 1
                 let text = String.fromScalars(chars.prefix(to).dropFirst(from))
@@ -72,14 +68,14 @@ func merged(_ attributes: [String: String], _ more: [String: String]) -> [String
     return all
 }
 
-// The stretch in parts, each with the claims in force there. `segments` are of
-// the same site and in order.
+// The stretch in parts, each with the claims in force there.
 func cut(_ stretch: Stretch, _ segments: [Segment]) -> [Segment] {
     var parts: [Segment] = []
     var at = stretch.low
-    for segment in segments {
-        if segment.stretch.high < at { continue }
-        if segment.stretch.low > stretch.high { break }
+    var index = firstAtOrAfter(stretch, segments.count) { index in segments[index].stretch }
+    while index < segments.count && segments[index].stretch.site == stretch.site && segments[index].stretch.low <= stretch.high {
+        let segment = segments[index]
+        index += 1
         if segment.stretch.low > at {
             parts = parts.appending(Segment(stretch: stretch.copy(low: at, high: segment.stretch.low - 1), values: [:]))
             at = segment.stretch.low

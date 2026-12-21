@@ -37,12 +37,6 @@ struct Claim {
     let isEnding: Bool = false
 }
 
-impl Claim {
-    func overlaps(_ stretch: Stretch) -> Bool {
-        !self.isEnding && self.site == stretch.site && self.low <= stretch.high && self.high >= stretch.low
-    }
-}
-
 /// Characters `low` to `high` of one site, both included.
 struct Stretch: Equatable, Debug {
     let site: String
@@ -198,29 +192,28 @@ struct Segment {
 /// Cuts everything the claims cover wherever the answer may change. In order of
 /// site and character.
 func segments(_ claims: [Claim]) -> [Segment] {
-    var sites: [String: [Claim]] = [:]
-    for claim in claims {
-        if !claim.isEnding { sites[claim.site] = (sites[claim.site] ?? []).appending(claim) }
-    }
+    let opening = claims.filter { claim in !claim.isEnding }
+        .sorted(by: { a, b in if a.site == b.site { a.low < b.low } else { a.site < b.site } })
     var result: [Segment] = []
-    for site in sites.keys().sorted() {
-        let opening = (sites[site] ?? []).sorted(by: { a, b in a.low < b.low })
-        var next = 0
-        var active: [Claim] = []
-        var at = 0
-        while next < opening.count || !active.isEmpty {
-            if active.isEmpty { at = opening[next].low }
-            while next < opening.count && opening[next].low <= at {
-                active = active.appending(opening[next])
-                next += 1
-            }
-            // Until one ends or another begins.
-            var stop = active.reduce(active[0].high) { least, claim in least.min(claim.high) }
-            if next < opening.count { stop = stop.min(opening[next].low - 1) }
-            result = result.appending(Segment(stretch: Stretch(site: site, low: at, high: stop), values: newest(active)))
-            active = active.filter { claim in claim.high > stop }
-            at = stop + 1
+    var next = 0
+    var active: [Claim] = []
+    var site = ""
+    var at = 0
+    while next < opening.count || !active.isEmpty {
+        if active.isEmpty {
+            site = opening[next].site
+            at = opening[next].low
         }
+        while next < opening.count && opening[next].site == site && opening[next].low <= at {
+            active = active.appending(opening[next])
+            next += 1
+        }
+        // Until one ends or another begins.
+        var stop = active.reduce(active[0].high) { least, claim in least.min(claim.high) }
+        if next < opening.count && opening[next].site == site { stop = stop.min(opening[next].low - 1) }
+        result = result.appending(Segment(stretch: Stretch(site: site, low: at, high: stop), values: newest(active)))
+        active = active.filter { claim in claim.high > stop }
+        at = stop + 1
     }
     return result
 }
@@ -266,16 +259,22 @@ func joined(_ stretches: [Stretch]) -> [Stretch] {
 
 /// Whether one of `stretches`, which `joined` has put in order, holds all of it.
 func isWithin(_ stretch: Stretch, _ stretches: [Stretch]) -> Bool {
+    let index = firstAtOrAfter(stretch, stretches.count) { index in stretches[index] }
+    return index < stretches.count && stretches[index].holds(stretch)
+}
+
+/// The first of `count` stretches in order that does not end before `stretch`.
+func firstAtOrAfter(_ stretch: Stretch, _ count: Int, _ each: (Int) -> Stretch) -> Int {
     var low = 0
-    var high = stretches.count
+    var high = count
     while low < high {
         let middle = (low + high) / 2
-        let each = stretches[middle]
-        if each.site < stretch.site || (each.site == stretch.site && each.high < stretch.low) {
+        let other = each(middle)
+        if other.site < stretch.site || (other.site == stretch.site && other.high < stretch.low) {
             low = middle + 1
         } else {
             high = middle
         }
     }
-    return low < stretches.count && stretches[low].holds(stretch)
+    return low
 }
