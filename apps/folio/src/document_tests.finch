@@ -95,3 +95,18 @@ func messagesKeepTheirWireFormat() {
     #expect(json.encode(hello) == .ok(#"{"case":"hello","data":{"identity":null,"version":{"seen":{}}}}"#))
     #expect(json.encode(ServerMessage.access(role: .viewer)) == .ok(#"{"case":"access","data":{"role":{"case":"viewer"}}}"#))
 }
+
+@Test
+func longHistoriesArriveInParts() {
+    var operations: [wisp_crdt.Operation] = []
+    for n in 1...50 {
+        let id = wisp_crdt.CharId(counter: n, site: "a")
+        operations = operations.appending(wisp_crdt.Operation(site: "a", seq: n, change: .insert(id: id, after: nil, text: "x")))
+    }
+    let parts = inParts(operations, limit: 5_000)
+    #expect(parts.count == 5)
+    #expect(parts.flatMap { part in part } == operations)
+    #expect(inParts([]).isEmpty && inParts(operations).count == 1)
+    // One that is too big alone still goes out.
+    #expect(inParts(operations, limit: 1).count == 50)
+}

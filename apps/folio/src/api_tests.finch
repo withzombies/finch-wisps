@@ -77,3 +77,22 @@ func signingInIsLimitedAndEnds() {
         .withHeader("Origin", "https://evil.test")
     #expect(kernel.handle(foreign).status == 403)
 }
+
+@Test
+func everyReplyIsProtected() {
+    guard let store = Store.open(":memory:").ok() else {
+        #expect(false)
+        return
+    }
+    let assets = Assets(page: "page", script: "x".repeating(5000), editor: "", style: "")
+    guard let kernel = app(Library.over(store), store: store, assets: assets, secure: true).ok() else {
+        #expect(false)
+        return
+    }
+    for path in ["/", "/missing", "/api/me"] {
+        #expect(kernel.handle(http.Request.get(path)).headers.get("X-Content-Type-Options") == .some("nosniff"))
+    }
+    #expect((kernel.handle(http.Request.get("/api/me")).headers.get("Cache-Control") ?? "").contains("no-store"))
+    let asked = http.Request.get("/assets/elm.js").withHeader("Accept-Encoding", "gzip")
+    #expect(kernel.handle(asked).headers.get("Content-Encoding") == .some("gzip"))
+}

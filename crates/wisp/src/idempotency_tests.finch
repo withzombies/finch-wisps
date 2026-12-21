@@ -10,7 +10,7 @@ impl Middleware for SignIn {
     }
 }
 
-func shop(_ layer: Idempotency, _ orders: Tally, _ handler: (Int) -> Reply) -> http.Router {
+func shop(_ layer: Idempotency, _ orders: Counted, _ handler: (Int) -> Reply) -> http.Router {
     Routes.new()
         .use(SignIn())
         .use(layer)
@@ -28,7 +28,7 @@ func counted(_ n: Int) -> Reply { withCookie(text("order \(n)", status: 201), Co
 
 @Test
 func repeatsGetTheFirstReply() {
-    let orders = Tally()
+    let orders = Counted()
     let router = shop(Idempotency.new(), orders, counted)
     let first = router.handle(order("k1"))
     let second = router.handle(order("k1"))
@@ -42,7 +42,7 @@ func repeatsGetTheFirstReply() {
 
 @Test
 func keysBelongToOneCallerAndOneRequest() {
-    let orders = Tally()
+    let orders = Counted()
     let router = shop(Idempotency.new(), orders, counted)
     #expect(router.handle(order("k")).text() == .ok("order 1"))
     #expect(router.handle(order("k", user: "bob")).text() == .ok("order 2"))
@@ -55,7 +55,7 @@ func keysBelongToOneCallerAndOneRequest() {
 
 @Test
 func ofTwoAtOnceOnlyOneRuns() {
-    let orders = Tally()
+    let orders = Counted()
     let router = shop(Idempotency.new(), orders) { n in
         tasks.sleep(milliseconds: 500)
         return counted(n)
@@ -68,7 +68,7 @@ func ofTwoAtOnceOnlyOneRuns() {
 
 @Test
 func failuresReleaseTheKey() {
-    let orders = Tally()
+    let orders = Counted()
     let router = shop(Idempotency.new(), orders) { n in
         if n == 1 { return .err(Abort.conflict("sold out")) }
         if n == 2 { return text("oops", status: 500) }
@@ -82,7 +82,7 @@ func failuresReleaseTheKey() {
 
 @Test
 func cancelledRequestsReleaseTheKey() {
-    let orders = Tally()
+    let orders = Counted()
     let router = Routes.new()
         .use(SignIn())
         .use(Timeout.milliseconds(100))
@@ -98,7 +98,7 @@ func cancelledRequestsReleaseTheKey() {
 
 @Test
 func keysExpire() {
-    let orders = Tally()
+    let orders = Counted()
     let clock = TestClock()
     let router = shop(Idempotency.new().keeping(seconds: 60).withClock(clock), orders, counted)
     #expect(router.handle(order("k")).text() == .ok("order 1"))
@@ -110,7 +110,7 @@ func keysExpire() {
 
 @Test
 func badAndMissingKeysAreReported() {
-    let router = shop(Idempotency.new().requiringKey(), Tally(), counted)
+    let router = shop(Idempotency.new().requiringKey(), Counted(), counted)
     #expect(router.handle(http.Request.post("/orders")).status == 400)
     #expect(router.handle(order(" ")).status == 400)
     #expect(router.handle(order("k".repeating(256))).status == 400)
@@ -120,7 +120,7 @@ func badAndMissingKeysAreReported() {
 
 @Test
 func repliesTooLargeToKeepStillStopARepeat() {
-    let orders = Tally()
+    let orders = Counted()
     let router = shop(Idempotency.new(), orders) { _ in text("x".repeating(1_048_577)) }
     #expect(router.handle(order("k")).status == 200)
     #expect(router.handle(order("k")).status == 409)
@@ -149,7 +149,7 @@ func memoryIsBoundedAndCancelledClaimsAreSwept() {
 
 @Test
 func keysCanBeKeptForever() {
-    let orders = Tally()
+    let orders = Counted()
     let router = shop(Idempotency.new().keeping(seconds: Int.max), orders, counted)
     #expect(router.handle(order("k")).status == 201)
     #expect(router.handle(order("k")).text() == .ok("order 1"))
@@ -157,7 +157,7 @@ func keysCanBeKeptForever() {
 
 @Test
 func oneReplyCannotExceedTheMemoryBudget() {
-    let orders = Tally()
+    let orders = Counted()
     let layer = Idempotency.new().withMemory(bytes: 10_000)
     let router = shop(layer, orders) { n in text("x".repeating(if n == 1 { 100_000 } else { 1000 })) }
     #expect(router.handle(order("large")).status == 200)

@@ -93,9 +93,9 @@ impl TrustedProxies {
 
     // Each proxy appends the address it saw, so only entries on the right were
     // written by a trusted one. Everything further left is the visitor's claim.
-    func trail(_ chain: [String], _ peer: ip.IpAddress?) -> Trail {
+    func trail(_ chain: [String], _ peer: ip.IpAddress?) -> ProxyTrail {
         guard case let .networks(prefixes) = self.evidence else {
-            return Trail(client: entryFromRight(chain, self.hops).andThen { text in parseAddress(text) }, hops: self.hops)
+            return ProxyTrail(client: entryFromRight(chain, self.hops).andThen { text in parseAddress(text) }, hops: self.hops)
         }
         var client = peer
         var hops = 0
@@ -105,11 +105,11 @@ impl TrustedProxies {
             client = .some(address)
             if !inNetworks(prefixes, address) { break }
         }
-        return Trail(client: client, hops: if hops == 0 { 1 } else { hops })
+        return ProxyTrail(client: client, hops: if hops == 0 { 1 } else { hops })
     }
 }
 
-struct Trail {
+struct ProxyTrail {
     let client: ip.IpAddress?
     let hops: Int
 }

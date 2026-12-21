@@ -31,7 +31,7 @@ func permitsReturnAfterACancelledRequest() {
 
 @Test
 func slowHandlersEndWithTheirCleanup() {
-    let cleaned = Tally()
+    let cleaned = Counted()
     let layer = Timeout.milliseconds(20)
     let slow = Next(chain: [], index: 0, endpoint: { _ in
         scoped {

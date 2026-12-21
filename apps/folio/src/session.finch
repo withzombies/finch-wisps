@@ -48,6 +48,10 @@ pub func converse(
 func receiveEdits(_ channel: websocket.Connection, _ document: Document, _ peer: Peer) -> Result<Void, websocket.WebSocketError> {
     while true {
         guard case let .text(text) = channel.receive()? else { return .ok(()) }
+        if text.utf8.count > maxEditBytes {
+            _ = peer.outbox.push(.refused(reason: "that change is too large"))
+            return .ok(())
+        }
         let message: Result<ClientMessage, JsonError> = json.decode(text)
         if case let .ok(.point(anchor, head)) = message {
             document.point(peer, anchor: anchor, head: head)

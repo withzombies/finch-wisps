@@ -19,7 +19,7 @@ func fetch(_ request: http.Request, _ layer: StaticFiles) -> http.Response {
     let last = Next(chain: [], index: 0, endpoint: { _ in text("next", status: 299) })
     match layer.handle(Request.from(request), next: last) {
         case let .ok(response) => response
-        case let .err(abort) => renderPlain(abort)
+        case let .err(abort) => renderAbort(abort, requestId: "", asHtml: false, exposeFaults: false)
     }
 }
 

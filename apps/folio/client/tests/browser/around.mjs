@@ -82,3 +82,35 @@ export const theToolbarByKeyboard = async (world) => {
   await until("italic", async () => (await ada.html()).includes("<em>word</em>"));
   assert.equal(await ada.run(`document.activeElement.id`), "tool-italic");
 };
+
+// More than one socket message may hold (8 MiB), so it must arrive in parts.
+export const openingAHugeHistory = async (world) => {
+  const ada = await writer(world);
+  await ada.type("Still here");
+  const result = await ada.call("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `new Promise((done) => {
+    const socket = new WebSocket(location.href.replace("http", "ws") + "/socket");
+    let sent = false;
+    socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} } } }));
+    socket.onclose = () => done("closed");
+    socket.onmessage = ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.case === "refused") done(message.data.reason);
+      if (message.case !== "welcome" || sent) return;
+      sent = true;
+      const { identity: { site }, operations } = message.data._0;
+      const clock = Math.max(...operations.map(({ change }) => change.data.id.counter + (change.data.text ?? "x").length - 1));
+      for (let n = 1; n <= 640; n++) {
+        const change = { case: "put", data: { id: { counter: clock + n, site }, key: "comment/t/" + site + "/1", value: "x".repeat(16000) } };
+        socket.send(JSON.stringify({ case: "edit", data: { operations: [{ site, seq: n, change }] } }));
+      }
+      const wait = setInterval(async () => {
+        const events = await (await fetch("/api/documents/" + location.pathname.split("/")[2] + "/activity")).json();
+        if (events.filter((event) => event.kind === "commented").length === 640) { clearInterval(wait); done("saved"); }
+      }, 500);
+    };
+  })` });
+  assert.equal(result.result.value, "saved");
+  await ada.go(ada.address);
+  await ada.ready();
+  assert.equal(await ada.text(), "Still here");
+};

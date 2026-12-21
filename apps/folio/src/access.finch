@@ -161,7 +161,9 @@ pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -
             if name.hasPrefix("comment:") { return role.includes(if value.isSome { .commenter } else { .editor }) }
             return role.includes(.editor) && isFormat(name)
         }
-        case let .put(_, key, _) => {
+        case let .put(_, key, value) => {
+            // Records stay in the history for good, so keep each one small.
+            if (value ?? "").utf8.count > 16_384 { return false }
             if key == "title" { return role.includes(.editor) }
             if key.hasPrefix("resolved/") { return role.includes(.commenter) }
             // comment/<thread>/<site>/<number>: only its author may change it.

@@ -54,11 +54,15 @@ impl Document {
         self.seats = self.seats.filter { seat in seat.peer.identity.site != site }
         self.people[site] = peer.person
         let missing = self.log.map { saved in saved.operation }.filter { op in !version.includes(op) }
+        // A long history goes ahead in parts, since one message has a size limit.
+        // The welcome comes last, so nobody types into half a document.
+        let parts = inParts(missing)
+        for part in parts.dropLast(1) { _ = peer.outbox.push(.edit(operations: part)) }
         let welcome = Welcome(
             identity: peer.identity,
             role: role,
             version: self.text.version,
-            operations: missing,
+            operations: parts.last ?? [],
             people: self.people,
             present: self.seats.map { seat in seat.peer.identity.site }
         )
@@ -150,6 +154,40 @@ impl Document {
         self.seats = self.seats.filter { seat in
             seat.peer.connection == connection || seat.peer.outbox.push(message)
         }
+    }
+}
+
+/// Largest message an editor may send. Whatever is accepted must fit in one
+/// message on its way out, where JSON escaping can double it.
+pub let maxEditBytes = 2_097_152
+
+func inParts(_ operations: [wisp_crdt.Operation], limit: Int = 2_097_152) -> [[wisp_crdt.Operation]] {
+    var parts: [[wisp_crdt.Operation]] = []
+    var start = 0
+    var size = 0
+    for (index, op) in operations.enumerated() {
+        let bytes = weight(op.change)
+        if size + bytes > limit && index > start {
+            parts = parts.appending(operations.prefix(index).dropFirst(start))
+            start = index
+            size = 0
+        }
+        size += bytes
+    }
+    return if start < operations.count {
+        parts.appending(operations.dropFirst(start))
+    } else {
+        parts
+    }
+}
+
+// A generous guess at an operation's size as JSON, without encoding it.
+func weight(_ change: wisp_crdt.Change) -> Int {
+    match change {
+        case let .insert(_, _, text) => 400 + text.utf8.count * 2
+        case let .delete(spans) => 200 + spans.count * 100
+        case let .mark(_, _, _, name, value) => 500 + name.utf8.count * 2 + (value ?? "").utf8.count * 2
+        case let .put(_, key, value) => 300 + key.utf8.count * 2 + (value ?? "").utf8.count * 2
     }
 }
 

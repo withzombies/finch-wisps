@@ -14,7 +14,7 @@ impl datetime.Clock for TestClock {
 }
 
 // A counter handlers can capture.
-class Tally {
+class Counted {
     let count: Atomic<Int> = Atomic(0)
 }
 
@@ -102,7 +102,7 @@ func rememberedCallersAreBounded() {
 @Test
 func concurrentRequestsNeverExceedTheLimit() {
     let router = routerWith(RateLimit.new(limit: 10, perSeconds: 3600, by: Everyone.new())) { _ in text("ok") }
-    let allowed = Tally()
+    let allowed = Counted()
     withScope { scope in
         for _ in 0..<50 {
             scope.spawn {

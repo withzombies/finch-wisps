@@ -10,9 +10,8 @@ import * as around from "./browser/around.mjs";
 
 const scenarios = [writing, together, around].flatMap((module) => Object.entries(module));
 let failed = 0;
-for (const [name, scenario] of scenarios) {
+const run = async ([name, scenario]) => {
   const title = name.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`);
-  if (process.argv[2] && !title.includes(process.argv[2])) continue;
   const world = await World.start();
   try {
     await scenario(world);
@@ -24,5 +23,11 @@ for (const [name, scenario] of scenarios) {
   } finally {
     await world.end();
   }
-}
+};
+const wanted = scenarios.filter(([name]) => !process.argv[2] || name.replace(/[A-Z]/g, (l) => ` ${l.toLowerCase()}`).includes(process.argv[2]));
+// The one that measures speed runs alone, and the rest four at a time.
+const alone = wanted.filter(([name]) => name.toLowerCase().includes("longdocument"));
+const rest = wanted.filter((scenario) => !alone.includes(scenario));
+for (const scenario of alone) await run(scenario);
+await Promise.all([1, 2, 3, 4].map(async () => { while (rest.length) await run(rest.shift()); }));
 process.exit(failed ? 1 : 0);

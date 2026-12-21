@@ -25,10 +25,16 @@ impl Assets {
     }
 }
 
-/// The whole application: the routes with request ids and an access log.
+/// The whole application: the routes inside the layers every request needs.
 pub func app(_ library: Library, store: Store, assets: Assets, secure: Bool) -> Result<wisp.Kernel, http.HttpError> {
     let kernel = wisp.Kernel.new(routes(library, store: store, assets: assets, secure: secure))?
-    return .ok(kernel.use(wisp.RequestId.new()).use(wisp.AccessLog.new()))
+    let headers = wisp.SecurityHeaders.new()
+    return .ok(kernel
+            .use(wisp.RequestId.new())
+            .use(wisp.AccessLog.new())
+            .use(if secure { headers.servedOverHttps() } else { headers })
+            .use(wisp.Compress.new())
+            .use(wisp.ETag.new()))
 }
 
 /// `secure` marks cookies for HTTPS only. Set it whenever a proxy adds TLS.
@@ -42,7 +48,7 @@ pub func routes(_ library: Library, store: Store, assets: Assets, secure: Bool) 
         .get("/assets/folio.css") { _ in
             .ok(http.Response.bytes(200, assets.style.utf8.toArray(), contentType: "text/css; charset=utf-8"))
         }
-        .group("/api") { inner in api(inner.use(wisp.SameOrigin.new()).use(SignedIn(store: store)), library, store, secure) }
+        .group("/api") { inner in api(inner.use(wisp.CacheControl.noStore()).use(wisp.SameOrigin.new()).use(SignedIn(store: store)), library, store, secure) }
         .group("/d/{id}") { inner in
             inner.use(SignedIn(store: store)).socket("/socket") { req in
                 let person = caller(req)?

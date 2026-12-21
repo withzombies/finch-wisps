@@ -69,6 +69,12 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **Trail**: a `Request` is a value, so outer middleware never sees what inner layers added. All copies of one request share a `Trail`. Outer middleware calls `req.facts()` after `next.call(req)` to learn the id, the route pattern and the user.
 - **Observability**: `RequestId`, `AccessLog`, `Metrics` and `ServerTiming` are middleware. `Health` adds `/livez` and `/readyz`. Label metrics by route pattern, never by path, and pass anything a client chose through `printable` before logging it.
 
+**Order of layers**, outermost first: `RequestId`, `AccessLog`, `TrustedProxies`, `TrustedHosts`, `HttpsRedirect`, `SecurityHeaders`, `Cors`, sign-in (`Authenticate`), `CacheControl`, `Compress`, `ETag`, `StaticFiles`. `Compress` must be outside `ETag`, and `SecurityHeaders` outside both. `MethodOverride` must be global, since it runs before routing.
+
+**Do not protect routes by testing `req.path` in global middleware.** The path is still percent-encoded and the router matches decoded segments, so `/%61dmin` slips past. Put the guard in the route's `group`.
+
+**The standard server exposes no client address yet**, so `TrustedProxies.networks` cannot match anything and `ByClientAddress` needs a proxy that sets `X-Forwarded-For`.
+
 `Routes.socket` registers a WebSocket. The group's middleware runs on the opening request, so a guard covers sockets as well as pages. `runOpening` shows middleware an accepted socket as a 101 response, whose headers it may extend. `Outbox` is the bounded queue between many senders and one slow reader.
 
 ## Architecture of `folio`
@@ -77,6 +83,8 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **An operation is the unit of everything**: it is what is sent, saved and replayed. Each has a site name and a gap-free sequence number, so a `Version` (last number seen per site) says exactly what a replica lacks. Reconnecting uses this in both directions.
 - **Formatting is marks, everything else is records.** A `mark` stretches an attribute between two edges anchored to characters, and `rendered()` works out what each character looks like. Paragraph attributes sit on the line break ending the paragraph, or on `Edge.end` for the last one. A `put` sets a named record beside the text; the newest wins.
 - **`Text.apply` trusts its input; `Text.admit` does not.** Anything straight from a browser must go through `admit`, which also stops numbers that would overflow and trap.
+- **No message may pass 8 MiB**, or the socket drops it. A long history is sent as several `edit` messages before the `welcome`, and larger incoming edits are refused.
+- **`permits` in `access.finch` decides every change.** The client hides what a role may not do, but only the server's answer counts.
 - **`Document` is an actor** that checks, saves, then broadcasts in one turn. Broadcasting only pushes to outboxes. An editor that falls too far behind is disconnected and catches up when it returns.
 - **The page can be behind the document.** Each `intent` event names the revision the user was looking at, and `Session.perform` works out the edit against that screen. Working from the latest text instead would delete other people's edits. `Screen.elm` keeps at most two screens, because the editor reports each revision it shows and the next one waits for that.
 - **The server checks everything.** The client's `Access.elm` only avoids offering what `access.finch` would refuse.
