@@ -266,10 +266,11 @@ dialog p { margin-top: 0.5rem; }
   .naming { flex-basis: calc(100% - 3rem); }
   .top .faces { flex: 1; margin-left: 1rem; }
   .tool-select { width: 6.5rem; }
-  .tool-select.mode { width: 6.75rem; margin: 0 0.25rem; height: 2.375rem; }
-  .tools { padding: 0 0 0.25rem; }
+  .tools { padding: 0 0 0.25rem; flex-wrap: wrap; }
+  .tools .toolbar-row { flex-basis: 100%; }
+  .tool-select.mode { width: auto; margin: 0 auto 0 0.75rem; }
   .toolbar { flex-wrap: nowrap; overflow-x: auto; padding: 0.1875rem 0.5rem; scrollbar-width: none; }
-  .tools .comment-button { border-width: 0 0 0 1px; border-radius: 0; }
+  .tools .comment-button { border: 0; background: none; }
   .comment-button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .popover { position: fixed; top: auto; bottom: 0.75rem; left: 0.75rem; right: 0.75rem; width: auto; }
   .swatch { width: 100%; padding: 0.4375rem 0.5rem; }

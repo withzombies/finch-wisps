@@ -13,6 +13,7 @@ import Fuzz exposing (Fuzzer)
 import Look exposing (Range)
 import Operation exposing (Operation)
 import Proposed
+import Restore
 import Rich exposing (Action(..))
 import Set
 import Suggest
@@ -400,6 +401,36 @@ suite =
                             Expect.pass
                     ]
                     ()
+        , fuzz2 (Fuzz.listOfLengthBetween 0 6 stepFuzzer) (Fuzz.listOfLengthBetween 1 6 stepFuzzer) "restoring brings back the accepted text and leaves every open suggestion" <|
+            \early late ->
+                let
+                    then_ =
+                        List.foldl act begin early |> .doc
+
+                    now =
+                        List.foldl act { begin | doc = then_ } late |> .doc
+
+                    drawn =
+                        Claims.annotate then_
+
+                    -- As the server sends it, with proposals named but no look of theirs applied.
+                    revision =
+                        { runs =
+                            Claims.shown (Claims.read (Text.marks then_)) (Text.drawing then_)
+                                |> List.map (\part -> { text = part.text, attributes = Dict.union part.proposals part.attributes })
+                        , ending = drawn.ending |> Dict.filter (\name _ -> Claims.kindOf name /= Nothing) |> Dict.union (Text.drawing then_).ending
+                        }
+
+                    ( restored, _ ) =
+                        Restore.restore "ed" revision now
+
+                    added doc =
+                        Claims.shown (Claims.read (Text.marks doc)) (Text.drawing doc)
+                            |> List.filter (.proposals >> Dict.keys >> List.any (String.startsWith "suggest-insert:"))
+                            |> List.map (\part -> ( part.start.counter, part.text ))
+                            |> List.sort
+                in
+                Expect.equal ( accepted then_, added now ) ( accepted restored, added restored )
         , fuzz2 (Fuzz.listOfLengthBetween 0 6 stepFuzzer) (Fuzz.map2 Tuple.pair (Fuzz.listOfLengthBetween 1 4 (Fuzz.map2 Suggested range_ action_)) (Fuzz.oneOfValues [ Accepted, Rejected ])) "deciding and suggesting at once agree everywhere, and nothing unseen is accepted" <|
             \before ( steps, verdict ) ->
                 let

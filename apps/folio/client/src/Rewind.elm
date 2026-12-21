@@ -12,7 +12,7 @@ import Protocol exposing (ClientMessage)
 import Restore exposing (Revision)
 import Screen
 import Session exposing (Session, canComment, canEdit, change, commit)
-import Suggest
+import Suggest.Mark
 import Text exposing (Text)
 import Undo exposing (Undo)
 
@@ -67,7 +67,7 @@ travel : (Undo.By -> Undo -> Text -> Maybe Undo.Reversal) -> Session -> ( Sessio
 travel step session =
     case ( canComment session, session.identity ) of
         ( True, Just identity ) ->
-            case step { site = identity.site, strictly = not (canEdit session), mine = Suggest.mine session } session.undo session.screen.doc of
+            case step { site = identity.site, strictly = not (canEdit session), mine = Suggest.Mark.mine session } session.undo session.screen.doc of
                 Just back ->
                     let
                         select { from, to } =

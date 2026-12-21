@@ -14,12 +14,13 @@ import Access exposing (Person, Role(..), ability)
 import Dict exposing (Dict)
 import Look exposing (Look, Range)
 import Operation exposing (Edge(..), Operation)
-import Protocol exposing (ClientMessage(..), Identity, ServerMessage(..), Welcome)
 import Proposed
+import Protocol exposing (ClientMessage(..), Identity, ServerMessage(..), Welcome)
 import Rich exposing (Action(..))
 import Screen exposing (Screen)
 import Style
 import Suggest
+import Suggest.Mark
 import Text exposing (Text)
 import Undo exposing (Undo)
 
@@ -102,35 +103,30 @@ rangeOf { anchor, head } =
 
 
 canEdit : Session -> Bool
-canEdit session =
-    case ( session.status, session.role ) of
-        ( Stopped _, _ ) ->
-            False
-
-        ( _, Just role ) ->
-            Access.canEdit role && session.identity /= Nothing
-
-        ( _, Nothing ) ->
-            False
+canEdit =
+    isAllowed Access.canEdit
 
 
 canComment : Session -> Bool
-canComment session =
+canComment =
+    isAllowed Access.canComment
+
+
+isAllowed : (Role -> Bool) -> Session -> Bool
+isAllowed can session =
     case ( session.status, session.role ) of
         ( Stopped _, _ ) ->
             False
 
         ( _, role ) ->
-            Maybe.map Access.canComment role == Just True && session.identity /= Nothing
+            Maybe.map can role == Just True && session.identity /= Nothing
 
 
-{-| Whether what is typed becomes a suggestion. To someone who may only comment
-there is nothing else it could become.
+{-| Whether what is typed becomes a suggestion, as it always does for commenters.
 -}
 suggests : Session -> Bool
 suggests session =
     canComment session && (session.suggesting || not (canEdit session))
-
 
 
 
@@ -233,8 +229,6 @@ stop reason session =
     ( { session | status = Stopped reason, present = [], cursors = Dict.empty, unsaved = False }, [] )
 
 
-{-| The person has read the notice.
--}
 quiet : Session -> Session
 quiet session =
     { session | notice = Nothing }
@@ -270,7 +264,7 @@ welcomed welcome session =
         merged =
             Screen.merge welcome.operations session.screen
     in
-    if Proposed.lawful welcome.role (Suggest.mine joined) merged.doc unsent then
+    if Proposed.lawful welcome.role (Suggest.Mark.mine joined) merged.doc unsent then
         ( examine { joined | screen = merged }
         , (if List.isEmpty unsent then
             []
@@ -408,7 +402,7 @@ perform at place action session =
                     let
                         edit =
                             if suggests session then
-                                Suggest.perform { site = identity.site, mine = Suggest.mine session, now = session.now } session.typing range action shown
+                                Suggest.perform { site = identity.site, mine = Suggest.Mark.mine session, now = session.now } session.typing range action shown
 
                             else
                                 Rich.perform identity.site session.typing range action shown
@@ -424,7 +418,13 @@ perform at place action session =
                             }
                     in
                     if List.isEmpty edit.operations then
-                        ( { session | notice = if suggests session && range.to - range.from > Suggest.limit then Just Suggest.tooMuch else session.notice }, [] )
+                        ( if suggests session && Suggest.refusal range shown /= Nothing then
+                            { session | notice = Suggest.refusal range shown }
+
+                          else
+                            session
+                        , []
+                        )
 
                     else
                         commit edit.operations
@@ -490,7 +490,7 @@ change make session =
                 ( doc, operations ) =
                     make identity.site session.screen.doc
             in
-            if List.isEmpty operations || not (Maybe.map (\role -> Proposed.lawful role (Suggest.mine session) doc operations) session.role == Just True) then
+            if List.isEmpty operations || not (Maybe.map (\role -> Proposed.lawful role (Suggest.Mark.mine session) doc operations) session.role == Just True) then
                 ( session, [] )
 
             else

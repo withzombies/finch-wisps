@@ -1,4 +1,4 @@
-module Suggest exposing (Author, limit, mine, perform, tooMuch)
+module Suggest exposing (limit, perform, refusal)
 
 {-| What each editing command means while suggesting: new text arrives marked as
 a proposal, and everything else only says what ought to change. Compare Rich,
@@ -12,21 +12,15 @@ which makes the same changes outright.
 
 -}
 
-import Access exposing (Person)
-import Claims exposing (Kind(..), Shown, kindOf, markName, shown, within)
+import Claims exposing (Kind(..), Shown, markName, shown, within)
 import Dict exposing (Dict)
 import Look exposing (Range, inlineOnly, linkAround, look, paragraphAt, selected)
-import Operation exposing (CharId, Edge(..), Operation, advance)
-import Protocol exposing (Identity)
+import Operation exposing (CharId, Operation, advance)
 import Rich exposing (Action(..), Edit, Pasted, indentedBy)
 import Style exposing (Attributes)
+import Suggest.Mark exposing (Author, markAll, markOver, ours)
+import Suggest.Restyle exposing (Target(..), breakOf, propose)
 import Text exposing (Text)
-
-
-{-| `mine` says whether a suggestion is by the same person, from any tab.
--}
-type alias Author =
-    { site : String, mine : String -> Bool, now : Int }
 
 
 {-| Stretches of text that one suggestion may cover, as each needs a mark of its
@@ -37,28 +31,20 @@ limit =
     3000
 
 
-tooMuch : String
-tooMuch =
-    "That is too much to suggest at once. Select less of the text."
-
-
-{-| Whether a suggestion is by this person, from any of their tabs.
+{-| Why a change to this range would do nothing, for telling the person.
 -}
-mine : { a | identity : Maybe Identity, people : Dict String Person } -> String -> Bool
-mine session suggestion =
-    let
-        person site =
-            Dict.get site session.people |> Maybe.map .id
+refusal : Range -> Text -> Maybe String
+refusal range doc =
+    if isTooMuch range (shown (Claims.read (Text.marks doc)) (Text.drawing doc)) then
+        Just "That is too much to suggest at once. Select less of the text."
 
-        site_ =
-            Claims.suggester suggestion
-    in
-    case session.identity of
-        Just { site } ->
-            site == site_ || (person site /= Nothing && person site == person site_)
+    else
+        Nothing
 
-        Nothing ->
-            False
+
+isTooMuch : Range -> List Shown -> Bool
+isTooMuch range parts =
+    List.length (within range parts) > limit
 
 
 perform : Author -> Dict String (Maybe String) -> Range -> Action -> Text -> Edit
@@ -71,11 +57,10 @@ perform author typing range action doc =
             Claims.annotate doc
 
         inline name value =
-            propose author range (List.map (\part -> ( Over part, change name value )) (within range parts)) doc
+            propose author (List.map (\part -> ( Over part, change name value )) (within range parts)) doc
 
         paragraphs alter =
             propose author
-                range
                 (List.map (\paragraph -> ( breakOf paragraph parts, alter paragraph.attributes )) (selected range drawing))
                 doc
 
@@ -85,7 +70,7 @@ perform author typing range action doc =
         unchanged =
             { doc = doc, operations = [], selection = Nothing }
     in
-    if List.length (within range parts) > limit then
+    if isTooMuch range parts then
         unchanged
 
     else
@@ -149,7 +134,7 @@ perform author typing range action doc =
                 else
                     case ( linkAround range.from drawing, address ) of
                         ( Just around, _ ) ->
-                            propose author around (List.map (\part -> ( Over part, change "link" address )) (within around parts)) doc
+                            propose author (List.map (\part -> ( Over part, change "link" address )) (within around parts)) doc
 
                         ( Nothing, Just new ) ->
                             write (Copied { runs = [ { text = new, attributes = Dict.singleton "link" new } ], ending = Dict.empty })
@@ -166,18 +151,6 @@ edit { doc, operations } position =
 change : String -> Maybe String -> Claims.Change
 change =
     Dict.singleton
-
-
-{-| Our open suggestion of these kinds among some parts.
--}
-ours : Author -> List Kind -> List Shown -> Maybe String
-ours author kinds parts =
-    parts
-        |> List.concatMap (.proposals >> Dict.keys)
-        |> List.filterMap kindOf
-        |> List.filter (\( kind, suggestion ) -> List.member kind kinds && author.mine suggestion)
-        |> List.head
-        |> Maybe.map Tuple.second
 
 
 isOwnText : Author -> Shown -> Bool
@@ -218,40 +191,6 @@ strike author range parts doc =
             Text.erase author.site (List.map (\part -> { start = part.start, length = part.size }) own) marked
     in
     { doc = done, operations = marking ++ erasing, left = List.sum (List.map .size others), name = name }
-
-
-type alias Stretch =
-    { first : CharId, size : Int, value : Maybe String }
-
-
-{-| One mark for each stretch, taking neighbours by id together.
--}
-markAll : Author -> String -> Text -> List Stretch -> ( Text, List Operation )
-markAll author name doc stretches =
-    let
-        add next done =
-            case done of
-                last :: earlier ->
-                    if advance last.size last.first == next.first && last.value == next.value then
-                        { last | size = last.size + next.size } :: earlier
-
-                    else
-                        next :: done
-
-                [] ->
-                    [ next ]
-
-        set stretch ( current, operations ) =
-            markOver author.site name stretch current |> Tuple.mapSecond (\more -> more :: operations)
-    in
-    List.foldl add [] stretches
-        |> List.foldr set ( doc, [] )
-        |> Tuple.mapSecond (List.reverse >> List.concat)
-
-
-markOver : String -> String -> Stretch -> Text -> ( Text, List Operation )
-markOver site name { first, size, value } =
-    Text.mark site { from = Before first, to = After (advance (size - 1) first), name = name, value = value }
 
 
 type Writing
@@ -420,105 +359,3 @@ dress author first natural runs doc =
             ( advance size id, List.foldl set state (names run) )
     in
     List.foldl wear ( first, ( doc, [] ) ) runs |> Tuple.second
-
-
-{-| What a change of look is about.
--}
-type Target
-    = Over Shown
-    | Ending
-
-
-breakOf : Look.Paragraph -> List Shown -> Target
-breakOf paragraph parts =
-    within { from = paragraph.end, to = paragraph.end + 1 } parts
-        |> List.head
-        |> Maybe.map Over
-        |> Maybe.withDefault Ending
-
-
-{-| Propose a change of look for each target, adding to what we already propose
-there. Asking for the look that is there already takes our proposal back.
--}
-propose : Author -> Range -> List ( Target, Claims.Change ) -> Text -> Edit
-propose author range targets doc =
-    let
-        board =
-            Claims.read (Text.marks doc)
-
-        covered =
-            List.filterMap
-                (\( target, _ ) ->
-                    case target of
-                        Over part ->
-                            Just part
-
-                        Ending ->
-                            Nothing
-                )
-                targets
-
-        atEnd =
-            { proposals = board.ending, attributes = (Text.drawing doc).ending }
-
-        ending =
-            if List.length covered < List.length targets then
-                Dict.keys board.ending |> List.filterMap kindOf |> List.map Tuple.second |> List.filter author.mine |> List.head
-
-            else
-                Nothing
-
-        name =
-            case ( ours author [ Formatting ] covered, ending ) of
-                ( Just known, _ ) ->
-                    known
-
-                ( Nothing, Just known ) ->
-                    known
-
-                ( Nothing, Nothing ) ->
-                    ours author [ Insertion ] covered |> Maybe.withDefault (Claims.newName author.site doc)
-
-        mark =
-            markName Formatting name
-
-        next place wanted =
-            let
-                known =
-                    Dict.get mark place.proposals |> Maybe.map Claims.changeOf |> Maybe.withDefault Dict.empty
-
-                together =
-                    Dict.union wanted known |> Dict.filter (\each value -> Dict.get each place.attributes /= value)
-            in
-            if together == known then
-                Nothing
-
-            else if Dict.isEmpty together then
-                Just Nothing
-
-            else
-                Just (Just (Claims.encodeChange author.now together))
-
-        ( marked, marking ) =
-            targets
-                |> List.filterMap
-                    (\( target, wanted ) ->
-                        case target of
-                            Over part ->
-                                next { proposals = part.proposals, attributes = part.attributes } wanted
-                                    |> Maybe.map (\value -> { first = part.start, size = part.size, value = value })
-
-                            Ending ->
-                                Nothing
-                    )
-                |> markAll author mark doc
-
-        ( done, more ) =
-            case List.filterMap (\( target, wanted ) -> if target == Ending then next atEnd wanted else Nothing) targets of
-                value :: _ ->
-                    Text.mark author.site { from = End, to = End, name = mark, value = value } marked
-
-                [] ->
-                    ( marked, [] )
-    in
-    { doc = done, operations = marking ++ more, selection = Nothing }

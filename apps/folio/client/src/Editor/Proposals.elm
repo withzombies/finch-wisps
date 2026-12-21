@@ -6,7 +6,7 @@ so they are only ever shown as text.
 
 import Decide exposing (Verdict(..))
 import Editor.Remarks as Remarks
-import Html exposing (Html, article, button, dd, div, dl, dt, footer, h3, header, ol, p, section, span, text)
+import Html exposing (Html, article, button, dd, div, dl, dt, footer, h3, header, ol, section, span, text)
 import Html.Attributes exposing (attribute, class, classList, id, type_)
 import Html.Events exposing (onClick)
 import Icon
@@ -105,7 +105,7 @@ card canDecide context model suggestion =
                 ]
 
           else
-            p [ class "hidden" ] [ text "Only editors can accept or reject this." ]
+            text ""
         ]
 
 

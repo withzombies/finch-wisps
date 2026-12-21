@@ -162,7 +162,7 @@ stillProposed mine doc spans =
 
 {-| Change the marks where the suggestions in force differ from `wanted`.
 Someone who may only suggest must claim every copy in `fresh`, so one without a
-suggestion of its own gets a new one.
+suggestion of its own gets a new one, and leaves the claims on other text alone.
 -}
 match : { a | site : String, strictly : Bool } -> { wanted : Board, fresh : List Span } -> Text -> ( Text, List Operation )
 match { site, strictly } { wanted, fresh } doc =
@@ -188,8 +188,15 @@ match { site, strictly } { wanted, fresh } doc =
         isFresh start =
             List.any (holds { start = start, length = 1 }) fresh
 
+        isClaim name _ =
+            ownInsertion (always True) name
+
         claimed cell =
-            if strictly && isFresh cell.start && not (List.any (ownInsertion (always True)) (Dict.keys cell.wants)) then
+            if strictly && not (isFresh cell.start) then
+                -- Ending a claim is accepting, and older text takes no new one.
+                Dict.union (Dict.filter isClaim cell.has) (Dict.filter (\name value -> not (isClaim name value)) cell.wants)
+
+            else if strictly && Dict.isEmpty (Dict.filter isClaim cell.wants) then
                 Dict.insert (markName Insertion (newName site doc)) "0" cell.wants
 
             else

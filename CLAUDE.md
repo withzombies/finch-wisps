@@ -17,7 +17,7 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp_crdt`: mergeable text, usable without the framework.
 - `apps/folio`: the demo, a shared word processor. `apps/folio/client` is its browser side, written in Elm.
 
-The plan is to grow `folio` into a distributed server: several nodes that each accept edits and exchange what the others lack. Today it runs on one node, with accounts, sharing, rich text, comments, presence and revision history. Clustering does not exist yet.
+The plan is to grow `folio` into a distributed server: several nodes that each accept edits and exchange what the others lack. Today it runs on one node, with accounts, sharing, rich text, comments, suggested edits, presence and revision history. Clustering does not exist yet.
 
 ## Commands
 
@@ -89,12 +89,36 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **The page can be behind the document.** Each `intent` event names the revision the user was looking at, and `Session.perform` works out the edit against that screen. Working from the latest text instead would delete other people's edits. `Screen.elm` keeps at most two screens, because the editor reports each revision it shows and the next one waits for that.
 - **The server checks everything.** The client's `Access.elm` only avoids offering what `access.finch` would refuse.
 
+### Suggested edits
+
+A suggestion is named `<site>-<number>`, after the site that began it. It is made of marks, and its replies and outcome are records.
+
+| Mark or record | Meaning |
+| --- | --- |
+| `suggest-insert:<name>` | This text is proposed. Clearing the mark accepts it. |
+| `suggest-delete:<name>` | This text is proposed for removal. Clearing it keeps the text. |
+| `suggest-format:<name>` | A look is proposed, as JSON `{"at": ms, "set": {...}}`. Clearing it drops the proposal. |
+| `suggestion/<name>/reply/<site>/<n>` | A reply, like a comment. |
+| `suggestion/<name>/decision` | For the activity list only. Nothing trusts it. |
+
+- **These marks speak about characters by id, not by place.** `Before a` to `After b` covers what that site numbered from a to b, so text that others type inside is not covered, and accepting cannot take in words nobody saw. Never read them from `Text.drawing` or `rendered()` alone, which go by place. Use `Claims.annotate` in Elm and `rendered(text, claims)` in Finch.
+- **`permitsBatch` in `suggestions.finch` checks a commenter's whole batch**, from the document and the batch alone. Everything inserted must be claimed exactly once as their own suggestion, and everything deleted must still be an open proposal of theirs. So an insertion and its claim must travel in one message. `Proposed.elm` is the client's version.
+- **Anything that leaves the document as finished text**, such as an export, must go through `withoutSuggestions`.
+- **Two people on the same words** have two suggestions. Accepting one that removes the words ends the other.
+- **An editor typing inside a suggestion** types ordinary text, which stays if the suggestion is rejected.
+- **A proposed paragraph break** shows as a pilcrow. Rejecting it leaves no trace, and accepting the removal of a break joins the paragraphs as deleting it would.
+- **Accepting while the author still types** accepts what was on the editor's screen. The rest stays proposed. If the author was taking back words just accepted, one server refuses that and their page starts over with a notice. Across two servers the deletion wins.
+- **Undo** of a decision makes it a proposal again. Undo by a commenter never touches accepted text.
+- **Restoring a revision** changes accepted text only. Open suggestions stay open where their words remain, and old ones do not return.
+- **Comments** may sit on proposed text and lose their place if it is rejected.
+
 ### The client
 
 - **JavaScript owns the caret, Elm owns the document.** `client/editor/*.js` is a `contenteditable` element that turns `beforeinput` into intents and draws what Elm sends back. It reads its own text back only after the browser changed it unasked, which means input method composition. Elm draws synchronously for `intent` because the listener stops propagation, so keep that. `build.sh` joins these files into `public/elm.js`, and `public/folio.js` holds the socket and other ports.
 - **`Rich.elm` says what a command means**, in operations. A paragraph's style is on the line break that ends it, so splitting and joining must decide which style survives. `Style.match` changes only the attributes that differ, and paste, undo and restore all end with it.
 - **Undo never takes an operation back.** `Undo.elm` reverses a step with new edits. Deleted characters return as copies, and `Copies.elm` works out how a copy should look. Its fuzz tests in `RichTest.elm` find mistakes quickly, so run them with `--fuzz 2000` after a change.
 - **Treat the document as hostile when drawing.** Text is set as text, colours and styles come from fixed lists, and links pass `safeLink` each time they are drawn. The page's security policy blocks inline styles and scripts, so set styles from script, not through a `style` attribute.
+- `Suggest.elm` is what `Rich.elm` is while suggesting. `SuggestTest.elm` checks by fuzzing that nothing it or undo makes would be refused, so run it with `--fuzz 2000` too.
 - The names an attribute may have are in `access.finch`, `Style.elm` and `editor/draw.js`. Change them together.
 - A payload without a label in a Finch enum is encoded as `_0`, as in `welcome`.
 

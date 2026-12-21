@@ -133,6 +133,8 @@ export const comments = async (world) => {
   await lin.click("1 resolved");
   await lin.click("Reopen");
   await until("the anchor again", () => ada.run(`!!document.querySelector(".anchor.open")`));
+  // Lin's thread moves out of the resolved list, and its buttons with it.
+  await until("the thread to reopen", () => lin.run(`!!document.querySelector(".anchor.open") && ![...document.querySelectorAll("button")].some((each) => each.textContent === "Reopen")`));
   await lin.click("Delete");
   await until("one message", () => ada.run(`document.querySelectorAll(".messages li").length === 1`));
   await ada.selectWords("worth ");
