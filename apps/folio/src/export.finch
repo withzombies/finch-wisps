@@ -65,9 +65,8 @@ func heft(_ blocks: [Block]) -> Int {
     blocks.reduce(0) { total, block in
         match block {
             case let .paragraph(paragraph) => total + heft(of: paragraph)
-            case let .table(table) => table.rows.reduce(total) { sum, row in
-                row.reduce(sum) { most, cell in cell.reduce(most) { all, paragraph in all + heft(of: paragraph) } }
-            }
+            case let .table(table) => table.rows.flatMap { row in row.flatMap { cell in cell } }
+                .reduce(total) { sum, paragraph in sum + heft(of: paragraph) }
         }
     }
 }
