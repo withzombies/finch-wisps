@@ -102,7 +102,7 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 | `suggestion/<name>/decision` | For the activity list only. Nothing trusts it. |
 
 - **These marks speak about characters by id, not by place.** `Before a` to `After b` covers what that site numbered from a to b, so text that others type inside is not covered, and accepting cannot take in words nobody saw. Never read them from `Text.drawing` or `rendered()` alone, which go by place. Use `Claims.annotate` in Elm and `rendered(text, claims)` in Finch.
-- **`permitsBatch` in `suggestions.finch` checks a commenter's whole batch**, from the document and the batch alone. Everything inserted must be claimed exactly once as their own suggestion, and everything deleted must still be an open proposal of theirs. So an insertion and its claim must travel in one message. `Proposed.elm` is the client's version.
+- **`permitsBatch` in `suggestions.finch` checks a commenter's whole batch**, from the document and the batch alone. Everything inserted must be claimed exactly once as their own suggestion, and everything deleted must still be an open proposal of theirs. So an insertion and its claim must travel in one message, which `bonds` sees to when a long history is cut into parts. `hostile_tests.finch` tries random batches against the rule. `Proposed.elm` is the client's version.
 - **Anything that leaves the document as finished text**, such as an export, must go through `withoutSuggestions`.
 - **Two people on the same words** have two suggestions. Accepting one that removes the words ends the other.
 - **An editor typing inside a suggestion** types ordinary text, which stays if the suggestion is rejected.
