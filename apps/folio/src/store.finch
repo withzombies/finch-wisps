@@ -2,6 +2,7 @@
 // log is the only thing worth saving.
 
 import crypto
+import datetime
 import encoding
 import hash
 import json
@@ -20,7 +21,10 @@ pub struct Store {
     let secret: [UInt8]
 }
 
-let schema = "CREATE TABLE IF NOT EXISTS operations (document TEXT NOT NULL, site TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, position INTEGER PRIMARY KEY AUTOINCREMENT, UNIQUE (document, site, seq)); CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);"
+let schema = "CREATE TABLE IF NOT EXISTS operations (document TEXT NOT NULL, site TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, position INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL DEFAULT 0, UNIQUE (document, site, seq)); CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);"
+
+/// Milliseconds since 1970.
+pub func now() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }
 
 impl Store {
     /// Open or create the database at `path`. Use ":memory:" in tests.
@@ -28,7 +32,7 @@ impl Store {
         // Each in-memory connection is a separate database.
         let connections = if path == ":memory:" { 1 } else { 4 }
         let pool = sqlite.openPool(path, maxConnections: connections).mapError { e in StoreError.database(e) }?
-        _ = pool.execBatch(schema).mapError { e in StoreError.database(e) }?
+        _ = pool.execBatch(schema + accountSchema + accessSchema).mapError { e in StoreError.database(e) }?
         let fresh = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
         _ = sql.exec(pool, "INSERT OR IGNORE INTO settings (name, value) VALUES ('secret', ?)", params: [.text(fresh)])
             .mapError { e in StoreError.database(e) }?

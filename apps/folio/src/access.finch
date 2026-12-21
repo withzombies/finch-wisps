@@ -1,0 +1,170 @@
+// Who may do what to a document. The server asks these questions for every
+// edit. Hiding a button in the browser is a courtesy, not a protection.
+
+import crypto
+import sql
+import wisp_crdt
+
+pub enum Role: Encode, Decode, Equatable, Debug {
+    case viewer
+    case commenter
+    case editor
+    case owner
+}
+
+impl Role {
+    func rank() -> Int {
+        match self {
+            case .viewer => 0
+            case .commenter => 1
+            case .editor => 2
+            case .owner => 3
+        }
+    }
+
+    pub func includes(_ other: Role) -> Bool { self.rank() >= other.rank() }
+
+    static func named(_ name: String) -> Role? {
+        match name {
+            case "viewer" => .some(.viewer)
+            case "commenter" => .some(.commenter)
+            case "editor" => .some(.editor)
+            case "owner" => .some(.owner)
+            case _ => nil
+        }
+    }
+
+    func name() -> String {
+        match self {
+            case .viewer => "viewer"
+            case .commenter => "commenter"
+            case .editor => "editor"
+            case .owner => "owner"
+        }
+    }
+}
+
+pub struct Member: Encode, Decode, Equatable, Debug {
+    pub let person: Person
+    pub let role: Role
+}
+
+/// A document as it appears in someone's list.
+pub struct Listing: Encode, Decode, Equatable, Debug {
+    pub let id: String
+    pub let title: String
+    pub let owner: String
+    pub let role: Role
+    pub let changed: Int
+}
+
+let accessSchema = "CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, owner TEXT NOT NULL, link TEXT, changed INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS grants (document TEXT NOT NULL, account TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (document, account)); CREATE TABLE IF NOT EXISTS sites (site TEXT PRIMARY KEY, account TEXT NOT NULL); "
+
+impl Store {
+    pub func createDocument(title: String, owner: Person) -> Result<String, StoreError> {
+        let id = crypto.randomHex(12).mapError { _ in StoreError.entropy }?
+        _ = sql.exec(
+            self.pool,
+            "INSERT INTO documents (id, title, owner, link, changed) VALUES (?, ?, ?, NULL, ?)",
+            params: [.text(id), .text(title), .text(owner.id), .int(now())]
+        ).mapError { e in StoreError.database(e) }?
+        return .ok(id)
+    }
+
+    /// What `account` may do, or nil when the document is hidden from them. The
+    /// result is the same for a document that does not exist.
+    pub func role(of account: String, in document: String) -> Result<Role?, StoreError> {
+        let found = sql.queryOptional(
+            self.pool,
+            "SELECT d.owner, d.link, g.role FROM documents d LEFT JOIN grants g ON g.document = d.id AND g.account = ? WHERE d.id = ?",
+            params: [.text(account), .text(document)]
+        ) { row in .ok((row.text("owner")?, row.optionalText("link")?, row.optionalText("role")?)) }
+            .mapError { e in StoreError.database(e) }?
+        guard let found else { return .ok(nil) }
+        let (owner, link, granted) = found
+        if owner == account { return .ok(.some(.owner)) }
+        guard let own = Role.named(granted ?? "") else { return .ok(Role.named(link ?? "")) }
+        // An open link never lowers what someone was given by name.
+        guard let open = Role.named(link ?? "") else { return .ok(.some(own)) }
+        return .ok(.some(if open.includes(own) { open } else { own }))
+    }
+
+    /// Give `person` a role, or take their access away when it is nil.
+    pub func share(_ document: String, with person: Person, as role: Role?) -> Result<Void, StoreError> {
+        if let role {
+            _ = sql.exec(
+                self.pool,
+                "INSERT INTO grants (document, account, role) VALUES (?, ?, ?) ON CONFLICT (document, account) DO UPDATE SET role = excluded.role",
+                params: [.text(document), .text(person.id), .text(role.name())]
+            ).mapError { e in StoreError.database(e) }?
+        } else {
+            _ = sql.exec(
+                self.pool,
+                "DELETE FROM grants WHERE document = ? AND account = ?",
+                params: [.text(document), .text(person.id)]
+            ).mapError { e in StoreError.database(e) }?
+        }
+        return .ok(())
+    }
+
+    /// What anyone who is signed in and has the link may do. Nil closes it.
+    pub func setLink(_ document: String, to role: Role?) -> Result<Void, StoreError> {
+        let value: sql.SqlValue = if let role { .text(role.name()) } else { .nullValue }
+        _ = sql.exec(self.pool, "UPDATE documents SET link = ? WHERE id = ?", params: [value, .text(document)])
+            .mapError { e in StoreError.database(e) }?
+        return .ok(())
+    }
+
+    pub func members(of document: String) -> Result<[Member], StoreError> {
+        sql.queryAll(
+            self.pool,
+            "SELECT a.id, a.name, a.display, 'owner' AS role FROM documents d JOIN accounts a ON a.id = d.owner WHERE d.id = ? UNION ALL SELECT a.id, a.name, a.display, g.role FROM grants g JOIN accounts a ON a.id = g.account WHERE g.document = ?",
+            params: [.text(document), .text(document)]
+        ) { row in .ok(Member(person: readPerson(row)?, role: Role.named(row.text("role")?) ?? .viewer)) }
+            .mapError { e in StoreError.database(e) }
+    }
+
+    /// Documents someone owns or was given, most recently changed first.
+    pub func documents(for account: String) -> Result<[Listing], StoreError> {
+        sql.queryAll(
+            self.pool,
+            "SELECT d.id, d.title, a.display AS owner, CASE WHEN d.owner = ? THEN 'owner' ELSE g.role END AS role, d.changed FROM documents d JOIN accounts a ON a.id = d.owner LEFT JOIN grants g ON g.document = d.id AND g.account = ? WHERE d.owner = ? OR g.account IS NOT NULL ORDER BY d.changed DESC",
+            params: [.text(account), .text(account), .text(account)]
+        ) { row in
+            .ok(Listing(
+                id: row.text("id")?,
+                title: row.text("title")?,
+                owner: row.text("owner")?,
+                role: Role.named(row.text("role")?) ?? .viewer,
+                changed: row.int("changed")?
+            ))
+        }.mapError { e in StoreError.database(e) }
+    }
+}
+
+/// Whether someone with `role`, writing as `site`, may make this change.
+/// `ownSites` are all the sites of the same person.
+pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -> Bool {
+    match change {
+        case .insert(_, _, _) => role.includes(.editor)
+        case .delete(_) => role.includes(.editor)
+        case let .mark(_, _, _, name, value) => {
+            // Anchoring a comment is commenting. Removing an anchor is editing.
+            if name.hasPrefix("comment:") { return role.includes(if value.isSome { .commenter } else { .editor }) }
+            return role.includes(.editor) && isFormat(name)
+        }
+        case let .put(_, key, _) => {
+            if key == "title" { return role.includes(.editor) }
+            if key.hasPrefix("resolved/") { return role.includes(.commenter) }
+            // comment/<thread>/<site>/<number>: only its author may change it.
+            let parts = key.split(separator: "/")
+            if parts.count != 4 || parts[0] != "comment" { return false }
+            return role.includes(.commenter) && ownSites.contains(parts[2])
+        }
+    }
+}
+
+/// Attributes the editor understands. Others are refused.
+func isFormat(_ name: String) -> Bool {
+    ["bold", "italic", "underline", "strike", "code", "link", "color", "highlight", "block", "align", "indent"].contains(name)
+}

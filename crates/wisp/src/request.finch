@@ -8,7 +8,7 @@ import strings
 
 /// Who is making the request, as established by an authentication middleware.
 pub struct Principal: Encode, Decode, Equatable, Debug {
-    pub let id: Int
+    pub let id: String
     pub let name: String
     pub let roles: [String] = []
 }

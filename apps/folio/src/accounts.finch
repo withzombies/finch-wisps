@@ -1,0 +1,118 @@
+// People and their sign-ins. Passwords are kept as Argon2id hashes, and a
+// session token is stored only as a hash, so a leaked database signs nobody in.
+
+import crypto
+import hash
+import sql
+
+pub struct Person: Encode, Decode, Equatable, Debug {
+    pub let id: String
+    /// The unique name used to sign in and to share with.
+    pub let name: String
+    pub let display: String
+}
+
+pub enum AccountError: Equatable, Debug {
+    case badName
+    case weakPassword
+    case nameTaken
+    /// Unknown name or wrong password. Which one is never revealed.
+    case wrongLogin
+    case store(StoreError)
+}
+
+let accountSchema = "CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, display TEXT NOT NULL, password TEXT NOT NULL, created INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account TEXT NOT NULL, expires INTEGER NOT NULL); "
+
+/// Thirty days.
+pub let sessionSeconds = 2_592_000
+
+// Checked when the name is unknown, so both failures take the same time.
+let decoyPassword = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+impl Store {
+    pub func signUp(name: String, display: String, password: String) -> Result<Person, AccountError> {
+        if !isAccountName(name) { return .err(.badName) }
+        // The upper limit keeps a huge password from tying up a worker.
+        if password.utf8.count < 10 || password.utf8.count > 512 { return .err(.weakPassword) }
+        let shown = display.trimmed().prefix(60)
+        let id = crypto.randomHex(8).mapError { _ in AccountError.store(.entropy) }?
+        let hashed = crypto.hashPassword(password).mapError { _ in AccountError.store(.entropy) }?
+        let person = Person(id: id, name: name, display: if shown.isEmpty { name } else { shown })
+        let saved = sql.exec(
+            self.pool,
+            "INSERT INTO accounts (id, name, display, password, created) VALUES (?, ?, ?, ?, ?)",
+            params: [.text(id), .text(name), .text(person.display), .text(hashed), .int(now())]
+        )
+        match saved {
+            case .ok(_) => { return .ok(person) }
+            case .err(.constraint(_)) => { return .err(.nameTaken) }
+            case let .err(e) => { return .err(.store(.database(e))) }
+        }
+    }
+
+    pub func checkLogin(name: String, password: String) -> Result<Person, AccountError> {
+        if password.utf8.count > 512 { return .err(.wrongLogin) }
+        let found = sql.queryOptional(
+            self.pool,
+            "SELECT id, name, display, password FROM accounts WHERE name = ?",
+            params: [.text(name)]
+        ) { row in .ok((readPerson(row)?, row.text("password")?)) }
+            .mapError { e in AccountError.store(.database(e)) }?
+        guard let found else {
+            _ = crypto.verifyPassword(password, against: decoyPassword)
+            return .err(.wrongLogin)
+        }
+        let (person, hashed) = found
+        if crypto.verifyPassword(password, against: hashed) != .ok(true) { return .err(.wrongLogin) }
+        return .ok(person)
+    }
+
+    /// Start a session and return the token for the browser's cookie.
+    pub func startSession(for person: Person) -> Result<String, StoreError> {
+        let token = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
+        _ = sql.exec(self.pool, "DELETE FROM sessions WHERE expires <= ?", params: [.int(now())])
+            .mapError { e in StoreError.database(e) }?
+        _ = sql.exec(
+            self.pool,
+            "INSERT INTO sessions (token, account, expires) VALUES (?, ?, ?)",
+            params: [.text(tokenHash(token)), .text(person.id), .int(now() + sessionSeconds * 1000)]
+        ).mapError { e in StoreError.database(e) }?
+        return .ok(token)
+    }
+
+    pub func person(forSession token: String) -> Result<Person?, StoreError> {
+        sql.queryOptional(
+            self.pool,
+            "SELECT a.id, a.name, a.display FROM sessions s JOIN accounts a ON a.id = s.account WHERE s.token = ? AND s.expires > ?",
+            params: [.text(tokenHash(token)), .int(now())]
+        ) { row in readPerson(row) }.mapError { e in StoreError.database(e) }
+    }
+
+    pub func endSession(_ token: String) -> Result<Void, StoreError> {
+        _ = sql.exec(self.pool, "DELETE FROM sessions WHERE token = ?", params: [.text(tokenHash(token))])
+            .mapError { e in StoreError.database(e) }?
+        return .ok(())
+    }
+
+    pub func person(named name: String) -> Result<Person?, StoreError> {
+        sql.queryOptional(self.pool, "SELECT id, name, display FROM accounts WHERE name = ?", params: [.text(name)]) { row in
+            readPerson(row)
+        }.mapError { e in StoreError.database(e) }
+    }
+}
+
+func readPerson(_ row: sql.SqlRow) -> Result<Person, sql.SqlError> {
+    .ok(Person(id: row.text("id")?, name: row.text("name")?, display: row.text("display")?))
+}
+
+func tokenHash(_ token: String) -> String { hash.sha256Hex(token.utf8.toArray()) }
+
+/// Names are lower case, so two accounts cannot differ only by capitals.
+func isAccountName(_ name: String) -> Bool {
+    let allowed = "abcdefghijklmnopqrstuvwxyz0123456789-_."
+    if name.utf8.count < 2 || name.utf8.count > 32 { return false }
+    for ch in name {
+        if !allowed.contains(ch) { return false }
+    }
+    return true
+}
