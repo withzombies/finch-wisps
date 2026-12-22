@@ -7,10 +7,11 @@ import Access exposing (Person, Role(..))
 import Api exposing (Listing, Problem)
 import Browser.Navigation as Nav
 import Device
-import Html exposing (Html, a, button, div, h1, header, li, main_, p, span, text, ul)
-import Html.Attributes exposing (attribute, class, disabled, href, type_)
-import Html.Events exposing (onClick)
+import Html exposing (Html, a, button, div, h1, header, input, label, li, main_, p, span, text, ul)
+import Html.Attributes exposing (accept, attribute, class, disabled, href, id, type_)
+import Html.Events exposing (on, onClick)
 import Icon
+import Json.Decode as Decode
 import Route
 import When exposing (Clock)
 
@@ -26,6 +27,7 @@ type Msg
     = GotPerson (Result Problem Person)
     | GotListings (Result Problem (List Listing))
     | NewPressed
+    | FileChosen String
     | Created (Result Problem String)
     | SignOutPressed
     | SignOutAnyway
@@ -61,6 +63,10 @@ update msg model =
 
         NewPressed ->
             ( { model | busy = True, problem = Nothing }, Api.createDocument "" Created )
+
+        -- The script keeps the file itself until the document opens.
+        FileChosen name ->
+            ( { model | busy = True, problem = Nothing }, Api.createDocument (withoutKind name) Created )
 
         Created (Ok id) ->
             ( model, Nav.pushUrl model.key (Route.toString (Route.Document id)) )
@@ -134,8 +140,14 @@ view clock model =
         , main_ []
             [ div [ class "heading" ]
                 [ h1 [] [ text "Documents" ]
-                , button [ type_ "button", class "primary with-icon", disabled model.busy, onClick NewPressed ]
-                    [ Icon.view "plus", text "New document" ]
+                , div [ class "row" ]
+                    [ label [ class "secondary import", attribute "aria-disabled" (yesNo model.busy) ]
+                        [ text "Import a file"
+                        , input [ type_ "file", id "import-file", class "hidden", accept ".docx,.html,.htm,.md,.markdown,.txt,.zip", disabled model.busy, on "change" (Decode.map FileChosen (Decode.at [ "target", "files", "0", "name" ] Decode.string)) ] []
+                        ]
+                    , button [ type_ "button", class "primary with-icon", disabled model.busy, onClick NewPressed ]
+                        [ Icon.view "plus", text "New document" ]
+                    ]
                 ]
             , if List.isEmpty model.unsent then
                 text ""
@@ -180,6 +192,25 @@ view clock model =
                         text ""
             ]
         ]
+
+
+yesNo : Bool -> String
+yesNo on =
+    if on then
+        "true"
+
+    else
+        "false"
+
+
+withoutKind : String -> String
+withoutKind name =
+    case List.reverse (String.split "." name) of
+        _ :: (_ :: _) as parts ->
+            List.drop 1 parts |> List.reverse |> String.join "."
+
+        _ ->
+            name
 
 
 keptLink : { id : String, title : String } -> Html Msg

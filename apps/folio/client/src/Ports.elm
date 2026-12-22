@@ -1,4 +1,4 @@
-port module Ports exposing (Socket(..), chooseImage, closeSocket, copy, focusEditor, guard, openSocket, print, reveal, send, showDialog, socket)
+port module Ports exposing (Socket(..), chooseDocument, chooseImage, closeSocket, copy, focusEditor, guard, openSocket, print, reveal, send, showDialog, socket)
 
 {-| What only JavaScript can do. The other half is public/folio.js.
 -}
@@ -62,6 +62,13 @@ focusEditor =
 chooseImage : Cmd msg
 chooseImage =
     run "image" Encode.null
+
+
+{-| Ask for a file from another program, whose text goes in at the caret.
+-}
+chooseDocument : Cmd msg
+chooseDocument =
+    run "import" Encode.null
 
 
 print : Cmd msg

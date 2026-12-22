@@ -387,6 +387,9 @@ onFrame msg model =
         Frame.TitleEntered ->
             onFrame Frame.TitleDone model |> Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, Ports.focusEditor ])
 
+        Frame.ImportPressed ->
+            ( model, Ports.chooseDocument )
+
         Frame.PrintPressed ->
             ( model, Ports.print )
 

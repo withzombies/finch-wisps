@@ -104,7 +104,7 @@ const fromHtml = (html) => {
     }
     const isList = node.nodeName === "UL" || node.nodeName === "OL";
     const inside = inlineStyle(node, attributes);
-    if (node.nodeName === "PRE") delete inside.code;
+    if (exact || node.nodeName === "PRE") delete inside.code;
     for (const child of node.childNodes) {
       walk(child, inside, exact || node.nodeName === "PRE", isList ? (node.nodeName === "OL" ? "number" : "bullet") : list, depth + (isList ? 1 : 0));
       if (node.nodeName === "TR" && child.nodeType === Node.ELEMENT_NODE && child.nextElementSibling) add(inCell ? " " : "\t", {}, !inCell);

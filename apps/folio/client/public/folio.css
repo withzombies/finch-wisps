@@ -52,7 +52,8 @@ label { font-weight: 550; }
 .primary:disabled { background: var(--line); color: var(--quiet); cursor: default; }
 .secondary { border: 1px solid var(--field); background: var(--page); }
 .secondary:hover, .quiet:hover { background: var(--act-soft); }
-.secondary:disabled { color: var(--quiet); border-color: var(--line); cursor: default; }
+.import { cursor: pointer; } .import:focus-within { outline: 2px solid var(--act); outline-offset: 2px; }
+.secondary:is(:disabled, [aria-disabled="true"]) { color: var(--quiet); border-color: var(--line); cursor: default; }
 .quiet { min-height: 1.875rem; padding: 0 0.5rem; margin-inline: -0.5rem; color: var(--act); }
 .link { display: inline-block; min-height: 1.5rem; color: var(--act); text-decoration: underline; text-underline-offset: 0.2em; }
 .hint { color: var(--quiet); }
@@ -88,7 +89,7 @@ label { font-weight: 550; }
 .library > header { padding: 1.25rem 0; }
 .account { display: flex; align-items: center; gap: 1.25rem; min-width: 0; }
 .account span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.heading { margin: 2.5rem 0 1.25rem; }
+.heading { margin: 2.5rem 0 1.25rem; flex-wrap: wrap; } .heading .row { flex-wrap: wrap; }
 .heading h1 { font: 600 2rem/1.2 var(--serif); }
 .listings { background: var(--page); border-radius: 10px; box-shadow: var(--shadow); overflow: hidden; }
 .listings li + li { border-top: 1px solid var(--line); }

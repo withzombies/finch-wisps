@@ -21,7 +21,7 @@ export const downloadingADocument = async (world) => {
   assert.match(html.text, /&lt;b&gt;<img src="data:image\/png;base64,/);
   assert.match((await exported(ada, "text")).text, /Name\tSize\nOak\t20\|m\nmore <b>\[image\]/);
   assert.equal((await exported(ada, "docx")).status, 200);
-  await ada.click("Download or print");
+  await ada.click("Download, print or import");
   await until("the menu", () => ada.run(`document.querySelector("#downloads").matches(":popover-open")`));
   assert.equal(await ada.run(`document.querySelectorAll("#downloads a[download]").length`), 4);
 };

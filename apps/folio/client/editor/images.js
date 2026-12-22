@@ -62,6 +62,7 @@ const sendImage = (blob, onprogress) => new Promise((done, fail) => {
 // The bytes behind an address in pasted text. Anything on another site is out
 // of reach, and asking for it would tell that site who is pasting.
 const fetchPicture = async (source) => {
+  if (source instanceof Blob) return source;
   const data = /^data:image\/[a-z+.-]+;base64,([A-Za-z0-9+/=\s]+)$/.exec(source);
   if (data) return new Blob([Uint8Array.from(atob(data[1].replace(/\s/g, "")), (char) => char.charCodeAt(0))]);
   const url = new URL(source, location.href);
@@ -94,27 +95,40 @@ class Uploads {
 
   // Pasted text that has pictures in it. The words go in whatever happens.
   addText({ runs, ending }, { from, to }) {
-    const wanted = runs.filter((run) => run.source);
-    this.start({
-      name: wanted.length === 1 ? "a picture" : `${wanted.length} pictures`, at: from, to, ending,
+    const wanted = runs.filter((run) => run.source).length;
+    this.start({ name: wanted === 1 ? "a picture" : `${wanted} pictures`, at: from, to, ending, make: (progress) => this.gather(runs, progress) });
+  }
+
+  addDocument(file, { from, to }) {
+    const job = {
+      name: file.name, at: from, to,
       make: async (progress) => {
-        let lost = 0;
-        const known = new Map();
-        for (const [index, run] of wanted.entries()) {
-          try {
-            if (!known.has(run.source)) known.set(run.source, await sendImage(await prepareImage(await fetchPicture(run.source)), (part) => progress((index + part) / wanted.length)));
-            run.attributes = { ...run.attributes, image: known.get(run.source) };
-          } catch {
-            lost++;
-            run.text = "";
-            const next = runs[runs.indexOf(run) + 1];
-            if (runs[runs.indexOf(run) - 1]?.text.endsWith(" ") && next?.text.startsWith(" ")) next.text = next.text.slice(1);
-          }
-        }
-        if (lost) this.tell(`${lost === 1 ? "A picture was" : `${lost} pictures were`} left out, because this page cannot copy from other sites. Save the picture and insert the file.`);
-        return runs.filter((run) => run.text).map(({ text, attributes }) => ({ text, attributes }));
+        const { runs, ending } = await readFile(file);
+        job.ending = ending;
+        return this.gather(runs, progress);
       },
-    });
+    };
+    this.start(job);
+  }
+
+  async gather(runs, progress) {
+    const wanted = runs.filter((run) => run.source);
+    let lost = 0;
+    const known = new Map();
+    for (const [index, run] of wanted.entries()) {
+      try {
+        if (!known.has(run.source)) known.set(run.source, await sendImage(await prepareImage(await fetchPicture(run.source)), (part) => progress((index + part) / wanted.length)));
+        run.attributes = { ...run.attributes, image: known.get(run.source) };
+      } catch {
+        lost++;
+        run.text = "";
+        const [last, next] = [runs[runs.indexOf(run) - 1], runs[runs.indexOf(run) + 1]];
+        if (last?.text.endsWith(" ") && next?.text.startsWith(" ")) next.text = next.text.slice(1);
+        else if (last && (!next || next.text === "\n")) last.text = last.text.replace(/ $/, "");
+      }
+    }
+    if (lost) this.tell(`${lost === 1 ? "A picture was" : `${lost} pictures were`} left out, because this page cannot copy from other sites or read every kind. Save the picture and insert the file.`);
+    return runs.filter((run) => run.text).map(({ text, attributes }) => ({ text, attributes }));
   }
 
   start(job) {
@@ -182,13 +196,15 @@ class Uploads {
     this.list.append(row);
   }
 
-  choose() {
+  choose() { this.ask("image/*", true, (files) => this.addFiles(files, this.editor.range())); }
+
+  chooseDocument() { this.ask(".docx,.html,.htm,.md,.markdown,.txt,.zip", false, ([file]) => this.addDocument(file, this.editor.range())); }
+
+  ask(accept, multiple, take) {
     const field = document.createElement("input");
     field.type = "file";
-    field.accept = "image/*";
-    field.multiple = true;
-    field.hidden = true;
-    field.onchange = () => { this.addFiles(field.files, this.editor.range()); field.remove(); };
+    Object.assign(field, { accept, multiple, hidden: true });
+    field.onchange = () => { if (field.files.length) take([...field.files]); field.remove(); };
     field.oncancel = () => { field.remove(); this.editor.focusText(); };
     this.editor.querySelector("input[type=file]")?.remove();
     this.editor.append(field);

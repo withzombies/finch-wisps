@@ -54,6 +54,7 @@ addEventListener("beforeunload", (event) => { if (guarded) event.preventDefault(
 const commands = {
   focus: () => document.querySelector("folio-editor")?.focusText(),
   image: () => document.querySelector("folio-editor")?.chooseImages(),
+  import: () => document.querySelector("folio-editor")?.chooseDocument(),
   print: () => print(),
   dialog: (id) => { const dialog = document.getElementById(id); if (dialog && !dialog.open) dialog.showModal(); },
   reveal: (thread) => document.querySelector("folio-overlay")?.reveal(thread),

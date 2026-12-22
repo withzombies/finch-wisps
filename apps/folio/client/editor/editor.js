@@ -63,10 +63,11 @@ class FolioEditor extends HTMLElement {
     root.setAttribute("aria-label", kind === "suggest" ? "Document text. Your changes are suggestions." : "Document text");
     if (kind === "read") root.removeAttribute("aria-description"); else root.setAttribute("aria-description", "In a table, Tab goes to the next cell. Press Escape and then Tab to leave the text.");
     root.tabIndex = 0;
+    this.takeWaiting();
   }
 
   set content(raw) {
-    if (this.shown && raw.revision === this.shown.revision) return;
+    if (this.shown && raw.revision === this.shown.revision) return this.takeWaiting();
     const next = new Content(raw);
     if (this.composing) this.waiting = next; else this.show(next);
   }
@@ -99,6 +100,21 @@ class FolioEditor extends HTMLElement {
     // Not now: Elm may be in the middle of drawing.
     queueMicrotask(() => this.report());
     this.ondraw?.();
+    this.takeWaiting();
+  }
+
+  // A file that was chosen for this new document. It waits for Elm to say what
+  // this person may do, which is not known while the document is loading.
+  takeWaiting() {
+    if (!importWaiting) return;
+    queueMicrotask(() => {
+      if (!importWaiting || this.kind === "read" || !this.shown || !this.isConnected) return;
+      const file = importWaiting;
+      importWaiting = null;
+      if (this.shown.size) return;
+      this.focusText();
+      this.uploads.addDocument(file, { from: 0, to: 0 });
+    });
   }
 
   // --- The selection
@@ -220,6 +236,8 @@ class FolioEditor extends HTMLElement {
   }
 
   chooseImages() { this.uploads.choose(); }
+
+  chooseDocument() { this.uploads.chooseDocument(); }
 
   // Go to the next or the previous cell, or on to a new row after the last.
   moveCell(step) {
@@ -413,6 +431,8 @@ class FolioEditor extends HTMLElement {
     const pasted = toRuns(paragraphs);
     const files = [...data.files].filter((file) => file.type.startsWith("image/"));
     // Copying a picture gives both the file and some HTML around its address.
+    const written = [...data.files].filter((file) => fileKind(file.name));
+    if (written.length && !files.length) { for (const file of written) this.uploads.addDocument(file, range); return; }
     const isPicture = files.length && !pasted.runs.some((run) => (run.text !== imageChar || run.attributes.image) && run.text.trim());
     if (isPicture || pasted.runs.some((run) => run.source)) {
       if (isPicture) this.uploads.addFiles(files, range); else this.uploads.addText(pasted, range);
@@ -420,7 +440,7 @@ class FolioEditor extends HTMLElement {
     else {
       const text = cleanText(data.getData("text/plain"));
       if (text) this.intend("insert", range, { text });
-      else if (data.files.length) this.uploads.tell("Only pictures can be added to a document.");
+      else if (data.files.length) this.uploads.tell("Folio can add pictures, Word documents (.docx), web pages, Markdown and plain text.");
     }
   }
 

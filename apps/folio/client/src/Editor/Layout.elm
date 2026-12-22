@@ -166,6 +166,7 @@ page clock model =
             { document = model.id
             , title = Maybe.withDefault (title model) model.titleDraft
             , canRename = editing
+            , canWrite = canComment
             , status = session.status
             , started = session.identity /= Nothing
             , kept = not (Stored.unsaved session)

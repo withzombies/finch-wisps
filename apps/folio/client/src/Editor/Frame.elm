@@ -29,6 +29,7 @@ type Msg
     | TitleEntered
     | TitleLeft
     | PrintPressed
+    | ImportPressed
     | NoticeClosed
 
 
@@ -36,6 +37,7 @@ type alias Frame =
     { document : String
     , title : String
     , canRename : Bool
+    , canWrite : Bool
     , status : Status
     , started : Bool
     , kept : Bool
@@ -87,7 +89,7 @@ header frame =
                     ]
                 , panelButton frame History "history" "Version history" []
                 , panelButton frame Activity "activity" "Activity" []
-                , downloads frame.document
+                , downloads frame
                 , button [ type_ "button", id "share-button", class "primary", onClick SharePressed, disabled (not frame.started) ] [ text "Share" ]
                 ]
             ]
@@ -105,19 +107,27 @@ header frame =
 
 {-| The browser opens and closes this by itself, and saves what the links give.
 -}
-downloads : String -> Html Msg
-downloads document =
+downloads : Frame -> Html Msg
+downloads { document, canWrite } =
     let
         file ( format, words ) =
             a [ href ("/api/documents/" ++ document ++ "/export/" ++ format), attribute "download" "", class "menu-item" ] [ text words ]
     in
     div []
-        [ button [ type_ "button", class "tool", attribute "popovertarget" "downloads", attribute "aria-label" "Download or print", title "Download or print" ] [ Icon.view "download" ]
+        [ button [ type_ "button", class "tool", attribute "popovertarget" "downloads", attribute "aria-label" "Download, print or import", title "Download, print or import" ] [ Icon.view "download" ]
         , div [ id "downloads", class "popover downloads", attribute "popover" "" ]
             (List.map file [ ( "docx", "Word document" ), ( "html", "Web page" ), ( "markdown", "Markdown" ), ( "text", "Plain text" ) ]
                 ++ [ button [ type_ "button", class "menu-item", attribute "popovertarget" "downloads", onClick PrintPressed ] [ text "Print" ]
                    , p [ class "fine" ] [ text "Open suggestions and comments are left out." ]
                    ]
+                ++ (if canWrite then
+                        [ button [ type_ "button", class "menu-item", attribute "popovertarget" "downloads", onClick ImportPressed ] [ text "Import a file…" ]
+                        , p [ class "fine" ] [ text "Word, web page, Markdown or plain text. It goes in at the caret." ]
+                        ]
+
+                    else
+                        []
+                   )
             )
         ]
 
