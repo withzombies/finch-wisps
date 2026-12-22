@@ -65,7 +65,8 @@ impl<M: Model> Query<M> {
         return statement.add(" LIMIT 1").query(db).map { result in !result.rows.isEmpty }
     }
 
-    /// Null when no row has a value.
+    /// Null when no row has a value. PostgreSQL and MySQL answer with text when
+    /// the exact sum may be larger than an `Int`.
     pub func sum<DB: sql.SqlExecutor>(_ db: DB, _ column: String) -> Result<sql.SqlValue, sql.SqlError> { self.over(db, "SUM", column) }
     pub func least<DB: sql.SqlExecutor>(_ db: DB, _ column: String) -> Result<sql.SqlValue, sql.SqlError> { self.over(db, "MIN", column) }
     pub func most<DB: sql.SqlExecutor>(_ db: DB, _ column: String) -> Result<sql.SqlValue, sql.SqlError> { self.over(db, "MAX", column) }

@@ -1,0 +1,235 @@
+// The same checks on every database. SQLite always runs. The others need a
+// server that may be written to, whose tables with these names are dropped:
+//
+//   docker run -d -e POSTGRES_PASSWORD=wisp -e POSTGRES_DB=wisp -p 127.0.0.1:55432:5432 postgres:17-alpine
+//   docker run -d -e MYSQL_ROOT_PASSWORD=wisp -e MYSQL_DATABASE=wisp -p 127.0.0.1:53306:3306 mysql:8.4
+//   docker exec <the second> mysql -h127.0.0.1 -uroot -pwisp -e 'select 1'
+//   WISP_POSTGRES_PORT=55432 WISP_MYSQL_PORT=53306 finch test -p wisp_orm
+//
+// The third line is needed after each start of MySQL. Without TLS, Finch can
+// only log in with a password that the server has seen since then.
+
+import fs
+import mysql
+import postgres
+import process
+import sql
+import sqlite
+import strings
+import tempfile
+import wisp_orm
+
+enum Plumage: Encode, Decode, Equatable, Debug {
+    case plain
+    case banded(Int)
+}
+
+struct Bird: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let commonName: String
+    let isWild: Bool = true
+    let weight: Float64? = nil
+    let songs: [String] = []
+    let plumage: Plumage = .plain
+    let sightings: Int = 0
+}
+
+impl wisp_orm.Model for Bird {
+    static func table() -> String { "wisp_birds" }
+}
+
+struct Nest: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let birdId: Int
+    let place: String
+}
+
+impl wisp_orm.Model for Nest {
+    static func table() -> String { "wisp_nests" }
+}
+
+struct Person: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let name: String
+}
+
+impl wisp_orm.Model for Person {
+    static func table() -> String { "wisp_people" }
+}
+
+func migrator() -> wisp_orm.Migrator {
+    let of = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.Column in wisp_orm.Column.of(name, kind) }
+    let birds = wisp_orm.Table.new("wisp_birds")
+        .id()
+        .column(of("common_name", .string(100)))
+        .column(of("is_wild", .boolean).defaults(to: true))
+        .column(of("weight", .real).optional())
+        .column(of("songs", .text))
+        .column(of("plumage", .string(40)).defaults(to: "it's \\ \"plain\""))
+        .unique(["common_name"])
+    let nests = wisp_orm.Table.new("wisp_nests")
+        .id()
+        .column(of("bird_id", .integer).references("wisp_birds", onDelete: .cascade))
+        .column(of("spot", .string(50)))
+        .index(["bird_id"])
+    let pairs = wisp_orm.Table.new("wisp_sightings")
+        .column(of("person_id", .integer))
+        .column(of("bird_id", .integer))
+        .key(["person_id", "bird_id"])
+    let index = wisp_orm.Index(columns: ["sightings"])
+    return wisp_orm.Migrator.new([
+        wisp_orm.Migration.new("1", [.create(birds), .create(nests), .create(wisp_orm.Table.new("wisp_people").id().column(of("name", .text))), .create(pairs)]),
+        wisp_orm.Migration.new("2", [
+            .addColumn("wisp_birds", of("sightings", .integer).defaults(to: 0)), .renameColumn("wisp_nests", "spot", to: "place"),
+            .addIndex("wisp_birds", index), .dropIndex("wisp_birds", index), .rename("wisp_people", to: "wisp_persons"), .rename("wisp_persons", to: "wisp_people")
+        ])
+    ])
+}
+
+func clear<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for table in ["wisp_sightings", "wisp_nests", "wisp_people", "wisp_persons", "wisp_birds", "wisp_migrations"] {
+        _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)?
+    }
+    return .ok(())
+}
+
+func names(_ birds: [Bird]) -> String { birds.map { bird in bird.commonName }.join(" ") }
+
+func rows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let sent = Bird(commonName: "O'Tit \\ é🐦", weight: .some(11.5), songs: ["tea", "\"cher\""], plumage: .banded(3))
+    let saved = sent.insert(db)?
+    #expect(saved.id > 0 && saved == sent.copy(id: saved.id))
+    #expect((Bird.find(db, saved.id)?) == .some(saved))
+    #expect((wisp_orm.insertAll(db, [Bird(commonName: "Finch", weight: .some(15.0)), Bird(commonName: "Wren", weight: .some(9.0)), Bird(commonName: "Owl", isWild: false)])?) == 3)
+    guard let owl = Bird.query()
+        .filter("common_name", "Owl")
+        .first(db)? else { return .err(.unexpectedRowCount(0)) }
+    #expect(!owl.isWild && owl.weight.isNone)
+    owl.copy(weight: .some(300.0)).save(db)?
+    // Nothing changes, which MySQL reports as no rows.
+    #expect(owl.copy(weight: .some(300.0)).save(db) == .ok(()))
+    #expect(owl.copy(id: 99_999).save(db) == .err(.unexpectedRowCount(0)))
+    Bird(commonName: "Wren", weight: .some(8.0)).upsert(db, conflict: ["common_name"])?
+    #expect((Bird.query().filter("common_name", "Wren").first(db)?)?.weight == .some(8.0) && (Bird.query().count(db)?) == 4)
+    let twice = Bird(commonName: "Wren").insert(db)
+    #expect(match twice {
+        case .err(.constraint(_)) => true
+        case _ => false
+    })
+    let people = [Person(name: "x")]
+    #expect((wisp_orm.insertAll(db, people)?) == 1)
+    return .ok(())
+}
+
+func questions<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let all = Bird.query()
+        .filter("common_name", among: ["Finch", "Owl", "Wren"])
+        .sorted(by: "common_name")
+    #expect(names(all.filter("weight", .less, 15.0).fetch(db)?) == "Wren")
+    #expect(names(all.filter("is_wild", false).fetch(db)?) == "Owl")
+    #expect(names(all.filter(either: [wisp_orm.Filter.on("is_wild", false), wisp_orm.Filter.on("weight", .atLeast, 15.0)]).fetch(db)?) == "Finch Owl")
+    #expect(names(all.filter(.neither([wisp_orm.Filter.on("common_name", "Owl")])).fetch(db)?) == "Finch Wren")
+    #expect(names(all.filter("common_name", .contains, "in").fetch(db)?) == "Finch" && names(all.filter("common_name", .contains, "%").fetch(db)?) == "")
+    #expect((Bird.query().filter("common_name", .contains, "\\ é").count(db)?) == 1)
+    #expect(names(all.filter(.raw("length(common_name) = ?", [.int(3)])).fetch(db)?) == "Owl")
+    #expect(names(all.skipping(1).fetch(db)?) == "Owl Wren" && names(all.limit(1).skipping(1).fetch(db)?) == "Owl")
+    let page = all.page(db, number: 2, size: 2)?
+    #expect(names(page.items) == "Wren" && page.total == 3)
+    #expect((all.update(db, [wisp_orm.Change.add("sightings", 2)])?) == 3 && (all.exists(db)?))
+    let sum = all.sum(db, "sightings")?
+    #expect(sum.description() == "6" || sum.description() == "'6'")
+    #expect((all.most(db, "weight")?) == .float(300.0) || (all.most(db, "weight")?) == .int(300))
+    #expect(Bird.query().filter("nmae", 1).count(db) == .err(.columnNotFound("wisp_birds.nmae")))
+    return .ok(())
+}
+
+func related<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let birds = Bird.query()
+        .filter("common_name", among: ["Finch", "Owl", "Wren"])
+        .sorted(by: "common_name")
+        .fetch(db)?
+    _ = wisp_orm.insertAll(db, [Nest(birdId: birds[0].id, place: "oak"), Nest(birdId: birds[0].id, place: "elm"), Nest(birdId: birds[2].id, place: "ivy")])?
+    let nests = wisp_orm.HasMany<Bird, Nest>.by("bird_id")
+    let found = nests.load(db, for: birds)?
+    #expect(birds.map { bird in found.of(bird).map { nest in nest.place }.join("+") } == ["oak+elm", "", "ivy"])
+    #expect(names(Bird.query().filter(nests.having(Nest.query().filter("place", "ivy"))).fetch(db)?) == "Wren")
+    let owners = wisp_orm.BelongsTo<Nest, Bird>.by("bird_id").load(db, for: found.of(birds[2]))?
+    #expect(owners.of(found.of(birds[2])[0]) == .some(birds[2]))
+    let seen = wisp_orm.ManyToMany<Person, Bird>.through("wisp_sightings", "person_id", "bird_id")
+    let people = Person.query().fetch(db)?
+    seen.attach(db, people[0], birds)?
+    seen.attach(db, people[0], [birds[1]])?
+    #expect(names((seen.load(db, for: people, from: Bird.query().sorted(by: "common_name", descending: true))?).of(people[0])) == "Wren Owl Finch")
+    sql.withTransaction(db) { tx in seen.set(tx, people[0], [birds[1]]) }?
+    #expect(names((seen.load(db, for: people)?).of(people[0])) == "Owl")
+    // Its nests go with it.
+    #expect((birds[0].delete(db)?) && (Nest.query().count(db)?) == 1)
+    return .ok(())
+}
+
+func startUp<DB: sql.SqlExecutor>(_ db: DB) -> Int {
+    let made = migrator().run(db)
+    if let error = made.err() { print("a server failed: \(error)") }
+    return made.unwrapOr([]).count
+}
+
+// A migration that fails is not taken for one that was made.
+func failing<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let table = wisp_orm.Table.new("wisp_persons").id()
+    let bad = wisp_orm.Migrator.new([wisp_orm.Migration.new("bad", [.create(table), .run("INSERT INTO wisp_nowhere VALUES (?)", [.int(1)])])])
+    #expect(bad.run(db).isErr)
+    let status = bad.status(db)?
+    #expect(status[0].1 == .waiting)
+    let isLeft = db.query("SELECT * FROM wisp_persons", params: []).isOk
+    #expect(isLeft == (db.dialect() == .mysql))
+    return clear(db)
+}
+
+func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    clear(db)?
+    failing(db)?
+    let count = Atomic(0)
+    withScope { scope in
+        for _ in 0..<4 { scope.spawn { _ = count.add(startUp(db)) } }
+    }
+    #expect(count.read() == 2)
+    rows(db)?
+    questions(db)?
+    related(db)?
+    while !(migrator().rollBack(db)?).isEmpty {}
+    #expect(Bird.query().count(db).isErr)
+    return clear(db)
+}
+
+func port(_ name: String) -> Int? {
+    guard let text = process.envVar(name) else { return nil }
+    return strings.parseInt(text).ok()
+}
+
+@Test
+func onSqlite() {
+    // In a file, because a pool in memory does not check references.
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(sqlite.openPool(folder.path() + "/db.sqlite", maxConnections: 4).andThen { pool in contract(pool) } == .ok(()))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+@Test
+func onPostgres() {
+    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
+    let pool = postgres.PostgresPool.create(config, maxConnections: 4)
+    #expect(contract(pool) == .ok(()))
+    pool.close()
+}
+
+@Test
+func onMySql() {
+    guard let port = port("WISP_MYSQL_PORT") else { return }
+    let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
+    let pool = mysql.MySqlPool.create(config, maxConnections: 4)
+    #expect(contract(pool) == .ok(()))
+    pool.close()
+}

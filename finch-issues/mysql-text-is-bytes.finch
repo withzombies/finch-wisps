@@ -1,0 +1,16 @@
+// MySQL text columns arrive as bytes. Needs a server, see the README.
+import mysql
+import sql
+
+func main() -> Result<Void, sql.SqlError> {
+    let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: 53306, user: "root", password: "wisp", database: "wisp")
+    let pool = mysql.MySqlPool.create(config, maxConnections: 1)
+    _ = sql.exec(pool, "CREATE TEMPORARY TABLE kinds (a VARCHAR(20), b TEXT, c LONGTEXT, d JSON, e BLOB)")?
+    _ = sql.exec(pool, "INSERT INTO kinds VALUES ('wren', 'wren', 'wren', '1', 'wren')")?
+    let result = pool.query("SELECT a, b, c, d, e FROM kinds", params: [])?
+    for (index, name) in ["VARCHAR", "TEXT", "LONGTEXT", "JSON", "BLOB"].enumerated() {
+        print("\(name): \(result.rows[0].values[index].typeName())")
+    }
+    pool.close()
+    return .ok(())
+}

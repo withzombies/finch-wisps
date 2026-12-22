@@ -53,7 +53,7 @@ impl Column {
     pub func defaults<V: sql.ToSqlValue>(to value: V) -> Column { self.copy(initial: .some(value.toSqlValue())) }
 
     /// SQLite checks this only on connections with `PRAGMA foreign_keys = ON`. A
-    /// pool sets that, and a single connection does not.
+    /// pool on a file sets that. A single connection, or `:memory:`, does not.
     pub func references(_ table: String, _ column: String = "id", onDelete: OnDelete = .refuse) -> Column {
         self.copy(reference: .some(Reference(table: table, column: column, onDelete: onDelete)))
     }

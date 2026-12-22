@@ -9,7 +9,9 @@
 // ```
 //
 // Several servers may start at once and all call `run`. The first to write down
-// a migration's name makes it, and the others wait for that or skip it.
+// a migration's name makes it, and the others wait for that or skip it. MySQL
+// ends a transaction at each change to a table, so there a lock is held for the
+// whole run, and a name is written down once its steps are done.
 
 import sql
 import tasks
@@ -61,28 +63,38 @@ impl Migrator {
 
     /// Make every migration that this database lacks, and answer with their
     /// names. Each is made as a whole or not at all, except on MySQL, which
-    /// cannot take back a change to a table. One that fails there has to be
-    /// put right by hand.
+    /// cannot take back a change to a table. There the steps before the one that
+    /// failed stay, and have to be undone by hand before trying again.
     pub func run<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
         self.checkNames()?
-        patiently { prepare(db) }?
-        let states = patiently { made(db) }?
-        let batch = states.values().reduce(0) { most, each in most.max(each) } + 1
-        var done: [String] = []
-        for migration in self.migrations {
-            if states[migration.name].isSome { continue }
-            if patiently({ claim(db, migration, batch) })? { done = done.appending(migration.name) }
+        return alone(db) { db in
+            patiently { prepare(db) }?
+            let states = patiently { made(db) }?
+            let batch = latest(states) + 1
+            var done: [String] = []
+            for migration in self.migrations {
+                if states[migration.name].isSome { continue }
+                if patiently({ claim(db, migration, batch) })? { done = done.appending(migration.name) }
+            }
+            return .ok(done)
         }
-        return .ok(done)
     }
 
     /// Take back the latest run, last migration first. Nothing happens if one
     /// of them cannot be taken back or is unknown to this program.
     pub func rollBack<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
         self.checkNames()?
-        prepare(db)?
-        let states = made(db)?
-        let batch = states.values().reduce(0) { most, each in most.max(each) }
+        return alone(db) { db in
+            prepare(db)?
+            let plan = self.wayBack(made(db)?)?
+            for (migration, steps) in plan { takeBack(db, migration, steps)? }
+            return .ok(plan.map { each in each.0.name })
+        }
+    }
+
+    // What to do to take back the latest run.
+    func wayBack(_ states: [String: Int]) -> Result<[(Migration, [Step])], sql.SqlError> {
+        let batch = latest(states)
         for name in states.keys() {
             if states[name] == .some(batch) && !self.migrations.contains(where: { each in each.name == name }) {
                 return .err(.syntax("\(name) is not a migration of this program"))
@@ -96,21 +108,7 @@ impl Migrator {
             }
             plan = plan.appending((migration, steps))
         }
-        for (migration, steps) in plan {
-            sql.withTransaction(db) { tx in
-                let gone = Statement.over(tx.dialect())
-                    .add("DELETE FROM ")
-                    .name(ledger)
-                    .add(" WHERE ")
-                    .name("name")
-                    .add(" = ")
-                    .value(.text(migration.name))
-                // Someone else took it back a moment ago.
-                if (gone.execute(tx)?).rowsAffected == 0 { return .ok(()) }
-                return perform(tx, steps)
-            }?
-        }
-        return .ok(plan.map { each in each.0.name })
+        return .ok(plan)
     }
 
     /// Every migration in order, then those only the database knows.
@@ -189,18 +187,40 @@ func made<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String: Int], sql.SqlError> 
     return .ok(states)
 }
 
+func latest(_ states: [String: Int]) -> Int { states.values().reduce(0) { most, each in most.max(each) } }
+
+// Runs `body` on one connection, while no other server does the same on MySQL.
+func alone<DB: sql.SqlExecutor, T>(_ db: DB, _ body: (DB) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+    if db.dialect() != .mysql { return body(db) }
+    // The name is for the whole server, which may have many databases.
+    let name = "CONCAT('wisp_migrations.', LEFT(DATABASE(), 40))"
+    return db.pinned { db in
+        let lock = db.query("SELECT GET_LOCK(\(name), 300)", params: [])?
+        if lock.rows.first?.values != .some([.int(1)]) { return .err(.transaction("another server is still migrating")) }
+        let result = body(db)
+        // Without this the connection would keep it in the pool.
+        let freed = db.query("SELECT RELEASE_LOCK(\(name))", params: [])
+        if result.isOk, let error = freed.err() { return .err(error) }
+        return result
+    }
+}
+
 // Whether this call made it, and not another server at the same time. Writing
 // the name comes first: a second server waits there until the first is done.
 func claim<DB: sql.SqlExecutor>(_ db: DB, _ migration: Migration, _ batch: Int) -> Result<Bool, sql.SqlError> {
+    let note = Statement.over(db.dialect())
+        .add("INSERT INTO ")
+        .name(ledger)
+        .add(" (")
+        .names(["name", "batch"])
+        .add(") VALUES (")
+        .values([.text(migration.name), .int(batch)]).add(")")
+    if db.dialect() == .mysql {
+        perform(db, migration.steps)?
+        return note.execute(db).map { _ in true }
+    }
     var isTaken = false
     let result = sql.withTransaction(db) { tx in
-        let note = Statement.over(tx.dialect())
-            .add("INSERT INTO ")
-            .name(ledger)
-            .add(" (")
-            .names(["name", "batch"])
-            .add(") VALUES (")
-            .values([.text(migration.name), .int(batch)]).add(")")
         match note.execute(tx) {
             case .ok(_) => {}
             case let .err(error) => {
@@ -212,6 +232,25 @@ func claim<DB: sql.SqlExecutor>(_ db: DB, _ migration: Migration, _ batch: Int) 
     }
     if isTaken { return .ok(false) }
     return result.map { _ in true }
+}
+
+func takeBack<DB: sql.SqlExecutor>(_ db: DB, _ migration: Migration, _ steps: [Step]) -> Result<Void, sql.SqlError> {
+    let forget = Statement.over(db.dialect())
+        .add("DELETE FROM ")
+        .name(ledger)
+        .add(" WHERE ")
+        .name("name")
+        .add(" = ")
+        .value(.text(migration.name))
+    if db.dialect() == .mysql {
+        perform(db, steps)?
+        return forget.execute(db).map { _ in () }
+    }
+    return sql.withTransaction(db) { tx in
+        // Someone else took it back a moment ago.
+        if (forget.execute(tx)?).rowsAffected == 0 { return .ok(()) }
+        return perform(tx, steps)
+    }
 }
 
 func perform<DB: sql.SqlExecutor>(_ db: DB, _ steps: [Step]) -> Result<Void, sql.SqlError> {

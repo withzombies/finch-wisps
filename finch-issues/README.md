@@ -10,6 +10,8 @@ Found while building this repository. Each has a small program here that shows i
 | 4 | `Self.method()` is refused in a trait's default method | Bug or missing feature | `self-static-call.finch` |
 | 5 | `.name(...)` does not find a static function | Missing feature | `dot-static-func.finch` |
 | 6 | A `match` used as a statement needs arms of one type | Surprise | `match-statement-arms.finch` |
+| 7 | MySQL text columns arrive as bytes | Bug | `mysql-text-is-bytes.finch` |
+| 8 | MySQL logins need TLS until the server knows the password | Missing feature | steps below |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -39,7 +41,7 @@ locked while opening: true
 
 It happens without a deliberate lock too. With six pools opening one new file at the same time, 40 times over, 164 of 240 connections ended up without both settings.
 
-**Suggested fix:** set `busy_timeout` first, on its own, then the others, and return the error if one fails. The read-only branch below it ignores its result as well.
+**Suggested fix:** set `busy_timeout` first, on its own, then the others, and return the error if one fails. The read-only branch below it ignores its result as well. A pool on `:memory:` never turns foreign keys on, so a test in memory can pass where a file would refuse. That deserves the same setting, or a sentence in the guide.
 
 **Here:** `Migrator` in `wisp_orm` tries again while the database is locked. That does not bring back the foreign key checks of the pool's connections, so only a fix in Finch solves this.
 
@@ -103,3 +105,36 @@ Where the type is known, `.equals("id", 1)` finds a case of an enum, but `.on("i
 An arm that ends in a call returning a value and an arm that ends in an `if` without `else` give `E0371: type mismatch in match arm`, though nobody uses the result.
 
 **Here:** discard the values with `_ =`, or end each arm with the same value.
+
+## 7. MySQL text columns arrive as bytes
+
+`TEXT` and `LONGTEXT` values come back as `.blob`, so `row.text("name")` fails and a decoded `String` field does too. Found with MySQL 8.4.13:
+
+```text
+VARCHAR: String
+TEXT: [UInt8]
+LONGTEXT: [UInt8]
+JSON: String
+BLOB: [UInt8]
+```
+
+MySQL sends the same type code for `TEXT` and `BLOB` and tells them apart by the column's character set, which is 63 for bytes. `stdlib/mysql/packets.finch` reads the character set of a column and drops it (`let _ = r.readU16LE() // charset`).
+
+**Suggested fix:** keep it, and answer with `.text` when it is not 63.
+
+**Here:** `wisp_orm` takes bytes that are valid UTF-8 for text.
+
+## 8. MySQL logins need TLS until the server knows the password
+
+After MySQL starts, the first login of each user fails with `caching_sha2_password full auth requires TLS`. It works once any other client has logged in as that user. To see it:
+
+```sh
+docker run -d --name wisp-my -e MYSQL_ROOT_PASSWORD=wisp -e MYSQL_DATABASE=wisp -p 127.0.0.1:53306:3306 mysql:8.4
+finchc run mysql-text-is-bytes.finch      # refused
+docker exec wisp-my mysql -h127.0.0.1 -uroot -pwisp -e 'select 1'
+finchc run mysql-text-is-bytes.finch      # works
+```
+
+Refusing to send a password in the clear is right. MySQL also offers to encrypt it with the server's RSA key, which the driver does not support.
+
+**Here:** the notes in `crates/wisp_orm/tests/databases.finch` include that extra login.
