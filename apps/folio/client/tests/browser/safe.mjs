@@ -4,15 +4,13 @@ import assert from "node:assert/strict";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sleep, until } from "./harness.mjs";
-import { both, changeRole, pair, writer } from "./people.mjs";
+import { both, changeRole, count, pair, writer } from "./people.mjs";
 
 const offline = (page) => until("offline", async () => (await page.status()).startsWith("Offline"));
 const stop = async (world, ...pages) => { await world.halt("SIGKILL"); for (const page of pages) await offline(page); };
 const start = async (world) => { await world.serve(); world.problems.length = 0; };
 const becomes = (page, text) => until(JSON.stringify(text), async () => (await page.text()) === text, 30000)
   .catch(async (error) => { throw new Error(`${error.message}, got ${JSON.stringify(await page.text())}`); });
-// How many rows the browser holds in one of its tables.
-const count = (page, table) => page.run(`new Promise((done) => { const open = indexedDB.open("folio"); open.onsuccess = () => { const all = open.result.transaction(${JSON.stringify(table)}).objectStore(${JSON.stringify(table)}).count(); all.onsuccess = () => { open.result.close(); done(all.result); }; }; })`);
 const stored = (page) => page.sees("Your edits are kept in this browser");
 const prepared = (page) => until("the browser to be ready to work offline", async () => (await count(page, "spares")) === 3 && (await count(page, "documents")) > 0
   && page.run(`navigator.serviceWorker.ready.then(() => true)`));

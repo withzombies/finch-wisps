@@ -1,4 +1,6 @@
 // Steps that many scenarios begin with.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { until } from "./harness.mjs";
 
 // Someone with a new document open.
@@ -53,3 +55,17 @@ export const same = async (a, b) => {
   await until("matching looks", async () => (await look(a)) === (await look(b)));
   return a.text();
 };
+
+// The path of the link to `page` in the `count`th letter to `address`.
+export const linkTo = (world, address, page, count = 1, database = "db.sqlite") => until(`letter ${count} to ${address}`, () => {
+  const folder = join(world.work, `${database}-mail`);
+  if (!existsSync(folder)) return false;
+  const letters = readdirSync(folder).filter((name) => name.endsWith(".eml")).sort()
+    // Letters with other than ASCII are quoted-printable, which breaks long lines.
+    .map((name) => readFileSync(join(folder, name), "utf8").replace(/=\r?\n/g, ""))
+    .filter((text) => text.includes(`To: ${address}`) && text.includes(`/${page}#`));
+  return letters[count - 1]?.match(new RegExp(`http://[^/]+(/${page}#[a-z0-9.]+)`))[1];
+});
+
+// How many rows the browser holds in one of its tables.
+export const count = (page, table) => page.run(`new Promise((done) => { const open = indexedDB.open("folio"); open.onsuccess = () => { const all = open.result.transaction(${JSON.stringify(table)}).objectStore(${JSON.stringify(table)}).count(); all.onsuccess = () => { open.result.close(); done(all.result); }; }; })`);

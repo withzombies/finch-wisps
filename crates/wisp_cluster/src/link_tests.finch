@@ -79,6 +79,24 @@ func linkedNodesShareEntriesAndNotices() {
 }
 
 @Test
+func aMissingFileComesFromWhoeverHasIt() {
+    let ports = (listener(), listener())
+    let north = station("north", [addressOf(ports.1)])
+    let south = station("south", [addressOf(ports.0)])
+    let picture = "y".repeating(2 * pieceBytes + 1).utf8.toArray()
+    north.ledger.put("picture", picture)
+    south.ledger.put("picture", [])
+    south.ledger.put("nobody has this", [])
+    withPair(north, south, ports) {
+        #expect(eventually { south.ledger.file("picture") == .some(picture) })
+        // Entries go on arriving.
+        let entry = north.ledger.add("later")
+        #expect(eventually { south.ledger.all() == [entry] })
+        #expect(south.ledger.missingFiles() == ["nobody has this"])
+    }
+}
+
+@Test
 func aNodeWithAnotherSecretLearnsNothing() {
     let ports = (listener(), listener())
     let north = station("north", [addressOf(ports.1)])
@@ -187,7 +205,7 @@ func membersCannotSendNumbersThatTrap() {
     for now in [-1, 0, 9223372036854775807, -9223372036854775808] { #expect(north.cluster.checkClock(now).isErr) }
     for stamp in [-1, 9223372036854775807, -9223372036854775808] { #expect(north.cluster.checkStamp(stamp, "south").isErr) }
     for number in [9223372036854775807, -9223372036854775808] {
-        let push = north.cluster.compose(Pull(version: Version(newest: ["north": number, "x": number]), heard: number))
+        let push = north.cluster.compose(Pull(version: Version(newest: ["north": number, "x": number]), heard: number, wants: .some(Wanted(name: "x", from: number))))
         #expect(push.isOk || push.isErr)
     }
 }

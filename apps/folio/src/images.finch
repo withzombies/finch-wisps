@@ -3,8 +3,8 @@
 // changes, and any server can copy one from another and check that it is whole.
 //
 // Which documents a picture belongs to is a fact (see facts.finch), so every
-// server knows it. The files themselves do not travel with the facts. `hashes`,
-// `read` and `write` are there for whatever copies them.
+// server knows it. The files do not travel with the facts. A server that learns
+// of a picture it lacks notes that, and node.finch fetches it from another.
 
 import fs
 import hash
@@ -31,22 +31,24 @@ pub struct StoredImage: Equatable, Debug {
     pub let shape: ImageShape
 }
 
-pub struct Images {
+pub class Images {
     let root: fs.Root
+    // Pictures that belong to a document and are not here.
+    let missing: Mutex<[String]>
 }
 
 impl Images {
     /// Keep pictures in `directory`, which is created if needed.
     pub static func open(_ directory: String) -> Result<Images, fs.FsError> {
         fs.createDirAll(directory)?
-        return .ok(Images(root: fs.openRoot(directory)?))
+        return .ok(Images(root: fs.openRoot(directory)?, missing: Mutex([])))
     }
 
     /// Pictures that last as long as this value, for tests.
     pub static func inMemory() -> Result<Images, fs.FsError> {
         let files = fs.MemFs.empty()
         files.createDirAll("/images")?
-        return .ok(Images(root: files.openRoot("/images")?))
+        return .ok(Images(root: files.openRoot("/images")?, missing: Mutex([])))
     }
 
     /// Check and keep a picture. Writing one that is already here is fine.
@@ -58,7 +60,18 @@ impl Images {
         }
         let name = hash.sha256Hex(data)
         self.root.atomicWriteBytes(name, data).mapError { e in ImageError.storage(e) }?
+        self.missing.withLock { names in (names.filter { each in each != name }, ()) }
         return .ok(StoredImage(hash: name, shape: shape))
+    }
+
+    /// Note which of these are not here, and so must be fetched.
+    pub func expect(_ hashes: [String]) {
+        if hashes.isEmpty { return }
+        let here = Set.from((self.root.readDir(".").unwrapOr([])).map { entry in entry.name })
+        for hash in hashes {
+            if !isHash(hash) || here.contains(hash) { continue }
+            self.missing.withLock { names in (if names.contains(hash) { names } else { names.appending(hash) }, ()) }
+        }
     }
 
     /// The bytes of a picture, or nil when this server does not have it.
@@ -70,14 +83,10 @@ impl Images {
             case let .err(e) => .err(.storage(e))
         }
     }
-
-    /// Every picture this server has.
-    pub func hashes() -> Result<[String], ImageError> {
-        let found = self.root.readDir(".").mapError { e in ImageError.storage(e) }?
-        // Anything else is a write that never finished.
-        return .ok(found.map { entry in entry.name }.filter { name in isHash(name) }.sorted())
-    }
 }
+
+// The key of an image fact is a document and a hash.
+func hashIn(_ key: String) -> String? { strings.splitLast(key, separator: "/").map { parts in parts.1 } }
 
 /// Whether `text` could be the name of a picture. It is part of a file name, so
 /// nothing but the 64 digits is let through.
@@ -109,8 +118,14 @@ impl Store {
     pub func images(of document: String) -> Result<[String], StoreError> {
         let known = self.facts(imageFact, prefix: "\(document)/")?
         return .ok(known.filter { fact in fact.value.isSome }.compactMap { fact in
-            strings.splitLast(fact.key, separator: "/").map { parts in parts.1 }
+            hashIn(fact.key)
         })
+    }
+
+    /// Note every picture that is not here. Done once, when the server starts.
+    func expectImages() -> Result<Void, StoreError> {
+        self.images.expect((self.facts(imageFact, prefix: "")?).filter { fact in fact.value.isSome }.compactMap { fact in hashIn(fact.key) })
+        return .ok(())
     }
 
     pub func isAttached(_ hash: String, to document: String) -> Result<Bool, StoreError> {

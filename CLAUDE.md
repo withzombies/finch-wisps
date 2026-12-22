@@ -51,6 +51,7 @@ finch run -p folio --bin folio -- --node-address 10.0.0.1:7000 --peer 10.0.0.2:7
 ```
 
 Each server lists all the others. The secret comes from that file or from `FOLIO_CLUSTER_SECRET`, never from an argument. The node address is not encrypted, so it needs a private network or a TLS proxy in front of it. It also serves `/livez`, `/readyz`, `/metrics` and `/peers`. Pass `--renamed` once after copying or restoring a database.
+
 Without a mail server, letters are saved in `./folio.sqlite-mail/` and the log says so. `--mail-settings file.toml` or `FOLIO_MAIL_*` variables name a server, as listed at the top of `mail_settings.finch`. A mail server also needs `FOLIO_PUBLIC_ADDRESS`, which the links in letters start with. Behind a proxy, pass `--trusted-proxies`.
 
 Client tests:
@@ -100,8 +101,10 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **`Text.apply` trusts its input; `Text.admit` does not.** Anything straight from a browser must go through `admit`, which also stops numbers that would overflow and trap.
 - **No message may pass 8 MiB**, or the socket drops it. A long history is sent as several `edit` messages before the `welcome`, and larger incoming edits are refused.
 - **`permits` in `access.finch` decides every change.** The client hides what a role may not do, but only the server's answer counts.
+- **`Library` finds or opens a `Document`.** Its actor `Shelf` holds one `Place` for each, and the `Place` does the slow loading, so opening one long document holds up nobody else.
 - **`Document` is an actor** that checks, saves, then broadcasts in one turn. Broadcasting only pushes to outboxes. An editor that falls too far behind is disconnected and catches up when it returns.
 - **The page can be behind the document.** Each `intent` event names the revision the user was looking at, and `Session.perform` works out the edit against that screen. Working from the latest text instead would delete other people's edits. `Screen.elm` keeps at most two screens, because the editor reports each revision it shows and the next one waits for that.
+- **A version is named by a `Version` map, never by a place in the log**, since edits can reach a server late. `Chronicle` lays out every character ever written once, so any version is a filter over it instead of a replay. `Historian` keeps recent ones in memory, outside the `Document`'s turn, and starts again when a verdict changes (`History.rulings`). A named version is an ordinary record, `version/<id>`.
 - **The server checks everything.** The client's `Access.elm` only avoids offering what `access.finch` would refuse.
 - **Sessions carry a seal** made from the password's hash and the `session-generation` fact, in `credentials.finch`. Changing either ends every session on every server that hears of it, in any order. `Library.disconnect` closes the open documents of someone whose sessions ended.
 - **`Registrar` is the actor for mailed links**: confirming an address, choosing a new password and invitations. Its state is in facts, listed at the top of `registrar.finch`. Changes that need the password or end sessions go through it as well, with the seal that was checked, so that a request which began before a reset cannot finish after it. Only hashes of tokens are stored. A link carries its token after `#`, and the page sends it in a request body, so no log ever has it.
@@ -113,13 +116,16 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **Whatever a server accepts goes through `Store.write`**, which hands out stamps and commits in the same order. A stamp taken outside it can be skipped by the other servers for ever.
 - **An edit counts if its author's role allowed it when a server first accepted it**, by stamp. `AccessHistory` holds every change of access and works this out anew, so the verdict is never saved or sent between servers. An edit that does not count is `void`: a void insertion is invisible but keeps its place, and other void changes do nothing. Its text can still be built on.
 - **The log is sorted by stamp, then server.** All servers have the same order, hence the same revisions. An edit that two servers accepted counts from the first time.
-- **A page keeps its own edits until every server has them** (`kept`), since the next one it connects to may lack them. One that builds on text a server has not received waits there (`waiting`). An edit is on one server's disk when it is accepted, and on the others moments later. If that disk is lost in between, only an open page still has it. Waiting for a second server before accepting was rejected, because a server that is cut off must go on working.
+- **`saved` and `kept` are two promises.** `saved` means that this server has a page's edits up to a number, so closing the page loses nothing. `kept` means that every server has them. Until then the page and its browser hold on to them, since the next server may lack them. An edit that builds on text a server has not received waits there (`waiting`). An edit is on one server's disk when it is accepted, and on the others moments later. If that disk is lost in between, only the author's browser still has it. Waiting for a second server before accepting was rejected, because a server that is cut off must go on working.
+- **Edits that outlived their page come back over HTTP**, to `POST /unsent` in `unsent_api.finch`, with the identity that made them. Any server takes them, and the answer says how far `saved` and `kept` are. Sending one twice does no harm.
+- **A mailed link works once on servers that can reach each other.** While they are apart it can be used once on each side. For an invitation both people then have access. For a new password the later one counts.
+- **Pictures follow the facts.** `Images.expect` notes the files a server lacks, and `node.finch` fetches them over the links. Until then the route answers 503 and the page tries again. If the only server with a file is lost before that, the picture is too.
 - **Nobody is locked out when a name is taken twice.** The older account keeps it and the other becomes `name~` and part of its id. See `settleName`.
-- **`cluster_simulation_tests.finch` runs three servers and four pages in random order.** After a change to any of this, run it with a few hundred more seeds. `cluster_attack_tests.finch` holds the histories it seldom or never produces.
+- **`cluster_simulation_tests.finch` runs three servers and four pages in random order.** After a change to any of this, run it with a few hundred more seeds. `simulated_writing_tests.finch` says what the people in it do. `cluster_attack_tests.finch` holds the histories it seldom or never produces.
 
 ### Suggested edits
 
-A suggestion is named `<site>-<number>`, after the site that began it. It is made of marks, and its replies and outcome are records.
+A suggestion is named `<site>-<number>`, after the site that began it. It is made of marks, and its replies and outcome are records. The rules for what a commenter may do are at the top of `verdicts.finch`.
 
 | Mark or record | Meaning |
 | --- | --- |
@@ -130,7 +136,7 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 | `suggestion/<name>/decision` | For the activity list only. Nothing trusts it. |
 
 - **These marks speak about characters by id, not by place.** `Before a` to `After b` covers what that site numbered from a to b, so text that others type inside is not covered, and accepting cannot take in words nobody saw. Never read them from `Text.drawing` or `rendered()` alone, which go by place. Use `Claims.annotate` in Elm and `rendered(text, claims)` in Finch.
-- **`permitsBatch` in `suggestions.finch` checks a commenter's whole batch**, from the document and the batch alone. Everything inserted must be claimed exactly once as their own suggestion, and everything deleted must still be an open proposal of theirs. So an insertion and its claim must travel in one message, which `bonds` sees to when a long history is cut into parts. `hostile_tests.finch` tries random batches against the rule. `Proposed.elm` is the client's version.
+- **`verdicts.finch` decides which of a commenter's edits count**, from the whole log in its order, so servers agree even if an insertion and its claim arrive apart. A page must still send both in one message, which `bonds` sees to when a long history is cut into parts. `hostile_tests.finch` tries random batches against the rule. `Proposed.elm` is the client's version.
 - **Anything that leaves the document as finished text**, such as an export, must go through `withoutSuggestions`.
 - **Two people on the same words** have two suggestions. Accepting one that removes the words ends the other.
 - **An editor typing inside a suggestion** types ordinary text, which stays if the suggestion is rejected.
@@ -140,14 +146,11 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 - **Restoring a revision** changes accepted text only. Open suggestions stay open where their words remain, and old ones do not return.
 - **Comments** may sit on proposed text and lose their place if it is rejected.
 
-- **A version is named by a `Version` map, never by a place in the log**, since edits can reach a node late. `Chronicle` lays out every character ever written once, so any version is a filter over it instead of a replay. `Historian` keeps recent ones in memory, outside the `Document`'s turn. A named version is an ordinary record, `version/<id>`.
-- **Edits that outlived their page come back over HTTP**, to `POST /unsent` in `unsent_api.finch`, with the identity that made them. Sending one twice does no harm.
-
 ### The client
 
 - **JavaScript owns the caret, Elm owns the document.** `client/editor/*.js` is a `contenteditable` element that turns `beforeinput` into intents and draws what Elm sends back. It reads its own text back only after the browser changed it unasked, which means input method composition. Elm draws synchronously for `intent` because the listener stops propagation, so keep that. `build.sh` joins these files into `public/elm.js`, and `public/folio.js` holds the socket and other ports.
 - **`Rich.elm` says what a command means**, in operations. A paragraph's style is on the line break that ends it, so splitting and joining must decide which style survives. `Style.match` changes only the attributes that differ, and paste, undo and restore all end with it.
-- **`device/*.js` keeps unsent edits and copies of documents in IndexedDB**, by account. Any tab may hand over stored edits, but only the page that was given a site name writes new ones under it, and no site name outlives its page. An offline page claims a spare identity in one transaction, so two tabs never share one. Signing out clears everything. Never store a password or session there.
+- **`device/*.js` keeps unsent edits and copies of documents in IndexedDB**, by account. Rows are marked `saved` once a server has them and deleted once every server has. Any tab may hand over stored edits, but only the page that was given a site name writes new ones under it, and no site name outlives its page. An offline page claims a spare identity in one transaction, so two tabs never share one. Signing out clears everything. Never store a password or session there.
 - **`public/worker.js` serves the app's own files when the server is away**, and nothing else. The server puts a digest of the files into it, so a changed file makes a new worker. An added file has to be listed there and in `lib.finch`.
 - **Undo never takes an operation back.** `Undo.elm` reverses a step with new edits. Deleted characters return as copies, and `Copies.elm` works out how a copy should look. Its fuzz tests in `RichTest.elm` find mistakes quickly, so run them with `--fuzz 2000` after a change.
 - **Treat the document as hostile when drawing.** Text is set as text, colours and styles come from fixed lists, and links pass `safeLink` each time they are drawn. The page's security policy blocks inline styles and scripts, so set styles from script, not through a `style` attribute.
@@ -157,7 +160,7 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 
 ### Pictures, tables and files
 
-- **A picture is one character, U+FFFC**, with the attributes `image` (`<sha256>-<width>x<height>`), `alt` and `width`. The bytes are in `<database>.images/`, named by hash. `Images.hashes`, `read` and `write` in `images.finch` are what copies them between servers. A fact of kind `image` says which document a picture belongs to, and that decides who may fetch it.
+- **A picture is one character, U+FFFC**, with the attributes `image` (`<sha256>-<width>x<height>`), `alt` and `width`. The bytes are in `<database>.images/`, named by hash. A fact of kind `image` says which document a picture belongs to, and that decides who may fetch it.
 - **A table is not stored.** The line break that ends each paragraph in a cell has `cell` = `<table>/<row>/<column>`, all three unique names. Column names sort into column order, and rows come in the order they first appear. The rules are listed in `src/layout.finch` and exist three times: there, in `client/src/Grid.elm` and in `client/editor/grid.js`. The `strangeTables` browser scenario compares the page with the server on random marks.
 - **A name does not say which table.** Someone who writes just below a table while another adds a row there can cut it in two, and both parts keep the name. Find a table by a position (`Grid.at`), and never edit from a cell's first paragraph to its last, since others may lie between.
 - **Removing a row or column** empties its cells and sets the record `table/<table>/gone/<name>`. It is shown again if someone wrote in it meanwhile, so no words vanish.
@@ -168,7 +171,6 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 
 - `Semaphore` traps when released above its starting count, so `Semaphore(0)` cannot be a signal. See `Outbox`.
 - Interpolating a `UnicodeScalar` prints its type name. Use `String.fromScalars`.
-
 - A struct that stores a closure is not `Send`, so it cannot be shared with the server's tasks. The compiler exempts only the standard router's private `RouteAction`. This is why `Routes` registers handlers through `http.RouterBuilder` and why middleware is a trait instead of a stored closure.
 - An associated value of an enum cannot have a default, so a field added to a client message must be sent by every client and test.
 - `cli` keeps only the last value of a repeated option. `main.finch` reads `--peer` from `process.args()`.

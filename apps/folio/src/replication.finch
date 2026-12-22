@@ -22,6 +22,8 @@ struct Received {
     let signedOut: [String]
     /// Accounts that may have another name now.
     let renamed: [String]
+    /// Pictures that a document may show now.
+    let images: [String]
 }
 
 impl Store {
@@ -65,7 +67,8 @@ impl Store {
                     edits: edits,
                     access: about("access", news),
                     signedOut: about(passwordKind, news).appending(contentsOf: about(generationKind, news)),
-                    renamed: about("account", news)
+                    renamed: about("account", news),
+                    images: news.filter { each in each.0 == imageFact }.compactMap { each in hashIn(each.1) }
                 ))
             })
         }.mapError { e in StoreError.database(e) }

@@ -62,6 +62,7 @@ func contentApi(_ routes: wisp.Routes, _ library: Library, _ store: Store) -> wi
             if !isHash(hash) || !store.isAttached(hash, to: id)
                 .orAbort()? { return .err(wisp.Abort.notFound("image")) }
             guard let data = store.images.read(hash).orAbort()?, let shape = imageShape(data) else {
+                store.images.expect([hash])
                 return .err(wisp.Abort.unavailable("that picture has not reached this server yet"))
             }
             return .ok(http.Response.bytes(200, data, contentType: shape.format.contentType())

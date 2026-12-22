@@ -45,6 +45,7 @@ pub class Cluster {
     let settings: Settings
     let peers: Peers
     let stopping: Atomic<Int> = Atomic(0)
+    let fetching: Taken
 }
 
 impl Cluster {
@@ -66,7 +67,8 @@ impl Cluster {
             roster: roster,
             beacon: roster.beacon,
             settings: settings,
-            peers: Peers.new(settings.peers)
+            peers: Peers.new(settings.peers),
+            fetching: Taken.new()
         ))
     }
 

@@ -1,21 +1,8 @@
 // Accounts and the links that arrive by mail. The server saves its letters in a
 // folder, and these scenarios open the links they find there.
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { until } from "./harness.mjs";
-import { writer } from "./people.mjs";
-
-// The path of the link to `page` in the `count`th letter to `address`.
-const linkTo = (world, address, page, count = 1) => until(`letter ${count} to ${address}`, () => {
-  const folder = join(world.work, "db.sqlite-mail");
-  if (!existsSync(folder)) return false;
-  const letters = readdirSync(folder).filter((name) => name.endsWith(".eml")).sort()
-    // Letters with other than ASCII are quoted-printable, which breaks long lines.
-    .map((name) => readFileSync(join(folder, name), "utf8").replace(/=\r?\n/g, ""))
-    .filter((text) => text.includes(`To: ${address}`) && text.includes(`/${page}#`));
-  return letters[count - 1]?.match(new RegExp(`http://[^/]+(/${page}#[a-z0-9.]+)`))[1];
-});
+import { linkTo, writer } from "./people.mjs";
 
 const at = (page, path) => until(`the page ${path}`, () => page.run(`location.pathname === ${JSON.stringify(path)}`));
 const field = (page, id) => until(`the field ${id}`, () => page.run(`!!document.querySelector("#${id}")`));

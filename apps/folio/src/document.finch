@@ -21,6 +21,10 @@ struct Seat {
     let waiting: [wisp_crdt.Operation] = []
     /// The last of their edits the editor was told is safe.
     let kept: Int = 0
+    /// Edits of its own whose mark had not arrived when it joined, and the number
+    /// of the last edit it had then. See `Document.settle`.
+    let incomplete: [EditId]
+    let offers: Int
 }
 
 /// Whoever edits come from: a connected page, or one that closed earlier.
@@ -105,10 +109,16 @@ impl Document {
         self.seats = self.seats.filter { seat in seat.peer.identity.site != site }
         self.people[site] = peer.person
         let kept = self.keptSeq(of: site)
-        self.rule(self.disputed(version, void, by: site), for: peer)
+        let offers = version.seq(of: site)
+        let (mayFollow, access) = (offers > self.text.version.seq(of: site), self.access)
+        let isIncomplete = { (saved: Saved) -> Bool in
+            mayFollow && saved.operation.void && saved.operation.site == site && access.hasProposals([saved])
+        }
+        let disputed = self.disputed(version, void)
+        self.rule(disputed.filter { saved in !isIncomplete(saved) }, for: peer)
         self.send(to: peer, as: role, kept: kept, having: version)
         self.tell(.arrived(site: site, person: peer.person), except: peer.connection)
-        self.seats = self.seats.appending(Seat(peer: peer, role: role, kept: kept))
+        self.seats = self.seats.appending(Seat(peer: peer, role: role, kept: kept, incomplete: disputed.filter { saved in isIncomplete(saved) }.map { saved in editId(saved) }, offers: offers))
         self.announce(peer, at: nil)
         return true
     }
@@ -128,6 +138,7 @@ impl Document {
         let offered = self.held(by: peer).appending(contentsOf: operations)
         let taken = self.accept(offered, from: sender)?
         self.hold(taken.waiting, for: peer)
+        self.settle(peer)
         // So that the page knows they outlive it.
         if taken.waiting.count < offered.count { _ = peer.outbox.push(.saved(seq: self.text.version.seq(of: site))) }
         // A page may bring what edits from other pages are waiting for.

@@ -47,6 +47,12 @@ connected. Linked nodes hear each change, only the latest value is sent, and
 everything a node announced is gone when the link to it breaks. Notices are not
 passed on, so two nodes without a link between them do not see each other's.
 
+**Files.** Entries should be small, so a picture stays in a file and an entry
+mentions its name. `Replica.missingFiles` says which files a node lacks, and it
+fetches each from the first peer that has it, half a megabyte at a time between
+batches. Name files after a digest of their content, and check it in `keepFile`.
+Until a file has been copied, losing the node that has it loses the file.
+
 **Clocks.** Entries are judged by when they happened, so a wrong clock does harm.
 A node refuses to talk to one whose clock differs by more than ten seconds
 (`maxSkewMs`) and logs which way it is off. It also refuses entries with stamps

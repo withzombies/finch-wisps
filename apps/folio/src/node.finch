@@ -1,6 +1,7 @@
 // Joins the store and the open documents to the cluster. The wisp_cluster
 // package decides when to talk to whom. This says what about.
 
+import hash
 import json
 import wisp_cluster
 
@@ -15,6 +16,7 @@ impl Node {
 
     /// Tell the open documents, or update the lists for ones that are closed.
     func deliver(_ received: Received) {
+        self.store.images.expect(received.images)
         for (id, edits) in received.edits { self.library.opened(id)?.learn(edits) }
         for id in received.access { self.library.opened(id)?.recheck() }
         for account in received.signedOut { self.library.disconnect(account) }
@@ -48,6 +50,15 @@ impl wisp_cluster.Replica for Node {
 
     func receive(_ batch: wisp_cluster.Batch) -> Result<Void, String> {
         self.store.receive(batch).map { received in self.deliver(received) }.mapError { e in f"{e!r}" }
+    }
+
+    func missingFiles() -> [String] { self.store.images.missing.read() }
+
+    func file(_ name: String) -> [UInt8]? { self.store.images.read(name).unwrapOr(nil) }
+
+    func keepFile(_ name: String, _ data: [UInt8]) {
+        // Named after its content, so nothing else can take its place.
+        if hash.sha256Hex(data) == name { _ = self.store.images.write(data) }
     }
 
     func backlog(of version: wisp_cluster.Version) -> Int { self.store.backlog(of: version).unwrapOr(0) }

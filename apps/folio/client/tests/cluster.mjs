@@ -5,7 +5,8 @@
 import assert from "node:assert/strict";
 import { Cluster } from "./browser/cluster.mjs";
 import { sleep, until } from "./browser/harness.mjs";
-import { changeRole, share, writer } from "./browser/people.mjs";
+import { cell, give, looks, png } from "./browser/files.mjs";
+import { changeRole, count, linkTo, share, writer } from "./browser/people.mjs";
 
 const faces = (page) => page.run(`document.querySelector(".faces")?.textContent ?? ""`);
 const everyone = (pages, check, what) => until(what, async () => (await Promise.all(pages.map(check))).every(Boolean), 45000);
@@ -28,14 +29,14 @@ const accounts = async (world, page, id) => {
 const agree = (all) => { for (const each of all.slice(1)) assert.deepEqual(each, all[0]); };
 
 // Ada, Lin and Bob in one document, each on a server of their own.
-const three = async (world) => {
+const three = async (world, bobMay = "editor") => {
   const [a, b, c] = world.nodes;
   const ada = await writer(world);
   const lin = await world.signUp("lin", "Lin Clark", "/", { base: b.base });
   const bob = await world.signUp("bob", "Bob Ross", "/", { base: c.base });
   await world.settled();
   await share(ada, "lin", "editor");
-  await share(ada, "bob", "editor");
+  await share(ada, "bob", bobMay);
   await world.settled();
   for (const page of [lin, bob]) {
     await page.go(ada.address);
@@ -123,6 +124,124 @@ export const aPageTakesItsEditsToTheNextServer = async (world) => {
   world.problems.length = 0;
 };
 
+export const picturesTablesAndSuggestionsReachEveryServer = async (world) => {
+  const { ada, lin, bob, id } = await three(world, "commenter");
+  await ada.select(7);
+  await ada.paste({ "text/html": "<table><tr><th>Tree</th><th>Size</th></tr><tr><td>Oak</td><td>20</td></tr></table>" });
+  await ada.select(0);
+  await give(ada, [png("a.png", 300, 200)]);
+  const pages = [ada, lin, bob];
+  // The file itself follows from server to server.
+  await everyone(pages, (page) => page.run(`document.querySelector(".text img")?.naturalWidth === 300`), "the picture");
+  for (const page of pages) await looks(page, "[300]Start. ;#Tree|#Size/Oak|20;");
+  // Bob may only suggest: in a cell, and right after the picture.
+  await bob.clickOn(cell(2, 1));
+  await bob.press("End");
+  await bob.type(" tree");
+  // Pictures are not counted here, so this is between it and the words.
+  await bob.select(0);
+  await bob.type("Look! ");
+  const proposed = (page) => page.run(`[...document.querySelectorAll(".sheet:not(.preview) .text ins")].map((each) => each.textContent).join("|")`);
+  await everyone(pages, async (page) => (await proposed(page)) === "Look! | tree", "both suggestions");
+  await lin.clickOn(".text .grid ins");
+  await lin.sees("2 suggestions");
+  assert.equal(await lin.run(`(() => { const card = [...document.querySelectorAll(".proposal")].find((each) => each.textContent.includes("tree")); const accept = [...card.querySelectorAll("button")].find((each) => each.textContent.trim() === "Accept"); accept?.click(); return !!accept; })()`), true);
+  await everyone(pages, async (page) => (await proposed(page)) === "Look! ", "one accepted");
+  for (const page of pages) await looks(page, "[300]Look! Start. ;#Tree|#Size/Oak tree|20;");
+  // Names of versions belong to the document.
+  await ada.click("Version history");
+  await until("a version", () => ada.run(`!!document.querySelector(".revision")`));
+  await ada.clickOn(".revision");
+  await ada.click("Name this version");
+  await ada.fill("#version-name", "With a table");
+  await ada.press("Enter");
+  await lin.click("Version history");
+  await lin.sees("With a table");
+  await world.settled();
+  agree(await accounts(world, ada, id));
+};
+
+export const anInvitationIsUsedOnAnotherServer = async (world) => {
+  const [a, b, c] = world.nodes;
+  const ada = await writer(world, "ada", "Ada Lovelace", { base: a.base });
+  await ada.type("Come in");
+  await ada.click("Share");
+  await until("the form", () => ada.run(`!!document.querySelector("#share-name")`));
+  await ada.fill("#share-name", "sam@example.com");
+  await ada.choose(".share-form select", "editor");
+  await ada.click("Add");
+  await ada.sees("An invitation is on its way to sam@example.com");
+  const link = await linkTo(world, "sam@example.com", "invite", 1, "0.sqlite");
+  await world.settled();
+  const sam = await world.open(link, await world.person(), { base: b.base });
+  await sam.sees("Ada Lovelace invites you");
+  await sam.click("Continue");
+  await until("the sign-in form", () => sam.run(`!!document.querySelector("#name")`));
+  await sam.click("New here");
+  await sam.fill("#name", "sam");
+  await sam.fill("#display", "Sam Hill");
+  await sam.fill("#password", "correct horse battery");
+  await sam.click("Create account");
+  await sam.click("Accept as Sam Hill");
+  await sam.ready();
+  await reads([ada, sam], "Come in");
+  await sam.select(7);
+  await sam.type("!");
+  await reads([ada, sam], "Come in!");
+  // Used on one server, it is used on all.
+  await world.settled();
+  const late = await world.open(link, await world.person(), { base: c.base });
+  await late.sees("This invitation cannot be opened");
+  world.problems.length = 0;
+};
+
+export const storedEditsReturnThroughAnotherServer = async (world) => {
+  const [a, b, c] = world.nodes;
+  const ada = await writer(world, "ada", "Ada Lovelace", { base: b.base });
+  const lin = await world.signUp("lin", "Lin Clark");
+  await world.settled();
+  await share(ada, "lin", "editor");
+  await world.settled();
+  await lin.go(ada.address);
+  await lin.ready();
+  await ada.select(0);
+  await ada.type("Start. ");
+  await reads([ada, lin], "Start. ");
+  // Lin loses access and gets it back, and her server hears of neither.
+  world.separate(a, b);
+  world.separate(a, c);
+  assert.equal(await changeRole(ada, "lin", null), 200);
+  await sleep(100);
+  await lin.select(7);
+  await lin.type("[without access]");
+  await until("the edit to be saved", async () => (await lin.status()) === "Connected");
+  await sleep(200);
+  assert.equal(await changeRole(ada, "lin", "editor"), 200);
+  // Then it dies, she goes on writing, and closes the page.
+  await world.stop(a, "SIGKILL");
+  await until("lin to be offline", async () => (await lin.status()).startsWith("Offline"));
+  await lin.type("[offline]");
+  await lin.sees("Your edits are kept in this browser");
+  await lin.close();
+  world.front.move(b.port);
+  const back = await world.open(ada.address, lin.person);
+  await back.ready();
+  // Nobody there knows yet what the first server knows.
+  await reads([ada, back], "Start. [without access][offline]");
+  world.separate(a, b, false);
+  world.separate(a, c, false);
+  await world.launch(a);
+  await reads([ada, back], "Start. [offline]");
+  await world.settled();
+  agree(await accounts(world, ada, ada.address.split("/")[2]));
+  // With all of them on every server, the browser can forget them.
+  await until("the browser to forget them", async () => (await count(back, "edits")) === 0, 60000);
+  await back.select(7);
+  await back.type("on ");
+  await reads([ada, back], "Start. on [offline]");
+  world.problems.length = 0;
+};
+
 export const linksAreForServersOnly = async (world) => {
   const [a, b] = world.nodes;
   const upgrade = { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==" };
@@ -148,7 +267,7 @@ export const linksAreForServersOnly = async (world) => {
 
 let failed = 0;
 const spoken = (name) => name.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`);
-const scenarios = { peopleOnDifferentServersWriteTogether, aSplitWithACrashHealsAndLateEditsAreGone, aPageTakesItsEditsToTheNextServer, linksAreForServersOnly };
+const scenarios = { peopleOnDifferentServersWriteTogether, aSplitWithACrashHealsAndLateEditsAreGone, aPageTakesItsEditsToTheNextServer, picturesTablesAndSuggestionsReachEveryServer, anInvitationIsUsedOnAnotherServer, storedEditsReturnThroughAnotherServer, linksAreForServersOnly };
 await Promise.all(Object.entries(scenarios).filter(([name]) => spoken(name).includes(process.argv[2] ?? "")).map(async ([name, scenario]) => {
   const world = new Cluster();
   try {

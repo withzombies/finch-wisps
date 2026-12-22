@@ -248,3 +248,20 @@ func onePageTellingTwoServersDifferentThingsCannotSplitThem() {
     #expect(here.history().log == there.history().log && here.contents() == there.contents())
     #expect(here.contents() == "more one")
 }
+
+@Test
+func aServerAsksForPicturesItLacks() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let image = must(north.store.images.write(png(4, 4)).ok())
+    #expect(north.store.attach(image, to: scene.id, by: scene.ada).isOk)
+    #expect(north.node.missingFiles().isEmpty)
+    exchange(north, south)
+    #expect(south.node.missingFiles() == [image.hash])
+    // Only what the name promises is taken.
+    south.node.keepFile(image.hash, png(5, 5))
+    #expect(south.node.missingFiles() == [image.hash] && south.node.file(image.hash).isNone)
+    south.node.keepFile(image.hash, must(north.node.file(image.hash)))
+    #expect(south.node.missingFiles().isEmpty && south.node.file(image.hash) == .some(png(4, 4)))
+    #expect(north.node.file("../0.sqlite").isNone)
+}

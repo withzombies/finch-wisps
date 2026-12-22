@@ -9,11 +9,13 @@ pub actor Ledger {
     var holding: Version
     var notices: [String: [String: String]]
     var safe: Int = 0
+    // By name. Empty while this node lacks it.
+    var files: [String: [UInt8]]
 }
 
 impl Ledger {
     pub static func new(node: String, clock: Clock) -> Ledger {
-        Ledger(node: node, clock: clock, holding: Version.empty(), notices: [:])
+        Ledger(node: node, clock: clock, holding: Version.empty(), notices: [:], files: [:])
     }
 
     /// Accept something from a user of this node.
@@ -37,6 +39,9 @@ impl Ledger {
     /// The newest of this node's own stamps that another node is known to hold.
     pub func safeStamp() -> Int { self.safe }
 
+    /// Have a file, or with no bytes, want it.
+    pub func put(_ name: String, _ data: [UInt8]) { self.files[name] = data }
+
     func insert(_ entry: Entry) {
         var at = self.entries.count
         while at > 0 && entry.isBefore(self.entries[at - 1]) { at -= 1 }
@@ -59,6 +64,12 @@ impl Replica for Ledger {
         self.holding = self.holding.joined(with: batch.version)
         return .ok(())
     }
+
+    func missingFiles() -> [String] { self.files.keys().filter { name in self.files[name]?.isEmpty ?? true }.sorted() }
+
+    func file(_ name: String) -> [UInt8]? { self.files[name].andThen { data in if data.isEmpty { nil } else { .some(data) } } }
+
+    func keepFile(_ name: String, _ data: [UInt8]) { self.files[name] = data }
 
     func backlog(of version: Version) -> Int { self.lacking(version).count }
 

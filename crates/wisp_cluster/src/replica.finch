@@ -16,6 +16,16 @@ pub trait Replica: Send {
     /// in one transaction. Entries may repeat ones that are already here.
     func receive(_ batch: Batch) -> Result<Void, String>
 
+    /// Names of files that entries mention and this node lacks, the most urgent
+    /// first. It is asked often, so answer from memory.
+    func missingFiles() -> [String]
+
+    /// The bytes of a file, or nil when this node lacks it.
+    func file(_ name: String) -> [UInt8]?
+
+    /// Another node sent a file. Check that it is what `name` promises.
+    func keepFile(_ name: String, _ data: [UInt8])
+
     /// How many entries a node holding `version` lacks, for the metrics.
     func backlog(of version: Version) -> Int
 

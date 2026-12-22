@@ -1,0 +1,130 @@
+// Files that entries mention, such as pictures. They are too large to be entries,
+// and a node fetches each one it lacks from whichever peer has it. A file
+// travels in pieces between batches, so that edits never wait for a picture.
+
+import encoding
+
+/// The largest file a node fetches.
+pub let maxFileBytes = 33_554_432
+
+let pieceBytes = 524_288
+// How long before a peer that lacked a file is asked for it again.
+let askAgainMs = 5_000
+
+struct Wanted: Encode, Decode, Equatable, Debug {
+    let name: String
+    let from: Int
+}
+
+struct Piece: Encode, Decode, Equatable, Debug {
+    let name: String
+    /// Bytes in the whole file, or nil if this node does not have it.
+    let size: Int?
+    let data: String
+}
+
+func piece(of file: [UInt8]?, _ wanted: Wanted) -> Piece {
+    guard let file, wanted.from >= 0, wanted.from <= file.count else { return Piece(name: wanted.name, size: nil, data: "") }
+    let end = file.count.min(wanted.from + pieceBytes)
+    return Piece(name: wanted.name, size: .some(file.count), data: encoding.encodeBase64(file.slice(wanted.from..<end)))
+}
+
+// Names of the files that the links of this node are fetching now, so that no
+// two of them fetch the same.
+class Taken {
+    let names: Mutex<[String]>
+}
+
+impl Taken {
+    static func new() -> Taken { Taken(names: Mutex([])) }
+}
+
+// What one link is fetching.
+class Errand {
+    let taken: Taken
+    var name: String?
+    var have: [UInt8]
+    var refused: [String: Int]
+}
+
+impl Errand {
+    static func new(_ taken: Taken) -> Errand { Errand(taken: taken, name: nil, have: [], refused: [:]) }
+
+    /// What to ask for next, given everything that is missing.
+    func next(_ missing: [String], now: Int) -> Wanted? {
+        if self.name.isNone {
+            for name in missing {
+                if let at = self.refused[name], now - at < askAgainMs { continue }
+                let isFree = self.taken.names.withLock { taken in
+                    if taken.contains(name) { return (taken, false) }
+                    return (taken.appending(name), true)
+                }
+                if !isFree { continue }
+                self.name = .some(name)
+                break
+            }
+        }
+        return self.name.map { name in Wanted(name: name, from: self.have.count) }
+    }
+
+    /// Take a piece. Returns the file once it is whole.
+    func took(_ piece: Piece?, now: Int) -> (String, [UInt8])? {
+        guard let piece, let name = self.name, piece.name == name else { return nil }
+        guard let size = piece.size, size >= 0, size <= maxFileBytes,
+        let data = encoding.decodeBase64(piece.data).ok(),
+        data.count <= pieceBytes, self.have.count + data.count <= size,
+        !data.isEmpty || size == self.have.count else {
+            self.drop()
+            self.refused[name] = now
+            return nil
+        }
+        self.have = self.have.appending(contentsOf: data)
+        if self.have.count < size { return nil }
+        let whole = self.have
+        self.drop()
+        // Asked for again only after a while, should the application refuse it.
+        self.refused[name] = now
+        return .some((name, whole))
+    }
+
+    /// Let another link fetch it.
+    func drop() {
+        guard let name = self.name else { return }
+        self.taken.names.withLock { taken in (taken.filter { each in each != name }, ()) }
+        self.name = nil
+        self.have = []
+    }
+}
+
+@Test
+func oneLinkFetchesAFileInPieces() {
+    let taken = Taken.new()
+    let errand = Errand.new(taken)
+    let other = Errand.new(taken)
+    let file = "x".repeating(pieceBytes + 3).utf8.toArray()
+    #expect(errand.next(["a"], now: 0) == .some(Wanted(name: "a", from: 0)))
+    #expect(other.next(["a"], now: 0).isNone)
+    #expect(errand.took(.some(piece(of: .some(file), Wanted(name: "a", from: 0))), now: 0).isNone)
+    guard let rest = errand.next(["a"], now: 0) else { return #expect(false) }
+    #expect(rest.from == pieceBytes)
+    #expect(errand.took(.some(piece(of: .some(file), rest)), now: 0).map { pair in pair.1.count } == .some(file.count))
+    #expect(other.next(["a"], now: 0).isSome)
+}
+
+@Test
+func whatAPeerLacksOrSendsWronglyIsAskedOfOthers() {
+    let taken = Taken.new()
+    let wrong = [
+        Piece(name: "a", size: nil, data: ""), Piece(name: "a", size: .some(-1), data: ""), Piece(name: "a", size: .some(9), data: ""),
+        Piece(name: "a", size: .some(1), data: "AAAA"), Piece(name: "a", size: .some(9223372036854775807), data: "AAAA"), Piece(name: "a", size: .some(3), data: "!")
+    ]
+    for each in wrong {
+        let errand = Errand.new(taken)
+        _ = errand.next(["a"], now: 0)
+        #expect(errand.took(.some(each), now: 0).isNone && errand.next(["a"], now: 1).isNone)
+        #expect(errand.next(["a"], now: askAgainMs).isSome)
+        errand.drop()
+    }
+    #expect(piece(of: .some([1]), Wanted(name: "a", from: 9223372036854775807)).size.isNone)
+    #expect(piece(of: .some([1]), Wanted(name: "a", from: -1)).size.isNone)
+}

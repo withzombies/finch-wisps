@@ -38,6 +38,7 @@ struct Pull: Encode, Decode {
     let version: Version
     /// The last serial of the roster this reader has heard, or zero.
     let heard: Int
+    let wants: Wanted?
 }
 
 struct Push: Encode, Decode {
@@ -45,6 +46,7 @@ struct Push: Encode, Decode {
     let batch: Batch
     let notices: [Notice]
     let heard: Int
+    let piece: Piece?
 }
 
 /// Bytes in one message. A batch is far smaller, unless one entry is not.
@@ -116,22 +118,27 @@ impl Cluster {
     /// Read everything `node` has to say until the link breaks.
     func follow(_ channel: websocket.Connection, _ node: String, _ address: String) -> LinkError {
         var heard = 0
+        let errand = Errand.new(self.fetching)
         while true {
-            match self.pull(channel, node, heard) {
+            match self.pull(channel, node, heard, errand) {
                 case let .ok((serial, current)) => {
                     heard = serial
                     self.peers.heard(address, node, current: current, now: self.clock.now())
                 }
-                case let .err(error) => { return error }
+                case let .err(error) => {
+                    errand.drop()
+                    return error
+                }
             }
         }
         return .silent
     }
 
     // The new serial, and whether this node now has all that the other had.
-    func pull(_ channel: websocket.Connection, _ node: String, _ heard: Int) -> Result<(Int, Bool), LinkError> {
+    func pull(_ channel: websocket.Connection, _ node: String, _ heard: Int, _ errand: Errand) -> Result<(Int, Bool), LinkError> {
         let version = self.replica.version().mapError { e in LinkError.storage(e) }?
-        say(channel, Pull(version: version, heard: heard), timeoutMs: self.settings.timeoutMs)?
+        let wants = errand.next(self.replica.missingFiles(), now: self.clock.now())
+        say(channel, Pull(version: version, heard: heard, wants: wants), timeoutMs: self.settings.timeoutMs)?
         let push: Push = hear(channel, timeoutMs: self.settings.timeoutMs)?
         self.checkClock(push.now)?
         let news = push.batch.isNews(to: version)
@@ -142,6 +149,7 @@ impl Cluster {
             // What came from one node must go on to the rest.
             self.beacon.ring()
         }
+        if case let .some((name, data)) = errand.took(push.piece, now: self.clock.now()) { self.replica.keepFile(name, data) }
         if !push.notices.isEmpty { self.replica.noticed(push.notices, from: node) }
         return .ok((push.heard, !news))
     }
@@ -170,7 +178,7 @@ impl Cluster {
         self.peers.reads(node, pull.version, now: self.clock.now())
         self.replica.confirmed(pull.version, by: node)
         var push = self.compose(pull)?
-        if push.notices.isEmpty && !push.batch.isNews(to: pull.version) {
+        if pull.wants.isNone && push.notices.isEmpty && !push.batch.isNews(to: pull.version) {
             bell.wait()
             if self.stopping.read() > 0 { return .err(.connection("this node is stopping")) }
             push = self.compose(pull)?
@@ -181,7 +189,7 @@ impl Cluster {
     func compose(_ pull: Pull) -> Result<Push, LinkError> {
         let batch = self.replica.missing(from: pull.version).mapError { e in LinkError.storage(e) }?
         guard let changes = self.roster.changes(after: pull.heard) else { return .err(.refused("it fell too far behind")) }
-        return .ok(Push(now: self.clock.now(), batch: batch, notices: changes.0, heard: changes.1))
+        return .ok(Push(now: self.clock.now(), batch: batch, notices: changes.0, heard: changes.1, piece: pull.wants.map { wanted in piece(of: self.replica.file(wanted.name), wanted) }))
     }
 }
 

@@ -45,7 +45,6 @@ func picturesAreKeptByContent() {
     let first = images.write(png(4, 4))
     #expect(first.isOk && first == images.write(png(4, 4)))
     let hash = first.map { image in image.hash }.unwrapOr("")
-    #expect(images.hashes() == .ok([hash]))
     #expect(images.read(hash) == .ok(.some(png(4, 4))))
     for name in ["", "../secret", "a".repeating(64), hash.uppercased(), hash + "/"] { #expect(images.read(name) == .ok(nil)) }
     #expect(images.write(words("<html>")) == .err(.unknownFormat))

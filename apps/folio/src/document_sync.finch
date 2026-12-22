@@ -186,16 +186,21 @@ impl Document {
     }
 
     /// Edits that a returning page has with another verdict than this server.
-    /// Text whose mark the page is about to send is not one of them.
-    func disputed(_ version: wisp_crdt.Version, _ void: [EditId], by own: String) -> [Saved] {
+    func disputed(_ version: wisp_crdt.Version, _ void: [EditId]) -> [Saved] {
         var theirs: [EditId: Bool] = [:]
         for id in void { theirs[id] = true }
         return self.log.filter { saved in
-            let site = saved.operation.site
-            if !version.includes(saved.operation) || saved.operation.void == (theirs[editId(saved)] ?? false) { return false }
-            let isIncomplete = saved.operation.void && site == own && version.seq(of: site) > self.text.version.seq(of: site)
-            return !(isIncomplete && self.access.hasProposals([saved]))
+            version.includes(saved.operation) && saved.operation.void != (theirs[editId(saved)] ?? false)
         }
+    }
+
+    /// Text whose mark the page is about to send may count after all. Tell the
+    /// page of it only if it does not once everything is here.
+    func settle(_ peer: Peer) {
+        guard let seat = self.seats.first(where: { seat in seat.peer.connection == peer.connection }), !seat.incomplete.isEmpty,
+        self.text.version.seq(of: peer.identity.site) >= seat.offers else { return }
+        self.seats = self.seats.map { each in if each.peer.connection == peer.connection { each.copy(incomplete: []) } else { each } }
+        self.rule(self.log.filter { saved in saved.operation.void && seat.incomplete.contains(editId(saved)) }, for: peer)
     }
 
     /// Queue the edits an editor lacks, ending with a welcome.

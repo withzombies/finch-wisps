@@ -48,6 +48,7 @@ impl Folio {
         let library = Library.over(store)
         guard let secret = options.secret else { return .ok(Folio(store: store, library: library, cluster: nil)) }
         let member = wisp_cluster.Membership.new(node: store.journal.node, secret: secret).mapError { e in f"{e!r}" }?
+        store.expectImages().mapError { e in f"cannot list the pictures: {e!r}" }?
         let trust = options.authority.map { pem in tls.TlsClientConfig.defaultWebpki().withRootCaPem(pem) }
         let cluster = wisp_cluster.Cluster.new(
             member,
