@@ -1,0 +1,45 @@
+// Reading a large result takes memory for all of it. See streaming-queries.md.
+//
+//     finchc build --release streaming-queries.finch -o /tmp/streaming-queries
+//     /usr/bin/time -l /tmp/streaming-queries whole
+//     /usr/bin/time -l /tmp/streaming-queries batches
+
+import cli
+import sql
+import sqlite
+import tempfile
+
+func whole(_ db: sqlite.SqliteDb) -> Result<Int, sql.SqlError> {
+    var total = 0
+    let ids = sql.queryAll(db, "SELECT id, body FROM t ORDER BY id", params: []) { row in row.int("id") }?
+    for id in ids { total += id }
+    return .ok(total)
+}
+
+func batches(_ db: sqlite.SqliteDb) -> Result<Int, sql.SqlError> {
+    var total = 0
+    var last = 0
+    while true {
+        let ids = sql.queryAll(db, "SELECT id, body FROM t WHERE id > ? ORDER BY id LIMIT 500", params: [.int(last)]) { row in row.int("id") }?
+        guard let end = ids.last else { return .ok(total) }
+        for id in ids { total += id }
+        last = end
+    }
+}
+
+func run(_ path: String, _ mode: String) -> Result<Int, sql.SqlError> {
+    let db = sqlite.open(path)?
+    _ = sql.exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
+    _ = sql.exec(db, "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 1000000) INSERT INTO t SELECT n, printf('%0100d', n) FROM c")?
+    return if mode == "whole" { whole(db) } else { batches(db) }
+}
+
+func main() -> Result<Void, cli.CliError> {
+    let args = cli.Command.new("streaming-queries")
+        .arg(cli.Arg.required("mode"))
+        .parseProcess()?
+    let mode = args.arg("mode")
+    let answer = tempfile.withTempDir { dir in .ok(run(f"{dir.path()}/t.db", mode)) }
+    print(f"{answer!r}")
+    return .ok(())
+}

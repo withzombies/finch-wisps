@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 are fixed**, and 5 is as intended. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and 10 are fixed**. 5 is as intended, and 10 was added on 2026-12-22. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -13,6 +13,7 @@ Found while building this repository. Each has a small program here that shows i
 | 7 | Fixed. `wisp_orm` no longer works around it |
 | 8 | Fixed for servers on the same machine. Elsewhere TLS is still needed |
 | 9 | Fixed |
+| 10 | Open |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -24,6 +25,7 @@ Found while building this repository. Each has a small program here that shows i
 | 6 | A `match` used as a statement needs arms of one type | Surprise | `match-statement-arms.finch` |
 | 7 | MySQL text columns arrive as bytes | Bug | `mysql-text-is-bytes.finch` |
 | 8 | MySQL logins need TLS until the server knows the password | Missing feature | steps below |
+| 10 | A query result cannot be read row by row | Missing feature | `streaming-queries.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -164,3 +166,9 @@ The manifest that encloses `b` is one folder above it. Finch seems to look only 
 **Suggested fix:** look from the folder of the dependency, as Cargo does.
 
 **Here:** packages in `crates/` name each other by path. Only `apps/` and the starter use `workspace = true`.
+
+## 10. A query result cannot be read row by row
+
+`query` collects every row on all three databases. One million rows from a SQLite file of 111 MB take 819 MB of memory. `streaming-queries.md` says what we need.
+
+**Here:** `each` of `wisp_orm` reads in batches by key.
