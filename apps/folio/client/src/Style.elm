@@ -23,7 +23,7 @@ type alias Wanted =
 
 inlineNames : List String
 inlineNames =
-    [ "bold", "italic", "underline", "strike", "code", "color", "highlight", "link", "image", "alt", "width" ]
+    [ "bold", "italic", "underline", "strike", "code", "color", "highlight", "link", "image", "alt", "width", "note" ]
 
 
 {-| These count only on the line break that ends a paragraph.
@@ -43,12 +43,12 @@ colours =
     [ "red", "orange", "green", "blue", "purple", "gray" ]
 
 
-{-| Whether an attribute says what is there, a picture or a cell, and not how it
+{-| Whether an attribute says what is there, a picture, a note or a cell, and not how it
 looks.
 -}
 isContent : String -> Bool
 isContent name =
-    List.member name [ "image", "alt", "width", "cell", "head" ]
+    List.member name [ "image", "alt", "width", "note", "cell", "head" ]
 
 
 isComment : String -> Bool
@@ -60,7 +60,7 @@ isComment =
 -}
 grows : String -> Bool
 grows name =
-    not (List.member name [ "link", "image", "alt", "width" ]) && not (List.member name paragraphNames) && not (isComment name)
+    not (List.member name [ "link", "image", "alt", "width", "note" ]) && not (List.member name paragraphNames) && not (isComment name)
 
 
 {-| Drop everything the editor would not have produced itself.
@@ -96,6 +96,9 @@ clean =
 
                 "width" ->
                     Content.isWidth value
+
+                "note" ->
+                    Content.isNoteEnd value
 
                 "cell" ->
                     Content.address value /= Nothing

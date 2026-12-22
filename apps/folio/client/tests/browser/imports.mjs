@@ -144,14 +144,14 @@ const fullDocument = (extra = "") => ({ name: "full.docx", type: "", data: zip({
   "word/commentsExtended.xml": xml("commentsEx", '<w15:commentEx w15:paraId="P0" w15:done="0"/><w15:commentEx w15:paraId="P1" w15:paraIdParent="P0" w15:done="0"/><w15:commentEx w15:paraId="P2" w15:done="1"/>'),
 }) });
 
-const fullLook = "ACME secret;One 😀 doubtful number here[1].;Whole;stretch;then a place and[2];Beside;In a box;x=(a+b)/2;a|b;Notes;[1] See this;and more;[2] The end;Copyright us";
+const fullLook = "ACME secret;One 😀 doubtful number here.;Whole;stretch;then a place and;Beside;In a box;x=(a+b)/2;a|b;Copyright us;See this and more;The end";
 const remarks = (page) => page.run(`[...document.querySelectorAll(".remarks .thread")].map((each) => [each.querySelector(".quote").textContent, ...[...each.querySelectorAll(".messages li")].map((one) => one.querySelector(".who").textContent + "|" + one.querySelector(".words").textContent.slice(0, 60))])`);
 
 export const nothingInAWordFileIsLost = async (world) => {
   const { ada, lin } = await pair(world, "commenter");
   await give(ada, [fullDocument()]);
   await looks(lin, fullLook);
-  await says(ada, "Its 4 comments are under your name, and each says who wrote it. Its notes are numbered and stand at the end. What was at the top and bottom of each page is now at the start and end of the text. Tracked changes were taken as accepted.");
+  await says(ada, "Its 4 comments are under your name, and each says who wrote it. Its endnotes are now footnotes. What was at the top and bottom of each page is now at the start and end of the text. Tracked changes were taken as accepted.");
   await lin.click("Comments");
   const wanted = [
     ["doubtful number", "Ada Lovelace|Grace Hopper, 1 March 2024:\nIs it?", "Ada Lovelace|Alan, 1 March 2024:\nIt is"],
@@ -161,7 +161,7 @@ export const nothingInAWordFileIsLost = async (world) => {
   assert.deepEqual((await remarks(lin)).map((each) => each.map((one) => one.replace(/\|(?:g |ng |ong )/, "|long ").slice(0, 60))), wanted.map((each) => each.map((one) => one.slice(0, 60))));
   await lin.click("1 resolved");
   await until("the resolved one", async () => (await remarks(lin)).some((each) => each[0] === "Whole stretch" && each[1].endsWith("All of it")));
-  assert.deepEqual(await ada.run(`[...document.querySelectorAll(".text a")].map((each) => each.href)`), ["https://note.test/", "https://acme.test/"]);
+  assert.deepEqual(await ada.run(`[...document.querySelectorAll(".text a")].map((each) => each.href)`), ["https://acme.test/", "https://note.test/"]);
 };
 
 export const commentsOfAFileFindTheirWords = async (world) => {
@@ -193,7 +193,7 @@ export const aFileInACellKeepsItsComments = async (world) => {
 export const notesInMarkdown = async (world) => {
   const ada = await writer(world);
   await give(ada, [file("notes.md", "A claim[^b] and[^a], not [^c].\n\n[^a]: Second *one*.\n\n    More.\n[^b]: First [link](https://x.test/)\ngoes on\n\n```\n[^d]: code\n```\n\nLast[^b]\n\n[^e]: Alone\n")]);
-  await looks(ada, "A claim[1] and[2], not [^c].;[^d]: code;Last[1];Notes;[1] First link goes on;[2] Second one.;More.;[3] Alone");
+  await looks(ada, "A claim and, not [^c].;[^d]: code;Last;;First link goes on;Second one. More.;First link goes on;Alone");
 };
 
 export const commentsComeBackFromWord = async (world) => {

@@ -142,7 +142,14 @@ summary comparison =
                 words =
                     comparison.passages
                         |> List.filter (\passage -> passage.fate == fate && passage.by == Just index && Claims.isProposed passage.attributes == proposed)
-                        |> List.map .text
+                        |> List.map
+                            (\passage ->
+                                if Dict.member "note" passage.attributes then
+                                    String.replace "￼" "" passage.text
+
+                                else
+                                    passage.text
+                            )
                         |> String.concat
 
                 -- Each picture is one character. See Rich.elm.

@@ -62,11 +62,43 @@ const tableRows = (table) => {
   return rows;
 };
 
+// The runs of a note, with its marks around them.
+const noteRuns = (paragraphs, name) => {
+  const end = (side) => ({ text: imageChar, attributes: { note: `${name}/${side}` } });
+  const written = paragraphs.filter((each) => each.runs.length);
+  return [end("open"), ...written.flatMap(({ runs }, index) => (index ? [{ text: " ", attributes: {} }, ...runs] : runs)), end("close")];
+};
+
+// Other programs keep notes at the end, and link to them from their numbers.
+// Bring each to its place. The names are those of Word, Google Docs and what the
+// standard for books calls them, which pandoc and our own files use.
+const bringNotes = (body) => {
+  const spent = new Set();
+  for (const link of body.querySelectorAll('a[href^="#"]')) {
+    const name = link.getAttribute("href").slice(1);
+    if (link.getAttribute("role") !== "doc-noteref" && !/^_?(?:ftn|ftnt|edn)\d+$/.test(name)) continue;
+    const found = body.querySelector(`[id="${CSS.escape(name)}"], a[name="${CSS.escape(name)}"]`);
+    const target = found?.closest("li, p, aside, div");
+    if (!target || target.contains(link)) continue;
+    const note = body.ownerDocument.createElement("span");
+    note.dataset.note = "";
+    const copy = target.cloneNode(true);
+    for (const back of copy.querySelectorAll('a[role="doc-backlink"], a.footnote-back, a[href^="#_ftnref"], a[href^="#_ednref"], a[href^="#ftnt_ref"]')) back.remove();
+    note.append(...copy.childNodes);
+    (link.closest("sup") ?? link).replaceWith(note);
+    spent.add(target);
+  }
+  for (const target of spent) target.remove();
+  for (const each of body.querySelectorAll('[role="doc-endnotes"], .footnotes')) if (spent.size && !each.querySelector("li, p")) each.remove();
+};
+
 // Parsed in a document of its own, where nothing runs and nothing loads.
 const fromHtml = (html) => {
   let paragraphs = [];
   let tables = 0;
+  let notes = 0;
   let inCell = false;
+  let inNote = false;
   let runs = [];
   let style = {};
   const finish = (always) => {
@@ -89,6 +121,8 @@ const fromHtml = (html) => {
   const walk = (node, attributes, exact, list, depth) => {
     if (node.nodeType === Node.TEXT_NODE) return add(node.data, attributes, exact);
     if (node.nodeType !== Node.ELEMENT_NODE || ignoredTags.has(node.nodeName.toUpperCase())) return;
+    if ("noteEdge" in node.dataset) return;
+    if ("note" in node.dataset && takeNote(node, attributes)) return;
     if (node.nodeName === "BR") return finish(true);
     if (node.nodeName === "IMG") { const picture = pictureRun(node); if (picture) runs.push({ ...picture, attributes: { ...attributes, ...picture.attributes } }); return; }
     if (node.nodeName === "TABLE" && !inCell && takeTable(node, attributes)) return;
@@ -110,6 +144,20 @@ const fromHtml = (html) => {
       if (node.nodeName === "TR" && child.nodeType === Node.ELEMENT_NODE && child.nextElementSibling) add(inCell ? " " : "\t", {}, !inCell);
     }
     if (isBlock) { finish(false); style = outer; }
+  };
+  // A note is one line, so its paragraphs are joined.
+  const takeNote = (node, attributes) => {
+    if (inNote) return false;
+    const outer = { paragraphs, runs, style, inCell };
+    ({ paragraphs, runs, style, inCell } = { paragraphs: [], runs: [], style: {}, inCell: true });
+    inNote = true;
+    for (const child of node.childNodes) walk(child, attributes, false, null, 0);
+    finish(false);
+    inNote = false;
+    const words = noteRuns(paragraphs, `p${notes++}`);
+    ({ paragraphs, runs, style, inCell } = outer);
+    runs.push(...words);
+    return true;
   };
   // Each cell becomes paragraphs that name it. The names are only for this one
   // paste, since Tables.elm gives every table that arrives new ones.
@@ -143,7 +191,9 @@ const fromHtml = (html) => {
     paragraphs.push(...made);
     return true;
   };
-  walk(new DOMParser().parseFromString(html, "text/html").body, {}, false, null, 0);
+  const { body } = new DOMParser().parseFromString(html, "text/html");
+  bringNotes(body);
+  walk(body, {}, false, null, 0);
   finish(false);
   return paragraphs;
 };

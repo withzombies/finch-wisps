@@ -39,6 +39,7 @@ type Action
     | Table Command
     | FillCell String
     | Drop Pasted
+    | InsertNote
 
 
 {-| What the table menu offers. These go by the cells that are selected.

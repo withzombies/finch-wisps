@@ -12,6 +12,7 @@ formed. A record that makes no sense is left out.
 import Dict exposing (Dict)
 import Json.Decode as Decode
 import Json.Encode as Encode
+import Notes
 import Operation exposing (Edge(..), Operation)
 import Style
 import Text exposing (Drawing, Records, Text)
@@ -102,10 +103,10 @@ places drawing =
                             (\place ->
                                 case place of
                                     Just { position, quote } ->
-                                        Just { position = position, quote = quote ++ piece.text }
+                                        Just { position = position, quote = quote ++ Notes.words piece.attributes piece.text }
 
                                     Nothing ->
-                                        Just { position = at, quote = piece.text }
+                                        Just { position = at, quote = Notes.words piece.attributes piece.text }
                             )
                             known
 

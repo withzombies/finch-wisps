@@ -63,20 +63,15 @@ let maxExportHeft = 33_554_432
 /// the document: one mark can put a long address on a million lines, and a file
 /// has to repeat it on each.
 func heft(_ blocks: [Block]) -> Int {
-    blocks.reduce(0) { total, block in
-        match block {
-            case let .paragraph(paragraph) => total + heft(of: paragraph)
-            case let .table(table) => table.rows.flatMap { row in row.flatMap { cell in cell } }
-                .reduce(total) { sum, paragraph in sum + heft(of: paragraph) }
-        }
-    }
+    paragraphsIn(blocks).reduce(0) { total, paragraph in total + 50 + heft(of: paragraph.content) }
 }
 
-func heft(of paragraph: Paragraph) -> Int {
-    paragraph.content.reduce(50) { total, inline in
+func heft(of content: [Inline]) -> Int {
+    content.reduce(0) { total, inline in
         match inline {
             case let .text(words, attributes) => total + 50 + words.utf8.count + (attributes["link"] ?? "").utf8.count
             case let .image(_, attributes) => total + 500 + 2 * (attributes["alt"] ?? "").utf8.count + (attributes["link"] ?? "").utf8.count
+            case let .note(_, words) => total + 400 + heft(of: words)
         }
     }
 }
@@ -110,12 +105,9 @@ pub func picturesIn(_ blocks: [Block], allowed: [String], from images: Images) -
     for hash in allowed { permitted[hash] = true }
     var found: [String: Picture] = [:]
     var total = 0
-    for block in blocks {
-        let paragraphs = match block {
-            case let .paragraph(paragraph) => [paragraph]
-            case let .table(table) => table.rows.flatMap { row in row.flatMap { cell in cell } }
-        }
-        for inline in paragraphs.flatMap({ paragraph in paragraph.content }) {
+    for paragraph in paragraphsIn(blocks) {
+        let inside = paragraph.content.flatMap { inline in if case let .note(_, words) = inline { words } else { [inline] } }
+        for inline in inside {
             guard case let .image(mark, _) = inline else { continue }
             if permitted[mark.hash].isNone { continue }
             if found[mark.hash].isNone {

@@ -22,6 +22,7 @@ import Editor.Sharing as Sharing
 import Editor.Surface as Surface exposing (Event(..))
 import Editor.Toolbar as Toolbar
 import Editor.Wire as Wire exposing (apply)
+import Notes
 import Ports
 import Rewind
 import Route
@@ -316,7 +317,7 @@ startComment model =
                         Comments.around from to shown
 
                     ( remarks, cmd ) =
-                        Remarks.start edges.from edges.to (Text.slice from (to - from) shown) model.remarks
+                        Remarks.start edges.from edges.to (Notes.quote from to shown) model.remarks
                 in
                 ( { model | panel = Just Remarks, remarks = remarks }, Cmd.map RemarksSaid cmd )
 

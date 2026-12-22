@@ -29,7 +29,7 @@ const makePicture = ({ image, attributes }) => {
 
 // One run as a node. Text is only ever set as text, never parsed.
 const makeRun = (run) => {
-  const text = run.image ? makePicture(run) : document.createTextNode(run.text);
+  const text = run.image ? makePicture(run) : isWhole(run) ? makeNoteMark(run) : document.createTextNode(run.text);
   let node = text;
   const wrap = (tag, className) => {
     const element = document.createElement(tag);
@@ -70,8 +70,9 @@ const makeRun = (run) => {
   return { node, text, key: run.key };
 };
 
-const styleParagraph = (element, { block, align, indent, suggested, restyled }) => {
+const styleParagraph = (element, { block, align, indent, suggested, restyled, note, number }) => {
   element.className = ["bullet", "number"].includes(block) ? block : "";
+  if (note) { element.className = "note"; element.dataset.number = number; } else delete element.dataset.number;
   const isListed = element.className !== "";
   if (restyled) element.classList.add("change", `peer-${(parseInt(restyled, 10) || 0) % 8}`);
   if (isListed) element.setAttribute("role", "listitem"); else element.removeAttribute("role");
@@ -104,14 +105,15 @@ const fillParagraph = (element, old, next) => {
   const after = tail ? old[old.length - tail].node : null;
   for (const { node } of middle) element.insertBefore(node, after);
   next.nodes = [...old.slice(0, head), ...middle, ...(tail ? old.slice(-tail) : [])];
-  next.nodes.forEach(({ text }, index) => { if (!runs[index].image && text.data !== runs[index].text) text.data = runs[index].text; });
+  next.nodes.forEach(({ text }, index) => { if (!isWhole(runs[index]) && text.data !== runs[index].text) text.data = runs[index].text; });
   if (!runs.length) element.append(document.createElement("br"));
 };
 
 const drawList = (block, old, spoiled) => {
   block.element = old?.element ?? document.createElement("div");
-  block.element.className = "list";
+  block.element.className = block.notes ? "list notes" : "list";
   block.element.setAttribute("role", "list");
+  if (block.notes) block.element.setAttribute("aria-label", "Notes"); else block.element.removeAttribute("aria-label");
   drawBlocks(block.element, old?.paragraphs ?? [], block.paragraphs, spoiled);
 };
 
@@ -163,15 +165,16 @@ const restoreOrder = (root, content) => {
   if (wanted.length !== root.childNodes.length || wanted.some((element, index) => root.childNodes[index] !== element)) root.replaceChildren(...wanted);
 };
 
-// What counts towards a position: text, and pictures as one character each.
+// What counts towards a position: text, pictures and the numbers of notes.
 const countable = (element) => {
-  const accept = (node) => (node.nodeType === Node.TEXT_NODE || node.localName === "img" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP);
+  const accept = (node) => (node.nodeType === Node.TEXT_NODE || node.localName === "img" || node.atom ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP);
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, accept);
   const found = [];
   while (walker.nextNode()) found.push(walker.currentNode);
   return found;
 };
 const textOf = (node) => (node.nodeType === Node.TEXT_NODE ? node.data : imageChar);
+const sizeOf = (node) => (node.nodeType === Node.TEXT_NODE ? scalarCount(node.data) : node.atom ? node.size : 1);
 
 // The document position of a DOM place, or null when it is outside the text.
 const positionOf = (root, content, node, offset) => {
@@ -194,7 +197,7 @@ const positionOf = (root, content, node, offset) => {
     const isBefore = next ? next.compareDocumentPosition(each) & Node.DOCUMENT_POSITION_PRECEDING
       : node.contains(each) || node.compareDocumentPosition(each) & Node.DOCUMENT_POSITION_PRECEDING;
     if (!isBefore) break;
-    count += scalarCount(textOf(each));
+    count += sizeOf(each);
   }
   return paragraph.start + Math.min(paragraph.size, count);
 };
@@ -205,12 +208,13 @@ const pointAt = (content, position) => {
   let index = content.indexAt(position);
   const wanted = content.paragraphs[index];
   while (index > 0 && !content.paragraphs[index].element) index--;
-  const paragraph = content.paragraphs[index].element ? content.paragraphs[index] : content.visible[0];
-  let left = paragraph === wanted ? Math.min(position - paragraph.start, paragraph.size) : paragraph === content.visible[0] && index === 0 ? 0 : paragraph.size;
+  const note = content.noteAt(position);
+  const paragraph = note?.element ? note : content.paragraphs[index].element ? content.paragraphs[index] : content.visible[0];
+  let left = paragraph === note ? position - note.start : paragraph === wanted ? Math.min(position - paragraph.start, paragraph.size) : paragraph === content.visible[0] && index === 0 ? 0 : paragraph.size;
   for (const [place, { text }] of paragraph.nodes.entries()) {
-    const isImage = text.nodeType !== Node.TEXT_NODE;
-    const size = isImage ? 1 : scalarCount(text.data);
-    if (left <= size && (left > 0 || place === 0)) return isImage ? [text.parentNode, [...text.parentNode.childNodes].indexOf(text) + left] : [text, unitsFor(text.data, left)];
+    const isText = text.nodeType === Node.TEXT_NODE;
+    const { size } = paragraph.runs[place];
+    if (left <= size && (left > 0 || place === 0)) return !isText ? [text.parentNode, [...text.parentNode.childNodes].indexOf(text) + Math.min(left, 1)] : [text, unitsFor(text.data, left)];
     left -= size;
   }
   return [paragraph.element, 0];
@@ -242,7 +246,7 @@ const caretBox = (content, position) => {
   const [node, offset] = pointAt(content, position);
   const box = rangeBetween(content, position, position).getClientRects()[0];
   if (box && box.height) return box;
-  const beside = [node.childNodes[offset - 1], node.childNodes[offset]].findIndex((each) => each?.localName === "img");
+  const beside = [node.childNodes[offset - 1], node.childNodes[offset]].findIndex((each) => each?.localName === "img" || each?.atom);
   if (beside >= 0) {
     const picture = node.childNodes[offset - 1 + beside].getBoundingClientRect();
     return new DOMRect(beside ? picture.left : picture.right, picture.top, 0, picture.height);

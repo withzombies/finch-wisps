@@ -15,12 +15,20 @@
 // 5. A row, column or table that was removed stays hidden while it is empty. If
 //    someone was writing in it at that moment it is shown, so no words vanish.
 // 6. The first row shown is a header when any paragraph in it has `head`.
+//
+// Notes have a rule of their own, which all three follow as well. An opening
+// mark goes with the next closing mark of its name in the same paragraph, unless
+// another opening mark comes first. What is between them is the note. A mark on
+// its own shows nothing, and the words beside it are ordinary text. Notes are
+// numbered in the order of the page.
 
 import wisp_crdt
 
 pub enum Inline: Equatable, Debug {
     case text(String, [String: String])
     case image(ImageMark, [String: String])
+    /// The number of a footnote, and what it says. No note is inside another.
+    case note(Int, [Inline])
 }
 
 pub struct Paragraph: Equatable, Debug {
@@ -62,34 +70,112 @@ pub func layout(_ rendered: wisp_crdt.Rendered, gone: [String]) -> [Block] {
             blocks = blocks.appending(.paragraph(paragraph))
         }
     }
-    return blocks
+    return numbered(blocks)
 }
 
 func paragraphs(_ rendered: wisp_crdt.Rendered) -> [Paragraph] {
     var found: [Paragraph] = []
-    var content: [Inline] = []
+    var content: [Fragment] = []
     for run in rendered.runs {
         for (index, line) in run.text.split(separator: "\n").enumerated() {
             if index > 0 {
-                found = found.appending(Paragraph(content: content, style: run.attributes))
+                found = found.appending(Paragraph(content: folded(content), style: run.attributes))
                 content = []
             }
-            if !line.isEmpty { content = content.appending(contentsOf: inlines(line, run.attributes)) }
+            if !line.isEmpty { content = content.appending(contentsOf: parts(line, run.attributes)) }
         }
     }
-    return found.appending(Paragraph(content: content, style: rendered.ending.removing("cell")))
+    return found.appending(Paragraph(content: folded(content), style: rendered.ending.removing("cell")))
 }
 
-func inlines(_ line: String, _ attributes: [String: String]) -> [Inline] {
-    guard let mark = imageMark(attributes["image"]), line.contains(imageScalar) else {
-        return [.text(line, attributes)]
+// A piece of a line, before notes are put together.
+enum Fragment {
+    case shown(Inline)
+    case end(NoteMark)
+}
+
+func parts(_ line: String, _ attributes: [String: String]) -> [Fragment] {
+    if !line.contains(imageScalar) { return [.shown(.text(line, attributes))] }
+    let standing: Fragment? = if let mark = noteMark(attributes["note"]) {
+        .some(.end(mark))
+    } else {
+        imageMark(attributes["image"]).map { mark in Fragment.shown(.image(mark, attributes)) }
     }
-    var found: [Inline] = []
+    guard let standing else { return [.shown(.text(line, attributes))] }
+    var found: [Fragment] = []
     for (index, words) in line.split(separator: imageScalar).enumerated() {
-        if index > 0 { found = found.appending(.image(mark, attributes)) }
-        if !words.isEmpty { found = found.appending(.text(words, attributes)) }
+        if index > 0 { found = found.appending(standing) }
+        if !words.isEmpty { found = found.appending(.shown(.text(words, attributes))) }
     }
     return found
+}
+
+func folded(_ parts: [Fragment]) -> [Inline] {
+    var found: [Inline] = []
+    var open: String? = nil
+    var from = 0
+    for part in parts {
+        match part {
+            case let .shown(inline) => { found = found.appending(inline) }
+            // One that opens inside another takes its place.
+            case let .end(mark) if mark.opens => {
+                open = .some(mark.name)
+                from = found.count
+            }
+            case let .end(mark) if open == .some(mark.name) => {
+                found = found.prefix(from).appending(.note(0, found.dropFirst(from)))
+                open = nil
+            }
+            case .end(_) => {}
+        }
+    }
+    return found
+}
+
+func numbered(_ blocks: [Block]) -> [Block] {
+    if !hasNotes(blocks) { return blocks }
+    var next = 0
+    let number = { (paragraph: Paragraph) -> Paragraph in
+        var content: [Inline] = []
+        for inline in paragraph.content {
+            if case let .note(_, words) = inline {
+                next += 1
+                content = content.appending(.note(next, words))
+            } else {
+                content = content.appending(inline)
+            }
+        }
+        return Paragraph(content: content, style: paragraph.style)
+    }
+    return blocks.map { block in
+        match block {
+            case let .paragraph(paragraph) => .paragraph(number(paragraph))
+            case let .table(table) => .table(Table(rows: table.rows.map { row in row.map { cell in cell.map(number) } }, hasHeader: table.hasHeader))
+        }
+    }
+}
+
+/// Every paragraph in the order of the page, those in tables included.
+func paragraphsIn(_ blocks: [Block]) -> [Paragraph] {
+    blocks.flatMap { block in
+        match block {
+            case let .paragraph(paragraph) => [paragraph]
+            case let .table(table) => table.rows.flatMap { row in row.flatMap { cell in cell } }
+        }
+    }
+}
+
+func hasNotes(_ blocks: [Block]) -> Bool {
+    paragraphsIn(blocks).contains(where: { paragraph in
+        paragraph.content.contains(where: { inline in if case .note(_, _) = inline { true } else { false } })
+    })
+}
+
+/// What the notes say, first to last. Their numbers begin at 1.
+func notesIn(_ blocks: [Block]) -> [[Inline]] {
+    paragraphsIn(blocks).flatMap { paragraph in
+        paragraph.content.compactMap { inline in if case let .note(_, words) = inline { .some(words) } else { nil } }
+    }
 }
 
 func tabulate(_ cells: [(CellMark, Paragraph)], _ removed: [String: Bool]) -> Table? {

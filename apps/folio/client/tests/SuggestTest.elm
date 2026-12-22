@@ -137,7 +137,7 @@ type alias World =
 
 actions : List Action
 actions =
-    [ Insert "a", Insert "bc", Insert "x\ny", Split, Remove, Backspace, RemoveForward, Toggle "bold", Set "color" (Just "red"), ToggleBlock "bullet", SetBlock "block" (Just "h1"), Indent 1, SetLink (Just "https://x.test/"), Paste { runs = [ { text = "p", attributes = Dict.singleton "italic" "on" }, { text = "\n", attributes = Dict.singleton "block" "h2" }, { text = "q", attributes = Dict.empty } ], ending = Dict.empty } ]
+    [ Insert "a", Insert "bc", Insert "x\ny", Split, Remove, Backspace, RemoveForward, Paste { runs = [ { text = "￼", attributes = Dict.singleton "note" "n/open" }, { text = "w", attributes = Dict.empty }, { text = "￼", attributes = Dict.singleton "note" "n/close" } ], ending = Dict.empty }, Toggle "bold", Set "color" (Just "red"), ToggleBlock "bullet", SetBlock "block" (Just "h1"), Indent 1, SetLink (Just "https://x.test/"), Paste { runs = [ { text = "p", attributes = Dict.singleton "italic" "on" }, { text = "\n", attributes = Dict.singleton "block" "h2" }, { text = "q", attributes = Dict.empty } ], ending = Dict.empty } ]
 
 
 range_ : Fuzzer Range

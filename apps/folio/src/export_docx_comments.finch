@@ -76,23 +76,29 @@ func steps(_ blocks: [Block]) -> [[String: String]] {
     let blank = Paragraph(content: [], style: [:])
     var afterTable = false
     for block in blocks {
-        let paragraphs = match block {
-            case let .paragraph(paragraph) => [paragraph]
-            case let .table(table) => (if afterTable { [blank] } else { [] })
-                .appending(contentsOf: table.rows.flatMap { row in row.flatMap { cell in cell } })
-        }
-        afterTable = if case .table(_) = block { true } else { false }
+        let isTable = if case .table(_) = block { true } else { false }
+        let paragraphs = (if afterTable && isTable { [blank] } else { [] }).appending(contentsOf: paragraphsIn([block]))
+        afterTable = isTable
         for paragraph in paragraphs {
             for inline in paragraph.content {
                 found = found.appending(match inline {
-                    case let .text(_, attributes) => attributes
-                    case let .image(_, attributes) => attributes
+                    // A comment inside a note is shown at its number.
+                    case let .note(_, words) => words.reduce([:]) { all, word in overlaid(all, attributesOf(word)) }
+                    case _ => attributesOf(inline)
                 })
             }
             found = found.appending(paragraph.style)
         }
     }
     return found
+}
+
+func attributesOf(_ inline: Inline) -> [String: String] {
+    match inline {
+        case let .text(_, attributes) => attributes
+        case let .image(_, attributes) => attributes
+        case .note(_, _) => [:]
+    }
 }
 
 /// About how much the comments come to. A line is short to write and long in XML.

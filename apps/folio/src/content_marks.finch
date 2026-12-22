@@ -7,6 +7,7 @@
 //   image   on U+FFFC: "<hash>-<width>x<height>", the file and its size in pixels
 //   alt     on the same character: what the picture shows, in words
 //   width   on the same character: how wide to draw it, in pixels
+//   note    on U+FFFC: "<name>/open" or "<name>/close", around a footnote's words
 //   cell    on a line break: "<table>/<row>/<column>"
 //   head    on a line break: "on" in the first row, when that row is a header
 //
@@ -15,13 +16,19 @@
 
 import strings
 
-/// The character that stands for an image.
+/// The character that stands for an image, or for either end of a note.
 let imageScalar = "\u{FFFC}"
 
 pub struct ImageMark: Equatable, Debug {
     pub let hash: String
     pub let width: Int
     pub let height: Int
+}
+
+/// One end of a footnote. Its words stand in the text where its number shows.
+struct NoteMark: Equatable, Debug {
+    let name: String
+    let opens: Bool
 }
 
 pub struct CellMark: Equatable, Debug {
@@ -33,12 +40,13 @@ pub struct CellMark: Equatable, Debug {
 /// Whether `value` makes sense for an attribute from this file. Nil when the
 /// attribute is not one of them. Clearing one is always fine.
 func isContentMark(_ name: String, _ value: String?) -> Bool? {
-    guard ["image", "alt", "width", "cell", "head"].contains(name) else { return nil }
+    guard ["image", "alt", "width", "note", "cell", "head"].contains(name) else { return nil }
     if value.isNone { return .some(true) }
     return .some(match name {
         case "image" => imageMark(value).isSome
         case "alt" => (value ?? "").utf8.count <= 2000
         case "width" => imageWidth(value).isSome
+        case "note" => noteMark(value).isSome
         case "cell" => cellMark(value).isSome
         case _ => value == .some("on")
     })
@@ -65,6 +73,14 @@ func imageMark(_ value: String?) -> ImageMark? {
 func imageWidth(_ value: String?) -> Int? {
     guard let value, let width = small(value), width >= 16, width <= 4000 else { return nil }
     return .some(width)
+}
+
+func noteMark(_ value: String?) -> NoteMark? {
+    guard let value else { return nil }
+    if value.utf8.count > 46 { return nil }
+    let parts = value.split(separator: "/")
+    if parts.count != 2 || !isTableName(parts[0]) || (parts[1] != "open" && parts[1] != "close") { return nil }
+    return .some(NoteMark(name: parts[0], opens: parts[1] == "open"))
 }
 
 func cellMark(_ value: String?) -> CellMark? {

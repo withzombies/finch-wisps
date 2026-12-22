@@ -76,7 +76,7 @@ func badMarksAreOrdinaryParagraphs() {
 @Test
 func editorsMaySetOnlySensibleValues() {
     let hash = "0123456789abcdef".repeating(4)
-    let good = [("image", hash + "-800x600"), ("alt", "A bird"), ("alt", ""), ("width", "320"), ("cell", "t-1/r/c"), ("head", "on")]
+    let good = [("image", hash + "-800x600"), ("alt", "A bird"), ("alt", ""), ("width", "320"), ("note", "n/open"), ("cell", "t-1/r/c"), ("head", "on")]
     let bad = [
         ("image", hash), ("image", hash + "-0x600"), ("image", hash + "-800x99999999999999999999"), ("image", hash + "-800x600x2"), ("image", hash.uppercased() + "-8x6"),
         ("alt", "x".repeating(2001)), ("width", "0"), ("width", "-5"), ("width", "9999999999999999999999"), ("width", "+100"), ("cell", "t/r"), ("cell", "t/../c"), ("head", "yes"),

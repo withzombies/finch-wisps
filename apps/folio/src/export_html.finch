@@ -13,6 +13,7 @@ pre, code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.
 table { border-collapse: collapse; width: 100%; margin: 1em 0; } td, th { border: 1px solid #a9b2b6; padding: 0.4em 0.6em; vertical-align: top; text-align: start; }
 td > :first-child, th > :first-child { margin-top: 0; } td > :last-child, th > :last-child { margin-bottom: 0; }
 .bare { list-style: none; } .red { color: #b3261e; } .orange { color: #a14f00; } .green { color: #1f6d38; } .blue { color: #1d5fb0; } .purple { color: #6a47b8; } .gray { color: #626d72; }
+sup { line-height: 0; } section { margin-top: 3rem; border-top: 1px solid #a9b2b6; font-size: 0.875em; }
 mark { color: #1d2426; } mark.red { background: #fbd9d5; } mark.orange { background: #fde0bf; } mark.green { background: #d3efd8; } mark.blue { background: #d5e6fb; } mark.purple { background: #e6dcfa; } mark.gray { background: #e2e6e8; }
 @media print { body { max-width: none; margin: 0; } tr, img { break-inside: avoid; } }
 """
@@ -27,8 +28,24 @@ func htmlFile(_ draft: Draft) -> String {
         title: printable(draft.title),
         language: "",
         head: [policy, html.element("style", html.raw(htmlStyle))],
-        body: htmlBlocks(draft.blocks, draft.pictures)
+        body: html.group([htmlBlocks(draft.blocks, draft.pictures), htmlNotes(draft)])
     ).render()
+}
+
+// The roles are what screen readers and other programs know notes by.
+func htmlNotes(_ draft: Draft) -> html.Html {
+    let notes = notesIn(draft.blocks)
+    if notes.isEmpty { return html.nothing() }
+    let items = notes.enumerated().map { pair in
+        let back = html.a(html.text("↩")).href("#noted-\(pair.0 + 1)")
+            .attr("role", "doc-backlink")
+            .attr("aria-label", "Back to the text")
+        return html.li(html.group([htmlInline(pair.1, draft.pictures), html.text(" "), back]))
+            .attr("id", "note-\(pair.0 + 1)")
+            .attr("dir", "auto")
+    }
+    return html.element("section", html.ol(items)).attr("role", "doc-endnotes")
+        .attr("aria-label", "Notes")
 }
 
 // Line breaks between paragraphs, for whoever reads the source.
@@ -207,6 +224,9 @@ func htmlInline(_ content: [Inline], _ pictures: [String: Picture]) -> html.Html
                     .attr("height", "\(height)")
                 return wrapped(image, attributes)
             }
+            case let .note(number, _) => html.element("sup", html.a(html.text("\(number)")).href("#note-\(number)")
+                    .attr("id", "noted-\(number)")
+                    .attr("role", "doc-noteref"))
         }
     })
 }

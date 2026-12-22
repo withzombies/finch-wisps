@@ -89,6 +89,7 @@ class FolioEditor extends HTMLElement {
     if (this.scrambled) for (const block of old.drawn) if (block.table || block.list) this.spoiled.add(block);
     drawBlocks(this.root, old?.drawn ?? [], next.drawn, this.spoiled);
     if (this.scrambled) restoreOrder(this.root, next);
+    numberNotes(next);
     this.spoiled.clear();
     this.scrambled = false;
     this.shown = next;
@@ -128,9 +129,28 @@ class FolioEditor extends HTMLElement {
     const anchor = positionOf(this.root, this.shown, selection.anchorNode, selection.anchorOffset);
     const head = positionOf(this.root, this.shown, selection.focusNode, selection.focusOffset);
     if (anchor === null || head === null) return quietly || this.fillCell();
-    this.selection = { anchor, head };
+    this.selection = this.withinOne(anchor, head);
     this.markPicked();
     if (!quietly) this.report();
+  }
+
+  // The notes are drawn at the end, but their words stand elsewhere. So a
+  // selection from the text into them goes to the end of the text, which is also
+  // what selecting everything means, and one that began in a note stays there.
+  withinOne(anchor, head) {
+    const [from, to] = [this.shown.noteAt(anchor), this.shown.noteAt(head)];
+    if (from === to) return { anchor, head };
+    if (!from) return { anchor, head: this.shown.size };
+    const all = this.shown.notes.map(({ note }) => note);
+    return { anchor, head: !to || all.indexOf(to) < all.indexOf(from) ? from.start : from.start + from.size };
+  }
+
+  goTo(position) {
+    this.selection = { anchor: position, head: position };
+    this.focusText();
+    this.markPicked();
+    this.keepInView();
+    this.report();
   }
 
   // Make the cell that the caret is in, when no one has written there yet. False
@@ -175,11 +195,11 @@ class FolioEditor extends HTMLElement {
   pickedImage() {
     const { from, to } = this.range();
     if (!this.selection || to - from !== 1) return null;
-    const paragraph = this.shown.paragraphs[this.shown.indexAt(from)];
+    const paragraph = this.shown.holderAt(from);
     let at = paragraph.start;
     for (const [index, run] of paragraph.runs.entries()) {
       if (at === from && run.image) return paragraph.nodes[index]?.text ?? null;
-      at += scalarCount(run.text);
+      at += run.size;
     }
     return null;
   }
@@ -303,7 +323,9 @@ class FolioEditor extends HTMLElement {
       const clean = cleanText(text);
       if (clean) this.intend("insert", inputType === "insertText" && !aimed ? range : aimed ?? range, { text: clean });
     } else if (inputType === "insertParagraph" || inputType === "insertLineBreak") {
-      this.intend("split", range);
+      const note = this.shown.noteAt(range.from);
+      // A note is one line, so Enter ends it and goes back to the text.
+      if (note) this.goTo(note.start + note.size + 1); else this.intend("split", range);
     } else if (inputType.startsWith("delete")) {
       this.erase(inputType, range, aimed);
     } else if (inputType === "historyUndo" || inputType === "historyRedo") {
@@ -328,16 +350,23 @@ class FolioEditor extends HTMLElement {
     const suggesting = this.kind === "suggest";
     const at = suggesting ? this.shown.pastRemovals(range.from, back ? -1 : 1) : range.from;
     const ahead = suggesting ? "remove-forward" : "remove";
-    const paragraph = this.shown.paragraphs[this.shown.indexAt(at)];
+    const paragraph = this.shown.holderAt(at);
     const text = paragraphText(paragraph);
-    const split = unitsFor(text, at - paragraph.start);
+    const here = toPage(paragraph, at - paragraph.start);
+    const split = unitsFor(text, here);
+    if (paragraph.style.note) {
+      // Deleting in an empty note removes it, and otherwise its ends hold.
+      if (!paragraph.size) return this.intend("remove", { from: at - 1, to: at + 1 });
+      if (at === (back ? paragraph.start : paragraph.start + paragraph.size)) return;
+      if (aimed) aimed = { from: Math.max(aimed.from, paragraph.start), to: Math.min(aimed.to, paragraph.start + paragraph.size) };
+    }
     if (back) {
       if (at === paragraph.start) return this.intend("backspace", { from: Math.max(0, at - 1), to: at });
-      if (/Content/.test(inputType) || !aimed || aimed.from >= at) return this.intend("backspace", { from: at - characterBefore(text.slice(0, split)), to: at });
+      if (/Content/.test(inputType) || !aimed || aimed.from >= at) return this.intend("backspace", { from: paragraph.start + toDocument(paragraph, here - characterBefore(text.slice(0, split))), to: at });
       return this.intend("remove", { from: aimed.from, to: at });
     }
     if (at === paragraph.start + paragraph.size) return this.intend(ahead, { from: at, to: Math.min(this.shown.size, at + 1) });
-    if (/Content/.test(inputType) || !aimed || aimed.to <= at) return this.intend(ahead, { from: at, to: at + characterAfter(text.slice(split)) });
+    if (/Content/.test(inputType) || !aimed || aimed.to <= at) return this.intend(ahead, { from: at, to: paragraph.start + toDocument(paragraph, here + characterAfter(text.slice(split))) });
     this.intend(ahead, { from: at, to: aimed.to });
   }
 
@@ -351,6 +380,7 @@ class FolioEditor extends HTMLElement {
     if (event.key !== "Shift") this.leaving = false;
     if (event.key === "Tab" && this.kind !== "read") {
       this.readSelection(true);
+      if (this.shown.noteAt(this.range().from)) return;
       if (placeInTable(this.shown, this.range().from)) return done(() => this.moveCell(event.shiftKey ? -1 : 1));
       const { block, indent } = this.shown.paragraphs[this.shown.indexAt(this.range().from)].style;
       // Elsewhere Tab leaves the text, so nobody is trapped in it.
@@ -362,16 +392,32 @@ class FolioEditor extends HTMLElement {
       const digit = /^Digit([0-3])$/.exec(event.code)?.[1];
       if (digit) done(() => this.intend("block", this.range(), { value: digit === "0" ? null : `h${digit}` }));
       else if (event.code === "KeyM") done(() => this.ask("comment"));
+      else if (event.code === "KeyF" && this.kind !== "read") done(() => this.addNote());
       return;
     }
     const inline = event.shiftKey ? { x: "strike" }[key] : { b: "bold", i: "italic", u: "underline", e: "code" }[key];
     const block = event.shiftKey && { Digit7: "number", Digit8: "bullet", Digit9: "quote" }[event.code];
     if (inline) done(() => this.intend("toggle", this.range(), { value: inline }));
     else if (block) done(() => this.intend("toggle-block", this.range(), { value: block }));
+    else if (key === "a" && !event.shiftKey) done(() => this.selectAll());
     else if (key === "z") done(() => this.ask(event.shiftKey ? "redo" : "undo"));
     else if (key === "y" && !isMac) done(() => this.ask("redo"));
     else if (key === "k" && !event.shiftKey) done(() => { this.report(); this.ask("link"); });
     else if (key === "s") done(() => {});
+  }
+
+  // Everything in the note that the caret is in, or else the whole text.
+  selectAll() {
+    const note = this.selection && this.shown.noteAt(this.selection.head);
+    this.selection = note ? { anchor: note.start, head: note.start + note.size } : { anchor: 0, head: this.shown.size };
+    this.placeSelection();
+    this.markPicked();
+    this.report();
+  }
+
+  addNote() {
+    this.intend("note", this.range());
+    this.keepInView();
   }
 
   // --- Composition, and anything else the browser does to the text itself
@@ -413,15 +459,15 @@ class FolioEditor extends HTMLElement {
     // Positions in the text on the page, which leaves out removed rows.
     const starts = [];
     let size = 0;
-    for (const paragraph of visible) { starts.push(size); size += paragraph.size + 1; }
+    for (const paragraph of visible) { starts.push(size); size += pageSize(paragraph) + 1; }
     const caret = this.range().from;
-    const here = Math.max(0, visible.findIndex((paragraph) => caret >= paragraph.start && caret <= paragraph.start + paragraph.size));
+    const here = Math.max(0, visible.indexOf(this.shown.holderAt(caret)));
     const place = (offset) => {
       let index = starts.length - 1;
       while (index > 0 && starts[index] > offset) index--;
-      return visible[index].start + offset - starts[index];
+      return visible[index].start + toDocument(visible[index], offset - starts[index]);
     };
-    const splice = spliceBetween(visible.map(paragraphText).join("\n"), this.lines().join("\n"), starts[here] + Math.max(0, caret - visible[here].start));
+    const splice = spliceBetween(visible.map(paragraphText).join("\n"), this.lines().join("\n"), starts[here] + toPage(visible[here], Math.max(0, caret - visible[here].start)));
     const from = place(splice.from);
     const to = Math.max(from, place(splice.to));
     const waiting = this.waiting;
@@ -494,6 +540,11 @@ class FolioEditor extends HTMLElement {
   }
 
   onclick(event) {
+    const mark = event.target.atom && this.shown.notes.find(({ holder, run }) => holder.nodes[holder.runs.indexOf(run)]?.text === event.target);
+    if (mark && getSelection().isCollapsed) return this.goTo(mark.note.start + mark.note.size);
+    // The number before a note leads back to its place in the text.
+    const { paragraph: noted } = event.target;
+    if (noted?.style?.note && event.offsetX < parseFloat(getComputedStyle(event.target).paddingLeft) && getSelection().isCollapsed) return this.goTo(noted.start + noted.size + 1);
     const paragraph = event.target.localName === "img" && this.kind !== "read" && event.target.parentNode;
     if (paragraph) {
       const index = [...paragraph.childNodes].indexOf(event.target);

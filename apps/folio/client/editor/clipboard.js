@@ -6,13 +6,22 @@ const copyParagraph = (paragraph, from, to) => {
   let text = "";
   const holder = document.createElement("div");
   for (const run of paragraph.runs) {
-    const size = scalarCount(run.text);
-    const part = run.text.slice(unitsFor(run.text, Math.max(0, from - at)), unitsFor(run.text, Math.max(0, to - at)));
-    at += size;
-    if (!part) continue;
+    const part = isWhole(run) ? (from <= at && at + run.size <= to ? run.text : "") : run.text.slice(unitsFor(run.text, Math.max(0, from - at)), unitsFor(run.text, Math.max(0, to - at)));
+    at += run.size;
+    if (!part || run.end) continue;
+    if (run.note) {
+      // In brackets for other programs. Ours takes the brackets off again.
+      const { text: words, inside } = copyParagraph(run.note, run.note.start, run.note.start + run.note.size);
+      text += ` [${words}]`;
+      const note = document.createElement("span");
+      note.dataset.note = "";
+      note.innerHTML = `<span data-note-edge> [</span>${inside}<span data-note-edge>]</span>`;
+      holder.append(note);
+      continue;
+    }
     text += run.image ? run.attributes.alt ?? "" : part;
     const attributes = Object.fromEntries(Object.entries(run.attributes).filter(([name]) => !/^(comment|suggest-\w+):/.test(name)));
-    holder.append(makeRun({ text: part, attributes, key: "", image: run.image }).node);
+    holder.append(makeRun({ ...run, text: part, attributes, key: "" }).node);
   }
   return { text, inside: holder.innerHTML };
 };
@@ -42,6 +51,8 @@ const copyCells = (rows, header, from, to) => {
 };
 
 const toClipboard = (content, from, to) => {
+  const note = content.noteAt(from);
+  if (note && note === content.noteAt(to)) { const { text, inside } = copyParagraph(note, from, to); return { text, html: inside }; }
   const picked = pickedCells(content, from, to);
   if (picked.length) {
     const { block, row } = placeInTable(content, from);

@@ -18,6 +18,9 @@ func markdownFile(_ draft: Draft) -> String {
         }
     }
     parts = parts.appending(contentsOf: markdownParagraphs(together, draft.pictures))
+    for (index, words) in notesIn(draft.blocks).enumerated() {
+        parts = parts.appending("[^\(index + 1)]: " + markdownLine(Paragraph(content: words, style: [:]), draft.pictures))
+    }
     return parts.filter { part in !part.isEmpty }.join("\n\n") + "\n"
 }
 
@@ -106,6 +109,7 @@ func markdownLine(_ paragraph: Paragraph, _ pictures: [String: Picture]) -> Stri
     var line = ""
     for (index, inline) in paragraph.content.enumerated() {
         match inline {
+            case let .note(number, _) => { line += "[^\(number)]" }
             case let .image(mark, attributes) => {
                 let words = escapedMarkdown((attributes["alt"] ?? "").replacing("\n", with: " "))
                 line += if let picture = pictures[mark.hash] {
@@ -238,6 +242,7 @@ func plainInline(_ content: [Inline]) -> String {
     content.map { inline in
         match inline {
             case let .text(words, _) => printable(words)
+            case let .note(number, _) => "[\(number)]"
             case let .image(_, attributes) => printable(imageWords(attributes)).replacing("\n", with: " ")
         }
     }.join("")
@@ -258,6 +263,9 @@ func textFile(_ draft: Draft) -> String {
             case let .table(table) => { lines = lines.appending(contentsOf: table.rows.map(textRow)) }
         }
     }
+    let notes = notesIn(draft.blocks)
+    if !notes.isEmpty { lines = lines.appending("") }
+    for (index, words) in notes.enumerated() { lines = lines.appending("[\(index + 1)] " + plainInline(words)) }
     return lines.join("\n") + "\n"
 }
 

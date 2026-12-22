@@ -284,6 +284,9 @@ actionDecoder kind =
         "drop" ->
             Decode.map Drop pastedDecoder
 
+        "note" ->
+            Decode.succeed InsertNote
+
         "next-row" ->
             Decode.succeed (Table NextRow)
 

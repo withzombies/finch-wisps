@@ -71,18 +71,20 @@ class Content {
     let size = 0;
     const add = (text, key, attributes) => {
       if (!text) return;
-      size += scalarCount(text);
+      const length = scalarCount(text);
+      size += length;
       const last = runs[runs.length - 1];
       const image = text.includes(imageChar) && readImage(attributes.image);
-      // Each picture is a run of its own.
-      if (image) for (const part of text.split(/(\ufffc)/)) { if (part) runs.push({ text: part, key: part === imageChar ? `image ${key}` : key, attributes, image: part === imageChar && image }); }
-      else if (last && last.key === key) last.text += text;
-      else runs.push({ text, key, attributes });
+      const end = !image && text.includes(imageChar) && noteEnd(attributes.note);
+      // Each picture and each end of a note is a run of its own.
+      if (image || end) for (const part of text.split(/(\ufffc)/)) { if (part) runs.push(part === imageChar ? { text: part, size: 1, key: `whole ${key}`, attributes, image, end } : { text: part, size: scalarCount(part), key, attributes }); }
+      else if (last && last.key === key) { last.text += text; last.size += length; }
+      else runs.push({ text, size: length, key, attributes });
     };
     const end = (attributes) => {
       const style = { block: attributes.block, align: attributes.align, indent: attributes.indent, cell: attributes.cell, head: attributes.head, suggested: suggestionsIn(attributes), restyled: attributes["change:restyled"], gone: attributes.gone };
-      const key = JSON.stringify(style) + runs.map((run) => `\u0001${run.key}\u0002${run.text}`).join("");
-      this.paragraphs.push({ start, size, runs, style, key, element: null, nodes: [] });
+      const folded = foldNotes(runs, start);
+      this.paragraphs.push({ start, size, runs: folded.runs, notes: folded.notes, style, key: keyOf(style, folded.runs), element: null, nodes: [] });
       start += size + 1;
       size = 0;
       runs = [];
@@ -98,6 +100,13 @@ class Content {
     this.drawn = inLists(this.blocks);
     // In the order of the page.
     this.visible = this.blocks.flatMap(paragraphsOf);
+    this.notes = this.visible.flatMap((holder) => holder.runs.filter((run) => run.note).map((run) => ({ note: run.note, run, holder })));
+    this.notes.forEach(({ note }, index) => { note.style.number = index + 1; note.key = keyOf(note.style, note.runs); });
+    if (this.notes.length) {
+      const paragraphs = this.notes.map(({ note }) => note);
+      this.drawn.push({ list: true, notes: true, paragraphs, key: paragraphs.map((each) => `\u0004${each.key}`).join(""), element: null });
+      this.visible = [...this.visible, ...paragraphs];
+    }
   }
 
   // The index of the paragraph holding a position.
@@ -111,21 +120,29 @@ class Content {
     return low;
   }
 
+  // The note a position is in, or null.
+  noteAt(position) {
+    return this.paragraphs[this.indexAt(position)].notes.find((note) => note.start <= position && position <= note.start + note.size) ?? null;
+  }
+
+  // The note or else the paragraph that a position is in.
+  holderAt(position) { return this.noteAt(position) ?? this.paragraphs[this.indexAt(position)]; }
+
   // The nearest place at or beyond `position` whose next character, in the
   // direction of `step`, is not already proposed for removal.
   pastRemovals(position, step) {
     for (;;) {
-      const paragraph = this.paragraphs[this.indexAt(position)];
+      const paragraph = this.holderAt(position);
       const edge = step < 0 ? paragraph.start : paragraph.start + paragraph.size;
       let next = position;
       if (position === edge) {
         // The line break before this paragraph belongs to the one it ends.
         const ended = step < 0 ? this.paragraphs[this.indexAt(position) - 1] : paragraph;
-        if (ended?.style.suggested?.delete && position + step <= this.size) next = position + step;
+        if (!paragraph.style.note && ended?.style.suggested?.delete && position + step <= this.size) next = position + step;
       } else {
         let at = paragraph.start;
-        for (const { text, attributes } of paragraph.runs) {
-          const end = at + scalarCount(text);
+        for (const { size, attributes } of paragraph.runs) {
+          const end = at + size;
           const inside = step < 0 ? at < position && position <= end : at <= position && position < end;
           if (inside && suggestionsIn(attributes)?.delete) next = step < 0 ? at : end;
           at = end;
@@ -173,6 +190,9 @@ class Content {
   }
 }
 
+const keyOf = (style, runs) => JSON.stringify(style) + runs.map((run) => `\u0001${run.key}\u0002${run.text}`).join("");
+
+// As on the page, where a picture or a note is one character.
 const paragraphText = (paragraph) => paragraph.runs.map((run) => run.text).join("");
 
 // The one replacement that turns `before` into `after`. It starts no later than

@@ -6,10 +6,16 @@ const plainHtml = (text) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;"
 
 // What stands inside a paragraph. Whatever must not be read again is set aside
 // and put back at the end.
-// The notes of the text being read, by name, and the names in order of mention.
+// The notes of the text being read, by name, and which were mentioned.
 let markdownNotes = new Map();
 let citedNotes = [];
-const noteNumber = (name) => (citedNotes.includes(name) ? citedNotes.indexOf(name) + 1 : citedNotes.push(name));
+// A number that links to the note, as bringNotes in paste.js expects. A note
+// within a note is left as it was written.
+let inNote = false;
+const noteLink = (name) => {
+  if (!citedNotes.includes(name)) citedNotes.push(name);
+  return `<a role="doc-noteref" href="#markdown-note-${citedNotes.indexOf(name)}"></a>`;
+};
 
 const markdownInline = (source) => {
   const kept = [];
@@ -28,7 +34,7 @@ const markdownInline = (source) => {
       return keep(whole.endsWith("\n") ? "<br>" : whole);
     },
   );
-  text = text.replace(/\[\^([^\]\s\u0000]+)\](?!\()/g, (whole, name) => (markdownNotes.has(name) ? keep(`[${noteNumber(name)}]`) : whole));
+  text = text.replace(/\[\^([^\]\s\u0000]+)\](?!\()/g, (whole, name) => (markdownNotes.has(name) && !inNote ? keep(noteLink(name)) : whole));
   const target = (address) => plainHtml(restore(address.replace(/^<(.*)>$/, "$1"), "raw"));
   const place = String.raw`\(\s*(<[^<>\n]*>|(?:[^\s()]|\([^\s()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)`;
   // `<address>` in a link was set aside above when it looked like a tag.
@@ -158,16 +164,16 @@ const withoutNotes = (lines) => {
   return rest;
 };
 
-// Folio has no notes of its own, so they are numbered and go to the end.
+// A note that nothing mentions still has words, so its number goes to the end.
 const markdownWithNotes = (lines) => {
   markdownNotes = new Map();
   citedNotes = [];
-  const html = [markdownBlocks(withoutNotes(lines))];
-  const written = [];
-  const write = () => { for (let at = written.length; at < citedNotes.length; at++) written.push(markdownBlocks([`\\[${at + 1}\\] ${markdownNotes.get(citedNotes[at])[0]}`, ...markdownNotes.get(citedNotes[at]).slice(1)])); };
-  write();
-  for (const name of markdownNotes.keys()) { noteNumber(name); write(); }
-  return written.length ? `${html[0]}<h2>Notes</h2>${written.join("")}` : html[0];
+  const html = markdownBlocks(withoutNotes(lines));
+  const others = [...markdownNotes.keys()].filter((name) => !citedNotes.includes(name)).map((name) => `<p>${noteLink(name)}</p>`);
+  inNote = true;
+  const notes = citedNotes.map((name, index) => `<li id="markdown-note-${index}">${markdownBlocks(markdownNotes.get(name))}</li>`);
+  inNote = false;
+  return html + others.join("") + (notes.length ? `<section role="doc-endnotes"><ol>${notes.join("")}</ol></section>` : "");
 };
 
 const markdownToHtml = (text) => markdownWithNotes(text.replace(/^\ufeff/, "").replace(/\r\n?/g, "\n").replace(/^---\n[^]*?\n(?:---|\.\.\.)\n/, "").replaceAll("\t", "    ").split("\n"));

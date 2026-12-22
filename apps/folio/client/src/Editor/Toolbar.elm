@@ -174,7 +174,7 @@ focus name =
 
 order : List String
 order =
-    [ "undo", "redo", "block", "bold", "italic", "underline", "strike", "code", "color", "highlight", "link", "image", "table", "bullet", "number", "outdent", "indent", "left", "center", "right", "justify" ]
+    [ "undo", "redo", "block", "bold", "italic", "underline", "strike", "code", "color", "highlight", "link", "image", "table", "note", "bullet", "number", "outdent", "indent", "left", "center", "right", "justify" ]
 
 
 view : { look : Look, canUndo : Bool, canRedo : Bool, mac : Bool } -> Model -> Html Msg
@@ -266,6 +266,7 @@ view { look, canUndo, canRedo, mac } model =
                     ]
                 , insertion "image" "Picture" (Dict.member "image" look.inline) OpenImage isPictureMenu
                 , insertion "table" "Table" (look.table /= Nothing) OpenTable (not << isPictureMenu)
+                , plain "note" "Footnote" "Mod+Alt+F" False (Act InsertNote)
                 ]
             , group
                 [ block "bullet" "Bulleted list" "Mod+Shift+8"
@@ -341,7 +342,7 @@ tool mac model { name, label, keys, pressed, off } msg =
 keyNames : Bool -> String -> String
 keyNames mac keys =
     if mac then
-        keys |> String.replace "Mod+" "⌘" |> String.replace "Shift+" "⇧"
+        keys |> String.replace "Mod+" "⌘" |> String.replace "Alt+" "⌥" |> String.replace "Shift+" "⇧"
 
     else
         String.replace "Mod" "Ctrl" keys

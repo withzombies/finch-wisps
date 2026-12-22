@@ -14,6 +14,7 @@ import Comments exposing (Message)
 import Content
 import Dict exposing (Dict)
 import Json.Decode as Decode
+import Notes
 import Set
 import Text exposing (Drawing, Text)
 
@@ -73,7 +74,7 @@ list drawing doc =
                         )
 
         look piece ( at, found ) =
-            ( at + piece.size, Dict.foldl (note at piece.text) found piece.attributes )
+            ( at + piece.size, Dict.foldl (note at (Notes.words piece.attributes piece.text)) found piece.attributes )
 
         ( size, inText ) =
             List.foldl look ( 0, Dict.empty ) drawing.pieces

@@ -143,6 +143,10 @@ perform author typing range action doc =
             Paste pasted ->
                 write (Copied pasted)
 
+            -- Notes.prepare turns this into something to paste.
+            InsertNote ->
+                unchanged
+
             Drop pasted ->
                 write (Copied pasted) |> (\dropped -> { dropped | selection = Nothing })
 
@@ -390,15 +394,16 @@ pieces text =
     String.split "\n" text |> List.intersperse "\n" |> List.filter ((/=) "")
 
 
-{-| Only the character for a picture is one, and only when it says which.
+{-| Only the character for a picture or the end of a note is one, and only when it
+says which.
 -}
 honest : Run -> Run
 honest run =
-    if Dict.member "image" run.attributes && String.replace "￼" "" run.text == "" then
+    if (Dict.member "image" run.attributes || Dict.member "note" run.attributes) && String.replace "￼" "" run.text == "" then
         run
 
     else
-        { text = String.replace "￼" "" run.text, attributes = Dict.filter (\name _ -> not (List.member name [ "image", "alt", "width" ])) run.attributes }
+        { text = String.replace "￼" "" run.text, attributes = Dict.filter (\name _ -> not (List.member name [ "image", "alt", "width", "note" ])) run.attributes }
 
 
 {-| The first pasted line continues the paragraph it lands in.

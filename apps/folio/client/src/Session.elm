@@ -13,6 +13,7 @@ therefore never mistaken for something the person deleted.
 import Access exposing (Person, Role(..), ability)
 import Dict exposing (Dict)
 import Look exposing (Look, Range)
+import Notes
 import Operation exposing (Edge(..), Operation)
 import Proposed
 import Protocol exposing (ClientMessage(..), Identity)
@@ -245,46 +246,51 @@ perform at place action session =
     in
     case ( canComment session, session.identity, Screen.at revision session.screen ) of
         ( True, Just identity, Just shown ) ->
-            case ( Rich.chosen (toolbar session) action, range.from == range.to ) of
-                ( Just ( name, value ), True ) ->
-                    ( { session | typing = Dict.insert name value session.typing }, [] )
-
-                _ ->
-                    let
-                        edit =
-                            if suggests session then
-                                Suggest.perform { site = identity.site, mine = Suggest.Mark.mine session, now = session.now } session.typing range action shown
-
-                            else
-                                Tables.perform identity.site session.typing range action shown
-
-                        select { from, to } =
-                            ( Text.caretAt from edit.doc, Text.caretAt to edit.doc )
-
-                        next =
-                            { session
-                                | undo = Undo.record at edit.operations session.undo
-                                , typing = Dict.empty
-                                , screen = Screen.edited revision edit.doc edit.operations session.screen
-                            }
-                    in
-                    if List.isEmpty edit.operations then
-                        ( case ( suggests session, Suggest.refusal range action shown ) of
-                            ( True, Just reason ) ->
-                                { session | notice = Just reason }
-
-                            _ ->
-                                session
-                        , []
-                        )
-
-                    else
-                        commit edit.operations
-                            (Maybe.map select edit.selection)
-                            next
+            carryOut at revision (Notes.prepare identity.site range action shown) identity shown session
 
         _ ->
             ( session, [] )
+
+
+carryOut : Float -> Int -> { range : Range, action : Action, back : Int } -> Identity -> Text -> Session -> ( Session, List ClientMessage )
+carryOut at revision { range, action, back } identity shown session =
+    case ( Rich.chosen (toolbar session) action, range.from == range.to ) of
+        ( Just ( name, value ), True ) ->
+            ( { session | typing = Dict.insert name value session.typing }, [] )
+
+        _ ->
+            let
+                edit =
+                    if suggests session then
+                        Suggest.perform { site = identity.site, mine = Suggest.Mark.mine session, now = session.now } session.typing range action shown
+
+                    else
+                        Tables.perform identity.site session.typing range action shown
+
+                select { from, to } =
+                    ( Text.caretAt (from - back) edit.doc, Text.caretAt (to - back) edit.doc )
+
+                next =
+                    { session
+                        | undo = Undo.record at edit.operations session.undo
+                        , typing = Dict.empty
+                        , screen = Screen.edited revision edit.doc edit.operations session.screen
+                    }
+            in
+            if List.isEmpty edit.operations then
+                ( case ( suggests session, Suggest.refusal range action shown ) of
+                    ( True, Just reason ) ->
+                        { session | notice = Just reason }
+
+                    _ ->
+                        session
+                , []
+                )
+
+            else
+                commit edit.operations
+                    (Maybe.map select edit.selection)
+                    next
 
 
 {-| Draw our own edit at once and send it. The document already has it.

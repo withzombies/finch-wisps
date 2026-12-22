@@ -1,0 +1,77 @@
+import wisp_crdt
+
+func noteEnd(_ mark: String) -> wisp_crdt.Run { run(imageScalar, ["note": mark]) }
+
+func note(_ name: String, _ words: [wisp_crdt.Run]) -> [wisp_crdt.Run] {
+    [noteEnd(name + "/open")].appending(contentsOf: words)
+        .appending(noteEnd(name + "/close"))
+}
+
+func words(of blocks: [Block]) -> [[Inline]] { paragraphsIn(blocks).map { paragraph in paragraph.content } }
+
+@Test
+func notesArePairedAndNumbered() {
+    let plain = { (text: String) -> Inline in .text(text, [:]) }
+    let blocks = shown([
+        [run("a")], note("x", [run("one")]), [run("b")], note("y", []), [run("\n")],
+        cell("c", "r1", "c1"), note("z", [run("three")]), [run("\n", ["cell": "t/r1/c2"])],
+    ])
+    #expect(words(of: blocks) == [
+        [plain("a"), .note(1, [plain("one")]), plain("b"), .note(2, [])], [plain("c")], [.note(3, [plain("three")])], [],
+    ])
+    #expect(notesIn(blocks) == [[plain("one")], [], [plain("three")]])
+}
+
+@Test
+func loneMarksShowNothingAndLoseNothing() {
+    let read = { (runs: [wisp_crdt.Run]) -> [[Inline]] in words(of: shown([runs])) }
+    let plain = { (text: String) -> Inline in .text(text, [:]) }
+    // Cut by a line break, closed by another, never closed, and never opened.
+    #expect(read([noteEnd("x/open"), run("a\nb"), noteEnd("x/close")]) == [[plain("a")], [plain("b")]])
+    #expect(read([noteEnd("x/open"), run("a"), noteEnd("y/close"), run("b"), noteEnd("x/close")]) == [[.note(1, [plain("a"), plain("b")])]])
+    #expect(read([noteEnd("x/open"), run("a"), noteEnd("y/open"), run("b"), noteEnd("y/close"), run("c"), noteEnd("x/close")]) == [[plain("a"), .note(1, [plain("b")]), plain("c")]])
+    #expect(read([noteEnd("x/close"), run("a"), noteEnd("x/open")]) == [[plain("a")]])
+}
+
+@Test(arguments: [
+    ("a/open", true), ("n-1/close", true), ("a", false), ("a/shut", false), ("/open", false), ("A/open", false), ("a/open/b", false), ("a".repeating(41) + "/open", false),
+])
+func onlyMarksOfNotesAreTaken(_ value: String, _ isGood: Bool) {
+    #expect(isContentMark("note", .some(value)) == .some(isGood))
+}
+
+func noted() -> Draft {
+    draft([
+        [run("Claim")], note("x", [run("See <"), run("this", ["link": "https://x.test/", "bold": "on"])]), [run(", and")],
+        note("y", [birdRun("a bird")]), [run(".\n"), run("end")],
+    ], pictures: birdPicture())
+}
+
+@Test
+func everyFormatHasNotes() {
+    let page = htmlFile(noted())
+    #expect(page.contains("Claim<sup><a href=\"#note-1\" id=\"noted-1\" role=\"doc-noteref\">1</a></sup>, and<sup>"))
+    #expect(page.contains("<section role=\"doc-endnotes\" aria-label=\"Notes\"><ol><li id=\"note-1\" dir=\"auto\">See &lt;<a"))
+    #expect(page.contains("<a href=\"#noted-2\" role=\"doc-backlink\" aria-label=\"Back to the text\">↩</a></li></ol></section>"))
+    #expect(markdownFile(noted()) == "Claim[^1], and[^2].\n\nend\n\n[^1]: See \\<[<strong>this</strong>](<https://x.test/>)\n\n[^2]: ![a bird](images/0123456789abcdef.png)\n")
+    #expect(textFile(noted()) == "Claim[1], and[2].\nend\n\n[1] See <this\n[2] [image: a bird]\n")
+}
+
+@Test
+func wordFilesHoldRealFootnotes() {
+    let on = ["comment:t": "on"]
+    let whole = noted().copy(blocks: shown([[run("a")], note("x", [run("say", on), run("go", ["link": "https://y.test/"]), birdRun("b")]), [run("\n")]]), remarks: [
+        Remark(thread: "t", resolved: false, messages: [Said(by: "Ada", at: 0, text: "Hm")]),
+    ])
+    let files = export(whole, as: .docx).map { file in pieces(file.data) }.unwrapOr([:])
+    let body = files["word/document.xml"] ?? ""
+    #expect(body.contains("<w:commentRangeStart w:id=\"0\"/><w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"1\"/></w:r><w:commentRangeEnd w:id=\"0\"/>"))
+    #expect(!body.contains("say"))
+    let notes = files["word/footnotes.xml"] ?? ""
+    #expect(notes.contains("w:type=\"separator\"") && notes.contains("say</w:t>") && notes.contains("r:id=\"link1\"") && notes.contains("r:embed=\"picture1\""))
+    let targets = files["word/_rels/footnotes.xml.rels"] ?? ""
+    #expect(targets.contains("https://y.test/") && targets.contains("media/0123456789abcdef.png") && files["word/media/0123456789abcdef.png"].isSome)
+    #expect((files["word/_rels/document.xml.rels"] ?? "").contains("Target=\"footnotes.xml\"") && (files["[Content_Types].xml"] ?? "").contains("/word/footnotes.xml"))
+    let plain = export(draft([[run("a")]]), as: .docx).map { file in pieces(file.data) }.unwrapOr([:])
+    #expect(plain["word/footnotes.xml"].isNone && !(plain["[Content_Types].xml"] ?? "").contains("footnotes+xml"))
+}

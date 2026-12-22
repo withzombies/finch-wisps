@@ -69,7 +69,7 @@ func proposal(_ desk: Room, _ dice: Dice, _ fresh: Int, _ length: Int, after pla
     let proposed = [insertion("xyzw".prefix(length), after: .some(place)), desk.over(desk.lin, fresh, last - slip, desk.named(desk.lin, "insert", dice.pick(3)), .some("1"))]
     if dice.pick(3) > 0 { return proposed }
     let hill = "a".repeating(64) + "-10x20"
-    let (look, says) = [("italic", "on"), ("cell", "t/r/c"), ("image", hill), ("head", "on")][dice.pick(4)]
+    let (look, says) = [("italic", "on"), ("cell", "t/r/c"), ("image", hill), ("head", "on"), ("note", "n/open")][dice.pick(5)]
     let start = if dice.pick(3) == 0 { place } else { desk.at(desk.lin, fresh) }
     return proposed.appending(.mark(look, .some(says), .before(id: start), .after(id: desk.at(desk.lin, last))))
 }

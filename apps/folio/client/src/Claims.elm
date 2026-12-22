@@ -103,7 +103,7 @@ changeOf value =
                     List.member each [ Just "row", Just "column", Just "table" ]
 
                 else
-                    not (List.member name [ "image", "cell" ])
+                    not (List.member name [ "image", "note", "cell" ])
                         && (case each of
                             Just new ->
                                 not (Dict.isEmpty (Style.clean (Dict.singleton name new)))

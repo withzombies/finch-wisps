@@ -1,0 +1,29 @@
+// Footnotes in a Word document. They are in a file of their own, which also has
+// its own list of addresses and pictures.
+
+/// The notes as they are written, or nil when there are none.
+func docxNotes(_ draft: Draft, _ body: DocxText) -> DocxText? {
+    let notes = notesIn(draft.blocks)
+    if notes.isEmpty { return nil }
+    let out = DocxText(remarks: DocxRemarks(starts: [:], ends: [:], lost: []))
+    // Pictures are numbered through the whole file.
+    out.drawings = body.drawings
+    for (index, words) in notes.enumerated() {
+        out.add("<w:footnote w:id=\"\(index + 1)\"><w:p><w:pPr><w:pStyle w:val=\"FootnoteText\"/></w:pPr><w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>")
+        for inline in words { docxInline(inline, draft.pictures, pageWidth, false, out) }
+        out.add("</w:p></w:footnote>")
+    }
+    return .some(out)
+}
+
+func docxNoteFiles(_ notes: DocxText?, _ pictures: [String: Picture]) -> [(String, String)] {
+    guard let notes else { return [] }
+    // Word expects the two lines that part notes from the text.
+    let lines = "<w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>"
+    let words = [docxOpening.replacing("<w:document", with: "<w:footnotes").replacing("<w:body>", with: ""), lines].appending(contentsOf: notes.xml)
+        .appending("</w:footnotes>")
+    let targets = [xmlStart, "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"]
+        .appending(contentsOf: docxTargets(links: notes.links, pictures: notes.pictures, pictures))
+        .appending("</Relationships>")
+    return [("word/footnotes.xml", words.join("")), ("word/_rels/footnotes.xml.rels", targets.join(""))]
+}

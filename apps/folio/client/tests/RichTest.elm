@@ -63,7 +63,7 @@ stepFuzzer =
         (Fuzz.intRange 0 12)
         (Fuzz.intRange 0 4)
         (Fuzz.oneOfValues
-            [ Insert "a", Insert "bc", Insert "\n", Split, Remove, Backspace, Toggle "bold", Set "color" (Just "red"), ToggleBlock "bullet", SetBlock "block" (Just "h1"), Indent 1, SetLink (Just "https://x.test/") ]
+            [ Insert "a", Insert "bc", Insert "\n", Paste { runs = [ { text = "￼", attributes = Dict.singleton "note" "n/open" }, { text = "￼", attributes = Dict.singleton "note" "n/close" } ], ending = Dict.empty }, Split, Remove, Backspace, Toggle "bold", Set "color" (Just "red"), ToggleBlock "bullet", SetBlock "block" (Just "h1"), Indent 1, SetLink (Just "https://x.test/") ]
         )
 
 

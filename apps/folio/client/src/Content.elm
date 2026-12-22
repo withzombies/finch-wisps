@@ -1,4 +1,4 @@
-module Content exposing (Address, Picture, address, encode, isWidth, picture)
+module Content exposing (Address, Picture, address, encode, isNoteEnd, isWidth, picture)
 
 {-| The values that images and tables keep in attributes. src/content\_marks.finch
 checks the same things on the server.
@@ -58,6 +58,18 @@ picture value =
 
         _ ->
             Nothing
+
+
+{-| A `note` attribute: "name/open" or "name/close".
+-}
+isNoteEnd : String -> Bool
+isNoteEnd value =
+    case String.split "/" value of
+        [ name, side ] ->
+            isName name && (side == "open" || side == "close")
+
+        _ ->
+            False
 
 
 isWidth : String -> Bool

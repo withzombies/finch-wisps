@@ -1,8 +1,7 @@
 // The text of a Word document, as the paragraphs that paste.js makes of HTML.
 // Folio keeps what it has a use for: headings, lists, tables, pictures, links
 // and the simple looks. It has no place for some of the rest, which must not
-// vanish without a word: notes go to the end, headers and footers around the
-// text, text boxes after their paragraph, and `told` says so. Tracked changes
+// vanish without a word: headers and footers go around the text, text boxes after their paragraph, and `told` says so. Tracked changes
 // are taken as accepted. Runs carry the numbers of the comments on them.
 
 const named = (node, name) => [...(node?.children ?? [])].filter((each) => each.localName === name);
@@ -85,9 +84,9 @@ const fromWord = async (blob) => {
   const open = new Set();
   const anchored = new Set();
   const push = (run) => {
-    const notes = [...open];
-    for (const each of notes) anchored.add(each);
-    runs.push(notes.length ? { ...run, notes } : run);
+    const threads = [...new Set([...open, ...(run.notes ?? [])])];
+    for (const each of threads) anchored.add(each);
+    runs.push(threads.length ? { ...run, notes: threads } : run);
   };
   // A comment on a place and not on words gets the word before it.
   const anchorLast = (thread, places) => {
@@ -110,12 +109,21 @@ const fromWord = async (blob) => {
 
   const noted = { footnote: null, endnote: null };
   for (const kind of Object.keys(noted)) noted[kind] = new Map(named((await parse(`word/${kind}s.xml`))?.documentElement, kind).map((each) => [valueOf(each, "id"), each]));
-  const cited = [];
-  const cite = (kind, id) => {
+  let notes = 0;
+  let endnotes = 0;
+  let inNote = false;
+  // The words of a note go where its number was.
+  const cite = async (kind, id) => {
     const body = noted[kind].get(id);
-    if (!body) return;
-    const known = cited.findIndex((each) => each.body === body);
-    push({ text: `[${known < 0 ? cited.push({ body, part: `${kind}s.xml` }) : known + 1}]`, attributes: {} });
+    if (!body || inNote) return;
+    inNote = true;
+    const made = await apart(() => takeBlocks(body), `${kind}s.xml`);
+    inNote = false;
+    const first = made.find((each) => each.runs.length)?.runs[0];
+    if (first) first.text = first.text.trimStart();
+    for (const each of made) each.runs = each.runs.filter((run) => run.text);
+    if (kind === "endnote") endnotes++;
+    for (const run of noteRuns(made, `w${notes++}`)) push(run);
   };
 
   let atEdge = false;
@@ -212,8 +220,8 @@ const fromWord = async (blob) => {
           else if (part.localName === "cr" || (part.localName === "br" && !["page", "column"].includes(valueOf(part, "type")))) breaks();
           else if (["drawing", "pict", "object"].includes(part.localName)) await takeDrawing(part, link ? { link } : {});
           else if (part.localName === "AlternateContent") for (const drawing of (firstNamed(part, "Choice") ?? firstNamed(part, "Fallback"))?.children ?? []) await takeDrawing(drawing, link ? { link } : {});
-          else if (part.localName === "footnoteReference") cite("footnote", valueOf(part, "id"));
-          else if (part.localName === "endnoteReference") cite("endnote", valueOf(part, "id"));
+          else if (part.localName === "footnoteReference") await cite("footnote", valueOf(part, "id"));
+          else if (part.localName === "endnoteReference") await cite("endnote", valueOf(part, "id"));
           else if (part.localName === "ruby") for (const base of named(part, "rubyBase")) await takeInline(base, style, link, breaks);
           else if (part.localName === "sym") {
             const code = parseInt(valueOf(part, "char"), 16);
@@ -280,19 +288,6 @@ const fromWord = async (blob) => {
   };
   await takeBlocks(body);
 
-  // The notes, which may cite others.
-  const notes = [];
-  for (let at = 0; at < cited.length; at++) {
-    const { body: note, part } = cited[at];
-    const made = (await apart(() => takeBlocks(note), part)).filter((each) => each.runs.length || each.style.cell);
-    if (!made.length || made[0].style.cell) made.unshift({ runs: [], style: {} });
-    const first = made[0].runs[0];
-    if (first) first.text = first.text.trimStart();
-    made[0].runs = [{ text: `[${at + 1}] `, attributes: {} }, ...made[0].runs.filter((run) => run.text)];
-    notes.push(...made);
-  }
-  if (notes.length) notes.unshift({ runs: [{ text: "Notes", attributes: {} }], style: { block: "h2" } });
-
   // Each header and footer that some page shows, once, without page numbers.
   const main = targets;
   const settings = (await parse("word/settings.xml"))?.documentElement;
@@ -317,13 +312,13 @@ const fromWord = async (blob) => {
     return found;
   };
   const [headers, footers] = [await edge("header"), await edge("footer")];
-  paragraphs = [...headers, ...paragraphs, ...notes, ...footers];
+  paragraphs = [...headers, ...paragraphs, ...footers];
   for (const thread of threads.keys()) if (!anchored.has(thread)) anchorLast(thread, paragraphs.map((each) => each.runs));
 
   const isTracked = [...body.getElementsByTagName("*")].some((each) => ["ins", "del", "moveFrom", "moveTo"].includes(each.localName));
   const told = [
     commentCount && `${commentCount === 1 ? "Its comment is" : `Its ${commentCount} comments are`} under your name, and ${commentCount === 1 ? "says" : "each says"} who wrote it.`,
-    notes.length && "Its notes are numbered and stand at the end.",
+    endnotes && "Its endnotes are now footnotes.",
     headers.length + footers.length && `What was at the ${headers.length ? footers.length ? "top and bottom" : "top" : "bottom"} of each page is now at the ${headers.length ? footers.length ? "start and end" : "start" : "end"} of the text.`,
     isTracked && "Tracked changes were taken as accepted.",
     lostDrawings && `${lostDrawings === 1 ? "A chart, diagram or linked picture was" : `${lostDrawings} charts, diagrams or linked pictures were`} left out.`,

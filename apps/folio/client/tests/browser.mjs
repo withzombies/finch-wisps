@@ -14,12 +14,13 @@ import * as accounts from "./browser/accounts.mjs";
 import * as tables from "./browser/tables.mjs";
 import * as pictures from "./browser/pictures.mjs";
 import * as imports from "./browser/imports.mjs";
+import * as notes from "./browser/notes.mjs";
 import * as exports from "./browser/exports.mjs";
 import * as safe from "./browser/safe.mjs";
 import * as touch from "./browser/touch.mjs";
 import * as accessible from "./browser/accessible.mjs";
 
-const scenarios = [writing, together, suggesting, around, accounts, tables, pictures, exports, imports, safe, touch, accessible].flatMap((module) => Object.entries(module));
+const scenarios = [writing, together, suggesting, around, accounts, tables, pictures, exports, imports, notes, safe, touch, accessible].flatMap((module) => Object.entries(module));
 const World = await worldFor(process.env.BROWSER ?? "chrome");
 // Longer than any scenario needs, so one that hangs does not hold up the rest.
 const limit = 180_000;

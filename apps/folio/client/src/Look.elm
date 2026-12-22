@@ -153,8 +153,8 @@ look range drawing =
             inlineOnly (shared covering)
 
         else
-            -- Nothing typed here would be a picture.
-            List.foldl Dict.remove (inlineOnly (shared covering)) [ "image", "alt", "width" ]
+            -- Nothing typed here would be a picture or the end of a note.
+            List.foldl Dict.remove (inlineOnly (shared covering)) [ "image", "alt", "width", "note" ]
     , paragraph = shared (List.map .attributes touched)
     , table =
         case List.map tableOf touched of
