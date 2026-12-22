@@ -39,6 +39,8 @@ struct Claim {
 
 impl Claim {
     func stretch() -> Stretch { Stretch(site: self.site, low: self.low, high: self.high) }
+
+    func layer() -> wisp_crdt.Layer { wisp_crdt.Layer.of(self.id, self.name, self.value) }
 }
 
 /// Characters `low` to `high` of one site, both included.
@@ -133,44 +135,37 @@ struct Segment {
 /// Cuts everything the claims cover wherever the answer may change. In order of
 /// site and character.
 func segments(_ claims: [Claim]) -> [Segment] {
-    let opening = claims.filter { claim in !claim.isEnding }
-        .sorted(by: { a, b in if a.site == b.site { a.low < b.low } else { a.site < b.site } })
+    var turns: [(Claim, Int, Bool)] = []
+    for claim in claims {
+        if claim.isEnding { continue }
+        turns = turns.appending((claim, claim.low, true))
+        turns = turns.appending((claim, claim.high + 1, false))
+    }
+    turns = turns.sorted(by: { a, b in if a.0.site == b.0.site { a.1 < b.1 } else { a.0.site < b.0.site } })
     var result: [Segment] = []
-    var next = 0
-    var active: [Claim] = []
-    var site = ""
-    var at = 0
-    while next < opening.count || !active.isEmpty {
-        if active.isEmpty {
-            site = opening[next].site
-            at = opening[next].low
+    let layers = wisp_crdt.Layers.empty()
+    var open = 0
+    var from = 0
+    for (claim, at, opens) in turns {
+        if open > 0 && at > from {
+            result = result.appending(Segment(stretch: Stretch(site: claim.site, low: from, high: at - 1), values: layers.values()))
         }
-        while next < opening.count && opening[next].site == site && opening[next].low <= at {
-            active = active.appending(opening[next])
-            next += 1
+        if opens {
+            layers.open(claim.layer())
+        } else {
+            layers.close(claim.layer())
         }
-        // Until one ends or another begins.
-        var stop = active.reduce(active[0].high) { least, claim in least.min(claim.high) }
-        if next < opening.count && opening[next].site == site { stop = stop.min(opening[next].low - 1) }
-        result = result.appending(Segment(stretch: Stretch(site: site, low: at, high: stop), values: newest(active)))
-        active = active.filter { claim in claim.high > stop }
-        at = stop + 1
+        open += if opens { 1 } else { -1 }
+        from = at
     }
     return result
 }
 
-/// The value of the newest claim of each name, leaving out cleared ones.
+/// What these claims come to at a place that all of them cover.
 func newest(_ claims: [Claim]) -> [String: String] {
-    var best: [String: Claim] = [:]
-    for claim in claims {
-        if let other = best[claim.name], other.id > claim.id { continue }
-        best[claim.name] = claim
-    }
-    var values: [String: String] = [:]
-    for name in best.keys() {
-        if let value = best[name]?.value { values[name] = value }
-    }
-    return values
+    let layers = wisp_crdt.Layers.empty()
+    for claim in claims { layers.open(claim.layer()) }
+    return layers.values()
 }
 
 func inOrder(_ stretches: [Stretch]) -> [Stretch] {

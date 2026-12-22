@@ -270,7 +270,7 @@ viewThread context model thread =
                     [ text (short place.quote) ]
 
             Nothing ->
-                p [ class "quote gone" ] [ text "The text was deleted" ]
+                p [ class "quote gone" ] [ text "The text was deleted, or has many newer comments" ]
         , ol [ class "messages" ] (List.map (viewMessage context model) thread.messages)
         , if context.canComment then
             footer []

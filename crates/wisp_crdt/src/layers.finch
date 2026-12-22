@@ -1,0 +1,103 @@
+// The marks in force at one place, while a document is walked from start to end.
+//
+// Marks named `comment:x` and `comment:y` are of one family, `comment:`. Any
+// number of a family may lie over the same text, and showing each on every
+// character would take time and space that grow with their number squared. So a
+// character shows only the newest few of a family. The rule depends on nothing
+// but the document, so every replica shows the same. It never shows none where
+// there are some. client/src/Text/Layers.elm in folio follows the same rule.
+
+/// How many marks of one family a character shows.
+pub let familyLimit = 20
+
+/// A mark as `Layers` sees it. `tag` is for whoever made it.
+pub struct Layer: Equatable, Debug {
+    pub let id: CharId
+    pub let name: String
+    pub let value: String?
+    pub let tag: Int = 0
+}
+
+impl Layer {
+    pub static func of(_ id: CharId, _ name: String, _ value: String?, tag: Int = 0) -> Layer {
+        Layer(id: id, name: name, value: value, tag: tag)
+    }
+}
+
+/// Not to be shared: `open` and `close` change it in place.
+pub class Layers {
+    // By family, or by name for a mark that is in none. Oldest first.
+    var stacks: [String: [Layer]] = [:]
+}
+
+impl Layers {
+    pub static func empty() -> Layers { Layers() }
+
+    pub func open(_ layer: Layer) {
+        let key = family(layer.name)
+        let stack = self.stacks[key] ?? []
+        self.stacks[key] = stack.inserting(layer, at: place(of: layer.id, in: stack))
+    }
+
+    pub func close(_ layer: Layer) {
+        let key = family(layer.name)
+        let stack = self.stacks[key] ?? []
+        let at = place(of: layer.id, in: stack)
+        if at >= stack.count || stack[at].id != layer.id { return }
+        // A name that is done with must not slow down the rest of the walk.
+        if stack.count == 1 {
+            self.stacks = self.stacks.removing(key)
+        } else {
+            self.stacks[key] = stack.removing(at: at)
+        }
+    }
+
+    /// The newest layer of each name, down to `familyLimit` in a family. One
+    /// without a value says that the name was cleared.
+    pub func winners() -> [Layer] {
+        var result: [Layer] = []
+        for key in self.stacks.keys() {
+            let stack = self.stacks[key] ?? []
+            var seen: [String: Bool] = [:]
+            var shown = 0
+            var at = stack.count - 1
+            while at >= 0 && shown < familyLimit {
+                let layer = stack[at]
+                at -= 1
+                if seen[layer.name].isSome { continue }
+                seen[layer.name] = true
+                if layer.value.isSome { shown += 1 }
+                result = result.appending(layer)
+            }
+        }
+        return result
+    }
+
+    pub func values() -> [String: String] {
+        var result: [String: String] = [:]
+        for layer in self.winners() {
+            if let value = layer.value { result[layer.name] = value }
+        }
+        return result
+    }
+}
+
+func family(_ name: String) -> String {
+    let parts = name.split(separator: ":")
+    return if parts.count > 1 { parts[0] + ":" } else { name }
+}
+
+// Where an id is or belongs.
+func place(of id: CharId, in stack: [Layer]) -> Int {
+    var low = 0
+    var high = stack.count
+    while low < high {
+        let middle = (low + high) / 2
+        if stack[middle].id < id {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    return low
+}

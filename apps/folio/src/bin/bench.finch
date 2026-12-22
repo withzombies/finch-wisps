@@ -12,6 +12,7 @@ func main() -> Result<Void, String> {
     let options = cli.Command.new("bench")
         .option(cli.Opt.int("operations", default: 100000, help: "how long a history to make"))
         .option(cli.Opt.int("burst", default: 40, help: "letters typed before the caret moves"))
+        .option(cli.Opt.int("overlaps", default: 0, help: "how many comments, and as many suggestions, to nest in one more paragraph"))
         .option(cli.Opt.string("database", default: ":memory:", help: "where to keep the document"))
         .flag(cli.Flag.bool("open", help: "also time opening it to write, which replays the log"))
         .parseProcess()
@@ -21,7 +22,8 @@ func main() -> Result<Void, String> {
     let id = store.createDocument(title: "Long", owner: ada).mapError { e in f"cannot create a document: {e!r}" }?
     var sites: [String] = []
     for _ in 0..<5 { sites = sites.appending((store.newIdentity(for: ada).mapError { e in f"no identity: {e!r}" }?).site) }
-    let log = typed(options.int("operations"), burst: options.int("burst"), sites: sites)
+    let writing = typed(options.int("operations"), burst: options.int("burst"), sites: sites)
+    let log = writing.appending(contentsOf: overlapping(options.int("overlaps"), after: writing, sites[0]))
     let loaded = store.append(log, by: ada.id, to: id).mapError { e in f"cannot save: {e!r}" }?
     print("/d/\(id) has \(log.count) operations")
 
@@ -45,6 +47,9 @@ func main() -> Result<Void, String> {
         began = folio.now()
         let open = folio.Library.over(store).document(id).mapError { e in f"cannot open: {e!r}" }?
         print("opened in \(folio.now() - began) ms, \(open.contents().utf8.count) bytes")
+        began = folio.now()
+        let runs = open.shown().runs.count
+        print("made ready to export in \(folio.now() - began) ms, \(runs) runs")
     }
     return .ok(())
 }
@@ -101,4 +106,32 @@ func typed(_ wanted: Int, burst: Int, sites: [String]) -> [wisp_crdt.Operation] 
         log = log.appending(wisp_crdt.Operation(site: sites[who], seq: seqs[who], change: change))
     }
     return log
+}
+
+// A paragraph with comments and proposed removals, each inside the one before.
+func overlapping(_ count: Int, after log: [wisp_crdt.Operation], _ site: String) -> [wisp_crdt.Operation] {
+    if count == 0 { return [] }
+    let first = log.count + 1
+    let size = 2 * count + 1
+    var seq = log.filter { op in op.site == site }.count + 1
+    var more = [wisp_crdt.Operation(
+        site: site,
+        seq: seq,
+        change: .insert(id: wisp_crdt.CharId(counter: first, site: site), after: nil, text: "x".repeating(size) + "\n")
+    )]
+    var counter = first + size + 1
+    for n in 0..<count {
+        let from = wisp_crdt.Edge.before(id: wisp_crdt.CharId(counter: first + n, site: site))
+        let to = wisp_crdt.Edge.after(id: wisp_crdt.CharId(counter: first + size - 1 - n, site: site))
+        for (name, value) in [("comment:\(n)", "on"), ("suggest-delete:\(site)-\(n)", "1")] {
+            seq += 1
+            more = more.appending(wisp_crdt.Operation(
+                site: site,
+                seq: seq,
+                change: .mark(id: wisp_crdt.CharId(counter: counter, site: site), from: from, to: to, name: name, value: .some(value))
+            ))
+            counter += 1
+        }
+    }
+    return more
 }

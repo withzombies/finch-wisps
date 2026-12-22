@@ -63,7 +63,8 @@ impl Chronicle {
         let after = self.reach(version)
         let before = self.reach(base ?? version)
         let bends = self.bends(before, after)
-        var active: [String: [Int]] = [:]
+        let old = InForce.at(before)
+        let new = InForce.at(after)
         var look = Look(was: [:], now: [:], by: nil)
         var next = 0
         var shown: [Drawn] = []
@@ -78,10 +79,10 @@ impl Chronicle {
             while offset < size {
                 let first = next
                 while next < bends.count && bends[next].slot <= slot + offset {
-                    active = self.bent(active, bends[next])
+                    self.bend([old, new], bends[next])
                     next += 1
                 }
-                if next != first { look = self.look(active, before, after) }
+                if next != first { look = self.look(old, new) }
                 var stop = size
                 if next < bends.count { stop = stop.min(bends[next].slot - slot) }
                 if here || there {
@@ -107,10 +108,10 @@ impl Chronicle {
             }
         }
         while next < bends.count && bends[next].slot <= self.total {
-            active = self.bent(active, bends[next])
+            self.bend([old, new], bends[next])
             next += 1
         }
-        let ending = self.look(active, before, after).now
+        let ending = self.look(old, new).now
         let notes = self.notes(at: after)
         return self.named(shown, ending, people).copy(
             title: notes["title"],
@@ -159,49 +160,68 @@ impl Chronicle {
         return result.sorted(by: { a, b in a.slot < b.slot })
     }
 
-    func bent(_ active: [String: [Int]], _ bend: Bend) -> [String: [Int]] {
-        let name = self.stylings[bend.styling].name
-        let now = active[name] ?? []
-        return active.inserting(if bend.opens {
-            now.appending(bend.styling)
-        } else {
-            now.filter { each in each != bend.styling }
-        }, forKey: name)
+    func bend(_ versions: [InForce], _ bend: Bend) {
+        let styling = self.stylings[bend.styling]
+        let layer = wisp_crdt.Layer.of(styling.id, styling.name, styling.value, tag: bend.styling)
+        for version in versions {
+            let layers = if styling.seq <= version.reach[styling.site] {
+                version.reached
+            } else if isFirstClaim(styling) {
+                version.early
+            } else {
+                continue
+            }
+            if bend.opens {
+                layers.open(layer)
+            } else {
+                layers.close(layer)
+            }
+        }
     }
 
-    func look(_ active: [String: [Int]], _ before: [Int], _ after: [Int]) -> Look {
+    func look(_ old: InForce, _ new: InForce) -> Look {
         var was: [String: String] = [:]
         var now: [String: String] = [:]
+        for layer in old.winners() {
+            if let value = layer.value { was[layer.name] = value }
+        }
+        let winners = new.winners()
+        for layer in winners {
+            if let value = layer.value { now[layer.name] = value }
+        }
         var blamed: Styling? = nil
-        for name in active.keys() {
-            let old = self.newest(active[name] ?? [], before)
-            let new = self.newest(active[name] ?? [], after)
-            if let value = old?.value { was[name] = value }
-            if let value = new?.value { now[name] = value }
-            if was[name] == now[name] { continue }
-            guard let new else { continue }
+        for layer in winners {
+            if was[layer.name] == now[layer.name] { continue }
             if let other = blamed {
-                if other.id > new.id { continue }
+                if other.id > layer.id { continue }
             }
-            blamed = .some(new)
+            blamed = .some(self.stylings[layer.tag])
         }
         return Look(was: was, now: now, by: blamed.map { each in each.site })
     }
+}
 
-    func newest(_ stylings: [Int], _ reach: [Int]) -> Styling? {
-        var best: Styling? = nil
-        for index in stylings {
-            let each = self.stylings[index]
-            if each.seq > reach[each.site] { continue }
-            if let other = best {
-                if other.id > each.id { continue }
-            }
-            best = .some(each)
-        }
-        if best.isSome { return best }
-        // A version between some text and its mark must not show the text as if
-        // it had been accepted.
-        return stylings.map { index in self.stylings[index] }.first(where: { each in isFirstClaim(each) })
+// The marks over one place that count in one version.
+struct InForce {
+    let reach: [Int]
+    let reached: wisp_crdt.Layers
+    // A version between some text and its mark must not show the text as if it
+    // had been accepted, so the first claims it has yet to reach count as well.
+    let early: wisp_crdt.Layers
+}
+
+impl InForce {
+    static func at(_ reach: [Int]) -> InForce {
+        InForce(reach: reach, reached: wisp_crdt.Layers.empty(), early: wisp_crdt.Layers.empty())
+    }
+
+    func winners() -> [wisp_crdt.Layer] {
+        let here = self.reached.winners()
+        let early = self.early.winners()
+        if early.isEmpty { return here }
+        var known: [String: Bool] = [:]
+        for layer in here { known[layer.name] = true }
+        return here.appending(contentsOf: early.filter { layer in known[layer.name].isNone })
     }
 }
 

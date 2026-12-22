@@ -6,8 +6,9 @@ this is done afresh for every drawing, the same way on every replica.
 
 import Array exposing (Array)
 import Dict exposing (Dict)
-import Operation exposing (CharId, Edge(..), Mark, advance, isNewer)
+import Operation exposing (CharId, Edge(..), Mark, advance)
 import Text.Block exposing (Block)
+import Text.Layers as Layers exposing (Layers)
 
 
 {-| Neighbouring visible characters by one site that look the same.
@@ -45,34 +46,31 @@ drawStretches blocks all =
     let
         turns =
             all
-                |> List.indexedMap
-                    (\serial { low, high, mark } ->
+                |> List.concatMap
+                    (\{ low, high, mark } ->
                         if low >= high then
                             []
 
                         else
-                            [ { slot = low, opens = True, serial = serial, mark = mark }
-                            , { slot = high, opens = False, serial = serial, mark = mark }
-                            ]
+                            [ { slot = low, opens = True, mark = mark }, { slot = high, opens = False, mark = mark } ]
                     )
-                |> List.concat
                 |> List.sortBy .slot
 
         final =
-            List.foldl drawBlock { slot = 0, turns = turns, active = [], attributes = Dict.empty, pieces = [] } blocks
+            List.foldl drawBlock { slot = 0, turns = turns, active = Layers.empty, attributes = Dict.empty, pieces = [] } blocks
                 |> advanceTo (List.foldl (\block total -> total + block.size) 0 blocks)
     in
     { pieces = List.reverse final.pieces, ending = final.attributes }
 
 
 type alias Turn =
-    { slot : Int, opens : Bool, serial : Int, mark : Mark }
+    { slot : Int, opens : Bool, mark : Mark }
 
 
 type alias Pen =
     { slot : Int
     , turns : List Turn
-    , active : List Turn
+    , active : Layers
     , attributes : Dict String String
     , pieces : List Piece
     }
@@ -88,10 +86,10 @@ advanceTo slot pen =
                         ( turns, active )
 
                     else if turn.opens then
-                        go rest (turn :: active)
+                        go rest (Layers.open turn.mark active)
 
                     else
-                        go rest (List.filter (\each -> each.serial /= turn.serial) active)
+                        go rest (Layers.close turn.mark active)
 
                 [] ->
                     ( [], active )
@@ -106,38 +104,10 @@ advanceTo slot pen =
                     ( turns, active ) =
                         go pen.turns pen.active
                 in
-                { pen | slot = slot, turns = turns, active = active, attributes = winners active }
+                { pen | slot = slot, turns = turns, active = active, attributes = Layers.shown active }
 
         [] ->
             { pen | slot = slot }
-
-
-winners : List Turn -> Dict String String
-winners active =
-    let
-        keep { mark } best =
-            case Dict.get mark.name best of
-                Just other ->
-                    if isNewer other.id mark.id then
-                        best
-
-                    else
-                        Dict.insert mark.name mark best
-
-                Nothing ->
-                    Dict.insert mark.name mark best
-    in
-    List.foldl keep Dict.empty active
-        |> Dict.foldl
-            (\name mark result ->
-                case mark.value of
-                    Just value ->
-                        Dict.insert name value result
-
-                    Nothing ->
-                        result
-            )
-            Dict.empty
 
 
 drawBlock : Block -> Pen -> Pen

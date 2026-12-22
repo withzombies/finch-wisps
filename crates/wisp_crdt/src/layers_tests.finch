@@ -1,0 +1,91 @@
+@Test import tasks
+
+// "word", then marks over all of it, each inside the one before when `nested`.
+func covered(_ names: [String], nested: Bool = false) -> Text {
+    let size = if nested { names.count * 2 + 1 } else { 4 }
+    var log = [Operation(site: "a", seq: 1, change: .insert(id: CharId(counter: 1, site: "a"), after: nil, text: "x".repeating(size)))]
+    for (index, name) in names.enumerated() {
+        let inset = if nested { index } else { 0 }
+        let from = Edge.before(id: CharId(counter: 1 + inset, site: "a"))
+        let to = Edge.after(id: CharId(counter: size - inset, site: "a"))
+        log = log.appending(Operation(
+            site: "a",
+            seq: index + 2,
+            change: .mark(id: CharId(counter: size + index + 1, site: "a"), from: from, to: to, name: name, value: .some("\(index)"))
+        ))
+    }
+    return Text.replay(log, site: "b").0
+}
+
+func comments(_ count: Int) -> [String] {
+    var names: [String] = []
+    for n in 0..<count { names = names.appending("comment:\(n)") }
+    return names
+}
+
+@Test
+func aCharacterShowsTheNewestOfAFamily() {
+    let names = ["bold", "suggest-insert:old"].appending(contentsOf: comments(familyLimit + 5))
+    let shown = covered(names).rendered().runs[0].attributes
+    #expect(shown.count == familyLimit + 2)
+    // Text that is only proposed says so, whatever else lies over it.
+    #expect(shown["suggest-insert:old"].isSome && shown["bold"].isSome)
+    #expect(shown["comment:4"].isNone && shown["comment:5"].isSome && shown["comment:\(familyLimit + 4)"].isSome)
+}
+
+@Test
+func clearingOneMakesRoomForAnOlderOne() {
+    let full = covered(comments(familyLimit + 1))
+    #expect(full.rendered().runs[0].attributes["comment:0"].isNone)
+    let (less, _) = full.format(at: 0, count: 4, "comment:3", nil, grows: false)
+    let shown = less.rendered().runs[0].attributes
+    #expect(shown["comment:0"].isSome && shown["comment:3"].isNone && shown.count == familyLimit)
+}
+
+@Test
+func thousandsOfNestedMarksAreDrawnQuickly() {
+    let doc = covered(comments(4000), nested: true)
+    let drawn = tasks.withTimeout(milliseconds: 10000) { () -> Result<Int, String> in .ok(doc.rendered().runs.count) }
+    #expect(drawn.ok() == .some(7999))
+}
+
+// The rule, said without any care for speed.
+func slowly(_ layers: [Layer]) -> [String: String] {
+    let winners = layers.filter { each in
+        each.value.isSome && !layers.contains(where: { other in other.name == each.name && other.id > each.id })
+    }
+    var shown: [String: String] = [:]
+    for each in winners {
+        let nearer = winners.filter { other in family(other.name) == family(each.name) && other.id > each.id }.count
+        if nearer < familyLimit, let value = each.value { shown[each.name] = value }
+    }
+    return shown
+}
+
+@Test
+func layersOpenAndCloseInAnyOrder() {
+    var dice = Dice(state: 7)
+    let roll = { (sides: Int) -> Int in
+        let (next, rolled) = dice.roll(sides)
+        dice = next
+        return rolled
+    }
+    for _ in 0..<200 {
+        let layers = Layers.empty()
+        var open: [Layer] = []
+        for n in 0..<120 {
+            if roll(3) == 0 && !open.isEmpty {
+                let gone = open[roll(open.count)]
+                layers.close(gone)
+                open = open.filter { each in each.id != gone.id }
+            } else {
+                let name = if roll(6) == 0 { "bold" } else { "comment:\(roll(45))" }
+                let value: String? = if roll(4) == 0 { nil } else { .some("\(n)") }
+                let layer = Layer.of(CharId(counter: roll(50), site: "s\(n)"), name, value)
+                layers.open(layer)
+                open = open.appending(layer)
+            }
+        }
+        #expect(layers.values() == slowly(open))
+    }
+}

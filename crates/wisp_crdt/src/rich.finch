@@ -63,8 +63,8 @@ impl Text {
     pub func rendered() -> Rendered { self.rendered(showing: { _ in true }) }
 
     /// The same with only the attributes whose name passes. Leaving out marks
-    /// that will not be shown also saves working out what they cover, which adds
-    /// up when thousands of them overlap.
+    /// that will not be shown also saves working out what they cover. Of names
+    /// like `comment:x` a run has the newest `familyLimit` only.
     pub func rendered(showing isWanted: (String) -> Bool) -> Rendered {
         let map = SlotMap.of(self.blocks)
         var turns: [Turn] = []
@@ -77,7 +77,7 @@ impl Text {
         }
         turns = turns.sorted(by: { a, b in a.slot < b.slot })
         var runs: [Run] = []
-        var active: [Mark] = []
+        let active = Layers.empty()
         var attributes: [String: String] = [:]
         var next = 0
         var slot = 0
@@ -86,10 +86,10 @@ impl Text {
             while offset < block.chars.count {
                 let before = next
                 while next < turns.count && turns[next].slot <= slot + offset {
-                    active = turns[next].applied(to: active)
+                    turns[next].apply(to: active)
                     next += 1
                 }
-                if next != before { attributes = winners(active) }
+                if next != before { attributes = active.values() }
                 var stop = block.chars.count
                 if next < turns.count { stop = stop.min(turns[next].slot - slot) }
                 if !block.deleted {
@@ -101,10 +101,10 @@ impl Text {
             slot += block.chars.count
         }
         while next < turns.count && turns[next].slot <= slot {
-            active = turns[next].applied(to: active)
+            turns[next].apply(to: active)
             next += 1
         }
-        return Rendered(runs: runs, ending: winners(active))
+        return Rendered(runs: runs, ending: active.values())
     }
 
     func nextId() -> CharId { CharId(counter: self.clock + 1, site: self.site) }
@@ -136,29 +136,14 @@ struct Turn {
 }
 
 impl Turn {
-    func applied(to active: [Mark]) -> [Mark] {
+    func apply(to active: Layers) {
+        let layer = Layer(id: self.mark.id, name: self.mark.name, value: self.mark.value)
         if self.opens {
-            active.appending(self.mark)
+            active.open(layer)
         } else {
-            active.filter { mark in mark.id != self.mark.id }
+            active.close(layer)
         }
     }
-}
-
-func winners(_ active: [Mark]) -> [String: String] {
-    var best: [String: Mark] = [:]
-    for mark in active {
-        if let other = best[mark.name] {
-            if other.id > mark.id { continue }
-        }
-        best = best.inserting(mark, forKey: mark.name)
-    }
-    var result: [String: String] = [:]
-    for name in best.keys() {
-        guard let mark = best[name], let value = mark.value else { continue }
-        result = result.inserting(value, forKey: name)
-    }
-    return result
 }
 
 func joined(_ runs: [Run], _ run: Run) -> [Run] {

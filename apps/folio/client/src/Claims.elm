@@ -16,10 +16,11 @@ import Copies exposing (Copy)
 import Dict exposing (Dict)
 import Json.Decode as Decode
 import Json.Encode as Encode
-import Operation exposing (CharId, Edge(..), Mark, advance, isNewer)
+import Operation exposing (CharId, Edge(..), Mark, advance)
 import Style exposing (Attributes)
 import Text exposing (Drawing, Text)
 import Text.Draw exposing (Piece)
+import Text.Layers as Layers exposing (Layers)
 
 
 type Kind
@@ -118,8 +119,10 @@ type alias Segment =
     { low : Int, high : Int, values : Dict String String }
 
 
-type alias Claim =
-    { low : Int, high : Int, mark : Mark }
+{-| Where a mark begins to count, or the first character after it.
+-}
+type alias Turn =
+    { at : Int, opens : Bool, mark : Mark }
 
 
 isEmpty : Board -> Bool
@@ -136,7 +139,12 @@ read =
 characters it names.
 -}
 readThrough : List Copy -> List Mark -> Board
-readThrough copies marks =
+readThrough =
+    readWith Layers.every
+
+
+readWith : (Layers -> Dict String String) -> List Copy -> List Mark -> Board
+readWith values copies marks =
     let
         note mark (( spans, endings ) as found) =
             if kindOf mark.name == Nothing then
@@ -164,75 +172,53 @@ readThrough copies marks =
         add mark span =
             Dict.update span.start.site
                 (\known ->
-                    Just ({ low = span.start.counter, high = span.start.counter + span.length - 1, mark = mark } :: Maybe.withDefault [] known)
+                    Just
+                        ({ at = span.start.counter, opens = True, mark = mark }
+                            :: { at = span.start.counter + span.length, opens = False, mark = mark }
+                            :: Maybe.withDefault [] known
+                        )
                 )
 
         ( bySite, atEnd ) =
             List.foldl note ( Dict.empty, [] ) marks
     in
-    { sites = Dict.map (\_ claims -> sweep (List.sortBy .low claims) [] 0 [] |> Array.fromList) bySite
-    , ending = newest atEnd
+    { sites = Dict.map (\_ turns -> sweep values (List.sortBy .at turns) Layers.empty 0 [] |> Array.fromList) bySite
+    , ending = values (List.foldl Layers.open Layers.empty atEnd)
     }
 
 
 {-| Cut what the claims cover wherever the answer may change.
 -}
-sweep : List Claim -> List Claim -> Int -> List Segment -> List Segment
-sweep opening active at done =
-    case ( opening, active ) of
-        ( [], [] ) ->
+sweep : (Layers -> Dict String String) -> List Turn -> Layers -> Int -> List Segment -> List Segment
+sweep values turns active from done =
+    case turns of
+        [] ->
             List.reverse done
 
-        ( next :: later, [] ) ->
-            sweep later [ next ] next.low done
-
-        ( next :: later, first :: others ) ->
-            if next.low <= at then
-                sweep later (next :: active) at done
-
-            else
-                step opening active at (min (next.low - 1) (List.foldl (.high >> min) first.high others)) done
-
-        ( [], first :: others ) ->
-            step opening active at (List.foldl (.high >> min) first.high others) done
-
-
-step : List Claim -> List Claim -> Int -> Int -> List Segment -> List Segment
-step opening active at stop done =
-    let
-        values =
-            newest (List.map .mark active)
-    in
-    sweep opening
-        (List.filter (\claim -> claim.high > stop) active)
-        (stop + 1)
-        (if Dict.isEmpty values then
-            done
-
-         else
-            { low = at, high = stop, values = values } :: done
-        )
-
-
-newest : List Mark -> Dict String String
-newest marks =
-    let
-        keep mark best =
-            case Dict.get mark.name best of
-                Just other ->
-                    if isNewer other.id mark.id then
-                        best
+        turn :: later ->
+            let
+                now =
+                    if turn.at > from then
+                        values active
 
                     else
-                        Dict.insert mark.name mark best
+                        Dict.empty
+            in
+            sweep values
+                later
+                (if turn.opens then
+                    Layers.open turn.mark active
 
-                Nothing ->
-                    Dict.insert mark.name mark best
-    in
-    List.foldl keep Dict.empty marks
-        |> Dict.toList
-        |> List.filterMap (\( name, mark ) -> Maybe.map (Tuple.pair name) mark.value)
-        |> Dict.fromList
+                 else
+                    Layers.close turn.mark active
+                )
+                turn.at
+                (if Dict.isEmpty now then
+                    done
+
+                 else
+                    { low = from, high = turn.at - 1, values = now } :: done
+                )
 
 
 {-| Neighbouring characters by one site, at a position, with their accepted
@@ -386,7 +372,8 @@ within { from, to } =
 
 
 {-| The drawing as the editor shows it: a proposed look is drawn along with the
-attributes that say it is only proposed.
+attributes that say it is only proposed. Where very many suggestions overlap it
+has the newest ones, so a command that acts on suggestions must use `read`.
 -}
 annotate : Text -> Drawing
 annotate doc =
@@ -398,7 +385,7 @@ annotate doc =
             List.filter (\mark -> String.startsWith "suggest-" mark.name) (Text.marks doc)
 
         board =
-            read marks
+            readWith Layers.shown [] marks
     in
     if List.isEmpty marks then
         drawing
