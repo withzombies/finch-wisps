@@ -101,9 +101,7 @@ impl<J: Encode & Decode> JobQueue<J> {
         let finished = tasks.Cancellation()
         withScope { scope in
             scope.spawn {
-                withScope { workers in
-                    for _ in 0..<shift.workers { workers.spawn { self.work(db, performer, shift, stop, force) } }
-                }
+                self.staff(db, performer, shift, stop, force)
                 finished.cancel()
             }
             // Give those in progress their time once it is over.
@@ -123,6 +121,15 @@ impl<J: Encode & Decode> JobQueue<J> {
             count += 1
         }
         return .ok(count)
+    }
+
+    // Runs all the workers, and returns when the last has stopped.
+    func staff<DB: sql.SqlExecutor & Send, P: Performer>(
+        _ db: DB, _ performer: P, _ shift: Shift, _ stop: tasks.Cancellation, _ force: tasks.Cancellation
+    ) where P.Job == J {
+        withScope { scope in
+            for _ in 0..<shift.workers { scope.spawn { self.work(db, performer, shift, stop, force) } }
+        }
     }
 
     func work<DB: sql.SqlExecutor & Send, P: Performer>(

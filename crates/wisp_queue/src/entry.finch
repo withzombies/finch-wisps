@@ -1,6 +1,5 @@
 // The rows behind a queue.
 
-import sql
 import wisp_orm
 
 // A job as saved. Times are milliseconds since 1970.
