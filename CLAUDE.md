@@ -17,6 +17,7 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp_crdt`: mergeable text, usable without the framework.
 - `crates/wisp_cluster`: links between nodes that exchange what each lacks. It knows nothing about documents. Read its `README.md` before changing it.
 - `crates/wisp_mail`: writing and sending mail, usable without the framework.
+- `crates/wisp_orm`: structs as rows, queries, relations and migrations, usable without the framework. See its `README.md`.
 - `apps/folio`: the demo, a shared word processor. `apps/folio/client` is its browser side, written in Elm.
 
 `folio` has accounts, sharing, rich text, tables, pictures, comments, suggested edits, presence and revision history. It runs on one node, or on several that each accept edits, also while cut off, and exchange what the others lack.
@@ -168,6 +169,8 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 - **Exports** (`export*.finch`) all start from the blocks of `layout.finch`. Each escapes everything itself. Element order in `export_docx.finch` matters to Word. `heft` refuses documents that would swell: one mark can put a long address on a million lines.
 
 ## Finch constraints that shape this code
+
+Bugs in Finch itself, each with a program that shows it, are in `finch-issues/README.md`. Add new ones there, and only with a repro that was run.
 
 - `Semaphore` traps when released above its starting count, so `Semaphore(0)` cannot be a signal. See `Outbox`.
 - A struct that stores a closure is not `Send`, so it cannot be shared with the server's tasks. The compiler exempts only the standard router's private `RouteAction`. This is why `Routes` registers handlers through `http.RouterBuilder` and why middleware is a trait instead of a stored closure.

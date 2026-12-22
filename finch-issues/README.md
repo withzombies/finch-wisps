@@ -1,0 +1,105 @@
+# Problems found in Finch
+
+Found while building this repository. Each has a small program here that shows it. All were run on 2026-12-21 with the installed toolchain, `~/.cargo/bin/finchc`, built from finch-lang `38bf0b2`. Run one with `finchc run <file>`.
+
+| # | Problem | Kind | Shown by |
+| --- | --- | --- | --- |
+| 1 | A SQLite pool connection can silently stop checking foreign keys | Bug, can damage data | `sqlite-pool-pragmas.finch` |
+| 2 | `finch test <filter>` fails to compile valid tests | Bug | `test-filter/` |
+| 3 | Some updates of a class field copy the whole collection | Performance | `class-field-copies.finch` |
+| 4 | `Self.method()` is refused in a trait's default method | Bug or missing feature | `self-static-call.finch` |
+| 5 | `.name(...)` does not find a static function | Missing feature | `dot-static-func.finch` |
+| 6 | A `match` used as a statement needs arms of one type | Surprise | `match-statement-arms.finch` |
+
+## 1. A SQLite pool connection can silently stop checking foreign keys
+
+`SqlitePool.openOne` in `stdlib/sqlite/pool.finch` runs this as one batch and ignores the result:
+
+```finch,ignore
+let _ = db.execBatch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")
+```
+
+If another connection holds a lock at that moment, the first statement fails because there is no busy timeout yet. The other two never run. The pool keeps the connection, which from then on:
+
+- accepts rows that break a foreign key,
+- answers "database is locked" at once instead of waiting 5 seconds.
+
+Expected from the program: both halves print the same. Actual:
+
+```text
+locked while opening: false
+  busy_timeout = 5000
+  foreign_keys = 1
+  a nest of a bird that does not exist: refused
+locked while opening: true
+  busy_timeout = 0
+  foreign_keys = 0
+  a nest of a bird that does not exist: accepted
+```
+
+It happens without a deliberate lock too. With six pools opening one new file at the same time, 40 times over, 164 of 240 connections ended up without both settings.
+
+**Suggested fix:** set `busy_timeout` first, on its own, then the others, and return the error if one fails. The read-only branch below it ignores its result as well.
+
+**Here:** `Migrator` in `wisp_orm` tries again while the database is locked. That does not bring back the foreign key checks of the pool's connections, so only a fix in Finch solves this.
+
+## 2. `finch test <filter>` fails to compile valid tests
+
+When the filter leaves out a test that has a `///` comment, the comment stays behind with nothing after it.
+
+```sh
+cd test-filter
+finch test          # 2 passed
+finch test isOne    # error[E0100]: expected declaration, found end of file
+```
+
+**Suggested fix:** remove a test's doc comment together with the test.
+
+**Here:** run the affected packages, `wisp` and `wisp_crdt`, without a filter.
+
+## 3. Some updates of a class field copy the whole collection
+
+20,000 updates of a field of a class:
+
+| Update | Time |
+| --- | --- |
+| `self.items = self.items.appending(x)` | 1 ms |
+| `self.map[key] = x` | 2 ms |
+| `self.items = self.items.appending(contentsOf: [x])` | 584 ms |
+| `self.items = self.items.replacing(at: i, with: x)` | 1,393 ms |
+| `self.map = self.map.inserting(x, forKey: key)` | 6,571 ms |
+
+The first two change the collection in place. The others look the same to a reader, but their time grows with the size of the collection for each update.
+
+**Suggested fix:** give the last three the same treatment, or a lint that points to the fast form.
+
+**Here:** use the first two forms in hot code.
+
+## 4. `Self.method()` is refused in a trait's default method
+
+```finch,ignore
+trait Model {
+    static func table() -> String
+    static func label() -> String { "table " + Self.table() }   // error[E0359]: expected a value, found a type
+}
+```
+
+`Self` works there as a type argument, so this does the same and is accepted (`self-static-call-works.finch`):
+
+```finch,ignore
+    static func label() -> String { labelOf<Self>() }
+```
+
+**Here:** the defaults of `wisp_orm.Model` go through generic functions.
+
+## 5. `.name(...)` does not find a static function
+
+Where the type is known, `.equals("id", 1)` finds a case of an enum, but `.on("id", 1)` does not find a static function that returns the same type. The error is `E0352: type Filter has no case .on`. Swift accepts both.
+
+**Here:** callers write `Filter.on(...)` in full.
+
+## 6. A `match` used as a statement needs arms of one type
+
+An arm that ends in a call returning a value and an arm that ends in an `if` without `else` give `E0371: type mismatch in match arm`, though nobody uses the result.
+
+**Here:** discard the values with `_ =`, or end each arm with the same value.

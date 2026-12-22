@@ -1,0 +1,10 @@
+// `.on(...)` finds a case of an enum but not a static function that returns it.
+enum Filter: Equatable, Debug { case equals(String, Int) }
+impl Filter {
+    static func on(_ name: String, _ value: Int) -> Filter { .equals(name, value) }
+}
+func use(_ filter: Filter) -> String { filter.debugDescription() }
+func main() {
+    print(use(Filter.on("id", 1)))
+    print(use(.on("id", 1)))
+}

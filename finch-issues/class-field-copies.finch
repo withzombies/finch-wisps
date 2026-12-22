@@ -1,0 +1,26 @@
+import datetime
+class Box { var items: [Int] = []
+  var map: [Int: Int] = [:] }
+impl Box {
+    func one(_ i: Int) { self.items = self.items.appending(i) }
+    func many(_ i: Int) { self.items = self.items.appending(contentsOf: [i]) }
+    func replace(_ i: Int) { self.items = self.items.replacing(at: i, with: 0) }
+    func subscriptSet(_ i: Int) { self.map[i] = i }
+    func inserting(_ i: Int) { self.map = self.map.inserting(i, forKey: i) }
+}
+func ms(_ name: String, _ body: () -> Void) {
+    let began = datetime.Instant.now().toEpochMillis().unwrapOr(0)
+    body()
+    print("\(name): \(datetime.Instant.now().toEpochMillis().unwrapOr(0) - began) ms")
+}
+func main() {
+    let n = 20000
+    let a = Box()
+    let b = Box()
+    let c = Box()
+    ms("appending(x)") { for i in 0..<n { a.one(i) } }
+    ms("appending(contentsOf:)") { for i in 0..<n { b.many(i) } }
+    ms("replacing(at:with:)") { for i in 0..<n { a.replace(i) } }
+    ms("map[i] = x") { for i in 0..<n { a.subscriptSet(i) } }
+    ms("map.inserting") { for i in 0..<n { c.inserting(i) } }
+}

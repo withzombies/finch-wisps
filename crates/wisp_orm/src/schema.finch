@@ -1,0 +1,256 @@
+// Tables and changes to them, described once for every database.
+
+import hash
+import sql
+
+pub enum Kind: Equatable, Debug {
+    /// A key that the database counts up.
+    case id
+    case integer
+    /// `Float64`.
+    case real
+    case boolean
+    /// Text of any length. MySQL cannot index it or give it a default, so use
+    /// `string` for that.
+    case text
+    /// Text of at most this many characters. SQLite does not hold anyone to it.
+    case string(Int)
+    case bytes
+}
+
+pub enum OnDelete: Equatable, Debug {
+    case refuse
+    /// Delete the rows that point here as well.
+    case cascade
+    /// Set the column that points here to null.
+    case clear
+}
+
+/// The column of another table that a column must point at.
+pub struct Reference: Equatable, Debug {
+    pub let table: String
+    pub let column: String
+    pub let onDelete: OnDelete
+}
+
+pub struct Column: Equatable, Debug {
+    pub let name: String
+    pub let kind: Kind
+    pub let isOptional: Bool = false
+    pub let initial: sql.SqlValue? = nil
+    pub let reference: Reference? = nil
+}
+
+impl Column {
+    /// A column that every row needs a value for.
+    pub static func of(_ name: String, _ kind: Kind) -> Column { Column(name: name, kind: kind) }
+
+    /// May be null.
+    pub func optional() -> Column { self.copy(isOptional: true) }
+
+    /// What rows have when nobody says. A table with rows needs this, or
+    /// `optional`, for a new column.
+    pub func defaults<V: sql.ToSqlValue>(to value: V) -> Column { self.copy(initial: .some(value.toSqlValue())) }
+
+    /// SQLite checks this only on connections with `PRAGMA foreign_keys = ON`. A
+    /// pool sets that, and a single connection does not.
+    pub func references(_ table: String, _ column: String = "id", onDelete: OnDelete = .refuse) -> Column {
+        self.copy(reference: .some(Reference(table: table, column: column, onDelete: onDelete)))
+    }
+}
+
+pub struct Index: Equatable, Debug {
+    pub let columns: [String]
+    pub let isUnique: Bool = false
+}
+
+/// `Table.new("nests").id().column(Column.of("bird_id", .integer).references("birds"))`
+pub struct Table: Equatable, Debug {
+    pub let name: String
+    pub let columns: [Column] = []
+    pub let indexes: [Index] = []
+    /// Set when no single column is the key, as in a table that joins two others.
+    pub let keys: [String] = []
+}
+
+impl Table {
+    pub static func new(_ name: String) -> Table { Table(name: name) }
+    pub func id(_ name: String = "id") -> Table { self.column(Column.of(name, .id)) }
+    pub func column(_ column: Column) -> Table { self.copy(columns: self.columns.appending(column)) }
+    pub func column(_ name: String, _ kind: Kind) -> Table { self.column(Column.of(name, kind)) }
+    pub func key(_ columns: [String]) -> Table { self.copy(keys: columns) }
+    pub func index(_ columns: [String]) -> Table { self.copy(indexes: self.indexes.appending(Index(columns: columns))) }
+
+    /// No two rows may have the same values in these columns.
+    pub func unique(_ columns: [String]) -> Table {
+        self.copy(indexes: self.indexes.appending(Index(columns: columns, isUnique: true)))
+    }
+}
+
+/// One step of a migration.
+pub enum Step: Equatable, Debug {
+    case create(Table)
+    case drop(String)
+    case rename(String, to: String)
+    case addColumn(String, Column)
+    case dropColumn(String, String)
+    case renameColumn(String, String, to: String)
+    case addIndex(String, Index)
+    case dropIndex(String, Index)
+    /// Anything else, with `?` for each value.
+    case run(String, [sql.SqlValue])
+}
+
+impl Step {
+    /// What takes this back, or nil when something would be missing for that.
+    func undone() -> Step? {
+        match self {
+            case let .create(table) => .some(.drop(table.name))
+            case let .rename(old, new) => .some(.rename(new, to: old))
+            case let .addColumn(table, column) => .some(.dropColumn(table, column.name))
+            case let .renameColumn(table, old, new) => .some(.renameColumn(table, new, to: old))
+            case let .addIndex(table, index) => .some(.dropIndex(table, index))
+            case let .dropIndex(table, index) => .some(.addIndex(table, index))
+            case .drop(_) => nil
+            case .dropColumn(_, _) => nil
+            case .run(_, _) => nil
+        }
+    }
+
+    func statements(_ dialect: sql.SqlDialect) -> [Statement] {
+        let statement = Statement.over(dialect)
+        match self {
+            case let .create(table) => {
+                statement.add("CREATE TABLE ")
+                    .name(table.name)
+                    .add(" (")
+                for (index, column) in table.columns.enumerated() {
+                    if index > 0 { statement.add(", ") }
+                    define(column, statement)
+                }
+                if !table.keys.isEmpty { statement.add(", PRIMARY KEY (").names(table.keys).add(")") }
+                for column in table.columns {
+                    // MySQL ignores a reference that is part of the column.
+                    if let reference = column.reference, dialect == .mysql {
+                        statement.add(", FOREIGN KEY (")
+                            .name(column.name)
+                            .add(")")
+                        point(statement, reference)
+                    }
+                }
+                statement.add(")")
+                return [statement].appending(contentsOf: table.indexes.flatMap { index in Step.addIndex(table.name, index).statements(dialect) })
+            }
+            case let .drop(table) => { statement.add("DROP TABLE ").name(table) }
+            case let .rename(old, new) => { statement.add("ALTER TABLE ").name(old).add(" RENAME TO ").name(new) }
+            case let .addColumn(table, column) => {
+                statement.add("ALTER TABLE ")
+                    .name(table)
+                    .add(" ADD COLUMN ")
+                define(column, statement)
+                if let reference = column.reference, dialect == .mysql {
+                    _ = statement.add(", ADD FOREIGN KEY (")
+                        .name(column.name)
+                        .add(")")
+                    point(statement, reference)
+                }
+                statement
+            }
+            case let .dropColumn(table, column) => { statement.add("ALTER TABLE ").name(table).add(" DROP COLUMN ").name(column) }
+            case let .renameColumn(table, old, new) => {
+                statement.add("ALTER TABLE ")
+                    .name(table)
+                    .add(" RENAME COLUMN ")
+                    .name(old)
+                    .add(" TO ")
+                    .name(new)
+            }
+            case let .addIndex(table, index) => {
+                statement.add(if index.isUnique { "CREATE UNIQUE INDEX " } else { "CREATE INDEX " })
+                    .name(indexName(table, index))
+                    .add(" ON ")
+                    .name(table)
+                    .add(" (")
+                    .names(index.columns)
+                    .add(")")
+            }
+            case let .dropIndex(table, index) => {
+                _ = statement.add("DROP INDEX ").name(indexName(table, index))
+                if dialect == .mysql { _ = statement.add(" ON ").name(table) }
+                statement
+            }
+            case let .run(text, values) => {
+                _ = statement.add(text)
+                statement.params = values
+                statement
+            }
+        }
+        return [statement]
+    }
+}
+
+// The same name every time, so that a later step can find the index.
+func indexName(_ table: String, _ index: Index) -> String {
+    let name = table + "_" + index.columns.join("_") + (if index.isUnique {
+        "_unique"
+    } else {
+        "_index"
+    })
+    // PostgreSQL cuts a name after 63 bytes and MySQL refuses one over 64.
+    if name.utf8.count <= 60 { return name }
+    return "index_" + hash.sha256Hex(name.utf8.toArray()).prefix(40)
+}
+
+func define(_ column: Column, _ statement: Statement) {
+    statement.name(column.name).add(" " + typeName(column.kind, statement.dialect))
+    if column.kind == .id { return }
+    if !column.isOptional { statement.add(" NOT NULL") }
+    // A statement that defines a table takes no parameters.
+    if let value = column.initial { statement.add(" DEFAULT " + literal(value, statement.dialect)) }
+    if let reference = column.reference, statement.dialect != .mysql { point(statement, reference) }
+}
+
+func point(_ statement: Statement, _ reference: Reference) {
+    statement.add(" REFERENCES ")
+        .name(reference.table)
+        .add(" (")
+        .name(reference.column)
+        .add(")")
+    match reference.onDelete {
+        case .refuse => {}
+        case .cascade => { _ = statement.add(" ON DELETE CASCADE") }
+        case .clear => { _ = statement.add(" ON DELETE SET NULL") }
+    }
+}
+
+func typeName(_ kind: Kind, _ dialect: sql.SqlDialect) -> String {
+    match (kind, dialect) {
+        case (.id, .sqlite) => "INTEGER PRIMARY KEY AUTOINCREMENT"
+        case (.id, .postgres) => "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY"
+        case (.id, .mysql) => "BIGINT AUTO_INCREMENT PRIMARY KEY"
+        case (.integer, .sqlite) => "INTEGER"
+        case (.integer, _) => "BIGINT"
+        case (.real, .sqlite) => "REAL"
+        case (.real, .postgres) => "DOUBLE PRECISION"
+        case (.real, .mysql) => "DOUBLE"
+        case (.boolean, _) => "BOOLEAN"
+        case (.text, .mysql) => "LONGTEXT"
+        case (.text, _) => "TEXT"
+        case (.string(_), .sqlite) => "TEXT"
+        case (.string(let size), _) => "VARCHAR(\(size))"
+        case (.bytes, .sqlite) => "BLOB"
+        case (.bytes, .postgres) => "BYTEA"
+        case (.bytes, .mysql) => "LONGBLOB"
+    }
+}
+
+func literal(_ value: sql.SqlValue, _ dialect: sql.SqlDialect) -> String {
+    match value {
+        case let .bool(isOn) => if isOn { "TRUE" } else { "FALSE" }
+        // MySQL alone reads a backslash as the start of something.
+        case let .text(text) if dialect == .mysql => sql.SqlValue.text(text.replacing("\\", with: "\\\\"))
+            .description()
+        case let .blob(bytes) if dialect == .postgres => "'\\x" + sql.hexLower(bytes) + "'"
+        case _ => value.description()
+    }
+}

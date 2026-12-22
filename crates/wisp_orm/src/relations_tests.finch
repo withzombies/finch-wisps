@@ -1,0 +1,106 @@
+import sqlite
+
+struct Person: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let name: String
+}
+
+impl Model for Person {
+    static func table() -> String { "people" }
+}
+
+struct Walk: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let leaderId: Int?
+    let title: String
+}
+
+impl Model for Walk {
+    static func table() -> String { "walks" }
+}
+
+func led() -> HasMany<Person, Walk> { HasMany<Person, Walk>.by("leader_id") }
+func leader() -> BelongsTo<Walk, Person> { BelongsTo<Walk, Person>.by("leader_id") }
+func guests() -> ManyToMany<Walk, Person> { ManyToMany<Walk, Person>.through("guests", "walk_id", "person_id") }
+
+func club(_ test: (sqlite.SqliteDb, [Person], [Walk]) -> Result<Void, sql.SqlError>) {
+    let done = sqlite.inMemory().andThen { db in
+        let tables: [Step] = [
+            .create(Table.new("people").id().column("name", .text)),
+            .create(Table.new("walks").id().column(Column.of("leader_id", .integer).optional()).column("title", .text)),
+            .create(Table.new("guests").column("walk_id", .integer).column("person_id", .integer).key(["walk_id", "person_id"]))
+        ]
+        _ = Migrator.new([Migration.new("club", tables)]).run(db)?
+        _ = insertAll(db, [Person(name: "Ada"), Person(name: "Lin"), Person(name: "Kay")])?
+        _ = insertAll(db, [Walk(leaderId: .some(1), title: "Marsh"), Walk(leaderId: .some(1), title: "Coast"), Walk(leaderId: .some(2), title: "Wood"), Walk(leaderId: nil, title: "Hill")])?
+        return test(db, Person.query().sorted(by: "id").fetch(db)?, Walk.query().sorted(by: "id").fetch(db)?)
+    }
+    #expect(done == .ok(()))
+}
+
+func titles(_ walks: [Walk]) -> String { walks.map { walk in walk.title }.join(" ") }
+func called(_ people: [Person]) -> String { people.map { person in person.name }.join(" ") }
+
+@Test
+func oneToMany() {
+    club { db, people, walks in
+        let found = led().load(db, for: people)?
+        #expect(people.map { person in titles(found.of(person)) } == ["Marsh Coast", "Wood", ""])
+        let some = led().load(db, for: people, from: Walk.query().filter("title", .contains, "o").sorted(by: "title"))?
+        #expect(people.map { person in titles(some.of(person)) } == ["Coast", "Wood", ""])
+        #expect(titles((led().query(for: people[0])?).sorted(by: "title").fetch(db)?) == "Coast Marsh")
+        let owners = leader().load(db, for: walks)?
+        #expect(walks.map { walk in owners.of(walk)?.name ?? "nobody" } == ["Ada", "Ada", "Lin", "nobody"])
+        #expect(led().load(db, for: people, from: Walk.query().limit(1)).isErr)
+        return .ok(())
+    }
+}
+
+@Test
+func findingByWhatIsRelated() {
+    club { db, _, _ in
+        let leaders = Person.query().filter(led().having(Walk.query().filter("title", "Wood")))
+        #expect(called(leaders.fetch(db)?) == "Lin")
+        #expect(titles(Walk.query().filter(leader().among(Person.query().filter("name", "Ada"))).sorted(by: "id").fetch(db)?) == "Marsh Coast")
+        #expect(called(Person.query().filter(.neither([led().having(Walk.query().filter(.compare("leader_id", .differs, .nullValue)))])).fetch(db)?) == "Kay")
+        return .ok(())
+    }
+}
+
+@Test
+func manyToMany() {
+    club { db, people, walks in
+        guests().attach(db, walks[0], people)?
+        guests().attach(db, walks[0], [people[0]])?
+        guests().attach(db, walks[1], [people[1]])?
+        let byName = guests().load(db, for: walks, from: Person.query().sorted(by: "name", descending: true))?
+        #expect(walks.map { walk in called(byName.of(walk)) } == ["Lin Kay Ada", "Lin", "", ""])
+        let back = guests().reversed().load(db, for: people)?
+        #expect(people.map { person in titles(back.of(person)) } == ["Marsh", "Marsh Coast", "Marsh"])
+        guests().set(db, walks[0], [people[2]])?
+        guests().detach(db, walks[1], people)?
+        let after = guests().load(db, for: walks)?
+        #expect(walks.map { walk in called(after.of(walk)) } == ["Kay", "", "", ""])
+        return .ok(())
+    }
+}
+
+// More than one statement can hold.
+@Test
+func longListsAreLoadedInBatches() {
+    club { db, _, _ in
+        _ = insertAll(db, crowd(1200))?
+        let all = Person.query().fetch(db)?
+        guests().attach(db, Walk(id: 1, leaderId: nil, title: ""), all)?
+        let walk = Walk.query().fetch(db)?
+        #expect((guests().load(db, for: walk)?).of(walk[0]) == all)
+        #expect((guests().reversed().load(db, for: all)?).of(all[1199]).count == 1)
+        return .ok(())
+    }
+}
+
+func crowd(_ count: Int) -> [Person] {
+    var people: [Person] = []
+    for n in 0..<count { people = people.appending(Person(name: "p\(n)")) }
+    return people
+}

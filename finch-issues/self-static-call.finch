@@ -1,0 +1,10 @@
+// `Self.name()` is refused inside a trait's default method.
+trait Model {
+    static func table() -> String
+    static func label() -> String { "table " + Self.table() }
+}
+struct Bird {}
+impl Model for Bird {
+    static func table() -> String { "birds" }
+}
+func main() { print(Bird.label()) }

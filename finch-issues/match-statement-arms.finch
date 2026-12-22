@@ -1,0 +1,17 @@
+// A `match` used as a statement still needs arms of one type.
+class Writer { var parts: [String] = [] }
+impl Writer {
+    func add(_ text: String) -> Writer {
+        self.parts = self.parts.appending(text)
+        return self
+    }
+}
+func main() {
+    let writer = Writer()
+    let kind = 1
+    match kind {
+        case 0 => { writer.add("a") }
+        case _ => { if kind == 1 { _ = writer.add("b") } }
+    }
+    print(writer.parts.join(""))
+}

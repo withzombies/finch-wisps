@@ -1,0 +1,240 @@
+// Records that point at each other. Loading is always for a whole list at once
+// with one or two queries, never one query for each record.
+//
+// ```finch,ignore
+// let nests = HasMany<Bird, Nest>.by("bird_id")
+// let found = nests.load(db, for: birds)?
+// for bird in birds { print("\(bird.name): \(found.of(bird).count) nests") }
+// ```
+
+import sql
+
+/// Each `One` has any number of `Many`, whose column `foreignKey` holds its key.
+pub struct HasMany<One: Model, Many: Model> {
+    let foreignKey: String
+}
+
+/// Records sorted by whom they belong to.
+pub struct Related<One: Model, Many: Model> {
+    let byKey: [String: [Many]]
+}
+
+impl<One: Model, Many: Model> Related<One, Many> {
+    /// Those of one record, in the order of the query that found them.
+    pub func of(_ one: One) -> [Many] {
+        guard let key = keyOf(one).ok() else { return [] }
+        return self.byKey[key.description()] ?? []
+    }
+}
+
+impl<One: Model, Many: Model> HasMany<One, Many> {
+    pub static func by(_ foreignKey: String) -> HasMany<One, Many> { HasMany(foreignKey: foreignKey) }
+
+    /// Those of one record, to be narrowed down further.
+    pub func query(for one: One) -> Result<Query<Many>, sql.SqlError> {
+        keyOf(one).map { key in Query<Many>.all().filter(self.foreignKey, key) }
+    }
+
+    pub func load<DB: sql.SqlExecutor>(_ db: DB, for ones: [One]) -> Result<Related<One, Many>, sql.SqlError> {
+        self.load(db, for: ones, from: Query<Many>.all())
+    }
+
+    /// Only those that `query` finds too, in its order. It cannot have a limit.
+    pub func load<DB: sql.SqlExecutor>(_ db: DB, for ones: [One], from query: Query<Many>) -> Result<Related<One, Many>, sql.SqlError> {
+        query.refuseLimits("loading related records")?
+        var byKey: [String: [Many]] = [:]
+        for keys in inBatches(distinct(keysOf(ones)?)) {
+            for each in query.settled().filter(.among(self.foreignKey, keys)).fetch(db)? {
+                let key = (value(of: self.foreignKey, in: each)?).description()
+                byKey[key] = (byKey[key] ?? []).appending(each)
+            }
+        }
+        return .ok(Related(byKey: byKey))
+    }
+
+    /// Finds each `One` with at least one of these.
+    /// `Bird.query().filter(nests.having(Nest.query().filter("eggs", .more, 0)))`
+    pub func having(_ query: Query<Many>) -> Filter { .within(One.key(), query.selecting(self.foreignKey)) }
+}
+
+/// The other direction: each `Many` points at one `One`, or at none.
+pub struct BelongsTo<Many: Model, One: Model> {
+    let foreignKey: String
+}
+
+pub struct Owners<Many: Model, One: Model> {
+    let foreignKey: String
+    let byKey: [String: One]
+}
+
+impl<Many: Model, One: Model> Owners<Many, One> {
+    pub func of(_ each: Many) -> One? {
+        guard let key = value(of: self.foreignKey, in: each).ok() else { return nil }
+        return self.byKey[key.description()]
+    }
+}
+
+impl<Many: Model, One: Model> BelongsTo<Many, One> {
+    pub static func by(_ foreignKey: String) -> BelongsTo<Many, One> { BelongsTo(foreignKey: foreignKey) }
+
+    pub func load<DB: sql.SqlExecutor>(_ db: DB, for all: [Many]) -> Result<Owners<Many, One>, sql.SqlError> {
+        let keys = distinct(valuesOf(self.foreignKey, all)?).filter { key in !key.isNull() }
+        var byKey: [String: One] = [:]
+        for some in inBatches(keys) {
+            for one in Query<One>.all().filter(.among(One.key(), some)).fetch(db)? {
+                byKey[(keyOf(one)?).description()] = one
+            }
+        }
+        return .ok(Owners(foreignKey: self.foreignKey, byKey: byKey))
+    }
+
+    /// Finds each `Many` whose owner is one of these.
+    pub func among(_ query: Query<One>) -> Filter { .within(self.foreignKey, query.selecting(One.key())) }
+}
+
+/// Both sides have any number of the other, by way of a table with a row for
+/// each pair. Give that table `key([left, right])`, so no pair is there twice.
+pub struct ManyToMany<Left: Model, Right: Model> {
+    let table: String
+    let left: String
+    let right: String
+}
+
+impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
+    /// The table of pairs, and its columns for `Left` and `Right`.
+    pub static func through(_ table: String, _ left: String, _ right: String) -> ManyToMany<Left, Right> {
+        ManyToMany(table: table, left: left, right: right)
+    }
+
+    /// The same pairs seen from the other side.
+    pub func reversed() -> ManyToMany<Right, Left> { ManyToMany(table: self.table, left: self.right, right: self.left) }
+
+    pub func load<DB: sql.SqlExecutor>(_ db: DB, for lefts: [Left]) -> Result<Related<Left, Right>, sql.SqlError> {
+        self.load(db, for: lefts, from: Query<Right>.all())
+    }
+
+    /// Only those that `query` finds too, in its order. It cannot have a limit.
+    pub func load<DB: sql.SqlExecutor>(_ db: DB, for lefts: [Left], from query: Query<Right>) -> Result<Related<Left, Right>, sql.SqlError> {
+        query.refuseLimits("loading related records")?
+        var byKey: [String: [Right]] = [:]
+        // One query for all the pairs of a record, so that its own come in order.
+        for keys in inBatches(distinct(keysOf(lefts)?)) {
+            var holders: [String: [String]] = [:]
+            for (left, right) in self.pairs(db, keys)? {
+                let key = right.description()
+                holders[key] = (holders[key] ?? []).appending(left.description())
+            }
+            let paired = Plan(table: self.table, filters: [.among(self.left, keys)])
+            let chosen = Selection(column: self.right, plan: paired, columns: [self.left, self.right])
+            for right in query.settled().filter(Right.key(), within: chosen).fetch(db)? {
+                for left in holders[(keyOf(right)?).description()] ?? [] {
+                    byKey[left] = (byKey[left] ?? []).appending(right)
+                }
+            }
+        }
+        return .ok(Related(byKey: byKey))
+    }
+
+    /// Pair `left` with these. Pairs that are there already stay.
+    pub func attach<DB: sql.SqlExecutor>(_ db: DB, _ left: Left, _ rights: [Right]) -> Result<Void, sql.SqlError> {
+        let key = keyOf(left)?
+        for some in inBatches(distinct(keysOf(rights)?)) {
+            let ignoring = if db.dialect() == .mysql {
+                "INSERT IGNORE INTO "
+            } else {
+                "INSERT INTO "
+            }
+            let statement = Statement.over(db.dialect())
+                .add(ignoring)
+                .name(self.table)
+                .add(" (")
+                .names([self.left, self.right])
+                .add(") VALUES ")
+            for (index, right) in some.enumerated() {
+                statement.add(if index > 0 { ", (" } else { "(" })
+                    .values([key, right])
+                    .add(")")
+            }
+            if db.dialect() != .mysql { statement.add(" ON CONFLICT DO NOTHING") }
+            _ = statement.execute(db)?
+        }
+        return .ok(())
+    }
+
+    /// Take these pairs apart. The records themselves stay.
+    pub func detach<DB: sql.SqlExecutor>(_ db: DB, _ left: Left, _ rights: [Right]) -> Result<Void, sql.SqlError> {
+        self.remove(db, keyOf(left)?, keysOf(rights)?)
+    }
+
+    /// Pair `left` with exactly these. Wrap it in `sql.withTransaction`, so that
+    /// nobody sees it half done.
+    pub func set<DB: sql.SqlExecutor>(_ db: DB, _ left: Left, _ rights: [Right]) -> Result<Void, sql.SqlError> {
+        let wanted = keysOf(rights)?
+        let key = keyOf(left)?
+        let old = (self.pairs(db, [key])?).map { pair in pair.1 }.filter { right in !wanted.contains(right) }
+        self.remove(db, key, old)?
+        return self.attach(db, left, rights)
+    }
+
+    func remove<DB: sql.SqlExecutor>(_ db: DB, _ left: sql.SqlValue, _ rights: [sql.SqlValue]) -> Result<Void, sql.SqlError> {
+        for some in inBatches(distinct(rights)) {
+            let statement = Statement.over(db.dialect())
+                .add("DELETE FROM ")
+                .name(self.table)
+                .add(" WHERE ")
+                .name(self.left)
+                .add(" = ")
+                .value(left)
+                .add(" AND ")
+                .name(self.right)
+                .add(" IN (")
+                .values(some)
+                .add(")")
+            _ = statement.execute(db)?
+        }
+        return .ok(())
+    }
+
+    func pairs<DB: sql.SqlExecutor>(_ db: DB, _ lefts: [sql.SqlValue]) -> Result<[(sql.SqlValue, sql.SqlValue)], sql.SqlError> {
+        let statement = Statement.over(db.dialect())
+            .add("SELECT ")
+            .names([self.left, self.right])
+            .add(" FROM ")
+            .name(self.table)
+            .add(" WHERE ")
+            .name(self.left)
+            .add(" IN (")
+            .values(lefts)
+            .add(")")
+        return statement.query(db).map { result in result.rows.map { row in (row.values[0], row.values[1]) } }
+    }
+}
+
+func keysOf<M: Model>(_ records: [M]) -> Result<[sql.SqlValue], sql.SqlError> { valuesOf(M.key(), records) }
+
+func valuesOf<M: Model>(_ column: String, _ records: [M]) -> Result<[sql.SqlValue], sql.SqlError> {
+    var values: [sql.SqlValue] = []
+    for record in records { values = values.appending(value(of: column, in: record)?) }
+    return .ok(values)
+}
+
+func distinct(_ values: [sql.SqlValue]) -> [sql.SqlValue] {
+    var seen: [String: Bool] = [:]
+    return values.filter { value in
+        let isNew = seen[value.description()].isNone
+        seen[value.description()] = true
+        return isNew
+    }
+}
+
+// Databases limit how many values a statement may have.
+func inBatches(_ values: [sql.SqlValue]) -> [[sql.SqlValue]] {
+    var batches: [[sql.SqlValue]] = []
+    var from = 0
+    while from < values.count {
+        let to = (from + 500).min(values.count)
+        batches = batches.appending(values.slice(from..<to))
+        from = to
+    }
+    return batches
+}

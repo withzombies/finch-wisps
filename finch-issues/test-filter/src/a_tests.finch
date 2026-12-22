@@ -1,0 +1,10 @@
+@Test
+func isOne() {
+    #expect(one() == 1)
+}
+
+/// Says why.
+@Test
+func isStillOne() {
+    #expect(one() == 1)
+}

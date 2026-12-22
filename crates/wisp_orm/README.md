@@ -1,0 +1,82 @@
+# wisp_orm
+
+Structs as rows. It works with SQLite, PostgreSQL and MySQL through the standard library's `sql.SqlExecutor`, with or without the `wisp` framework.
+
+```finch
+import sql
+import sqlite
+import wisp_orm
+
+struct Bird: Encode, Decode, Equatable {
+    let id: Int = 0
+    let name: String
+    let weight: Float64? = nil
+}
+
+impl wisp_orm.Model for Bird {
+    static func table() -> String { "birds" }
+}
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = wisp_orm.Migrator.new([
+        wisp_orm.Migration.new("2026_12_21_birds", [
+            .create(wisp_orm.Table.new("birds").id().column("name", .string(100)).column(wisp_orm.Column.of("weight", .real).optional()))
+        ])
+    ]).run(db)?
+
+    let wren = Bird(name: "Wren", weight: .some(9.5)).insert(db)?
+    wren.copy(weight: .some(9.0)).save(db)?
+    let light = Bird.query().filter("weight", .less, 20.0).sorted(by: "name").fetch(db)?
+    print("\(light.count) light birds, the first with id \(wren.id)")
+    return .ok(())
+}
+```
+
+There is no mapping to write. The compiler makes `Encode` and `Decode`, and `wisp_orm` reads the columns from them: `commonName` is the column `common_name`. A list, a nested struct or an enum case with values is stored as JSON. An enum case without values is stored as its name.
+
+## Queries are values
+
+Each method answers with a new query, so one can be shared and narrowed in several ways. Nothing is sent before a method that takes the database.
+
+| To | Write |
+| --- | --- |
+| Compare | `.filter("weight", .atLeast, 10.0)`, `.filter("name", .startsWith, text)` |
+| Choose among values | `.filter("id", among: ids)` |
+| Accept one of several conditions | `.filter(either: [Filter.on("wild", true), Filter.on("weight", .more, 50.0)])` |
+| Apply an optional search field | `.when(search) { query, text in query.filter("name", .contains, text) }` |
+| Get one page and the total | `.page(db, number: 2, size: 20)` |
+| Go on after a key, however long the table | `.after(db, lastId, limit: 50)` |
+| Work through a whole table | `.each(db, size: 500) { birds in ... }` |
+| Change rows without reading them | `.update(db, [Change.add("sightings", 1)])` |
+| Use SQL that is missing here | `.filter(.raw("length(name) > ?", [.int(3)]))` |
+
+Values are always sent apart from the SQL. A column that the model does not have is an error, so a sort order from a client cannot do harm. Only the text of `.raw` is taken as it is.
+
+## Relations
+
+```finch,ignore
+let nests = wisp_orm.HasMany<Bird, Nest>.by("bird_id")
+let found = nests.load(db, for: birds)?            // one query, however many birds
+for bird in birds { print(found.of(bird).count) }
+
+let breeding = Bird.query().filter(nests.having(Nest.query().filter("eggs", .more, 0)))
+```
+
+`BelongsTo` goes the other way, and `ManyToMany` works through a table of pairs, with `attach`, `detach` and `set`.
+
+## Migrations
+
+A migration is a list of steps, and steps are values, so most can be taken back without writing how. A step that throws something away needs `undo`. `run` is safe when several servers start at once. On SQLite and PostgreSQL a migration is made as a whole or not at all. MySQL cannot do that for changes to tables.
+
+## In a wisp handler
+
+`sql.SqlError` is an `AbortError`, so `.orAbort()?` works on every result here. A broken constraint is answered with 409. What the database said never reaches the client.
+
+## Limits
+
+- The tests run against SQLite. For PostgreSQL and MySQL they check the SQL that is sent, not a real server.
+- A model has one key column. A table with several can be used through `ManyToMany` or plain `sql`.
+- A `[UInt8]` field would be stored as a JSON list. Read and write large binary values with `sql`.
+- SQLite checks references only on connections with `PRAGMA foreign_keys = ON`. `sqlite.openPool` sets that, and `sqlite.open` does not.
+- If a field without a default is an enum, or a type that checks what it reads, list the columns in `columns()`. The error says so.

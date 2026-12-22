@@ -1,0 +1,40 @@
+// A pool connection opened while the file is locked has no busy timeout and
+// does not check foreign keys, and nothing says so.
+import fs
+import sql
+import sqlite
+import tempfile
+
+func setting(_ pool: sqlite.SqlitePool, _ name: String) -> String {
+    match pool.query("PRAGMA " + name, params: []) {
+        case let .ok(result) => name + " = " + result.rows.map { row in row.values[0].description() }.join("")
+        case let .err(error) => name + ": " + error.description()
+    }
+}
+
+func show(_ path: String, whileLocked: Bool) -> Result<Void, sql.SqlError> {
+    let other = sqlite.open(path)?
+    if whileLocked { _ = other.execBatch("BEGIN EXCLUSIVE")? }
+    let pool = sqlite.openPool(path, maxConnections: 1)?
+    print("locked while opening: \(whileLocked)")
+    // `pinned` opens the connection, and only then runs the block.
+    return pool.pinned { connection in
+        if whileLocked { _ = other.execBatch("COMMIT")? }
+        print("  " + setting(connection, "busy_timeout"))
+        print("  " + setting(connection, "foreign_keys"))
+        _ = connection.execBatch("CREATE TABLE birds (id INTEGER PRIMARY KEY); CREATE TABLE nests (bird INTEGER REFERENCES birds (id))")?
+        let orphan = connection.execute("INSERT INTO nests VALUES (99)", params: [])
+        print("  a nest of a bird that does not exist: " + (if orphan.isOk { "accepted" } else { "refused" }))
+        return .ok(())
+    }
+}
+
+func main() {
+    for whileLocked in [false, true] {
+        let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+            if let error = show(folder.path() + "/db.sqlite", whileLocked: whileLocked).err() { print("failed: \(error)") }
+            return .ok(())
+        }
+        precondition(done.isOk)
+    }
+}

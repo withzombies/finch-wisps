@@ -1,0 +1,11 @@
+// The same call through a generic function is accepted.
+trait Model {
+    static func table() -> String
+    static func label() -> String { labelOf<Self>() }
+}
+func labelOf<M: Model>() -> String { "table " + M.table() }
+struct Bird {}
+impl Model for Bird {
+    static func table() -> String { "birds" }
+}
+func main() { print(Bird.label()) }

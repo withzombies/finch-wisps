@@ -1,0 +1,222 @@
+// Changes to a database that has data in it, each made once and in order.
+//
+// ```finch,ignore
+// let migrations = [
+//     Migration.new("2026_12_21_birds", [.create(Table.new("birds").id().column("name", .string(100)))]),
+//     Migration.new("2026_12_22_weights", [.addColumn("birds", Column.of("weight", .real).optional())]),
+// ]
+// _ = Migrator.new(migrations).run(db)?
+// ```
+//
+// Several servers may start at once and all call `run`. The first to write down
+// a migration's name makes it, and the others wait for that or skip it.
+
+import sql
+import tasks
+
+pub struct Migration: Equatable, Debug {
+    /// Says which ones were made, so never change it later.
+    pub let name: String
+    pub let steps: [Step]
+    /// What takes it back, when that cannot be worked out from the steps.
+    pub let undo: [Step] = []
+}
+
+impl Migration {
+    pub static func new(_ name: String, _ steps: [Step], undo: [Step] = []) -> Migration {
+        Migration(name: name, steps: steps, undo: undo)
+    }
+
+    /// The steps that take it back, last one first, or nil if one of them has
+    /// thrown something away and `undo` is empty.
+    pub func reversed() -> [Step]? {
+        if !self.undo.isEmpty { return .some(self.undo) }
+        var back: [Step] = []
+        for step in self.steps {
+            guard let undone = step.undone() else { return nil }
+            back = [undone].appending(contentsOf: back)
+        }
+        return .some(back)
+    }
+}
+
+pub enum MigrationState: Equatable, Debug {
+    case waiting
+    /// In which run it was made. `rollBack` takes back a whole run.
+    case made(Int)
+    /// The database had it, but the program does not know it. The program may
+    /// be older than the database.
+    case unknown(Int)
+}
+
+pub struct Migrator {
+    let migrations: [Migration]
+}
+
+let ledger = "wisp_migrations"
+
+impl Migrator {
+    /// Every migration there has ever been, oldest first. Each needs its own name.
+    pub static func new(_ migrations: [Migration]) -> Migrator { Migrator(migrations: migrations) }
+
+    /// Make every migration that this database lacks, and answer with their
+    /// names. Each is made as a whole or not at all, except on MySQL, which
+    /// cannot take back a change to a table. One that fails there has to be
+    /// put right by hand.
+    pub func run<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
+        self.checkNames()?
+        patiently { prepare(db) }?
+        let states = patiently { made(db) }?
+        let batch = states.values().reduce(0) { most, each in most.max(each) } + 1
+        var done: [String] = []
+        for migration in self.migrations {
+            if states[migration.name].isSome { continue }
+            if patiently({ claim(db, migration, batch) })? { done = done.appending(migration.name) }
+        }
+        return .ok(done)
+    }
+
+    /// Take back the latest run, last migration first. Nothing happens if one
+    /// of them cannot be taken back or is unknown to this program.
+    pub func rollBack<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
+        self.checkNames()?
+        prepare(db)?
+        let states = made(db)?
+        let batch = states.values().reduce(0) { most, each in most.max(each) }
+        for name in states.keys() {
+            if states[name] == .some(batch) && !self.migrations.contains(where: { each in each.name == name }) {
+                return .err(.syntax("\(name) is not a migration of this program"))
+            }
+        }
+        var plan: [(Migration, [Step])] = []
+        for migration in self.migrations.reversed() {
+            if states[migration.name] != .some(batch) { continue }
+            guard let steps = migration.reversed() else {
+                return .err(.syntax("\(migration.name) cannot be taken back, because it does not say how"))
+            }
+            plan = plan.appending((migration, steps))
+        }
+        for (migration, steps) in plan {
+            sql.withTransaction(db) { tx in
+                let gone = Statement.over(tx.dialect())
+                    .add("DELETE FROM ")
+                    .name(ledger)
+                    .add(" WHERE ")
+                    .name("name")
+                    .add(" = ")
+                    .value(.text(migration.name))
+                // Someone else took it back a moment ago.
+                if (gone.execute(tx)?).rowsAffected == 0 { return .ok(()) }
+                return perform(tx, steps)
+            }?
+        }
+        return .ok(plan.map { each in each.0.name })
+    }
+
+    /// Every migration in order, then those only the database knows.
+    pub func status<DB: sql.SqlExecutor>(_ db: DB) -> Result<[(String, MigrationState)], sql.SqlError> {
+        self.checkNames()?
+        prepare(db)?
+        let states = made(db)?
+        var result: [(String, MigrationState)] = []
+        for migration in self.migrations {
+            let state: MigrationState = if let batch = states[migration.name] {
+                .made(batch)
+            } else {
+                .waiting
+            }
+            result = result.appending((migration.name, state))
+        }
+        for name in states.keys().sorted() {
+            if self.migrations.contains(where: { each in each.name == name }) { continue }
+            result = result.appending((name, .unknown(states[name] ?? 0)))
+        }
+        return .ok(result)
+    }
+
+    func checkNames() -> Result<Void, sql.SqlError> {
+        var seen: [String: Bool] = [:]
+        for migration in self.migrations {
+            if seen[migration.name].isSome { return .err(.syntax("two migrations are called \(migration.name)")) }
+            seen[migration.name] = true
+        }
+        return .ok(())
+    }
+
+    /// The SQL of every migration, for reading before it is run.
+    pub func text(_ dialect: sql.SqlDialect) -> [String] {
+        self.migrations.flatMap { migration in migration.steps.flatMap { step in step.statements(dialect).map { each in each.text() } } }
+    }
+}
+
+// SQLite answers at once that a database is locked, unless the connection was
+// told to wait, and another server may be making the same migrations.
+func patiently<T>(_ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+    for _ in 0..<100 {
+        let result = body()
+        guard case let .err(.connection(why)) = result, why.contains("locked") else { return result }
+        tasks.sleep(milliseconds: 100)
+    }
+    return body()
+}
+
+func prepare<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let table = Statement.over(db.dialect())
+        .add("CREATE TABLE IF NOT EXISTS ")
+        .name(ledger)
+        .add(" (")
+        .name("name")
+        .add(" VARCHAR(255) NOT NULL PRIMARY KEY, ")
+        .name("batch")
+        .add(" BIGINT NOT NULL)")
+    match table.execute(db) {
+        case .ok(_) => { return .ok(()) }
+        // PostgreSQL can fail here when two servers create it at once.
+        case let .err(error) => { return if made(db).isOk { .ok(()) } else { .err(error) } }
+    }
+}
+
+// The run in which each migration was made.
+func made<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String: Int], sql.SqlError> {
+    let result = Statement.over(db.dialect())
+        .add("SELECT ")
+        .names(["name", "batch"])
+        .add(" FROM ")
+        .name(ledger)
+        .query(db)?
+    var states: [String: Int] = [:]
+    for row in result.rows { states[row.textAt(0)?] = row.intAt(1)? }
+    return .ok(states)
+}
+
+// Whether this call made it, and not another server at the same time. Writing
+// the name comes first: a second server waits there until the first is done.
+func claim<DB: sql.SqlExecutor>(_ db: DB, _ migration: Migration, _ batch: Int) -> Result<Bool, sql.SqlError> {
+    var isTaken = false
+    let result = sql.withTransaction(db) { tx in
+        let note = Statement.over(tx.dialect())
+            .add("INSERT INTO ")
+            .name(ledger)
+            .add(" (")
+            .names(["name", "batch"])
+            .add(") VALUES (")
+            .values([.text(migration.name), .int(batch)]).add(")")
+        match note.execute(tx) {
+            case .ok(_) => {}
+            case let .err(error) => {
+                if case .constraint(_) = error { isTaken = true }
+                return .err(error)
+            }
+        }
+        return perform(tx, migration.steps)
+    }
+    if isTaken { return .ok(false) }
+    return result.map { _ in true }
+}
+
+func perform<DB: sql.SqlExecutor>(_ db: DB, _ steps: [Step]) -> Result<Void, sql.SqlError> {
+    for step in steps {
+        for statement in step.statements(db.dialect()) { _ = statement.execute(db)? }
+    }
+    return .ok(())
+}

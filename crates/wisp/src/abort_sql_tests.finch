@@ -1,0 +1,10 @@
+@Test
+func databaseErrorsDoNotLeak() {
+    let taken: Result<Int, sql.SqlError> = .err(.constraint("UNIQUE constraint failed: users.email"))
+    let abort = taken.orAbort().err()
+    #expect(abort?.status == .some(409) && !(abort?.reason ?? "").contains("email"))
+    let lost: Result<Int, sql.SqlError> = .err(.connection("10.0.0.7 refused"))
+    #expect(lost.orAbort().err() == .some(Abort.unavailable("the database cannot be reached")))
+    let wrong: Result<Int, sql.SqlError> = .err(.syntax("near x"))
+    #expect(wrong.orAbort().err()?.isServerFault() == .some(true))
+}
