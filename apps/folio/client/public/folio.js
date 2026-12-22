@@ -6,6 +6,8 @@ const app = Elm.Main.init({ flags: { now: Date.now(), mac: /Mac|iPhone|iPad/.tes
 
 const device = new FolioDevice((event) => app.ports.deviceEvents.send(event));
 
+addEventListener("folio-picture", ({ detail }) => device.keepPicture(detail));
+
 // One socket at a time, reopened after a growing pause until Elm closes it.
 let link = null;
 const connect = async (mine) => {

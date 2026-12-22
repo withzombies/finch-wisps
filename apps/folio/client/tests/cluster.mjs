@@ -124,6 +124,49 @@ export const aPageTakesItsEditsToTheNextServer = async (world) => {
   world.problems.length = 0;
 };
 
+export const aServerThatKnowsNothingYetIsWaitedFor = async (world) => {
+  const [a, b, c] = world.nodes;
+  // The second and third hear nothing of what happens on the first.
+  world.separate(a, b);
+  world.separate(a, c);
+  const ada = await writer(world);
+  await ada.type("Here ");
+  await give(ada, [png("a.png", 300, 200)]);
+  const drawn = () => ada.run(`document.querySelector(".text img")?.naturalWidth === 300`);
+  await until("the picture", drawn);
+  world.front.move(b.port);
+  await ada.sees("This server does not know this document or your sign-in yet");
+  await ada.type("and there");
+  assert.equal(await ada.text(), "Here and there");
+  world.separate(a, b, false);
+  await ada.ready();
+  await until("the notice to go", async () => !(await ada.run("document.body.innerText")).includes("does not know this document"));
+  await until("the edits to be saved", async () => (await ada.status()) === "Connected");
+  await reads([ada], "Here and there");
+  world.problems.length = 0;
+};
+
+export const aPictureOutlivesItsServer = async (world) => {
+  const { ada, lin, a, b, c } = await three(world);
+  world.separate(a, b);
+  world.separate(a, c);
+  await ada.select(0);
+  await give(ada, [png("only.png", 320, 200, [20, 90, 160])]);
+  await until("the picture", () => ada.run(`document.querySelector(".text img")?.naturalWidth === 320`));
+  await world.stop(a, "SIGKILL");
+  world.front.move(b.port);
+  // Only this browser still has it. The page is loaded anew, so that it has to ask.
+  await ada.ready();
+  await ada.go(ada.address);
+  await ada.ready();
+  await until("the picture for everyone", () => lin.run(`document.querySelector(".text img")?.naturalWidth === 320`), 60000);
+  world.separate(a, b, false);
+  world.separate(a, c, false);
+  await world.launch(a);
+  await world.settled();
+  world.problems.length = 0;
+};
+
 export const picturesTablesAndSuggestionsReachEveryServer = async (world) => {
   const { ada, lin, bob, id } = await three(world, "commenter");
   await ada.select(7);
@@ -267,7 +310,7 @@ export const linksAreForServersOnly = async (world) => {
 
 let failed = 0;
 const spoken = (name) => name.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`);
-const scenarios = { peopleOnDifferentServersWriteTogether, aSplitWithACrashHealsAndLateEditsAreGone, aPageTakesItsEditsToTheNextServer, picturesTablesAndSuggestionsReachEveryServer, anInvitationIsUsedOnAnotherServer, storedEditsReturnThroughAnotherServer, linksAreForServersOnly };
+const scenarios = { aServerThatKnowsNothingYetIsWaitedFor, aPictureOutlivesItsServer, peopleOnDifferentServersWriteTogether, aSplitWithACrashHealsAndLateEditsAreGone, aPageTakesItsEditsToTheNextServer, picturesTablesAndSuggestionsReachEveryServer, anInvitationIsUsedOnAnotherServer, storedEditsReturnThroughAnotherServer, linksAreForServersOnly };
 await Promise.all(Object.entries(scenarios).filter(([name]) => spoken(name).includes(process.argv[2] ?? "")).map(async ([name, scenario]) => {
   const world = new Cluster();
   try {

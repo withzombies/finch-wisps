@@ -12,6 +12,10 @@ const sparesWanted = 3;
 // Larger documents are not copied. Their unsent edits still are.
 const largestCopy = 30_000_000;
 const largestRequest = 1_500_000;
+// Pictures added here are kept for a week, and not too many of them. By then
+// every server has them, or somebody has noticed.
+const pictureDays = 7;
+const mostPictures = 100_000_000;
 // How long until edits that a server could not place yet are offered again,
 // and those that only some servers have.
 const [soon, later] = [5000, 30_000];
@@ -154,6 +158,7 @@ class Device {
         await rows.addSpare(account, await reply.json());
       }
     });
+    this.attempt((rows) => this.offerPictures(rows, account, document));
     visit.welcomed = true;
     this.confirm(visit, kept);
     this.note(visit, []);
@@ -200,6 +205,29 @@ class Device {
       Object.assign(visit, { recalled: true, account, people, site: identity?.site ?? null });
       this.tell({ recalled: { identity, role: about.role, people, title: about.title, operations: latest([...operations, ...edits.map((row) => row.operation)]) } });
     });
+  }
+
+  // --- Pictures
+
+  // The editor added this one.
+  keepPicture({ hash, blob }) {
+    const { visit } = this;
+    if (!visit?.account) return;
+    const { account, document } = visit;
+    this.attempt(async (rows) => {
+      await rows.dropPictures(Date.now() - pictureDays * 86_400_000, mostPictures - blob.size);
+      await rows.keepPicture({ account, document, hash, blob, size: blob.size, at: Date.now() });
+    });
+  }
+
+  // The server that took a picture may be lost before it passes the file on, so
+  // ask each one we connect to. The page itself may show it from a cache.
+  async offerPictures(rows, account, document) {
+    for (const { hash, blob } of await rows.pictures(account, document)) {
+      const path = `/api/documents/${document}/images`;
+      const { status } = await fetch(`${path}/${hash}`, { method: "HEAD", cache: "no-store" });
+      if (status === 404 || status === 503) await fetch(path, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: blob });
+    }
   }
 
   // --- What Elm asks for

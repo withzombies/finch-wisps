@@ -64,9 +64,14 @@ impl Room {
     }
 
     func numbered(_ peer: Peer, _ crafts: [Craft]) -> [wisp_crdt.Operation] {
+        self.made(peer, crafts, from: self.next(), after: self.history().filter { op in op.site == peer.identity.site }.count)
+    }
+
+    // The same without asking the document. `from` is the first new id.
+    func made(_ peer: Peer, _ crafts: [Craft], from first: Int, after last: Int) -> [wisp_crdt.Operation] {
         let site = peer.identity.site
-        var seq = self.history().filter { op in op.site == site }.count
-        var counter = self.next()
+        var seq = last
+        var counter = first
         var result: [wisp_crdt.Operation] = []
         for craft in crafts {
             let id = wisp_crdt.CharId(counter: counter, site: site)

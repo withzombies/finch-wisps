@@ -15,12 +15,13 @@ const makePicture = ({ image, attributes }) => {
   picture.alt = attributes.alt ?? "";
   picture.dataset.image = attributes.image;
   const source = `${documentPath()}/images/${image.hash}`;
-  // It may have been uploaded to another server and be on its way here.
+  // It may have been uploaded to another server and be on its way here. If that
+  // server was lost first, the browser that added it still has a copy.
   let tries = 0;
   picture.onload = () => picture.classList.remove("missing");
   picture.onerror = () => {
     picture.classList.add("missing");
-    if (tries++ < 5) setTimeout(() => { if (picture.isConnected) picture.src = `${source}?try=${tries}`; }, 1000 * 2 ** tries);
+    if (tries++ < 40) setTimeout(() => { if (picture.isConnected) picture.src = `${source}?try=${tries}`; }, Math.min(30_000, 1000 * 2 ** tries));
   };
   picture.src = source;
   return picture;

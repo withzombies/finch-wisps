@@ -12,6 +12,7 @@ import Editor.Layout exposing (Model, Msg(..))
 import Editor.Leftover as Leftover
 import Json.Decode as Decode
 import Json.Encode as Encode
+import Notice
 import Ports exposing (Socket(..))
 import Protocol
 import Route
@@ -154,6 +155,9 @@ refused problem model =
 
         else
             apply (Connection.stop "you no longer have access to this document" model.session) model
+
+    else if problem.status == 503 then
+        ( { model | session = Connection.unheard model.session }, Cmd.none )
 
     else
         ( model, Cmd.none )

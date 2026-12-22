@@ -134,6 +134,17 @@ impl Store {
         }
     }
 
+    /// Whether another server may have started this session, and not have told
+    /// this one yet.
+    func isUnheard(session token: String) -> Result<Bool, StoreError> {
+        if !self.journal.clustered || !self.madeToken(token) { return .ok(false) }
+        let known = sql.queryOptional(self.pool, "SELECT account FROM sessions WHERE token = ?", params: [.text(tokenHash(token))]) { row in row.text("account") }
+            .mapError { e in StoreError.database(e) }?
+        // The account may come after the session.
+        guard let account = known else { return .ok(true) }
+        return .ok(!account.isEmpty && (self.person(id: account)?).isNone)
+    }
+
     /// Whether a server of this cluster made `token`. Without this, anyone could
     /// fill the table by signing out of sessions that never were.
     func madeToken(_ token: String) -> Bool {

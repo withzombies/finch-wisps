@@ -1,5 +1,6 @@
 // Uploading and showing pictures, and downloading a document as a file.
 
+import hash
 import http
 import wisp
 import wisp_crdt
@@ -34,6 +35,12 @@ impl Shown {
     }
 }
 
+func uploaded(_ image: StoredImage) -> wisp.Reply {
+    let shape = image.shape
+    let mark = "\(image.hash)-\(shape.width)x\(shape.height)"
+    return wisp.json(Uploaded(image: mark, width: shape.width, height: shape.height), status: 201)
+}
+
 /// Routes below `/api`. The group they join knows who is calling and refuses
 /// requests from other sites.
 func contentApi(_ routes: wisp.Routes, _ library: Library, _ store: Store) -> wisp.Routes {
@@ -45,15 +52,18 @@ func contentApi(_ routes: wisp.Routes, _ library: Library, _ store: Store) -> wi
         .post("/documents/{id}/images") { req in
             let person = caller(req)?
             let (id, _) = allowed(req, store, .editor)?
+            // One that belongs here but was lost with another server is welcome back.
+            let name = hash.sha256Hex(req.raw.body)
+            if store.isAttached(name, to: id).orAbort()? && (store.images.read(name).orAbort()?).isNone {
+                return uploaded(store.images.write(req.raw.body).orAbort()?)
+            }
             uploads.use(person.id, now: now())?
             if (store.images(of: id).orAbort()?).count >= maxImagesPerDocument {
                 return .err(wisp.Abort.conflict("this document already has \(maxImagesPerDocument) pictures"))
             }
             let image = store.images.write(req.raw.body).orAbort()?
             store.attach(image, to: id, by: person).orAbort()?
-            let shape = image.shape
-            let mark = "\(image.hash)-\(shape.width)x\(shape.height)"
-            return wisp.json(Uploaded(image: mark, width: shape.width, height: shape.height), status: 201)
+            return uploaded(image)
         }
         .get("/documents/{id}/images/{hash}") { req in
             let (id, _) = allowed(req, store, .viewer)?

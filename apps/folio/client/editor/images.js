@@ -48,7 +48,11 @@ const sendImage = (blob, onprogress) => new Promise((done, fail) => {
   request.onload = () => {
     let answer = null;
     try { answer = JSON.parse(request.responseText); } catch { /* handled below */ }
-    if (request.status === 201 && readImage(answer?.image)) return done(answer.image);
+    const image = request.status === 201 && readImage(answer?.image);
+    if (image) {
+      dispatchEvent(new CustomEvent("folio-picture", { detail: { hash: image.hash, blob } }));
+      return done(answer.image);
+    }
     const reason = answer?.error?.reason ?? "something went wrong";
     fail(new Error(`${reason[0].toUpperCase()}${reason.slice(1)}.`));
   };

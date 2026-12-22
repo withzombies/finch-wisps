@@ -86,9 +86,16 @@ func stylesOwn(_ batch: [wisp_crdt.Operation]) -> Bool {
 
 /// Whether each edit counts. `entries` are a whole log in order.
 func verdicts(_ entries: [Entry]) -> [Bool] {
+    let nobody: [String: String] = [:]
+    return verdicts(entries, owners: nobody)
+}
+
+/// The same for part of a log. `owners` says who is behind the pages that
+/// other parts name. See docket.finch.
+func verdicts(_ entries: [Entry], owners: [String: String]) -> [Bool] {
     var counts = entries.map { entry in entry.role.map { role in allows(role, entry.operation.change) } ?? false }
     if !entries.contains(where: { entry in entry.isConditional }) { return counts }
-    let ledger = Ledger.of(entries)
+    let ledger = Ledger.of(entries, owners)
     // Which text is claimed comes first, since a mark may follow its text.
     for (index, entry) in entries.enumerated() {
         guard let claim = entry.claim, claim.value.isSome else { continue }
@@ -125,8 +132,8 @@ class Ledger {
 }
 
 impl Ledger {
-    static func of(_ entries: [Entry]) -> Ledger {
-        var owners: [String: String] = [:]
+    static func of(_ entries: [Entry], _ known: [String: String]) -> Ledger {
+        var owners = known
         var relevant: [String: Bool] = [:]
         for entry in entries {
             owners[entry.operation.site] = entry.author

@@ -54,7 +54,16 @@ impl Document {
         // Suggestions may change the verdict on edits that came before them.
         self.hasProposals = self.hasProposals || self.access.hasProposals(fresh)
         var judged = self.access.judged(fresh)
-        if self.hasProposals {
+        // Most news comes after all that is here, and then the rest need not be
+        // judged again.
+        var isNext = false
+        if let first = fresh.first, let last = self.log.last { isNext = last.isBefore(first) }
+        if self.hasProposals && isNext && !self.isMended {
+            let entries = self.access.entries(fresh)
+            if self.revives(entries) { return self.reload() }
+            let counts = self.judge(entries)
+            judged = fresh.enumerated().map { pair in pair.1.copy(operation: pair.1.operation.copy(void: !counts[pair.0])) }
+        } else if self.hasProposals {
             let all = self.access.judged(merged(self.log, fresh))
             if self.isMended || self.isOverruled(by: all) { return self.reload() }
             judged = all.filter { saved in !self.text.version.includes(saved.operation) }
@@ -68,6 +77,11 @@ impl Document {
         if judged.isEmpty { return }
         self.text = next
         self.log = merged(self.log, judged)
+        if isNext {
+            self.file(judged)
+        } else {
+            self.docket = nil
+        }
         self.alone = self.alone.appending(contentsOf: judged)
         self.introduce(judged)
         self.retitle(judged)
@@ -98,6 +112,7 @@ impl Document {
         let now = built.log
         self.text = built.text
         self.log = now
+        self.docket = nil
         self.rulings += 1
         self.isMended = built.isMended
         self.hasProposals = access.hasProposals(now)
@@ -126,6 +141,7 @@ impl Document {
     func judgeAgain() -> [Saved] {
         guard let access = self.store.accessHistory(of: self.id).ok() else { return [] }
         self.access = access
+        self.docket = nil
         self.hasProposals = access.hasProposals(self.log)
         let log = if self.isMended && self.hasProposals {
             self.store.load(self.id).unwrapOr(self.log)
@@ -152,11 +168,29 @@ impl Document {
         return judged.contains(where: { saved in old[editId(saved)].map { void in void != saved.operation.void } ?? false })
     }
 
-    // The mark that calls some text proposed may only now have followed it.
-    func reconsider(_ saved: [Saved]) {
-        self.hasProposals = self.hasProposals || self.access.hasProposals(saved)
-        if !self.hasProposals || !saved.contains(where: { each in claim(each.operation.change).isSome }) { return }
-        if self.log.contains(where: { each in each.operation.void }) && self.isOverruled(by: self.access.judged(self.log)) { self.reload() }
+    /// Sort the log for judging what is new, unless that is done.
+    func sortLog() {
+        if self.docket.isNone { self.docket = .some(Docket.of(self.access.entries(self.log), self.log)) }
+    }
+
+    /// Whether each of these counts if it comes next.
+    func judge(_ new: [Entry]) -> [Bool] {
+        self.sortLog()
+        return self.docket?.judge(new) ?? []
+    }
+
+    /// Whether an earlier edit starts to count because of these.
+    func revives(_ new: [Entry]) -> Bool {
+        if !self.hasProposals { return false }
+        self.sortLog()
+        return self.docket?.revives(new) ?? false
+    }
+
+    // Keep that in step with edits just added to the end of the log.
+    func file(_ saved: [Saved]) {
+        guard let docket = self.docket else { return }
+        for (index, entry) in self.access.entries(saved)
+            .enumerated() { docket.add(entry, isVoid: saved[index].operation.void) }
     }
 
     /// Tell every editor of verdicts that changed.

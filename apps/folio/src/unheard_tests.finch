@@ -1,0 +1,29 @@
+// What a server says about things that only another one knows.
+
+@Test
+func aServerSaysWhenItMayHearLater() {
+    let (north, south) = twoServers()
+    let ada = must(north.store.signUp(name: "ada", display: "Ada", password: "correct horse").ok())
+    let lin = must(north.store.signUp(name: "lin", display: "Lin", password: "correct horse").ok())
+    let token = must(north.store.startSession(for: ada).ok())
+    let id = must(north.store.createDocument(title: "Plans", owner: ada).ok())
+    #expect(south.store.isUnheard(session: token) == .ok(true) && south.store.isUnheard(session: "made up") == .ok(false))
+    #expect(south.store.isUnheard(id, by: ada.id) == .ok(true))
+    let assets = Assets(page: "", script: "", editor: "", style: "")
+    let browser = Browser(kernel: must(app(Library.over(south.store), store: south.store, assets: assets, secure: false).ok()), cookie: sessionCookie + "=" + token)
+    #expect(browser.get("/api/me").status == 503 && browser.get("/api/documents/\(id)/sharing").status == 503)
+    exchange(north, south)
+    #expect(browser.get("/api/me").status == 200 && browser.get("/api/documents/\(id)/sharing").status == 200)
+    // Lin was never given access, which may still come. Then it is taken away.
+    #expect(south.store.isUnheard(id, by: lin.id) == .ok(true))
+    #expect(north.store.share(id, with: lin, as: .some(.viewer)).isOk && north.store.share(id, with: lin, as: nil).isOk)
+    #expect(north.store.endSession(token).isOk)
+    exchange(north, south)
+    #expect(south.store.isUnheard(id, by: lin.id) == .ok(false) && browser.get("/api/me").status == 401)
+}
+
+@Test
+func aServerAloneKnowsEverything() {
+    let store = must(Store.open(":memory:").ok())
+    #expect(store.isUnheard("nothing", by: "nobody") == .ok(false) && store.isUnheard(session: "0".repeating(128)) == .ok(false))
+}

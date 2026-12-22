@@ -81,6 +81,9 @@ pub actor Document {
     var access: AccessHistory
     /// Whether the verdict on some edit depends on others. See verdicts.finch.
     var hasProposals: Bool
+    /// The log sorted for judging new edits. Nil until needed, and again after
+    /// anything but adding to the end of the log.
+    var docket: Docket?
     var isMended: Bool
     /// Edits that some server is not known to hold, oldest first.
     var alone: [Saved]
@@ -104,6 +107,7 @@ impl Document {
             seats: [],
             access: access,
             hasProposals: access.hasProposals(built.log),
+            docket: nil,
             isMended: built.isMended,
             alone: store.journal.unsafe(built.log),
             visitors: [:],
@@ -214,12 +218,15 @@ impl Document {
         if fresh.isEmpty { return .ok(Taken(isNews: false, waiting: waiting)) }
         let saved = self.store.append(fresh, by: sender.person.id, to: self.id).mapError { e in EditError.unsaved(e) }?
         self.text = next
+        self.hasProposals = self.hasProposals || self.access.hasProposals(saved)
+        let revives = self.revives(self.access.entries(saved))
         self.log = self.log.appending(contentsOf: saved)
+        self.file(saved)
         // The edit is safe by now, and lists of documents may lag behind.
         self.retitle(saved)
         self.tell(.edit(operations: fresh), except: sender.connection)
         self.accepted(saved)
-        self.reconsider(saved)
+        if revives { self.reload() }
         return .ok(Taken(isNews: true, waiting: waiting))
     }
 
@@ -235,13 +242,12 @@ impl Document {
     func soundPart(of fresh: [wisp_crdt.Operation], by person: Person, before waiting: [wisp_crdt.Operation]) -> Result<Int, EditError> {
         let new = fresh.map { op in Entry.of(op, by: person.id, as: .some(.commenter)) }
         if !new.contains(where: { entry in entry.isConditional }) { return .ok(fresh.count) }
-        let known = self.access.entries(self.log)
         let isClustered = self.store.journal.clustered
         // Only a page whose edits got here in part has reason to style older text.
         if !isClustered && !stylesOwn(fresh) { return .err(.forbidden) }
         var sound = fresh.count
         while true {
-            let counts = verdicts(known.appending(contentsOf: new.prefix(sound))).dropFirst(known.count)
+            let counts = self.judge(new.prefix(sound))
             guard let bad = counts.firstIndex(where: { each in !each }) else { return .ok(sound) }
             let rest = fresh.dropFirst(bad)
             if !isClustered || (waiting.isEmpty && !self.namesStranger(rest)) { return .err(.forbidden) }

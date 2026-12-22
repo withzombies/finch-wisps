@@ -7,6 +7,8 @@
 //   copies     operations of documents opened here, for reading them offline
 //   documents  the role, title and people of each of those
 //   spares     site names nobody has used yet, for editing without a connection
+//   pictures   those added here lately, in case the only server that has one is
+//              lost before it has passed it on
 //   about      which account was here last
 //
 // No password or session is ever stored. An edit carries the key of its site,
@@ -30,9 +32,11 @@ class Rows {
   static open() {
     return new Promise((done) => {
       try {
-        const request = indexedDB.open("folio", 1);
-        request.onupgradeneeded = () => {
+        const request = indexedDB.open("folio", 2);
+        request.onupgradeneeded = ({ oldVersion }) => {
           const db = request.result;
+          db.createObjectStore("pictures", { keyPath: ["account", "document", "hash"] });
+          if (oldVersion) return;
           db.createObjectStore("edits", { keyPath: ["account", "document", "site", "seq"] });
           db.createObjectStore("documents", { keyPath: ["account", "document"] });
           db.createObjectStore("copies", { autoIncrement: true }).createIndex("place", ["account", "document"]);
@@ -135,6 +139,24 @@ class Rows {
     return latest(rows.flatMap((row) => row.operations));
   }
 
+  // --- Pictures
+
+  keepPicture(row) { return this.change(["pictures"], (store) => { store("pictures").put(row); }); }
+
+  pictures(account, document) { return this.read("pictures", (store) => asked(store.getAll(Rows.within(account, document)))); }
+
+  // Drop what was kept before a moment, and then the oldest until `room` is enough.
+  dropPictures(before, room) {
+    return this.change(["pictures"], async (store) => {
+      const rows = (await asked(store("pictures").getAll())).sort((a, b) => b.at - a.at);
+      let size = 0;
+      for (const row of rows) {
+        size += row.size;
+        if (row.at < before || size > room) store("pictures").delete([row.account, row.document, row.hash]);
+      }
+    });
+  }
+
   // --- Site names
 
   spares(account) { return this.read("spares", (store) => asked(store.index("account").count(account))); }
@@ -162,8 +184,9 @@ class Rows {
   // Remove one document, or everything the account has here.
   async forget(account, document) {
     const prefix = document ? [account, document] : [account];
-    await this.change(["edits", "documents", "copies", "spares", "about"], async (store) => {
+    await this.change(["edits", "documents", "copies", "spares", "pictures", "about"], async (store) => {
       store("edits").delete(Rows.within(...prefix));
+      store("pictures").delete(Rows.within(...prefix));
       store("documents").delete(document ? prefix : Rows.within(...prefix));
       const places = document ? IDBKeyRange.only(prefix) : Rows.within(account);
       for (const key of await asked(store("copies").index("place").getAllKeys(places))) store("copies").delete(key);

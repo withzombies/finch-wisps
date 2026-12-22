@@ -1,4 +1,4 @@
-module Notice exposing (demoted, lost, nowYouCan, offlineLost, offlineSettled, or, settled, waiting)
+module Notice exposing (demoted, lost, nowYouCan, offlineLost, offlineSettled, or, settled, unheard, waiting)
 
 {-| What an editing session tells the person about their access and their work.
 -}
@@ -38,6 +38,13 @@ offlineSettled =
 waiting : String
 waiting =
     "Your latest edits build on text that has not reached this server yet. They will be saved when it arrives."
+
+
+{-| A server that joined lately, or was cut off, lacks what the others know.
+-}
+unheard : String
+unheard =
+    "This server does not know this document or your sign-in yet. Your work is safe in this browser, and it will go on trying."
 
 
 nowYouCan : Role -> String

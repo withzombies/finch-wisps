@@ -81,6 +81,17 @@ impl Store {
         return .ok(widest(Role.named(granted ?? ""), Role.named(link ?? "")))
     }
 
+    /// Whether another server may know this document, or of access to it that
+    /// this one was never told of. Access that was taken away is known.
+    func isUnheard(_ document: String, by account: String) -> Result<Bool, StoreError> {
+        if !self.journal.clustered { return .ok(false) }
+        if (self.fact("document", document)?).isNone { return .ok(true) }
+        for who in [account, anyone] {
+            if !(self.facts("access", prefix: accessPrefix(document, who))?).isEmpty { return .ok(false) }
+        }
+        return .ok(true)
+    }
+
     /// Give `person` a role, or take their access away when it is nil.
     pub func share(_ document: String, with person: Person, as role: Role?) -> Result<Void, StoreError> {
         self.setAccess(document, person.id, role)

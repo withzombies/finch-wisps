@@ -6,6 +6,7 @@
 
 import cli
 import folio
+import wisp
 import wisp_crdt
 
 func main() -> Result<Void, String> {
@@ -50,8 +51,40 @@ func main() -> Result<Void, String> {
         began = folio.now()
         let runs = open.shown().runs.count
         print("made ready to export in \(folio.now() - began) ms, \(runs) runs")
+        print("a commenter's letters took \(suggested(200, in: open, store, id, after: writing)?) ms for 200")
     }
     return .ok(())
+}
+
+// Someone who may only suggest types, each letter in a message of its own.
+func suggested(_ count: Int, in document: folio.Document, _ store: folio.Store, _ id: String, after log: [wisp_crdt.Operation]) -> Result<Int, String> {
+    let lin = store.signUp(name: "lin", display: "Lin", password: "correct horse").mapError { e in f"cannot sign up: {e!r}" }?
+    store.share(id, with: lin, as: .some(.commenter)).mapError { e in f"cannot share: {e!r}" }?
+    let identity = store.newIdentity(for: lin).mapError { e in f"no identity: {e!r}" }?
+    let peer = folio.Peer(identity: identity, person: lin, outbox: wisp.Outbox<folio.ServerMessage>.new(limit: 1000), connection: 1)
+    var seen: [String: Int] = [:]
+    for op in log { seen[op.site] = op.seq }
+    if !document.join(peer, having: wisp_crdt.Version(seen: seen)) { return .err("cannot join") }
+    let site = identity.site
+    let first = log.count * 2 + 10_000
+    let name = "suggest-insert:\(site)-1"
+    let began = folio.now()
+    for n in 0..<count {
+        let place = wisp_crdt.CharId(counter: first + n * 2, site: site)
+        let before: wisp_crdt.CharId? = if n == 0 {
+            nil
+        } else {
+            .some(wisp_crdt.CharId(counter: first + n * 2 - 2, site: site))
+        }
+        let edits = [
+            wisp_crdt.Operation(site: site, seq: n * 2 + 1, change: .insert(id: place, after: before, text: "e")),
+            wisp_crdt.Operation(site: site, seq: n * 2 + 2, change: .mark(
+                id: wisp_crdt.CharId(counter: first + n * 2 + 1, site: site), from: .before(id: place), to: .after(id: place), name: name, value: .some("1")
+            )),
+        ]
+        document.edit(edits, from: peer).mapError { e in f"refused: {e!r}" }?
+    }
+    return .ok(folio.now() - began)
 }
 
 func versionOf(_ log: [folio.Saved]) -> wisp_crdt.Version {

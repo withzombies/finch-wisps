@@ -1,4 +1,4 @@
-module Connection exposing (disconnected, opened, received, signedOut, stop)
+module Connection exposing (disconnected, opened, received, signedOut, stop, unheard)
 
 {-| What an editing session does when the connection comes or goes, and with
 everything the server says. Each function returns the messages to send.
@@ -41,6 +41,13 @@ disconnected session =
 signedOut : Session -> Session
 signedOut session =
     { session | notice = Just "You are signed out. Sign in again in another tab and this page will reconnect." }
+
+
+{-| The server may hear of the document later, or the next one knows it.
+-}
+unheard : Session -> Session
+unheard session =
+    { session | notice = Just Notice.unheard }
 
 
 received : ServerMessage -> Session -> ( Session, List ClientMessage )
@@ -167,8 +174,15 @@ stop reason session =
 
 
 welcomed : Welcome -> Session -> ( Session, List ClientMessage )
-welcomed welcome session =
+welcomed welcome before =
     let
+        session =
+            if before.notice == Just Notice.unheard then
+                { before | notice = Nothing }
+
+            else
+                before
+
         seen =
             Maybe.withDefault 0 (Dict.get welcome.identity.site welcome.version)
 

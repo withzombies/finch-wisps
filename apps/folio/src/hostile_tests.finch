@@ -151,3 +151,53 @@ func aRevisionBetweenTextAndItsMarkStillShowsAProposal() {
     let names = desk.drawn(at: desk.history().count - 1).runs.map { run in run.attributes.keys() }
     #expect(names == [[], [desk.named(desk.lin, "insert")], []])
 }
+
+// The short way of judging must say what the rule says of the whole log.
+@Test
+func judgingByPageAgreesWithTheRule() {
+    var (some, none, revived) = (0, 0, 0)
+    for seed in 1..<60 {
+        let dice = Dice(state: seed * 104_729)
+        guard let desk = desk() else { continue }
+        var log: [Entry] = []
+        var docket = Docket()
+        // Marks that come some time after their text.
+        var late: [Craft] = []
+        var first = 12
+        for _ in 0..<40 {
+            var crafts = late.appending(contentsOf: attempt(desk, dice, first))
+            late = []
+            if crafts.count > 1 && dice.pick(2) == 0 {
+                late = crafts.suffix(1)
+                crafts = crafts.dropLast(1)
+            }
+            let isAda = late.isEmpty && dice.pick(4) == 0
+            let who = if isAda { desk.ada } else { desk.lin }
+            let role: Role? = if isAda {
+                .some(.owner)
+            } else if dice.pick(5) == 0 {
+                nil
+            } else {
+                .some(.commenter)
+            }
+            let batch = desk.made(who, crafts, from: first, after: 0).map { op in Entry.of(op, by: who.person.id, as: role) }
+            first += idsUsed(crafts)
+            let before = verdicts(log)
+            let after = verdicts(log.appending(contentsOf: batch))
+            let changed = before.enumerated().contains(where: { pair in pair.1 != after[pair.0] })
+            #expect(docket.judge(batch) == after.dropFirst(log.count))
+            #expect(docket.revives(batch) == changed)
+            if changed { revived += 1 }
+            for counts in after.dropFirst(log.count) { if counts { some += 1 } else { none += 1 } }
+            log = log.appending(contentsOf: batch)
+            if changed {
+                docket = Docket()
+                for (index, entry) in log.enumerated() { docket.add(entry, isVoid: !after[index]) }
+            } else {
+                for (index, entry) in batch.enumerated() { docket.add(entry, isVoid: !after[before.count + index]) }
+            }
+        }
+    }
+    print("counted \(some), did not \(none), revived \(revived)")
+    #expect(some > 200 && none > 200 && revived > 20)
+}
