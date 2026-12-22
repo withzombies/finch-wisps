@@ -360,7 +360,12 @@ paste site range pasted doc =
         ( longer, inserting ) =
             Text.splice site
                 { position = range.from, removed = 0, inserted = String.concat (List.map .text pasted.runs) }
-                shorter.doc
+                (if List.any (.attributes >> Dict.member "cell") pasted.runs then
+                    Text.leap shorter.doc
+
+                 else
+                    shorter.doc
+                )
 
         -- In a cell, every paragraph stays in that cell.
         cell =

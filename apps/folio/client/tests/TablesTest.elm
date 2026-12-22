@@ -217,6 +217,11 @@ suite =
             , merged "typing in a column that goes" ( at 4, Table DeleteColumns ) ( at 9, Insert "x" ) "top;#|b/x|d;end"
             , merged "typing in a table that goes" ( at 4, Table DeleteTable ) ( at 9, Insert "x" ) "top;xend"
             , merged "a row added to a table that goes" ( at 4, Table DeleteTable ) ( at 4, Table RowBelow ) "top;end"
+            , merged "typing below as a row is added" ( at 10, Table RowBelow ) ( at 12, Insert "x" ) "top;#a|b/c|d/|;xend"
+            , merged "a new line below as a row is added" ( at 10, Table RowBelow ) ( at 12, Split ) "top;#a|b/c|d/|;;end"
+            , merged "typing in the next row as one is added" ( at 4, Table RowBelow ) ( at 8, Insert "x" ) "top;#a|b/|/xc|d;end"
+            , merged "typing in the next cell as a column is added" ( at 4, Table ColumnRight ) ( at 6, Insert "x" ) "top;#a||xb/c||d;end"
+            , merged "typing as a table goes in" ( at 0, InsertTable { rows = 1, columns = 1 } ) ( at 4, Insert "x" ) "top;#;;#xa|b/c|d;end"
             , test "writing on in a removed row keeps it" <|
                 \_ ->
                     let

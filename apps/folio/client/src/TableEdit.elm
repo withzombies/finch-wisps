@@ -22,6 +22,10 @@ import Text exposing (Text)
 
 {-| Put line breaks with these attributes in, each at a position in the document
 as it is now. They must be in order.
+
+Words that somebody types just below a table, or at the start of the next cell,
+while this adds a row or column there must not end up in the new cells. They
+have the same place to follow as the new line breaks, so those take greater ids.
 -}
 addBreaks : String -> List ( Int, Attributes ) -> Text -> ( Text, List Operation )
 addBreaks site breaks doc =
@@ -45,7 +49,7 @@ addBreaks site breaks doc =
                 |> Tuple.mapSecond (\operations -> done ++ operations)
 
         ( longer, inserting ) =
-            List.foldl insertRun ( doc, [] ) (List.foldl add [] breaks)
+            List.foldl insertRun ( Text.leap doc, [] ) (List.foldl add [] breaks)
 
         wanted =
             List.indexedMap (\index ( position, attributes ) -> { position = position + index, size = 1, attributes = attributes }) breaks
