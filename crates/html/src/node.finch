@@ -1,0 +1,220 @@
+// The value behind every page, and how it becomes text.
+
+/// Part of a page.
+pub enum Html: Equatable, Debug {
+    case text(String)
+    /// Markup that is written as it is. See `raw`.
+    case raw(String)
+    case element(String, [Attribute], [Html])
+    /// Several parts without an element around them.
+    case group([Html])
+}
+
+/// An attribute without a value is written as its name alone.
+pub struct Attribute: Equatable, Debug {
+    pub let name: String
+    pub let value: String?
+}
+
+/// Whatever can be between two tags: text, a number, a part of a page, several
+/// of them or an optional one.
+pub trait Content {
+    func html() -> Html
+}
+
+impl Content for Html {
+    func html() -> Html { self }
+}
+
+impl Content for String {
+    func html() -> Html { .text(self) }
+}
+
+impl Content for Int {
+    func html() -> Html { .text("\(self)") }
+}
+
+impl Content for [Html] {
+    func html() -> Html { .group(self) }
+}
+
+impl Content for Html? {
+    func html() -> Html { self ?? .group([]) }
+}
+
+/// Text among elements, as in `html.p([html.text("Hello "), html.strong(name)])`.
+pub func text(_ text: String) -> Html { .text(text) }
+
+/// Several parts without an element around them.
+pub func group(_ parts: [Html]) -> Html { .group(parts) }
+
+/// Nothing at all.
+pub func nothing() -> Html { .group([]) }
+
+/// Markup from somewhere that already made it safe. Never pass anything a
+/// person wrote.
+pub func raw(_ markup: String) -> Html { .raw(markup) }
+
+/// `content` if the condition holds. It is only made then.
+pub func when(_ condition: Bool, _ content: () -> Html) -> Html { if condition { content() } else { nothing() } }
+
+/// An element that has no function of its own, such as a custom one.
+pub func element<C: Content>(_ name: String, _ content: C) -> Html { .element(name, [], [content.html()]) }
+
+impl Html {
+    /// Set an attribute, in place of the value it had. Anything that is not an
+    /// element is put into a `span` first.
+    pub func attr(_ name: String, _ value: String) -> Html { self.setting(Attribute(name: name, value: .some(value))) }
+
+    /// An attribute that is there or not, such as `disabled`.
+    pub func flag(_ name: String, _ isOn: Bool = true) -> Html {
+        if isOn {
+            self.setting(Attribute(name: name, value: nil))
+        } else {
+            self
+        }
+    }
+
+    func setting(_ attribute: Attribute) -> Html {
+        guard case let .element(name, attributes, children) = self else {
+            return .element("span", [attribute], [self])
+        }
+        let others = attributes.filter { each in each.name != attribute.name }
+        return .element(name, others.appending(attribute), children)
+    }
+
+    /// The value of an attribute.
+    pub func attribute(_ name: String) -> String? {
+        guard case let .element(_, attributes, _) = self else { return nil }
+        return attributes.first(where: { each in each.name == name })?.value
+    }
+
+    /// The markup.
+    pub func render() -> String {
+        let out = Output()
+        out.write(self)
+        return out.parts.join("")
+    }
+}
+
+class Output {
+    var parts: [String] = []
+}
+
+impl Output {
+    func add(_ text: String) { self.parts = self.parts.appending(text) }
+
+    func write(_ node: Html) {
+        match node {
+            case let .text(text) => { self.add(escaped(text)) }
+            case let .raw(markup) => { self.add(markup) }
+            case let .group(parts) => { for part in parts { self.write(part) } }
+            case let .element(name, attributes, children) => { self.element(name, attributes, children) }
+        }
+    }
+
+    func element(_ name: String, _ attributes: [Attribute], _ children: [Html]) {
+        // Nothing that is not a name may end up between angle brackets.
+        if !isName(name) {
+            for child in children { self.write(child) }
+            return
+        }
+        self.add("<" + name)
+        for attribute in attributes { self.add(written(attribute, on: name)) }
+        self.add(">")
+        if isVoid(name.lowercased()) { return }
+        // Text here is code, and escaping does not make that safe.
+        if isCode(name.lowercased()) {
+            for child in children {
+                for markup in raws(child) { self.add(markup) }
+            }
+        } else {
+            // A browser drops the first line break in these.
+            if name == "textarea" || name == "pre" { self.add("\n") }
+            for child in children { self.write(child) }
+        }
+        self.add("</" + name + ">")
+    }
+}
+
+func isVoid(_ name: String) -> Bool {
+    match name {
+        case "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "source" | "track" | "wbr" => true
+        case _ => false
+    }
+}
+
+func isCode(_ name: String) -> Bool {
+    match name {
+        case "script" | "style" => true
+        case _ => false
+    }
+}
+
+func isAddress(_ name: String) -> Bool {
+    match name {
+        case "href" | "src" | "action" | "formaction" | "poster" | "cite" | "data" | "ping" | "xlink:href" => true
+        case _ => false
+    }
+}
+
+func raws(_ node: Html) -> [String] {
+    match node {
+        case let .raw(markup) => [markup]
+        case let .group(parts) => parts.flatMap { part in raws(part) }
+        case _ => []
+    }
+}
+
+func written(_ attribute: Attribute, on element: String) -> String {
+    let name = attribute.name.lowercased()
+    // A handler is a script, and `srcdoc` is a whole page.
+    if !isName(name) || name.hasPrefix("on") || name == "srcdoc" { return "" }
+    guard let value = attribute.value else { return " " + name }
+    let isPicture = name == "src" && element == "img"
+    let safe = if isAddress(name) {
+        safeAddress(value, isPicture: isPicture)
+    } else {
+        value
+    }
+    return " " + name + "=\"" + escaped(safe) + "\""
+}
+
+func isName(_ name: String) -> Bool {
+    let bytes = name.utf8.toArray()
+    guard let first = bytes.first else { return false }
+    return isLetter(first) && bytes.allSatisfy { byte in
+        // Digits, and "-", ".", ":" and "_".
+        isLetter(byte) || (byte >= 48 && byte <= 58) || byte == 45 || byte == 46 || byte == 95
+    }
+}
+
+func isLetter(_ byte: UInt8) -> Bool { (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) }
+
+/// An address as it is, or `about:invalid` when following it could run a script.
+/// Relative ones, `http`, `https`, `mailto` and `tel` are fine.
+pub func safeAddress(_ address: String, isPicture: Bool = false) -> String {
+    // Browsers ignore these anywhere in the scheme.
+    let plain = String.fromScalars(address.scalars.toArray().filter { char in !isIgnored(String.fromScalars([char])) })
+        .lowercased()
+    let start = plain.split(separator: "/")[0]
+        .split(separator: "?")[0]
+        .split(separator: "#")[0]
+    if !start.contains(":") { return address }
+    if ["http", "https", "mailto", "tel"].contains(start.split(separator: ":")[0]) { return address }
+    if isPicture && ["png", "jpeg", "gif", "webp"].contains(where: { kind in plain.hasPrefix("data:image/" + kind + ";") }) { return address }
+    return "about:invalid"
+}
+
+func isIgnored(_ char: String) -> Bool {
+    let bytes = char.utf8.toArray()
+    return bytes.count == 1 && (bytes[0] <= 32 || bytes[0] == 127)
+}
+
+func escaped(_ text: String) -> String {
+    text.replacing("&", with: "&amp;")
+        .replacing("<", with: "&lt;")
+        .replacing(">", with: "&gt;")
+        .replacing("\"", with: "&quot;")
+        .replacing("'", with: "&#39;")
+}

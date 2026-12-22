@@ -1,0 +1,49 @@
+// A whole page, and what goes into its head.
+
+/// `language` is that of the words on the page, which screen readers need.
+pub func page<C: Content>(title: String, language: String = "en", head: [Html] = [], body: C) -> Page {
+    Page(title: title, language: language, head: head, body: body.html())
+}
+
+pub struct Page: Equatable, Debug {
+    pub let title: String
+    pub let language: String
+    pub let head: [Html]
+    pub let body: Html
+}
+
+impl Page {
+    pub func render() -> String {
+        let meta = [
+            Html.element("meta", [], []).attr("charset", "utf-8"),
+            Html.element("meta", [], [])
+                .attr("name", "viewport")
+                .attr("content", "width=device-width, initial-scale=1"),
+            element("title", self.title)
+        ]
+        let whole = element("html", [element("head", meta.appending(contentsOf: self.head)), element("body", self.body)])
+        return "<!doctype html>" + whole.attr("lang", self.language).render()
+    }
+}
+
+/// A style sheet.
+pub func stylesheet(_ address: String) -> Html { Html.element("link", [], []).attr("rel", "stylesheet").href(address) }
+
+/// A script from a file, which runs once the page has been read. A page that
+/// keeps its scripts in files can forbid all others in its security policy.
+pub func script(_ address: String, isModule: Bool = false) -> Html {
+    let script = Html.element("script", [], []).attr("src", address)
+    return if isModule { script.attr("type", "module") } else { script.flag("defer") }
+}
+
+/// JSON for a script to read:
+/// `JSON.parse(document.getElementById("birds").textContent)`.
+pub func json(id: String, _ json: String) -> Html {
+    // JSON has other ways to write these, so nothing can end the element.
+    let safe = json.replacing("<", with: "\\u003c")
+        .replacing(">", with: "\\u003e")
+        .replacing("&", with: "\\u0026")
+    return element("script", raw(safe))
+        .attr("type", "application/json")
+        .id(id)
+}

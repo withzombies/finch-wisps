@@ -1,0 +1,115 @@
+// A function for each element, named after it. The ones for forms are in
+// form.finch as well.
+
+// Sections.
+pub func main<C: Content>(_ content: C) -> Html { element("main", content) }
+pub func header<C: Content>(_ content: C) -> Html { element("header", content) }
+pub func footer<C: Content>(_ content: C) -> Html { element("footer", content) }
+pub func nav<C: Content>(_ content: C) -> Html { element("nav", content) }
+pub func section<C: Content>(_ content: C) -> Html { element("section", content) }
+pub func article<C: Content>(_ content: C) -> Html { element("article", content) }
+pub func aside<C: Content>(_ content: C) -> Html { element("aside", content) }
+pub func h1<C: Content>(_ content: C) -> Html { element("h1", content) }
+pub func h2<C: Content>(_ content: C) -> Html { element("h2", content) }
+pub func h3<C: Content>(_ content: C) -> Html { element("h3", content) }
+pub func h4<C: Content>(_ content: C) -> Html { element("h4", content) }
+pub func h5<C: Content>(_ content: C) -> Html { element("h5", content) }
+pub func h6<C: Content>(_ content: C) -> Html { element("h6", content) }
+pub func address<C: Content>(_ content: C) -> Html { element("address", content) }
+
+// Text.
+pub func p<C: Content>(_ content: C) -> Html { element("p", content) }
+pub func div<C: Content>(_ content: C) -> Html { element("div", content) }
+pub func span<C: Content>(_ content: C) -> Html { element("span", content) }
+pub func a<C: Content>(_ content: C) -> Html { element("a", content) }
+pub func strong<C: Content>(_ content: C) -> Html { element("strong", content) }
+pub func em<C: Content>(_ content: C) -> Html { element("em", content) }
+pub func small<C: Content>(_ content: C) -> Html { element("small", content) }
+pub func mark<C: Content>(_ content: C) -> Html { element("mark", content) }
+pub func code<C: Content>(_ content: C) -> Html { element("code", content) }
+pub func pre<C: Content>(_ content: C) -> Html { element("pre", content) }
+pub func blockquote<C: Content>(_ content: C) -> Html { element("blockquote", content) }
+pub func q<C: Content>(_ content: C) -> Html { element("q", content) }
+pub func cite<C: Content>(_ content: C) -> Html { element("cite", content) }
+pub func time<C: Content>(_ content: C) -> Html { element("time", content) }
+pub func abbr<C: Content>(_ content: C) -> Html { element("abbr", content) }
+pub func sub<C: Content>(_ content: C) -> Html { element("sub", content) }
+pub func sup<C: Content>(_ content: C) -> Html { element("sup", content) }
+pub func del<C: Content>(_ content: C) -> Html { element("del", content) }
+pub func ins<C: Content>(_ content: C) -> Html { element("ins", content) }
+pub func kbd<C: Content>(_ content: C) -> Html { element("kbd", content) }
+
+// Lists.
+pub func ul<C: Content>(_ content: C) -> Html { element("ul", content) }
+pub func ol<C: Content>(_ content: C) -> Html { element("ol", content) }
+pub func li<C: Content>(_ content: C) -> Html { element("li", content) }
+pub func dl<C: Content>(_ content: C) -> Html { element("dl", content) }
+pub func dt<C: Content>(_ content: C) -> Html { element("dt", content) }
+pub func dd<C: Content>(_ content: C) -> Html { element("dd", content) }
+
+// Tables.
+pub func table<C: Content>(_ content: C) -> Html { element("table", content) }
+pub func caption<C: Content>(_ content: C) -> Html { element("caption", content) }
+pub func thead<C: Content>(_ content: C) -> Html { element("thead", content) }
+pub func tbody<C: Content>(_ content: C) -> Html { element("tbody", content) }
+pub func tfoot<C: Content>(_ content: C) -> Html { element("tfoot", content) }
+pub func tr<C: Content>(_ content: C) -> Html { element("tr", content) }
+pub func th<C: Content>(_ content: C) -> Html { element("th", content) }
+pub func td<C: Content>(_ content: C) -> Html { element("td", content) }
+
+// Forms.
+pub func button<C: Content>(_ content: C) -> Html { element("button", content) }
+pub func label<C: Content>(_ content: C) -> Html { element("label", content) }
+pub func fieldset<C: Content>(_ content: C) -> Html { element("fieldset", content) }
+pub func legend<C: Content>(_ content: C) -> Html { element("legend", content) }
+pub func option<C: Content>(_ content: C) -> Html { element("option", content) }
+pub func select<C: Content>(_ content: C) -> Html { element("select", content) }
+pub func textarea<C: Content>(_ content: C) -> Html { element("textarea", content) }
+pub func output<C: Content>(_ content: C) -> Html { element("output", content) }
+
+// Others.
+pub func figure<C: Content>(_ content: C) -> Html { element("figure", content) }
+pub func figcaption<C: Content>(_ content: C) -> Html { element("figcaption", content) }
+pub func details<C: Content>(_ content: C) -> Html { element("details", content) }
+pub func summary<C: Content>(_ content: C) -> Html { element("summary", content) }
+pub func dialog<C: Content>(_ content: C) -> Html { element("dialog", content) }
+pub func video<C: Content>(_ content: C) -> Html { element("video", content) }
+pub func audio<C: Content>(_ content: C) -> Html { element("audio", content) }
+pub func picture<C: Content>(_ content: C) -> Html { element("picture", content) }
+pub func template<C: Content>(_ content: C) -> Html { element("template", content) }
+
+// Without content.
+pub func br() -> Html { .element("br", [], []) }
+pub func hr() -> Html { .element("hr", [], []) }
+pub func input() -> Html { .element("input", [], []) }
+
+/// `alt` is what someone hears who cannot see the picture. Leave it empty when
+/// the picture adds nothing to the text around it.
+pub func img(_ source: String, alt: String) -> Html { Html.element("img", [], []).attr("src", source).attr("alt", alt) }
+
+// Attributes in common use. `attr` and `flag` set any other.
+impl Html {
+    /// Class names with spaces between them. `class` is a word of the language.
+    pub func classes(_ names: String) -> Html { self.attr("class", names) }
+
+    /// Add a class name if the condition holds.
+    pub func classes(_ name: String, when isOn: Bool) -> Html {
+        if !isOn { return self }
+        guard let others = self.attribute("class") else { return self.classes(name) }
+        return self.classes(others + " " + name)
+    }
+
+    pub func id(_ id: String) -> Html { self.attr("id", id) }
+    pub func href(_ address: String) -> Html { self.attr("href", address) }
+    pub func title(_ title: String) -> Html { self.attr("title", title) }
+    pub func name(_ name: String) -> Html { self.attr("name", name) }
+    pub func value(_ value: String) -> Html { self.attr("value", value) }
+    pub func kind(_ type: String) -> Html { self.attr("type", type) }
+    pub func role(_ role: String) -> Html { self.attr("role", role) }
+
+    /// `aria("label", "Close")` sets `aria-label`.
+    pub func aria(_ name: String, _ value: String) -> Html { self.attr("aria-" + name, value) }
+
+    /// `data("id", "7")` sets `data-id`.
+    pub func data(_ name: String, _ value: String) -> Html { self.attr("data-" + name, value) }
+}

@@ -1,0 +1,84 @@
+// Forms that come back filled in, with what was wrong next to each field.
+//
+// ```finch,ignore
+// let form = html.Form.new(values: req.form()?, errors: ["email": "is not an address"])
+// form.post("/people", [
+//     html.hidden("_csrf", req.csrfToken()),
+//     form.field("email", label: "Email", kind: "email"),
+//     html.button("Save")
+// ])
+// ```
+
+/// What a person entered last time, and what was wrong with it, by field name.
+pub struct Form: Equatable, Debug {
+    pub let values: [String: String]
+    pub let errors: [String: String]
+}
+
+impl Form {
+    pub static func new(values: [String: String], errors: [String: String]) -> Form { Form(values: values, errors: errors) }
+
+    /// Nothing entered yet.
+    pub static func blank() -> Form { Form(values: [:], errors: [:]) }
+
+    pub func post<C: Content>(_ action: String, _ content: C) -> Html {
+        element("form", content)
+            .attr("method", "post")
+            .attr("action", action)
+    }
+
+    /// Browsers send only GET and POST. This puts the method into a field that
+    /// `wisp.MethodOverride` reads.
+    pub func send<C: Content>(_ method: String, _ action: String, _ content: C) -> Html {
+        self.post(action, [hidden("_method", method), content.html()])
+    }
+
+    /// A label, an input and what was wrong. A password is never filled in again.
+    pub func field(_ name: String, label words: String, kind: String = "text") -> Html {
+        let known: String? = if kind == "password" { nil } else { self.values[name] }
+        let box = input().kind(kind).name(name)
+        return self.wrapped(name, words, if let known { box.value(known) } else { box })
+    }
+
+    pub func area(_ name: String, label words: String) -> Html { self.wrapped(name, words, textarea(self.values[name] ?? "").name(name)) }
+
+    /// `options` are pairs of a value and the words for it.
+    pub func choice(_ name: String, label words: String, _ options: [(String, String)]) -> Html {
+        let chosen = self.values[name]
+        return self.wrapped(name, words, select(options.map { each in
+            option(each.1)
+                .value(each.0)
+                .flag("selected", chosen == .some(each.0))
+        }).name(name))
+    }
+
+    /// Sends "on" when it is ticked and nothing otherwise.
+    pub func tick(_ name: String, label words: String) -> Html {
+        let box = input()
+            .kind("checkbox")
+            .name(name)
+            .id(fieldId(name))
+            .flag("checked", self.values[name].isSome)
+        return div([label([self.described(name, box), text(" " + words)]), self.problem(name)]).classes("field")
+    }
+
+    func wrapped(_ name: String, _ words: String, _ box: Html) -> Html {
+        div([label(words).attr("for", fieldId(name)), self.described(name, box.id(fieldId(name))), self.problem(name)]).classes("field")
+    }
+
+    // Ties the message to the field, so a screen reader reads both.
+    func described(_ name: String, _ box: Html) -> Html {
+        if self.errors[name].isNone { return box }
+        return box.aria("invalid", "true").aria("describedby", fieldId(name) + "-error")
+    }
+
+    func problem(_ name: String) -> Html {
+        guard let error = self.errors[name] else { return nothing() }
+        return p(error).id(fieldId(name) + "-error").classes("error")
+    }
+}
+
+func fieldId(_ name: String) -> String { "field-" + name }
+
+/// A field that nobody sees.
+pub func hidden(_ name: String, _ value: String) -> Html { input().kind("hidden").name(name).value(value) }

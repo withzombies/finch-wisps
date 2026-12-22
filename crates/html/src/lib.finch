@@ -1,0 +1,17 @@
+// Pages as values. A piece of a page is a function that returns `Html`, so the
+// compiler checks what a template engine would find out when the page is shown.
+//
+// ```finch,ignore
+// func birdCard(_ bird: Bird) -> html.Html {
+//     html.article([
+//         html.h2(bird.name),
+//         html.a("Read more").href("/birds/\(bird.id)")
+//     ]).classes("card")
+// }
+//
+// let page = html.page(title: "Birds", body: html.main(birds.map { bird in birdCard(bird) }))
+// return wisp.html(page.render())
+// ```
+//
+// Text is always escaped. An address that could run a script is replaced, and
+// attributes such as `onclick` are left out. `raw` is the only way around that.

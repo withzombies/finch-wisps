@@ -1,0 +1,92 @@
+@Test
+func textIsEscapedEverywhere() {
+    let nasty = "<script>alert('x')</script> & \"y\""
+    let safe = "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;y&quot;"
+    #expect(p(nasty).render() == "<p>" + safe + "</p>")
+    #expect(div("").title(nasty).render() == "<div title=\"" + safe + "\"></div>")
+    #expect(page(title: nasty, body: "").render().contains("<title>" + safe + "</title>"))
+    #expect(raw("<b>").render() == "<b>")
+}
+
+@Test
+func contentOfAnyKind() {
+    #expect(ul([1, 2].map { n in li(n) }).render() == "<ul><li>1</li><li>2</li></ul>")
+    let none: Html? = nil
+    #expect(p([text("a "), strong("b"), br(), none.html()]).render() == "<p>a <strong>b</strong><br></p>")
+    #expect(when(false, { p("x") }).render() == "" && when(true, { p("x") }).render() == "<p>x</p>")
+}
+
+@Test
+func attributesAreSetOnce() {
+    let link = a("Go")
+        .href("/a")
+        .href("/b")
+        .classes("x")
+        .classes("on", when: true)
+        .classes("off", when: false)
+        .flag("hidden")
+        .flag("inert", false)
+    #expect(link.render() == "<a href=\"/b\" class=\"x on\" hidden>Go</a>")
+    #expect(text("a").id("b").render() == "<span id=\"b\">a</span>")
+}
+
+@Test(arguments: [
+    "javascript:alert(1)", " JaVaScRiPt:alert(1)", "java\nscript:alert(1)", "java\tscript:alert(1)", "\u{1}javascript:alert(1)", "vbscript:x",
+    "data:text/html,<script>", "data:image/svg+xml;base64,x", "blob:x", "file:///etc/passwd", "javascript&colon:x"
+])
+func addressesThatRunScriptsAreReplaced(_ address: String) {
+    #expect(a("x").href(address).render() == "<a href=\"about:invalid\">x</a>")
+    #expect(form(address).render().contains("action=\"about:invalid\""))
+}
+
+func form(_ action: String) -> Html { Form.blank().post(action, "") }
+
+@Test(arguments: ["/a:b", "a?b=c:d", "#a:b", "https://x.example/", "HTTP://x", "mailto:a@b", "tel:+1", "", "../x", "//cdn.example/x"])
+func otherAddressesStay(_ address: String) {
+    #expect(a("x").href(address).attribute("href") == .some(address))
+    #expect(safeAddress(address) == address)
+}
+
+@Test
+func picturesMayBeInThePage() {
+    #expect(img("data:image/png;base64,AA", alt: "").render() == "<img src=\"data:image/png;base64,AA\" alt=\"\">")
+    #expect(!element("iframe", "").attr("src", "data:image/png;base64,AA").render().contains("data:"))
+}
+
+@Test
+func namesCannotBreakOut() {
+    #expect(p("x").attr("onclick", "a()").attr("OnLoad", "a()").attr("srcdoc", "a").attr("a b", "c").attr("x><script", "y").render() == "<p>x</p>")
+    #expect(element("p><script", "x").render() == "x" && element("", "x").render() == "x")
+    #expect(element("my-bird", "x").attr("xlink:href", "javascript:a").render() == "<my-bird xlink:href=\"about:invalid\">x</my-bird>")
+}
+
+@Test
+func codeIsNeverMadeOfText() {
+    #expect(element("script", "alert(1)").render() == "<script></script>")
+    #expect(element("STYLE", [text("a"), raw("b{}")]).render() == "<STYLE>b{}</STYLE>")
+    let data = json(id: "d", "{\"a\":\"</script><script>&\"}").render()
+    #expect(data == "<script type=\"application/json\" id=\"d\">{\"a\":\"\\u003c/script\\u003e\\u003cscript\\u003e\\u0026\"}</script>")
+    #expect(script("/a.js").render() == "<script src=\"/a.js\" defer></script>")
+}
+
+@Test
+func aFormComesBackAsItWas() {
+    let form = Form.new(values: ["email": "a\"b", "password": "secret", "note": "\nx", "size": "m", "news": "on"], errors: ["email": "is <no> address"])
+    let email = form.field("email", label: "Email", kind: "email").render()
+    #expect(email == "<div class=\"field\"><label for=\"field-email\">Email</label><input type=\"email\" name=\"email\" value=\"a&quot;b\" id=\"field-email\" aria-invalid=\"true\" aria-describedby=\"field-email-error\"><p id=\"field-email-error\" class=\"error\">is &lt;no&gt; address</p></div>")
+    #expect(!form.field("password", label: "Password", kind: "password").render().contains("secret"))
+    // One line break for the browser to drop, and the one that was typed.
+    #expect(form.area("note", label: "Note").render().contains(">\n\nx</textarea>"))
+    let sizes = form.choice("size", label: "Size", [("s", "Small"), ("m", "Medium")]).render()
+    #expect(sizes.contains("<option value=\"s\">Small</option><option value=\"m\" selected>Medium</option>"))
+    #expect(form.tick("news", label: "News").render().contains(" checked>") && !Form.blank().tick("news", label: "News").render().contains("checked"))
+    #expect(form.send("DELETE", "/a", "").render().contains("<input type=\"hidden\" name=\"_method\" value=\"DELETE\">"))
+}
+
+@Test
+func aLongPageIsQuick() {
+    let rows = td("x")
+    var all: [Html] = []
+    for _ in 0..<20000 { all = all.appending(tr([rows, rows, rows])) }
+    #expect(table(all).render().utf8.count == 15 + 20000 * 39)
+}
