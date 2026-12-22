@@ -9,7 +9,7 @@ import Array
 import Claims exposing (Board, Kind(..), cut, kindOf, markName, newName, read, shown)
 import Copies exposing (overlap)
 import Dict exposing (Dict)
-import Operation exposing (Edge(..), Operation, Span, advance)
+import Operation exposing (Edge(..), Operation, Span, advance, scalars)
 import Style
 import Text exposing (Text)
 
@@ -47,16 +47,13 @@ lawful role mine doc operations =
                 _ ->
                     True
 
-        size =
-            String.foldl (\_ total -> total + 1) 0
-
         inserted =
             operations
                 |> List.filterMap
                     (\op ->
                         case op.change of
                             Operation.Insert id _ text ->
-                                Just { start = id, length = size text }
+                                Just { start = id, length = scalars text }
 
                             _ ->
                                 Nothing

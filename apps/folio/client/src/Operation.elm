@@ -1,4 +1,4 @@
-module Operation exposing (Change(..), CharId, Edge(..), Mark, Operation, Span, Version, advance, isNewer)
+module Operation exposing (Change(..), CharId, Edge(..), Mark, Operation, Span, Version, advance, isNewer, scalars)
 
 {-| The messages replicas exchange, as in crates/wisp\_crdt/src/operations.finch.
 -}
@@ -52,3 +52,10 @@ isNewer a b =
 advance : Int -> CharId -> CharId
 advance offset id =
     { id | counter = id.counter + offset }
+
+
+{-| How many Unicode scalars a text has, which is how positions count.
+-}
+scalars : String -> Int
+scalars =
+    String.foldl (\_ total -> total + 1) 0

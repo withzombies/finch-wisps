@@ -6,6 +6,7 @@ It compares lines, then words within changed lines, then trims shared letters.
 
 import Array exposing (Array)
 import Dict exposing (Dict)
+import Operation exposing (scalars)
 
 
 {-| Replace `removed` characters at `position` of the old text. Positions count
@@ -135,11 +136,6 @@ trim at before after =
 
     else
         [ { position = at + start, removed = removed, inserted = String.fromList inserted } ]
-
-
-scalars : String -> Int
-scalars =
-    String.foldl (\_ total -> total + 1) 0
 
 
 

@@ -3,20 +3,18 @@ module Undo exposing (By, Reversal, Undo, canRedo, canUndo, empty, record, redo,
 {-| Undo that reverses only this person's own changes. A step remembers which
 characters and marks it made, never a position or an old copy of the text, so
 it still means the same thing after other people have edited around it.
-
 Nothing is ever taken back from a merged document. Reversing a step is itself
 an ordinary edit: inserted characters are deleted, deleted ones return as
 copies, and new marks give the text the look it would have had without the
 marks that were cancelled. Suggestions are marks too: a returned proposal is a
 proposal still, and undoing an acceptance makes the text one again.
-
 -}
 
 import Claims
 import Copies exposing (Copy, buried, expand, overlap, visible)
 import Dict
 import Look exposing (Range)
-import Operation exposing (Change(..), CharId, Edge(..), Operation, Span, advance)
+import Operation exposing (Change(..), CharId, Edge(..), Operation, Span, advance, scalars)
 import Proposed
 import Set exposing (Set)
 import Style
@@ -237,11 +235,6 @@ joinSpans new old =
 
         _ ->
             new ++ old
-
-
-scalars : String -> Int
-scalars =
-    String.foldl (\_ total -> total + 1) 0
 
 
 undo : String -> Undo -> Text -> Maybe Reversal

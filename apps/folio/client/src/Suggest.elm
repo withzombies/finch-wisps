@@ -18,7 +18,7 @@ import Claims exposing (Kind(..), Shown, markName, shown, within)
 import Dict exposing (Dict)
 import Grid
 import Look exposing (Range, inlineOnly, linkAround, look, paragraphAt, selected)
-import Operation exposing (CharId, Operation, advance)
+import Operation exposing (CharId, Operation, advance, scalars)
 import Rich exposing (Action(..), Edit, Pasted, indentedBy)
 import Style exposing (Attributes)
 import Suggest.Mark exposing (Author, markAll, markOver, ours)
@@ -360,11 +360,6 @@ insert author typing range ranges writing parts doc =
 
         _ ->
             edit struck at
-
-
-scalars : String -> Int
-scalars =
-    String.foldl (\_ total -> total + 1) 0
 
 
 {-| Text cut around its line breaks.

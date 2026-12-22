@@ -6,14 +6,13 @@ function works on the document the person was looking at.
 Positions count Unicode scalars. A paragraph's own attributes sit on the line
 break that ends it, or on the end of the document for the last one, so commands
 that add or remove line breaks have to decide which paragraph keeps its look.
-
 Tables.perform comes before this and deals with whatever touches a table.
 
 -}
 
 import Dict exposing (Dict)
 import Look exposing (Look, Range, attributesAt, inlineOnly, linkAround, look, paragraphAt, selected)
-import Operation exposing (Operation)
+import Operation exposing (Operation, scalars)
 import Style exposing (Attributes)
 import Text exposing (Text)
 
@@ -141,11 +140,6 @@ perform site typing range action doc =
 collapsed : Int -> Maybe Range
 collapsed position =
     Just { from = position, to = position }
-
-
-scalars : String -> Int
-scalars =
-    String.foldl (\_ total -> total + 1) 0
 
 
 insert : String -> Dict String (Maybe String) -> Range -> String -> Text -> Edit

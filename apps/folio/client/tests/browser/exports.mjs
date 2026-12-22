@@ -52,12 +52,13 @@ export const versionsWithTables = async (world) => {
 };
 
 // Another client may send any marks that the server accepts. The page and the
-// server must still agree on what the tables are, and both must survive.
+// server must still agree on what the tables are, and both must survive. SEED
+// repeats a run.
 export const strangeTables = async (world) => {
   const ada = await writer(world);
   await ada.type("abcdef");
   await sleep(200);
-  const seed = Math.floor(Math.random() * 1e9);
+  const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 1e9));
   let state = seed;
   const pick = (count) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor((state / 2147483648) * count); };
   // Short tables first, then one that is wider than the page will show.
@@ -109,5 +110,7 @@ export const strangeTables = async (world) => {
   // And it can still be written in.
   await ada.clickOn(".grid td p, .grid th p");
   await ada.type("still here");
-  await until("words in a cell", () => ada.run(`document.querySelector(".grid").textContent.includes("still here")`)).catch(async (error) => { throw new Error(`${error.message}, seed ${seed}, got ${await outline(ada)}`); });
+  // Writing in a removed column brings it back, also in a part of the table
+  // that was cut off and comes earlier, so look in all of them.
+  await until("words in a cell", () => ada.run(`[...document.querySelectorAll(".grid")].some((grid) => grid.textContent.includes("still here"))`)).catch(async (error) => { throw new Error(`${error.message}, seed ${seed}, got ${await outline(ada)}`); });
 };

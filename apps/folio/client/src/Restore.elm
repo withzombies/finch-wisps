@@ -11,7 +11,7 @@ their words are still there, and those that were open then do not return.
 
 import Claims exposing (Shown)
 import Diff
-import Operation exposing (Operation)
+import Operation exposing (Operation, scalars)
 import Style exposing (Attributes, Wanted)
 import Text exposing (Text)
 
@@ -63,11 +63,6 @@ restore site revision doc =
 shown : Text -> List Shown
 shown doc =
     Claims.shown (Claims.read (Text.marks doc)) (Text.drawing doc)
-
-
-scalars : String -> Int
-scalars =
-    String.foldl (\_ total -> total + 1) 0
 
 
 {-| Replace part of the accepted text. The position does not count proposals,

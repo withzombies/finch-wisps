@@ -9,7 +9,7 @@ import Claims
 import Dict exposing (Dict)
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode exposing (Value)
-import Operation exposing (CharId, Operation, Version)
+import Operation exposing (CharId, Operation, Version, scalars)
 import Restore
 import Text exposing (Records, Text)
 
@@ -150,7 +150,7 @@ summary comparison =
                     String.length (String.filter ((==) '￼') words)
 
                 characters =
-                    String.foldl (\_ total -> total + 1) 0 words - pictures
+                    scalars words - pictures
 
                 counted =
                     List.filterMap identity [ amount characters "character", amount pictures "picture" ]

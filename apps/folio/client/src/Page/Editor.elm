@@ -9,7 +9,6 @@ import Access exposing (Role(..))
 import Api exposing (Problem)
 import Browser.Dom
 import Browser.Navigation as Nav
-import Connection
 import Device
 import Editor.Frame as Frame exposing (Panel(..))
 import Editor.History as History
@@ -21,15 +20,13 @@ import Editor.Remarks as Remarks
 import Editor.Sharing as Sharing
 import Editor.Surface as Surface exposing (Event(..))
 import Editor.Toolbar as Toolbar
-import Json.Decode as Decode
-import Json.Encode as Encode
+import Editor.Wire as Wire exposing (apply)
 import Operation exposing (Edge(..))
-import Ports exposing (Socket(..))
-import Protocol
+import Ports
 import Rewind
 import Route
 import Screen
-import Session exposing (Session, Status(..))
+import Session
 import Session.Stored as Stored
 import Task
 import Text
@@ -56,27 +53,15 @@ init { key, origin, mac } id =
       , leftover = Nothing
       , missing = False
       }
-    , Cmd.batch [ Ports.openSocket (socketPath id), probe id ]
+    , Wire.open id
     )
-
-
-socketPath : String -> String
-socketPath id =
-    "/d/" ++ id ++ "/socket"
-
-
-{-| Ask over HTTP why a socket would not open. A browser does not say.
--}
-probe : String -> Cmd Msg
-probe id =
-    Api.sharing id Probed
 
 
 {-| Called when the person goes to another page.
 -}
 leave : Model -> Cmd msg
 leave model =
-    Cmd.batch [ Ports.closeSocket (socketPath model.id), Ports.guard False ]
+    Cmd.batch [ Wire.close model.id, Ports.guard False ]
 
 
 unsaved : Model -> Bool
@@ -112,13 +97,13 @@ step : Clock -> Msg -> Model -> ( Model, Cmd Msg )
 step clock msg model =
     case msg of
         Socket event ->
-            onSocket event model
+            Wire.onSocket event model
 
         Probed (Ok _) ->
             ( model, Cmd.none )
 
         Probed (Err problem) ->
-            refused problem model
+            Wire.refused problem model
 
         GotBeginnings (Ok events) ->
             ( { model
@@ -257,7 +242,7 @@ step clock msg model =
             )
 
         DeviceSaid event ->
-            ( onDevice event model, Cmd.none )
+            ( Wire.onDevice event model, Cmd.none )
 
         Focused ->
             ( model, Cmd.none )
@@ -266,123 +251,6 @@ step clock msg model =
 focus : String -> Cmd Msg
 focus name =
     Task.attempt (\_ -> Focused) (Browser.Dom.focus name)
-
-
-onDevice : Device.Event -> Model -> Model
-onDevice event model =
-    case event of
-        Device.Stored site seq ->
-            { model | session = Stored.stored site seq model.session }
-
-        Device.GotRecalled copy ->
-            { model | session = Stored.recalled copy model.session, createdAs = Just copy.title }
-
-        Device.Leftover found ->
-            { model | leftover = Just (Leftover.from found) }
-
-        _ ->
-            model
-
-
-{-| Take a new session, store what is new in it and send what it wants sent.
--}
-apply : ( Session, List Protocol.ClientMessage ) -> Model -> ( Model, Cmd Msg )
-apply ( session, messages ) model =
-    let
-        fresh =
-            List.filter (\op -> op.seq > model.handed) session.unconfirmed
-    in
-    ( { model | session = session, handed = List.foldl (.seq >> max) model.handed fresh }
-    , Cmd.batch
-        ((case ( session.identity, fresh ) of
-            ( Just identity, _ :: _ ) ->
-                Device.keep identity fresh
-
-            _ ->
-                Cmd.none
-         )
-            :: List.map (Protocol.encodeClientMessage >> Encode.encode 0 >> Ports.send) messages
-            ++ (case ( session.status, model.session.status ) of
-                    ( Stopped _, Stopped _ ) ->
-                        []
-
-                    ( Stopped _, _ ) ->
-                        [ Ports.closeSocket (socketPath model.id) ]
-
-                    _ ->
-                        []
-               )
-        )
-    )
-
-
-onSocket : Socket -> Model -> ( Model, Cmd Msg )
-onSocket event model =
-    case event of
-        Opened ->
-            apply (Connection.opened model.session) model
-
-        Closed wasOpen ->
-            ( { model | session = Connection.disconnected model.session }
-            , if wasOpen then
-                Cmd.none
-
-              else
-                probe model.id
-            )
-
-        Message raw ->
-            case Decode.decodeString Protocol.serverMessageDecoder raw of
-                Ok message ->
-                    let
-                        ( merged, sending ) =
-                            apply (Connection.received message model.session) model
-
-                        -- Edits given up because access changed or a suggestion
-                        -- was settled. The page goes on under another name.
-                        ( next, cmd ) =
-                            case ( message, model.session.identity, merged.session.status ) of
-                                ( Protocol.Refused _, Just identity, Offline ) ->
-                                    ( { merged | handed = 0 }, Cmd.batch [ sending, Device.dropSite identity.site ] )
-
-                                _ ->
-                                    ( merged, sending )
-
-                        untitled =
-                            model.session.identity == Nothing && List.isEmpty (Text.entries "title" next.session.screen.doc)
-                    in
-                    ( next
-                    , if untitled then
-                        Cmd.batch [ cmd, Api.activity model.id GotBeginnings ]
-
-                      else
-                        cmd
-                    )
-
-                Err _ ->
-                    apply (Connection.stop "the server sent something this page cannot read" model.session) model
-
-
-refused : Problem -> Model -> ( Model, Cmd Msg )
-refused problem model =
-    if Api.isSignedOut problem then
-        if Stored.unsent model.session then
-            ( { model | session = Connection.signedOut model.session }, Cmd.none )
-
-        else
-            ( model, Nav.replaceUrl model.key (Route.login (Route.Document model.id)) )
-
-    else if problem.status == 404 then
-        if model.session.identity == Nothing then
-            ( { model | missing = True }
-            , Cmd.batch [ Ports.closeSocket (socketPath model.id), Device.dropCopy model.id ]
-            )
-
-        else
-            apply (Connection.stop "you no longer have access to this document" model.session) model
-
-    else
-        ( model, Cmd.none )
 
 
 onSurface : Surface.Event -> Model -> ( Model, Cmd Msg )
