@@ -32,7 +32,8 @@ export class Driver {
   }
 
   async send(method, path, body) {
-    const reply = await fetch(this.base + path, { method, body: method === "POST" ? JSON.stringify(body ?? {}) : undefined, headers: { "Content-Type": "application/json" } });
+    const reply = await fetch(this.base + path, { method, body: method === "POST" ? JSON.stringify(body ?? {}) : undefined, headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(40_000) })
+      .catch((error) => { throw new Error(`the driver did not answer ${method} ${path}: ${error.message}`); });
     const { value } = await reply.json();
     if (value?.error) throw new Error(`${value.error}: ${value.message}`);
     return value;
@@ -95,7 +96,16 @@ export class DrivenPage extends Page {
 
   async shot(path) { this.world.save(path, await this.step("GET", "/screenshot")); }
 
-  act(id, type, actions) { return this.step("POST", "/actions", { actions: [{ type, id, actions }] }); }
+  // A window behind another app's never hears of keys and clicks, and the driver
+  // does not say so. Choosing the window again brings it to the front.
+  async act(id, type, actions) {
+    await until("the browser's window to be in front (is another app taking the focus?)", async () => {
+      if (await this.run("document.hasFocus()")) return true;
+      await this.driver.within(this.targetId, () => this.driver.step("POST", "/window", { handle: this.targetId }));
+      return this.run("document.hasFocus()");
+    });
+    return this.step("POST", "/actions", { actions: [{ type, id, actions }] });
+  }
 
   strike(...values) { return this.act("keyboard", "key", [...values.map((value) => ({ type: "keyDown", value })), ...values.toReversed().map((value) => ({ type: "keyUp", value }))]); }
 
