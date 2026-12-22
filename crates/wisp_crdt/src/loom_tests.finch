@@ -1,0 +1,100 @@
+// The loom against the plain way of applying a log, one edit at a time, on
+// random histories that also hold edits no honest editor would send.
+
+@Test import tasks
+
+func plainly(_ log: [Operation]) -> (Text, [Operation]) {
+    var doc = Text.empty(site: "server")
+    var applied: [Operation] = []
+    for op in log {
+        if doc.version.includes(op) { continue }
+        let current = doc
+        let sound = if doc.fits(op) {
+            op
+        } else {
+            repaired(op, isUnused: { id in current.isUnused(id) })
+        }
+        doc = doc.integrate(sound)
+        applied = applied.appending(sound)
+    }
+    return (doc, applied)
+}
+
+// Every character in order, however the blocks are cut.
+func characters(_ doc: Text) -> [String] {
+    doc.blocks.flatMap { block in
+        block.chars.enumerated().map { pair in
+            let (offset, char) = pair
+            f"{block.start.site}{block.start.counter + offset}{textOf([char])}{block.deleted}"
+        }
+    }
+}
+
+// Three people who hear from each other now and then, and a few bad edits.
+func history(_ seed: Int, _ steps: Int) -> [Operation] {
+    var dice = Dice(state: seed * 7919 + 1)
+    let roll = { (sides: Int) -> Int in
+        let (next, value) = dice.roll(sides)
+        dice = next
+        return value
+    }
+    var people = ["ada", "bo", "cy"].map { name in Text.empty(site: name) }
+    var log: [Operation] = []
+    for step in 0..<steps {
+        let who = roll(3)
+        if roll(3) == 0 { people[who] = people[who].apply(all: log) }
+        let doc = people[who]
+        let size = doc.count()
+        let at = roll(size + 1)
+        let (after, op) = match roll(9) {
+            case 0 | 1 if size > 0 => doc.delete(at: at, count: 1 + roll(6))
+            case 2 => doc.format(at: at, count: roll(5), "bold", if roll(3) == 0 { nil } else { .some("on") }, grows: roll(2) == 0)
+            case 3 => doc.put(f"key{roll(3)}", if roll(4) == 0 { nil } else { .some(f"{step}") })
+            case 4 | 5 => doc.insert("many words", at: at)
+            case _ => doc.insert("x", at: at)
+        }
+        people[who] = after
+        log = log.appending(match roll(40) {
+            case 0 | 1 | 2 => op.copy(void: true)
+            case 3 => op.copy(change: .insert(id: CharId(counter: 1 + roll(40), site: op.site), after: nil, text: "bad"))
+            case 4 => op.copy(change: .delete(spans: [Span(start: CharId(counter: roll(60), site: "bo"), length: roll(30) - 3)]))
+            case 5 => op.copy(seq: op.seq + 1)
+            case _ => op
+        })
+        if roll(30) == 0 { log = log.appending(op) }
+    }
+    return log
+}
+
+@Test(arguments: [0, 1, 2, 3, 4, 5, 6, 7])
+func weavesWhatPlainApplicationGives(_ part: Int) {
+    for seed in (part * 40)..<(part * 40 + 40) {
+        let log = history(seed, 20 + seed % 120)
+        let (plain, expected) = plainly(log)
+        let (woven, applied) = Text.replay(log, site: "server")
+        #expect(applied == expected)
+        #expect(characters(woven) == characters(plain))
+        #expect(woven.rendered() == plain.rendered())
+        #expect(woven.entries() == plain.entries())
+        #expect(woven.version == plain.version)
+        #expect(woven.clock == plain.clock && woven.issued == plain.issued)
+        // It goes on the same way as well.
+        let (_, next) = plain.copy(site: "dee").insert("on", at: seed % (plain.count() + 1))
+        #expect(characters(woven.apply(next)) == characters(plain.apply(next)))
+    }
+}
+
+@Test
+func weavesALongLogQuickly() {
+    var log: [Operation] = []
+    for n in 1...20000 {
+        let after: CharId? = if n == 1 {
+            nil
+        } else {
+            .some(CharId(counter: (n * 7919) % (n - 1) + 1, site: "ada"))
+        }
+        log = log.appending(Operation(site: "ada", seq: n, change: .insert(id: CharId(counter: n, site: "ada"), after: after, text: "x")))
+    }
+    let result = tasks.withTimeout(milliseconds: 20000) { () -> Result<Int, String> in .ok(Text.replay(log, site: "server").0.count()) }
+    #expect(result.ok() == .some(20000))
+}

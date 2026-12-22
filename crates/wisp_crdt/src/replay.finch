@@ -11,15 +11,19 @@ impl Text {
     /// Apply a whole log in order to an empty document. Returns the operations
     /// as applied, which are the ones to send to other replicas.
     pub static func replay(_ log: [Operation], site: String) -> (Text, [Operation]) {
-        var doc = Text.empty(site: site)
+        let loom = Loom()
         var applied: [Operation] = []
         for op in log {
-            if doc.version.includes(op) { continue }
-            let sound = if doc.fits(op) { op } else { doc.repaired(op) }
-            doc = doc.integrate(sound)
+            if loom.includes(op) { continue }
+            let sound = if loom.fits(op) {
+                op
+            } else {
+                repaired(op, isUnused: { id in loom.isUnused(id) })
+            }
+            loom.weave(sound)
             applied = applied.appending(sound)
         }
-        return (doc, applied)
+        return (loom.text(site: site), applied)
     }
 
     /// Whether everything `op` builds on is here and its ids are unused.
@@ -34,14 +38,14 @@ impl Text {
     }
 
     func isUnused(_ id: CharId) -> Bool { id.counter > (self.issued[id.site] ?? 0) }
+}
 
-    // Text whose neighbour is gone moves to the start, so nobody's words are
-    // lost. Anything else that cannot be carried out does nothing.
-    func repaired(_ op: Operation) -> Operation {
-        let nothing = op.copy(change: .delete(spans: []))
-        return match op.change {
-            case let .insert(id, _, text) if self.isUnused(id) => nothing.copy(change: .insert(id: id, after: nil, text: text))
-            case _ => nothing
-        }
+// Text whose neighbour is gone moves to the start, so nobody's words are lost.
+// Anything else that cannot be carried out does nothing.
+func repaired(_ op: Operation, isUnused: (CharId) -> Bool) -> Operation {
+    let nothing = op.copy(change: .delete(spans: []))
+    return match op.change {
+        case let .insert(id, _, text) if isUnused(id) => nothing.copy(change: .insert(id: id, after: nil, text: text))
+        case _ => nothing
     }
 }

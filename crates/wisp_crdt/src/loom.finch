@@ -1,0 +1,240 @@
+// Weaves a long log into a document. `Text` is a value, so each edit copies the
+// list of blocks, and a log of n edits would cost n times n. This holds the
+// same document in a form that changes in place: a linked list of pieces, and
+// for each site an index from character ids to pieces. It follows the rules in
+// text.finch and must give the same document, which loom_tests.finch checks.
+
+/// Characters of one site that stand together, `from` a place in the pool.
+struct Piece {
+    let start: CharId
+    let from: Int
+    let size: Int
+    let deleted: Bool
+    /// The piece that follows in the document, or -1.
+    let next: Int
+}
+
+/// What one site inserted, in the order of its ids. Each insertion begins as one
+/// piece and is cut into more by what others write or delete inside it.
+class Skein {
+    var starts: [Int] = []
+    var sizes: [Int] = []
+    var pieces: [[Int]] = []
+}
+
+impl Skein {
+    // The insertion that holds a character.
+    func strand(of counter: Int) -> Int? {
+        let at = lastAtOrBelow(counter, self.starts.count) { index in self.starts[index] }
+        if at < 0 || counter - self.starts[at] >= self.sizes[at] { return nil }
+        return .some(at)
+    }
+}
+
+class Loom {
+    var version: [String: Int] = [:]
+    var issued: [String: Int] = [:]
+    var clock: Int = 0
+    var pool: [UnicodeScalar] = []
+    var pieces: [Piece] = []
+    var first: Int = -1
+    var skeins: [String: Skein] = [:]
+    var marks: [Mark] = []
+    var records: [String: Record] = [:]
+}
+
+impl Loom {
+    func includes(_ op: Operation) -> Bool { op.seq <= (self.version[op.site] ?? 0) }
+
+    func isUnused(_ id: CharId) -> Bool { id.counter > (self.issued[id.site] ?? 0) }
+
+    /// See `Text.fits`.
+    func fits(_ op: Operation) -> Bool {
+        if op.seq != (self.version[op.site] ?? 0) + 1 { return false }
+        return match op.change {
+            case let .insert(id, after, _) => self.isUnused(id) && (after.map { each in self.has(each) } ?? true)
+            case let .delete(spans) => spans.allSatisfy { span in self.holds(span) }
+            case let .mark(id, from, to, _, _) => self.isUnused(id) && self.knows(from) && self.knows(to)
+            case let .put(id, _, _) => self.isUnused(id)
+        }
+    }
+
+    func has(_ id: CharId) -> Bool { self.skeins[id.site].map { skein in skein.strand(of: id.counter).isSome } ?? false }
+
+    func knows(_ edge: Edge) -> Bool {
+        match edge {
+            case .end => true
+            case let .before(id) => self.has(id)
+            case let .after(id) => self.has(id)
+        }
+    }
+
+    func holds(_ span: Span) -> Bool {
+        if span.length <= 0 { return span.length == 0 }
+        guard let skein = self.skeins[span.start.site] else { return false }
+        let end = span.start.counter + span.length
+        var at = span.start.counter
+        while at < end {
+            guard let strand = skein.strand(of: at) else { return false }
+            at = skein.starts[strand] + skein.sizes[strand]
+        }
+        return true
+    }
+
+    /// Apply an operation that fits.
+    func weave(_ op: Operation) {
+        self.version[op.site] = op.seq
+        match op.change {
+            case let .insert(id, after, text) => {
+                let chars = scalarsOf(text)
+                if chars.isEmpty { return }
+                self.issue(id, chars.count)
+                self.place(id, after, chars, void: op.void)
+            }
+            case let .delete(spans) => {
+                if op.void { return }
+                for span in spans { self.erase(span) }
+            }
+            case let .mark(id, from, to, name, value) => {
+                self.issue(id, 1)
+                if op.void { return }
+                self.marks = self.marks.appending(Mark(id: id, from: from, to: to, name: name, value: value))
+            }
+            case let .put(id, key, value) => {
+                self.issue(id, 1)
+                if op.void { return }
+                if let current = self.records[key] {
+                    if current.id > id { return }
+                }
+                self.records[key] = Record(id: id, value: value)
+            }
+        }
+    }
+
+    func issue(_ id: CharId, _ count: Int) {
+        let last = id.counter + count - 1
+        self.clock = self.clock.max(last)
+        self.issued[id.site] = last.max(self.issued[id.site] ?? 0)
+    }
+
+    func place(_ id: CharId, _ after: CharId?, _ chars: [UnicodeScalar], void: Bool) {
+        var previous = -1
+        if let after { previous = self.pieceEnding(at: after) }
+        var next = if previous < 0 { self.first } else { self.pieces[previous].next }
+        while next >= 0 && self.pieces[next].start > id {
+            previous = next
+            next = self.pieces[next].next
+        }
+        let index = self.pieces.count
+        self.pieces = self.pieces.appending(Piece(start: id, from: self.pool.count, size: chars.count, deleted: void, next: next))
+        // One at a time, because `appending(contentsOf:)` would copy the pool.
+        for char in chars { self.pool = self.pool.appending(char) }
+        if previous < 0 {
+            self.first = index
+        } else {
+            self.pieces[previous] = self.pieces[previous].copy(next: index)
+        }
+        let skein = self.skeins[id.site] ?? Skein()
+        // Ids only grow within a site, since a used one does not fit.
+        skein.starts = skein.starts.appending(id.counter)
+        skein.sizes = skein.sizes.appending(chars.count)
+        skein.pieces = skein.pieces.appending([index])
+        self.skeins[id.site] = skein
+    }
+
+    // The piece whose last character is `id`, cutting one if need be.
+    func pieceEnding(at id: CharId) -> Int {
+        guard let skein = self.skeins[id.site], let strand = skein.strand(of: id.counter) else { return -1 }
+        let at = self.position(of: id.counter, in: skein.pieces[strand])
+        let index = skein.pieces[strand][at]
+        self.cut(skein, strand, at, id.counter + 1 - self.pieces[index].start.counter)
+        return index
+    }
+
+    func position(of counter: Int, in pieces: [Int]) -> Int {
+        lastAtOrBelow(counter, pieces.count) { index in self.pieces[pieces[index]].start.counter }
+    }
+
+    // Leave `size` characters in a piece and put the rest in a new one after it.
+    func cut(_ skein: Skein, _ strand: Int, _ at: Int, _ size: Int) {
+        let index = skein.pieces[strand][at]
+        let piece = self.pieces[index]
+        if size <= 0 || size >= piece.size { return }
+        let rest = piece.copy(start: piece.start.advanced(by: size), from: piece.from + size, size: piece.size - size)
+        let added = self.pieces.count
+        self.pieces = self.pieces.appending(rest)
+        self.pieces[index] = piece.copy(size: size, next: added)
+        skein.pieces[strand] = skein.pieces[strand].inserting(added, at: at + 1)
+    }
+
+    func erase(_ span: Span) {
+        guard let skein = self.skeins[span.start.site] else { return }
+        let end = span.start.counter + span.length
+        var counter = span.start.counter
+        while counter < end {
+            guard let strand = skein.strand(of: counter) else { return }
+            var at = self.position(of: counter, in: skein.pieces[strand])
+            var piece = self.pieces[skein.pieces[strand][at]]
+            let after = piece.start.counter + piece.size
+            if !piece.deleted {
+                if piece.start.counter < counter {
+                    self.cut(skein, strand, at, counter - piece.start.counter)
+                    at += 1
+                }
+                self.cut(skein, strand, at, end - counter)
+                let index = skein.pieces[strand][at]
+                piece = self.pieces[index]
+                self.pieces[index] = piece.copy(deleted: true)
+            }
+            counter = after
+        }
+    }
+
+    /// The document as a value. Pieces that continue each other become one block.
+    func text(site: String) -> Text {
+        var blocks: [Block] = []
+        var chars: [UnicodeScalar] = []
+        var start: Piece? = nil
+        var next = self.first
+        while next >= 0 {
+            let piece = self.pieces[next]
+            if let open = start {
+                if open.deleted != piece.deleted || open.start.advanced(by: chars.count) != piece.start {
+                    blocks = blocks.appending(Block(start: open.start, chars: chars, deleted: open.deleted))
+                    chars = []
+                    start = .some(piece)
+                }
+            } else {
+                start = .some(piece)
+            }
+            for offset in piece.from..<(piece.from + piece.size) { chars = chars.appending(self.pool[offset]) }
+            next = piece.next
+        }
+        if let open = start { blocks = blocks.appending(Block(start: open.start, chars: chars, deleted: open.deleted)) }
+        return Text(
+            site: site,
+            version: Version(seen: self.version),
+            clock: self.clock,
+            blocks: blocks,
+            pending: [],
+            marks: self.marks,
+            records: self.records,
+            issued: self.issued
+        )
+    }
+}
+
+// The last of `count` rising numbers that is not above `wanted`, or -1.
+func lastAtOrBelow(_ wanted: Int, _ count: Int, _ number: (Int) -> Int) -> Int {
+    var low = -1
+    var high = count
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if number(middle) <= wanted {
+            low = middle
+        } else {
+            high = middle
+        }
+    }
+    return low
+}
