@@ -26,6 +26,23 @@ export const picture = (width, height, [red, green, blue] = [40, 120, 100]) => {
   return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", size), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]).toString("base64");
 };
 
+// A ZIP archive of `{ name: text }`, in base64, with nothing squeezed.
+export const zip = (files) => {
+  const number = (size, values) => { const made = Buffer.alloc(size); for (const [at, bytes, value] of values) made.writeUIntLE(value, at, bytes); return made; };
+  const [bodies, index] = [[], []];
+  let start = 0;
+  for (const [title, text] of Object.entries(files)) {
+    const [name, data] = [Buffer.from(title), Buffer.from(text)];
+    const facts = (at) => [[at, 4, crc(data)], [at + 4, 4, data.length], [at + 8, 4, data.length], [at + 12, 2, name.length]];
+    bodies.push(number(30, [[0, 4, 0x04034b50], ...facts(14)]), name, data);
+    index.push(number(46, [[0, 4, 0x02014b50], ...facts(16), [42, 4, start]]), name);
+    start += 30 + name.length + data.length;
+  }
+  const size = index.reduce((sum, each) => sum + each.length, 0);
+  const count = Object.keys(files).length;
+  return Buffer.concat([...bodies, ...index, number(22, [[0, 4, 0x06054b50], [8, 2, count], [10, 2, count], [12, 4, size], [16, 4, start]])]).toString("base64");
+};
+
 const asFile = ({ name, type, data }) => `new File([Uint8Array.from(atob(${JSON.stringify(data)}), (c) => c.charCodeAt(0))], ${JSON.stringify(name)}, { type: ${JSON.stringify(type)} })`;
 
 // Paste files, or drop them at a place on the screen.

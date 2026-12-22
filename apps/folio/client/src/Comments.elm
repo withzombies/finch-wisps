@@ -1,4 +1,4 @@
-module Comments exposing (Message, Place, Thread, anchors, delete, edit, messages, path, places, reply, resolve, start, threads)
+module Comments exposing (Imported, Message, Place, Thread, adopt, anchors, around, delete, edit, messages, path, places, reply, resolve, start, threads)
 
 {-| Conversations beside the text. A thread is anchored by the mark
 `comment:<thread>`. Each message is a record `comment/<thread>/<site>/<number>`
@@ -12,7 +12,7 @@ formed. A record that makes no sense is left out.
 import Dict exposing (Dict)
 import Json.Decode as Decode
 import Json.Encode as Encode
-import Operation exposing (Edge, Operation)
+import Operation exposing (Edge(..), Operation)
 import Style
 import Text exposing (Drawing, Records, Text)
 
@@ -147,6 +147,63 @@ encodeBody body =
             , ( "edited", Encode.bool body.edited )
             ]
         )
+
+
+{-| The edges of a stretch of text, which what is typed beside it does not move.
+-}
+around : Int -> Int -> Text -> { from : Edge, to : Edge }
+around from to shown =
+    { from =
+        case Text.caretAt (from + 1) shown of
+            After id ->
+                Before id
+
+            edge ->
+                edge
+    , to = Text.caretAt to shown
+    }
+
+
+{-| A conversation from a file, about a stretch of the text as it was shown.
+-}
+type alias Imported =
+    { from : Int, to : Int, said : List String, resolved : Bool }
+
+
+{-| Begin the conversations of a file that was just added.
+-}
+adopt : Int -> Text -> List Imported -> String -> Text -> ( Text, List Operation )
+adopt now shown given site doc =
+    let
+        also change ( current, done ) =
+            change current |> Tuple.mapSecond (\more -> more :: done)
+
+        begin { from, to, said, resolved } sofar =
+            case said of
+                first :: rest ->
+                    let
+                        edges =
+                            around from to shown
+
+                        ( thread, begun ) =
+                            start site { from = edges.from, to = edges.to, text = first, at = now } (Tuple.first sofar)
+
+                        told =
+                            List.foldl (\words -> also (reply site (path thread) { text = words, at = now }))
+                                (also (always begun) sofar)
+                                rest
+                    in
+                    if resolved then
+                        also (resolve site thread True) told
+
+                    else
+                        told
+
+                [] ->
+                    sofar
+    in
+    List.foldl begin ( doc, [] ) given
+        |> Tuple.mapSecond (List.reverse >> List.concat)
 
 
 {-| Begin a thread about the text between two edges. Returns its name too.

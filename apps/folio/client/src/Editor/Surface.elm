@@ -6,6 +6,7 @@ client/editor. It keeps the caret and reports what the person means to do.
 
 import Access exposing (Person)
 import Claims
+import Comments exposing (Imported)
 import Dict exposing (Dict)
 import Html exposing (Html, node)
 import Html.Attributes exposing (attribute, class, property)
@@ -28,13 +29,15 @@ type Mode
 
 
 {-| `Did` is an edit made on a revision, at a time in milliseconds. `Asked` is
-a keyboard shortcut for something outside the text, by name.
+a keyboard shortcut for something outside the text, by name. `Remarked` has the
+comments of a file that was just added, placed on a revision.
 -}
 type Event
     = Did Float Int Range Action
     | Selected Int (Maybe { anchor : Int, head : Int })
     | Asked String
     | Pressed String
+    | Remarked Int (List Imported)
 
 
 view : Mode -> Session -> Html Event
@@ -245,11 +248,28 @@ selectionDecoder =
 
 intentDecoder : Decoder Event
 intentDecoder =
-    Decode.map4 Did
-        (Decode.field "time" Decode.float)
-        (Decode.field "revision" Decode.int)
-        (Decode.map2 Range (Decode.field "from" Decode.int) (Decode.field "to" Decode.int))
-        (Decode.field "kind" Decode.string |> Decode.andThen actionDecoder)
+    Decode.field "kind" Decode.string
+        |> Decode.andThen
+            (\kind ->
+                if kind == "remark" then
+                    Decode.map2 Remarked (Decode.field "revision" Decode.int) (Decode.field "remarks" (Decode.list remarkDecoder))
+
+                else
+                    Decode.map4 Did
+                        (Decode.field "time" Decode.float)
+                        (Decode.field "revision" Decode.int)
+                        (Decode.map2 Range (Decode.field "from" Decode.int) (Decode.field "to" Decode.int))
+                        (actionDecoder kind)
+            )
+
+
+remarkDecoder : Decoder Imported
+remarkDecoder =
+    Decode.map4 Imported
+        (Decode.field "from" Decode.int)
+        (Decode.field "to" Decode.int)
+        (Decode.field "messages" (Decode.list Decode.string))
+        (Decode.field "resolved" Decode.bool)
 
 
 actionDecoder : String -> Decoder Action

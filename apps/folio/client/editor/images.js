@@ -103,8 +103,8 @@ class Uploads {
     const job = {
       name: file.name, at: from, to,
       make: async (progress) => {
-        const { runs, ending } = await readFile(file);
-        job.ending = ending;
+        const { runs, ending, threads, told } = await readFile(file);
+        Object.assign(job, { ending, threads, told });
         return this.gather(runs, progress);
       },
     };
@@ -122,13 +122,16 @@ class Uploads {
       } catch {
         lost++;
         run.text = "";
+        // A comment on it goes to its neighbour.
+        const near = run.notes && (runs.slice(0, runs.indexOf(run)).findLast((each) => each.text && each.text !== "\n") ?? runs.slice(runs.indexOf(run)).find((each) => each.text));
+        if (near) near.notes = [...(near.notes ?? []), ...run.notes];
         const [last, next] = [runs[runs.indexOf(run) - 1], runs[runs.indexOf(run) + 1]];
         if (last?.text.endsWith(" ") && next?.text.startsWith(" ")) next.text = next.text.slice(1);
         else if (last && (!next || next.text === "\n")) last.text = last.text.replace(/ $/, "");
       }
     }
     if (lost) this.tell(`${lost === 1 ? "A picture was" : `${lost} pictures were`} left out, because this page cannot copy from other sites or read every kind. Save the picture and insert the file.`);
-    return runs.filter((run) => run.text).map(({ text, attributes }) => ({ text, attributes }));
+    return runs.filter((run) => run.text).map(({ text, attributes, notes }) => ({ text, attributes, notes }));
   }
 
   start(job) {
@@ -153,8 +156,11 @@ class Uploads {
         if (job.to > job.at) this.editor.intend("remove", { from: job.at, to: job.to });
         this.jobs = this.jobs.filter((each) => each !== job);
         const { at } = job;
+        const before = this.editor.shown?.size;
         const size = runs.reduce((sum, run) => sum + scalarCount(run.text), 0);
         if (!this.editor.insertAt(at, { runs, ending: job.ending ?? {} })) throw new Error("You can no longer edit this document.");
+        if (job.threads?.length) this.editor.addRemarks(remarksIn(runs, job.threads), runs, at, this.editor.shown.size - before - size);
+        if (job.told?.length) this.tell(job.told.join(" "));
         for (const each of this.jobs) if (each.at === at) { each.at += size; each.to = Math.max(each.to, each.at); }
         job.row.remove();
       } catch (error) { this.fail(job, error.message); }

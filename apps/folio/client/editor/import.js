@@ -22,7 +22,8 @@ const readFile = async (file) => {
   if (!kind) throw new Error("Folio can read Word documents (.docx), web pages, Markdown and plain text.");
   if (file.size > maxImportBytes) throw new Error(`Files can be up to ${maxImportBytes / 1_048_576} MB.`);
   let paragraphs;
-  if (kind === "word") paragraphs = await fromWord(file);
+  let [threads, told] = [[], []];
+  if (kind === "word") ({ paragraphs, threads, told } = await fromWord(file));
   else if (kind === "html") paragraphs = fromHtml(await decodeFile(file));
   else if (kind === "markdown") paragraphs = fromHtml(markdownToHtml(await decodeFile(file)));
   else if (kind === "text") paragraphs = cleanText((await decodeFile(file)).replace(/\n$/, "")).split("\n").map((text) => ({ runs: text ? [{ text, attributes: {} }] : [], style: {} }));
@@ -43,9 +44,21 @@ const readFile = async (file) => {
   while (paragraphs.length && !paragraphs[paragraphs.length - 1].runs.length && !paragraphs[paragraphs.length - 1].style.cell) paragraphs.pop();
   if (!paragraphs.length) throw new Error("There is no text in it.");
   if (paragraphs.reduce((sum, each) => sum + 1 + each.runs.reduce((all, run) => all + run.text.length, 0), 0) > maxImportText) throw new Error("It has more text than one document should hold.");
-  return toRuns(paragraphs);
+  return { ...toRuns(paragraphs), threads, told };
 };
 
 // Chosen on the page that lists documents, for the new one that is about to open.
 let importWaiting = null;
 document.addEventListener("change", ({ target }) => { if (target.id === "import-file") importWaiting = target.files[0] ?? null; }, true);
+
+// Where each comment of a file is among the runs, counted from the first.
+const remarksIn = (runs, threads) => {
+  const places = threads.map(() => null);
+  let at = 0;
+  for (const { text, notes } of runs) {
+    const end = at + scalarCount(text);
+    for (const each of notes ?? []) places[each] = { from: places[each]?.from ?? at, to: end };
+    at = end;
+  }
+  return threads.map((thread, index) => ({ ...thread, ...(places[index] ?? { from: 0, to: Math.min(1, at) }) }));
+};

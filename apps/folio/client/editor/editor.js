@@ -235,6 +235,25 @@ class FolioEditor extends HTMLElement {
     return true;
   }
 
+  // Begin the conversations of a file on the words that were just put in at `at`,
+  // after `more` that had to go before them. A table that went into the cells of
+  // another did not arrive in one piece, so there the words are looked for.
+  addRemarks(remarks, runs, at, more) {
+    const start = at + Math.max(0, more);
+    const shown = [...this.shown.pieces.map((each) => each.text).join("")];
+    const given = [...runs.map((run) => run.text).join("")];
+    const isWhole = given.every((char, index) => shown[start + index] === char);
+    const after = isWhole ? "" : shown.slice(at).join("");
+    const placed = remarks.map(({ from, to, messages, resolved }) => {
+      if (isWhole) return { from: start + from, to: start + to, messages, resolved };
+      const words = given.slice(from, to).join("");
+      const found = after.indexOf(words);
+      const first = found < 0 ? Math.min(at, shown.length - 1) : at + scalarCount(after.slice(0, found));
+      return { from: first, to: first + (found < 0 ? 1 : to - from), messages, resolved };
+    });
+    this.intend("remark", { from: at, to: at }, { remarks: placed });
+  }
+
   chooseImages() { this.uploads.choose(); }
 
   chooseDocument() { this.uploads.chooseDocument(); }

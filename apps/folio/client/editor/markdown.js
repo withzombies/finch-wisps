@@ -6,6 +6,11 @@ const plainHtml = (text) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;"
 
 // What stands inside a paragraph. Whatever must not be read again is set aside
 // and put back at the end.
+// The notes of the text being read, by name, and the names in order of mention.
+let markdownNotes = new Map();
+let citedNotes = [];
+const noteNumber = (name) => (citedNotes.includes(name) ? citedNotes.indexOf(name) + 1 : citedNotes.push(name));
+
 const markdownInline = (source) => {
   const kept = [];
   const keep = (html, raw = html) => `\u0000${kept.push({ html, raw }) - 1}\u0000`;
@@ -23,6 +28,7 @@ const markdownInline = (source) => {
       return keep(whole.endsWith("\n") ? "<br>" : whole);
     },
   );
+  text = text.replace(/\[\^([^\]\s\u0000]+)\](?!\()/g, (whole, name) => (markdownNotes.has(name) ? keep(`[${noteNumber(name)}]`) : whole));
   const target = (address) => plainHtml(restore(address.replace(/^<(.*)>$/, "$1"), "raw"));
   const place = String.raw`\(\s*(<[^<>\n]*>|(?:[^\s()]|\([^\s()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)`;
   // `<address>` in a link was set aside above when it looked like a tag.
@@ -129,4 +135,39 @@ const markdownBlocks = (lines, depth = 0) => {
   return html.join("");
 };
 
-const markdownToHtml = (text) => markdownBlocks(text.replace(/^\ufeff/, "").replace(/\r\n?/g, "\n").replace(/^---\n[^]*?\n(?:---|\.\.\.)\n/, "").replaceAll("\t", "    ").split("\n"));
+// Take the notes out of the lines: `[^name]: text`, and what is indented below.
+const withoutNotes = (lines) => {
+  const rest = [];
+  let fence = null;
+  for (let at = 0; at < lines.length; at++) {
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(lines[at])?.[1];
+    if (mark) fence = fence ? (mark[0] === fence[0] && mark.length >= fence.length ? null : fence) : mark;
+    const note = !fence && !mark && /^ {0,3}\[\^([^\]\s]+)\]:(.*)$/.exec(lines[at]);
+    if (!note || markdownNotes.has(note[1])) { rest.push(lines[at]); continue; }
+    const inside = [note[2].trim()];
+    while (at + 1 < lines.length) {
+      const next = lines[at + 1];
+      const goesOn = next.trim() ? /^ {4}/.test(next) || (lines[at].trim() && !opensBlock(next) && !/^ {0,3}\[\^[^\]\s]+\]:/.test(next)) : /^ {4}/.test(lines.slice(at + 1).find((each) => each.trim()) ?? "");
+      if (!goesOn) break;
+      inside.push(next.replace(/^ {1,4}/, ""));
+      at++;
+    }
+    markdownNotes.set(note[1], inside);
+    rest.push("");
+  }
+  return rest;
+};
+
+// Folio has no notes of its own, so they are numbered and go to the end.
+const markdownWithNotes = (lines) => {
+  markdownNotes = new Map();
+  citedNotes = [];
+  const html = [markdownBlocks(withoutNotes(lines))];
+  const written = [];
+  const write = () => { for (let at = written.length; at < citedNotes.length; at++) written.push(markdownBlocks([`\\[${at + 1}\\] ${markdownNotes.get(citedNotes[at])[0]}`, ...markdownNotes.get(citedNotes[at]).slice(1)])); };
+  write();
+  for (const name of markdownNotes.keys()) { noteNumber(name); write(); }
+  return written.length ? `${html[0]}<h2>Notes</h2>${written.join("")}` : html[0];
+};
+
+const markdownToHtml = (text) => markdownWithNotes(text.replace(/^\ufeff/, "").replace(/\r\n?/g, "\n").replace(/^---\n[^]*?\n(?:---|\.\.\.)\n/, "").replaceAll("\t", "    ").split("\n"));

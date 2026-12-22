@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { deflateRawSync } from "node:zlib";
 import { until } from "./harness.mjs";
 import { changeRole, pair, writer } from "./people.mjs";
-import { give, looks, outline, png } from "./files.mjs";
+import { give, looks, outline, png, zip } from "./files.mjs";
 
 const file = (name, text) => ({ name, type: "", data: Buffer.from(text).toString("base64") });
 const told = (page) => page.run(`document.querySelector(".uploads").textContent`);
@@ -110,4 +110,88 @@ export const importingANewDocument = async (world) => {
   await ada.click("New document");
   await ada.ready();
   assert.equal(await ada.text(), "");
+};
+
+const xml = (name, inside) => `<w:${name} xmlns:w="w" xmlns:w14="w14" xmlns:w15="w15" xmlns:r="r" xmlns:m="m" xmlns:a="a" xmlns:wps="wps" xmlns:mc="mc" xmlns:v="v">${inside}</w:${name}>`;
+const run = (text) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+const para = (...inside) => `<w:p>${inside.join("")}</w:p>`;
+const field = (code, shown) => `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> ${code} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>${run(shown)}<w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+const mark = (kind, id) => (kind === "Reference" ? `<w:r><w:commentReference w:id="${id}"/></w:r>` : `<w:commentRange${kind} w:id="${id}"/>`);
+const remark = (id, author, text) => `<w:comment w:id="${id}" w:author="${author}" w:date="2024-03-01T10:00:00Z"><w:p w14:paraId="P${id}">${run(text)}</w:p></w:comment>`;
+const rels = (targets) => `<Relationships>${Object.entries(targets).map(([id, target]) => `<Relationship Id="${id}" Target="${target}"/>`).join("")}</Relationships>`;
+const box = (words) => `<w:r><mc:AlternateContent><mc:Choice><w:drawing><wps:txbx><w:txbxContent>${para(run(words))}</w:txbxContent></wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent>${para(run(words))}</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>`;
+
+// Everything a Word document keeps outside its running text.
+const fullDocument = (extra = "") => ({ name: "full.docx", type: "", data: zip({
+  "word/document.xml": xml("document", `<w:body>
+    ${para(run("One 😀 "), mark("Start", 0), run("doubtful"), "<w:bookmarkEnd/>", mark("Start", 1), run(" number"), mark("End", 0), mark("End", 1), mark("Reference", 0), mark("Reference", 1), run(" here"), '<w:r><w:footnoteReference w:id="4"/></w:r>', run("."))}
+    ${mark("Start", 2)}${para(run("Whole"))}${para(run("stretch"))}${mark("End", 2)}${para(run("then a place"), mark("Reference", 2), mark("Reference", 3), run(" and"), '<w:r><w:endnoteReference w:id="7"/></w:r>', "<w:del><w:r><w:delText>old</w:delText></w:r></w:del>")}
+    ${para(run("Beside"), box("In a box"))}
+    ${para("<m:oMath><m:r><m:t>x=</m:t></m:r><m:f><m:num><m:r><m:t>a+b</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath>")}
+    <w:tbl><w:tr><w:tc>${para(run("a"))}</w:tc><w:sdt><w:sdtContent><w:tc>${para(run("b"))}</w:tc></w:sdtContent></w:sdt></w:tr></w:tbl>
+    ${extra}
+    <w:sectPr><w:headerReference w:type="default" r:id="h1"/><w:headerReference w:type="first" r:id="h2"/><w:footerReference w:type="default" r:id="f1"/><w:footerReference w:type="even" r:id="f2"/></w:sectPr></w:body>`),
+  "word/_rels/document.xml.rels": rels({ h1: "header1.xml", h2: "header2.xml", f1: "footer1.xml", f2: "footer2.xml" }),
+  "word/header1.xml": xml("hdr", para(run("ACME secret"))),
+  "word/header2.xml": xml("hdr", para(run("never shown"))),
+  "word/footer1.xml": xml("ftr", para(run("Page "), field("PAGE", "3"), run(" of "), field("NUMPAGES", "9")) + para(run("Copyright "), '<w:hyperlink r:id="x">' + run("us") + "</w:hyperlink>")),
+  "word/footer2.xml": xml("ftr", para(run("nor this"))),
+  "word/_rels/footer1.xml.rels": rels({ x: "https://acme.test/" }),
+  "word/footnotes.xml": xml("footnotes", `<w:footnote w:id="0">${para("<w:r><w:separator/></w:r>")}</w:footnote><w:footnote w:id="4">${para("<w:r><w:footnoteRef/></w:r>", run(" See "), '<w:hyperlink r:id="x">' + run("this") + "</w:hyperlink>")}${para(run("and more"))}</w:footnote>`),
+  "word/_rels/footnotes.xml.rels": rels({ x: "https://note.test/" }),
+  "word/endnotes.xml": xml("endnotes", `<w:endnote w:id="7">${para(run("The end"))}</w:endnote>`),
+  "word/comments.xml": xml("comments", remark(0, "Grace Hopper", "Is it?") + remark(1, "Alan", "It is") + remark(2, "Alan", "All of it") + remark(3, "", "long ".repeat(1200))),
+  "word/commentsExtended.xml": xml("commentsEx", '<w15:commentEx w15:paraId="P0" w15:done="0"/><w15:commentEx w15:paraId="P1" w15:paraIdParent="P0" w15:done="0"/><w15:commentEx w15:paraId="P2" w15:done="1"/>'),
+}) });
+
+const fullLook = "ACME secret;One 😀 doubtful number here[1].;Whole;stretch;then a place and[2];Beside;In a box;x=(a+b)/2;a|b;Notes;[1] See this;and more;[2] The end;Copyright us";
+const remarks = (page) => page.run(`[...document.querySelectorAll(".remarks .thread")].map((each) => [each.querySelector(".quote").textContent, ...[...each.querySelectorAll(".messages li")].map((one) => one.querySelector(".who").textContent + "|" + one.querySelector(".words").textContent.slice(0, 60))])`);
+
+export const nothingInAWordFileIsLost = async (world) => {
+  const { ada, lin } = await pair(world, "commenter");
+  await give(ada, [fullDocument()]);
+  await looks(lin, fullLook);
+  await says(ada, "Its 4 comments are under your name, and each says who wrote it. Its notes are numbered and stand at the end. What was at the top and bottom of each page is now at the start and end of the text. Tracked changes were taken as accepted.");
+  await lin.click("Comments");
+  const wanted = [
+    ["doubtful number", "Ada Lovelace|Grace Hopper, 1 March 2024:\nIs it?", "Ada Lovelace|Alan, 1 March 2024:\nIt is"],
+    ["place", `Ada Lovelace|${`Someone, 1 March 2024:\n${"long ".repeat(12)}`.slice(0, 60)}`, `Ada Lovelace|${"long ".repeat(13).slice(0, 60)}`],
+  ];
+  await until("the open comments", async () => (await remarks(lin)).length === 2);
+  assert.deepEqual((await remarks(lin)).map((each) => each.map((one) => one.replace(/\|(?:g |ng |ong )/, "|long ").slice(0, 60))), wanted.map((each) => each.map((one) => one.slice(0, 60))));
+  await lin.click("1 resolved");
+  await until("the resolved one", async () => (await remarks(lin)).some((each) => each[0] === "Whole stretch" && each[1].endsWith("All of it")));
+  assert.deepEqual(await ada.run(`[...document.querySelectorAll(".text a")].map((each) => each.href)`), ["https://note.test/", "https://acme.test/"]);
+};
+
+export const commentsOfAFileFindTheirWords = async (world) => {
+  const { ada, lin } = await pair(world, "commenter");
+  // After words that are there, before a table, and as a suggestion.
+  await ada.type("before after");
+  await until("the words", async () => (await lin.text()) === "before after");
+  await lin.select(7);
+  await give(lin, [fullDocument()]);
+  await until("the file", async () => (await ada.text()).includes("Copyright us"));
+  await ada.click("Comments");
+  await until("the comments", async () => (await remarks(ada)).length === 2);
+  assert.deepEqual((await remarks(ada)).map((each) => each[0]), ["doubtful number", "place"]);
+  assert.match((await remarks(ada))[0][1], /^Lin[^|]*\|Grace Hopper/);
+};
+
+export const aFileInACellKeepsItsComments = async (world) => {
+  const ada = await writer(world);
+  await ada.paste({ "text/html": "<table><tr><td>one</td><td>two</td></tr></table>" });
+  await until("the table", async () => (await ada.text()).includes("two"));
+  await ada.select(1);
+  await give(ada, [fullDocument()]);
+  await until("the file", async () => (await ada.text()).includes("Copyright us"));
+  await ada.click("Comments");
+  await until("the comments", async () => (await remarks(ada)).length === 2);
+  assert.deepEqual((await remarks(ada)).map((each) => each[0]), ["doubtful number", "place"]);
+};
+
+export const notesInMarkdown = async (world) => {
+  const ada = await writer(world);
+  await give(ada, [file("notes.md", "A claim[^b] and[^a], not [^c].\n\n[^a]: Second *one*.\n\n    More.\n[^b]: First [link](https://x.test/)\ngoes on\n\n```\n[^d]: code\n```\n\nLast[^b]\n\n[^e]: Alone\n")]);
+  await looks(ada, "A claim[1] and[2], not [^c].;[^d]: code;Last[1];Notes;[1] First link goes on;[2] Second one.;More.;[3] Alone");
 };

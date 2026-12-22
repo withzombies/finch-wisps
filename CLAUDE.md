@@ -187,6 +187,7 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 - **Anyone who may suggest may upload a picture**, but only until a document has 500, so that editors keep the other half of its 1,000.
 - **A picture whose only server is lost** comes back from the browser that added it. `device.js` keeps added pictures for a week and `offerPictures` asks each server it connects to. Uploading one that is attached and missing does not count towards any limit.
 - **Imports happen in the browser** (`editor/import.js`, with `word.js`, `markdown.js` and `unzip.js`). Every format ends as the paragraphs that `paste.js` makes, so the same filter applies and the server sees ordinary edits. The `ourOwnFilesComeBack` scenario checks that exports survive the trip.
+- **Nothing in a Word file may vanish without a word.** Comments become threads under the name of whoever imports, and each message begins with its author, since nobody can write as somebody else. Runs carry the numbers of their comments in `notes`, and after the text is in, a `remark` intent places them. Folio has no notes, headers or footers, so notes are numbered and go to the end, and headers and footers stand around the text. What moved or had to be left out is in `told`, which the page shows.
 - **Exports** (`export*.finch`) all start from the blocks of `layout.finch`. Each escapes everything itself. Element order in `export_docx.finch` matters to Word. `heft` refuses documents that would swell: one mark can put a long address on a million lines.
 
 ## Packages in `crates`

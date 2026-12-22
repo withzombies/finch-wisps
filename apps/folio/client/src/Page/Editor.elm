@@ -9,6 +9,7 @@ import Access exposing (Role(..))
 import Api exposing (Problem)
 import Browser.Dom
 import Browser.Navigation as Nav
+import Comments
 import Device
 import Editor.Frame as Frame exposing (Panel(..))
 import Editor.History as History
@@ -21,7 +22,6 @@ import Editor.Sharing as Sharing
 import Editor.Surface as Surface exposing (Event(..))
 import Editor.Toolbar as Toolbar
 import Editor.Wire as Wire exposing (apply)
-import Operation exposing (Edge(..))
 import Ports
 import Rewind
 import Route
@@ -120,7 +120,7 @@ step clock msg model =
             ( model, Cmd.none )
 
         SurfaceSaid event ->
-            onSurface event model
+            onSurface clock.now event model
 
         ToolbarSaid Toolbar.Undo ->
             apply (Rewind.undo model.session) model
@@ -253,11 +253,19 @@ focus name =
     Task.attempt (\_ -> Focused) (Browser.Dom.focus name)
 
 
-onSurface : Surface.Event -> Model -> ( Model, Cmd Msg )
-onSurface event model =
+onSurface : Int -> Surface.Event -> Model -> ( Model, Cmd Msg )
+onSurface now event model =
     case event of
         Did at revision range action ->
             apply (Session.perform at (Just ( revision, range )) action model.session) model
+
+        Remarked revision given ->
+            case Screen.at revision model.session.screen of
+                Just shown ->
+                    apply (Session.change (Comments.adopt now shown given) model.session) model
+
+                Nothing ->
+                    ( model, Cmd.none )
 
         Selected revision place ->
             apply (Session.selected revision place model.session) model
@@ -304,16 +312,11 @@ startComment model =
                     to =
                         max anchor head
 
-                    first =
-                        case Text.caretAt (from + 1) shown of
-                            After id ->
-                                Before id
-
-                            edge ->
-                                edge
+                    edges =
+                        Comments.around from to shown
 
                     ( remarks, cmd ) =
-                        Remarks.start first (Text.caretAt to shown) (Text.slice from (to - from) shown) model.remarks
+                        Remarks.start edges.from edges.to (Text.slice from (to - from) shown) model.remarks
                 in
                 ( { model | panel = Just Remarks, remarks = remarks }, Cmd.map RemarksSaid cmd )
 
