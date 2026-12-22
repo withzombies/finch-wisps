@@ -84,9 +84,9 @@ class FolioEditor extends HTMLElement {
       this.selection = { anchor: old.follow(this.selection.anchor, next), head: old.follow(this.selection.head, next) };
     }
     if (old) this.uploads.follow(old, next);
-    // A table that lost a row or a cell is drawn afresh.
-    if (this.scrambled) for (const block of old.blocks) if (block.table) this.spoiled.add(block);
-    drawBlocks(this.root, old?.blocks ?? [], next.blocks, this.spoiled);
+    // A table or list that lost a part is drawn afresh.
+    if (this.scrambled) for (const block of old.drawn) if (block.table || block.list) this.spoiled.add(block);
+    drawBlocks(this.root, old?.drawn ?? [], next.drawn, this.spoiled);
     if (this.scrambled) restoreOrder(this.root, next);
     this.spoiled.clear();
     this.scrambled = false;
@@ -365,7 +365,7 @@ class FolioEditor extends HTMLElement {
 
   // Every line that is on the page now, whether we drew it or the browser did.
   lines(inside = this.root) {
-    return [...inside.children].flatMap((element) => (!element.paragraph && element.querySelector("td, th")
+    return [...inside.children].flatMap((element) => (element.role === "list" ? this.lines(element) : !element.paragraph && element.querySelector("td, th")
       ? [...element.querySelectorAll("td, th")].flatMap((cell) => (cell.dataset.cell ? [] : this.lines(cell)))
       : [countable(element).map(textOf).join("").replaceAll("\n", "")]));
   }

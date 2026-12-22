@@ -95,6 +95,7 @@ class Content {
     end({ ...ending, cell: undefined, head: undefined });
     this.size = start - 1;
     this.blocks = layOut(this.paragraphs, new Set(gone));
+    this.drawn = inLists(this.blocks);
     // In the order of the page.
     this.visible = this.blocks.flatMap(paragraphsOf);
   }

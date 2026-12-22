@@ -114,6 +114,8 @@ export const aScreenReaderFindsItsWay = async (world) => {
   const { ada, lin } = await pair(world);
   await ada.type("Heading\nitem");
   await ada.press("Mod+Shift+8");
+  await ada.type("\nsecond");
+  await ada.press("Tab");
   await ada.select(0);
   await ada.press("Mod+Alt+1");
   await until("the heading", async () => (await lin.html()).includes("<h1"));
@@ -127,7 +129,9 @@ export const aScreenReaderFindsItsWay = async (world) => {
   assert.deepEqual(all("textbox").map(({ name, multiline }) => [name, multiline]), [["Title", false], ["Document text", true]]);
   assert.equal(all("main").length, 1);
   assert.ok(all("heading").some(({ name, level }) => name === "Heading" && level === 1));
-  // A list is drawn as paragraphs, so its bullets have to be read out.
+  assert.equal(all("list").filter(({ name }) => !name).length, 1);
+  // The one before them is in the list of people.
+  assert.deepEqual(all("listitem").map(({ level }) => level).slice(-2), [1, 2]);
   assert.ok(all("StaticText").some(({ name }) => name.trim() === "•"));
   assert.equal(all("toolbar").length, 1);
   // The connection, and pictures on their way.

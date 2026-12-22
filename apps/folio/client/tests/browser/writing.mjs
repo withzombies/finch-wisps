@@ -38,8 +38,30 @@ export const headingsAndLists = async (world) => {
   await ada.press("Tab");
   await ada.type("\n");
   await ada.type("\n\nend");
-  const shape = () => ada.run(`[...document.querySelectorAll(".text > *")].map((each) => [each.localName, each.className, each.dataset.indent ?? "", each.textContent].join("|"))`);
+  const shape = () => ada.run(`[...document.querySelectorAll(".text > :not(.list), .text > .list > *")].map((each) => [each.localName, each.className, each.dataset.indent ?? "", each.textContent].join("|"))`);
   assert.deepEqual(await shape(), ["h1|||Title", "p|||plain", "p|bullet||one", "p|bullet|1|two", "p|||end"]);
+};
+
+// Neighbouring items share an element, which has to split and join with them.
+export const listsSplitAndJoin = async (world) => {
+  const ada = await writer(world);
+  await ada.type("one");
+  await ada.press("Mod+Shift+8");
+  await ada.type("\ntwo\nthree\nfour");
+  const lists = () => ada.run(`[...document.querySelectorAll(".text > *")].map((each) => each.className === "list" ? [...each.children].map((item) => item.textContent) : each.textContent)`);
+  const settle = (wanted) => until(JSON.stringify(wanted), async () => JSON.stringify(await lists()) === JSON.stringify(wanted));
+  await settle([["one", "two", "three", "four"]]);
+  await ada.selectWords("two");
+  await ada.press("Mod+Shift+8");
+  await settle([["one"], "two", ["three", "four"]]);
+  await ada.type("2");
+  await ada.press("Mod+Shift+8");
+  await settle([["one", "2", "three", "four"]]);
+  await ada.select(3, 6);
+  await ada.press("Backspace");
+  await settle([["onethree", "four"]]);
+  await ada.press("Mod+Z");
+  await settle([["one", "2", "three", "four"]]);
 };
 
 export const inlineFormatting = async (world) => {
@@ -120,7 +142,8 @@ export const pastingKeepsOnlyWhatFolioKnows = async (world) => {
   assert.equal(await ada.html(), [
     `<h2 dir="auto" class="">Big</h2>`,
     `<p dir="auto" class="">Some <strong>bold</strong> and <a href="https://example.com/" target="_blank" rel="noopener noreferrer nofollow" title="https://example.com/">good</a> bad</p>`,
-    `<p dir="auto" class="bullet">one</p>`, `<p dir="auto" class="bullet">two</p>`, `<p dir="auto" class="bullet" data-indent="1">deep</p>`,
+    `<div class="list" role="list"><p dir="auto" class="bullet" role="listitem" aria-level="1">one</p>`, `<p dir="auto" class="bullet" role="listitem" aria-level="1">two</p>`,
+    `<p dir="auto" class="bullet" role="listitem" data-indent="1" aria-level="2">deep</p></div>`,
     `<p dir="auto" class="">last <em>line</em></p>`].join(""));
   await ada.select(1);
   await ada.paste({ "text/plain": "1\r\n2" });
@@ -129,7 +152,7 @@ export const pastingKeepsOnlyWhatFolioKnows = async (world) => {
   await ada.press("Mod+Z");
   await becomes(ada, "");
   await ada.press("Mod+Shift+Z");
-  await until("paste redone", async () => (await ada.html()).includes(`<p dir="auto" class="bullet" data-indent="1">deep</p>`));
+  await until("paste redone", async () => (await ada.html()).includes(`data-indent="1" aria-level="2">deep</p>`));
 };
 
 export const typingInALongDocument = async (world) => {

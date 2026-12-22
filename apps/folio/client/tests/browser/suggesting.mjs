@@ -4,7 +4,7 @@ import { sleep, until } from "./harness.mjs";
 import { askFor, both, pair, same, versionNow } from "./people.mjs";
 
 // The text with proposals marked, as in "a -cat-+dog+ sat".
-const marked = (page) => page.run(`[...document.querySelectorAll(".sheet:not(.preview) .text > *")].map((paragraph) => {
+const marked = (page) => page.run(`[...document.querySelectorAll(".sheet:not(.preview) .text > :not(.list), .sheet:not(.preview) .text > .list > *")].map((paragraph) => {
   const walk = (node) => {
     if (node.nodeType === 3) return node.data;
     const inside = [...node.childNodes].map(walk).join("");
@@ -95,11 +95,11 @@ export const anEditorSuggestsAndPreviews = async (world) => {
   await lin.press("Delete");
   await bothLook(ada, lin, "o-ne t-wo+¶+\n+new+-¶-\nthree");
   await mode(ada, "Preview: all accepted");
-  await until("the preview", async () => (await ada.run(`[...document.querySelectorAll(".preview .text > *")].map((each) => each.textContent).join("|")`)) === "owo|newthree");
+  await until("the preview", async () => (await ada.run(`[...document.querySelectorAll(".preview .text > :not(.list), .preview .text > .list > *")].map((each) => each.textContent).join("|")`)) === "owo|newthree");
   await ada.sees("Nothing has been accepted");
   await ada.click("Back");
   await mode(ada, "Preview: none accepted");
-  await until("the other preview", async () => (await ada.run(`[...document.querySelectorAll(".preview .text > *")].map((each) => each.textContent).join("|")`)) === "one two|three");
+  await until("the other preview", async () => (await ada.run(`[...document.querySelectorAll(".preview .text > :not(.list), .preview .text > .list > *")].map((each) => each.textContent).join("|")`)) === "one two|three");
   await ada.click("Back");
   await ada.click("Comments");
   await ada.click("Accept all");

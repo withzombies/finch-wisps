@@ -72,10 +72,13 @@ const makeRun = (run) => {
 
 const styleParagraph = (element, { block, align, indent, suggested, restyled }) => {
   element.className = ["bullet", "number"].includes(block) ? block : "";
+  const isListed = element.className !== "";
   if (restyled) element.classList.add("change", `peer-${(parseInt(restyled, 10) || 0) % 8}`);
+  if (isListed) element.setAttribute("role", "listitem"); else element.removeAttribute("role");
   element.style.textAlign = ["center", "right", "justify"].includes(align) ? align : "";
   const level = Math.min(Math.max(parseInt(indent, 10) || 0, 0), 8);
   if (level) element.dataset.indent = level; else delete element.dataset.indent;
+  if (isListed) element.setAttribute("aria-level", level + 1); else element.removeAttribute("aria-level");
   // A line break has nothing to draw, so its paragraph shows what is proposed.
   if (suggested) {
     element.classList.add("suggested", ...Object.keys(suggested).map((kind) => `break-${kind}`));
@@ -102,17 +105,25 @@ const fillParagraph = (element, old, next) => {
   if (!runs.length) element.append(document.createElement("br"));
 };
 
-// Draw blocks into the page or into a cell. `spoiled` holds the paragraphs and
+const drawList = (block, old, spoiled) => {
+  block.element = old?.element ?? document.createElement("div");
+  block.element.className = "list";
+  block.element.setAttribute("role", "list");
+  drawBlocks(block.element, old?.paragraphs ?? [], block.paragraphs, spoiled);
+};
+
+// Draw blocks into the page, into a cell or into a list. `spoiled` holds the paragraphs and
 // tables whose elements the browser changed by itself.
 const drawBlocks = (root, before, after, spoiled) => {
   const intact = (block) => !spoiled.size || !(spoiled.has(block) || paragraphsOf(block).some((each) => spoiled.has(each)));
-  const same = (a, b) => a.key === b.key && a.table === b.table && intact(a);
+  const same = (a, b) => a.key === b.key && a.table === b.table && a.list === b.list && intact(a);
   let head = 0;
   while (head < before.length && head < after.length && same(before[head], after[head])) head++;
   let tail = 0;
   while (tail < before.length - head && tail < after.length - head && same(before[before.length - 1 - tail], after[after.length - 1 - tail])) tail++;
   const keep = (a, b) => {
     if (a.table) keepTable(a, b);
+    if (a.list) b.element = a.element;
     const old = paragraphsOf(a);
     paragraphsOf(b).forEach((paragraph, index) => {
       paragraph.element = old[index].element;
@@ -126,9 +137,10 @@ const drawBlocks = (root, before, after, spoiled) => {
   const end = tail ? after[after.length - tail].element : null;
   after.slice(head, after.length - tail).forEach((block, index) => {
     const reuse = stale[index];
-    const tag = block.table ? "div" : blockTags[block.style.block] ?? "p";
-    const old = reuse && !spoiled.has(reuse) && reuse.table === block.table && reuse.element.localName === tag ? reuse : null;
+    const tag = block.table || block.list ? "div" : blockTags[block.style.block] ?? "p";
+    const old = reuse && !spoiled.has(reuse) && reuse.table === block.table && reuse.list === block.list && reuse.element.localName === tag ? reuse : null;
     if (block.table) drawTable(block, old, spoiled);
+    else if (block.list) drawList(block, old, spoiled);
     else {
       block.element = old?.element ?? document.createElement(tag);
       block.element.dir = "auto";
@@ -144,7 +156,7 @@ const drawBlocks = (root, before, after, spoiled) => {
 // After the browser has rearranged the page itself, put back exactly the
 // elements that should be there.
 const restoreOrder = (root, content) => {
-  const wanted = content.blocks.map((block) => block.element);
+  const wanted = content.drawn.map((block) => block.element);
   if (wanted.length !== root.childNodes.length || wanted.some((element, index) => root.childNodes[index] !== element)) root.replaceChildren(...wanted);
 };
 

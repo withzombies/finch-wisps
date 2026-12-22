@@ -45,7 +45,7 @@ export class Page {
   // --- The document
 
   // One line per paragraph, as drawn.
-  text() { return this.run(`[...document.querySelectorAll(".sheet:not(.preview) .text > *")].map((each) => each.textContent).join("\\n")`); }
+  text() { return this.run(`[...document.querySelectorAll(".sheet:not(.preview) .text > :not(.list), .sheet:not(.preview) .text > .list > *")].map((each) => each.textContent).join("\\n")`); }
 
   html() { return this.run(`document.querySelector(".sheet:not(.preview) .text").innerHTML`); }
 
@@ -61,7 +61,7 @@ export class Page {
       // A range starts before its first character, not after the one before
       // it, which may be in another cell.
       const place = (position, inside) => {
-        for (const paragraph of root.children) {
+        for (const paragraph of root.querySelectorAll(":scope > :not(.list), :scope > .list > *")) {
           const size = [...paragraph.textContent].length;
           if (position > size) { position -= size + 1; continue; }
           const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
@@ -96,7 +96,7 @@ export class Page {
       const root = document.querySelector(".text");
       const { focusNode, focusOffset } = getSelection();
       let count = 0;
-      for (const paragraph of root.children) {
+      for (const paragraph of root.querySelectorAll(":scope > :not(.list), :scope > .list > *")) {
         if (paragraph.contains(focusNode)) {
           const range = document.createRange();
           range.setStart(paragraph, 0);

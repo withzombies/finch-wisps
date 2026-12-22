@@ -47,8 +47,9 @@ export const png = (name, width, height, colour) => ({ name, type: "image/png", 
 // The document on the page, with pictures as [alt width] and each table as rows.
 export const outline = (page, sheet = ".sheet:not(.preview)") => page.run(`(() => {
   const words = (node) => node.nodeType === 3 ? node.data : node.localName === "img" ? "[" + [node.alt, node.width].filter(Boolean).join(" ") + "]" : [...node.childNodes].map(words).join("");
-  const table = (node) => [...node.querySelectorAll("tr")].map((row) => [...row.children].map((cell) => (cell.localName === "th" ? "#" : "") + [...cell.children].map(words).join("+")).join("|")).join("/");
-  return [...document.querySelector(${JSON.stringify(sheet)} + " .text").children].map((each) => each.className === "grid" ? table(each) : words(each)).join(";");
+  const parts = (node) => [...node.children].flatMap((each) => each.className === "list" ? [...each.children] : [each]);
+  const table = (node) => [...node.querySelectorAll("tr")].map((row) => [...row.children].map((cell) => (cell.localName === "th" ? "#" : "") + parts(cell).map(words).join("+")).join("|")).join("/");
+  return parts(document.querySelector(${JSON.stringify(sheet)} + " .text")).map((each) => each.className === "grid" ? table(each) : words(each)).join(";");
 })()`);
 
 export const looks = (page, wanted, sheet) => until(JSON.stringify(wanted), async () => (await outline(page, sheet)) === wanted)

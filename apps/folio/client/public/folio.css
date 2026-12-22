@@ -174,15 +174,17 @@ input.title:focus { background: var(--page); border-color: var(--field); }
 folio-editor { display: block; }
 .text { min-height: calc(100vh - 13rem); padding: 4rem 4.5rem; font: 1.125rem/1.65 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; outline: none; border-radius: 3px; counter-reset: n0 n1 n2 n3; caret-color: var(--ink); }
 .text:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--act) 45%, transparent); }
-.text > * { margin: 0 0 0.7em; }
+.text > *, .list > * { margin: 0 0 0.7em; }
+/* Only there for screen readers. */
+.text .list { display: contents; }
 .text.empty > p:first-child::before { content: "Start writing"; color: var(--quiet); float: left; height: 0; pointer-events: none; }
 .text[role="document"].empty > p:first-child::before { content: "This document is empty"; }
 .grid { overflow-x: auto; margin: 0 0 1em; }
 .grid table { border-collapse: collapse; width: 100%; table-layout: fixed; min-width: calc(var(--columns, 1) * 5.5rem); }
 .grid td, .grid th { border: 1px solid var(--field); padding: 0.4em 0.6em; vertical-align: top; text-align: start; font-weight: inherit; counter-reset: n0 n1 n2 n3; }
 .grid th { background: var(--well); font-weight: 600; }
-.grid :is(td, th) > * { margin-block: 0 0.35em; }
-.text .grid :is(td, th) > :last-child { margin-bottom: 0; } .text .grid :is(td, th) > :first-child { margin-top: 0; }
+.grid :is(td, th) > *, .grid .list > * { margin-block: 0 0.35em; }
+.text .grid :is(td, th) > :last-child, .text .grid :is(td, th) > .list:last-child > :last-child { margin-bottom: 0; } .text .grid :is(td, th) > :first-child { margin-top: 0; }
 .grid .picked { background: color-mix(in srgb, var(--act) 22%, var(--page)); }
 .picking .grid ::selection { background: transparent; }
 .picture { max-width: 100%; height: auto; vertical-align: bottom; border-radius: 2px; cursor: default; }
@@ -202,7 +204,7 @@ folio-editor { display: block; }
 .text .bullet::before, .text .number::before { position: absolute; left: 0; width: 1.35em; text-align: right; color: var(--quiet); }
 .text .bullet::before { content: "•"; }
 .text .bullet[data-indent]::before { content: "◦"; }
-.text > :not(.number), .grid :is(td, th) > :not(.number) { counter-set: n0 0 n1 0 n2 0 n3 0; }
+.text > :not(.number, .list), .grid :is(td, th) > :not(.number, .list), .list > :not(.number) { counter-set: n0 0 n1 0 n2 0 n3 0; }
 .text .number { counter-increment: n0; counter-set: n1 0 n2 0 n3 0; }
 .text .number::before { content: counter(n0) "."; font-variant-numeric: tabular-nums; }
 .text .number[data-indent="1"] { counter-increment: n1; counter-set: n2 0 n3 0; }
@@ -295,7 +297,7 @@ button.quote:hover { color: var(--ink); }
 .change.added, .change.accepted { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.2em; }
 .change.removed { text-decoration: line-through; }
 .change.restyled { color: inherit; background: color-mix(in srgb, var(--peer) 16%, transparent); }
-.text > .change { color: inherit; box-shadow: -0.75rem 0 0 -0.5rem var(--peer); }
+.text > .change, .list > .change { color: inherit; box-shadow: -0.75rem 0 0 -0.5rem var(--peer); }
 .revision:hover, .revision[aria-pressed="true"] { background: var(--act-soft); }
 
 /* Sharing */

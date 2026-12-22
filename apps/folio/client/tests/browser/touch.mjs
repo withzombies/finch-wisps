@@ -67,7 +67,7 @@ export const theKeyboardDoesNotHideTheCaret = async (world) => {
   const caret = () => ada.run(`(() => { const range = getSelection().getRangeAt(0); return (range.getClientRects()[0] ?? range.startContainer.getBoundingClientRect()).bottom; })()`);
   await ada.run(`scrollTo(0, 0)`);
   // A line near the bottom of the screen.
-  const point = await ada.run(`(() => { const line = [...document.querySelectorAll(".text > *")].findLast((each) => each.getBoundingClientRect().bottom < innerHeight - 20); const range = document.createRange(); range.selectNodeContents(line); const box = range.getBoundingClientRect(); return { x: box.left + 10, y: box.top + box.height / 2 }; })()`);
+  const point = await ada.run(`(() => { const line = [...document.querySelectorAll(".text > :not(.list), .text > .list > *")].findLast((each) => each.getBoundingClientRect().bottom < innerHeight - 20); const range = document.createRange(); range.selectNodeContents(line); const box = range.getBoundingClientRect(); return { x: box.left + 10, y: box.top + box.height / 2 }; })()`);
   await tapAt(ada, point);
   await until("the caret", async () => (await caret()) > 700);
   // Some keyboards shrink the page, as on Android.

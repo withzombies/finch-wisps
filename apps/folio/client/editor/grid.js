@@ -50,13 +50,30 @@ const makeTable = (table, entries, gone) => {
   if (!across.length || !down.length) return null;
   const header = [...rows.get(down[0]).values()].flat().some((paragraph) => paragraph.style.head);
   const drawn = down.map((name) => ({ name, cells: across.map((column) => ({ name: column, address: `${table}/${name}/${column}`, paragraphs: rows.get(name).get(column) ?? [] })) }));
+  for (const { cells } of drawn) for (const cell of cells) cell.drawn = inLists(cell.paragraphs);
   const cells = drawn.flatMap((row) => row.cells);
   const shape = [header, down, across, cells.map((cell) => cell.paragraphs.length)];
   const inside = cells.flatMap((cell) => cell.paragraphs);
   return { table, header, rows: drawn, cells, paragraphs: inside, key: JSON.stringify(shape) + inside.map((paragraph) => `\u0003${paragraph.key}`).join(""), element: null };
 };
 
-const paragraphsOf = (block) => (block.table ? block.paragraphs : [block]);
+const paragraphsOf = (block) => (block.table || block.list ? block.paragraphs : [block]);
+
+const isItem = (block) => !block.table && ["bullet", "number"].includes(block.style.block);
+
+// Blocks as they are drawn: neighbouring items go into one list, so that a
+// screen reader can say how many there are and which one this is.
+const inLists = (blocks) => {
+  const drawn = [];
+  for (const block of blocks) {
+    const last = drawn[drawn.length - 1];
+    if (!isItem(block)) drawn.push(block);
+    else if (last?.list) last.paragraphs.push(block);
+    else drawn.push({ list: true, paragraphs: [block], element: null });
+  }
+  for (const block of drawn) if (block.list) block.key = block.paragraphs.map((each) => `\u0004${each.key}`).join("");
+  return drawn;
+};
 
 const drawTable = (block, old, spoiled) => {
   if (!old) {
@@ -79,7 +96,7 @@ const drawTable = (block, old, spoiled) => {
       cell.element = known?.element ?? document.createElement(tag);
       if (tag === "th") cell.element.scope = "col";
       if (!known?.paragraphs.length) cell.element.replaceChildren();
-      drawBlocks(cell.element, known?.paragraphs ?? [], cell.paragraphs, spoiled);
+      drawBlocks(cell.element, known?.drawn ?? [], cell.drawn, spoiled);
       if (!cell.paragraphs.length) {
         // Nobody has made this cell yet. Going there does.
         cell.element.dataset.cell = cell.address;
@@ -100,7 +117,11 @@ const keepTable = (old, next) => {
   next.element = old.element;
   next.rows.forEach((row, at) => {
     row.element = old.rows[at].element;
-    row.cells.forEach((cell, index) => { cell.element = old.rows[at].cells[index].element; });
+    row.cells.forEach((cell, index) => { 
+      const was = old.rows[at].cells[index];
+      cell.element = was.element;
+      cell.drawn.forEach((block, place) => { if (block.list) block.element = was.drawn[place].element; });
+    });
   });
 };
 
