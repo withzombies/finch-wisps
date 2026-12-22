@@ -23,10 +23,10 @@ It is a Finch workspace (`finch.toml`):
 
 ## Commands
 
-Use the toolchain built in the sibling checkout. The `finch` in `~/.cargo/bin` can be older, and the compiler embeds the standard library, so a stale binary can lack functions that are visible in `../finch-lang/stdlib`.
+Use the installed toolchain in `~/.cargo/bin`. The compiler embeds the standard library and needs the runtime (`~/.cargo/lib/libfinch_rt.a`) it was built with, so an old or mixed install can lack functions that are visible in `../finch-lang/stdlib`. `../finch-lang/target/release` may hold a different build; do not mix the two.
 
 ```sh
-export PATH="$PWD/../finch-lang/target/release:$PATH"
+export PATH="$HOME/.cargo/bin:$PATH"
 
 finch check --workspace        # type-check and isolation checks, fastest loop
 finch test --workspace
@@ -65,10 +65,10 @@ node apps/folio/client/tests/cluster.mjs              # three servers, cut links
 
 The scenarios run in other browsers too, with `BROWSER=firefox`, `BROWSER=webkit` (`npx playwright-core install webkit` gets a matching build) or `BROWSER=safari` (after `sudo safaridriver --enable`, once). A step that a browser gives tests no way to take throws `Unsupported`, and its scenario is reported as skipped. `finch run -p folio --release --bin bench` times a long history.
 
-If the toolchain is missing or stale, rebuild it from `../finch-lang`:
+If the toolchain is missing or stale, install it from `../finch-lang`:
 
 ```sh
-cargo build --release --locked -p finch-pkg -p finchc -p finch-lsp -p finch-rt
+./scripts/install-finch.sh
 ```
 
 `finchc run file.finch` runs a standalone file, which is handy for trying out a language feature.
@@ -170,7 +170,6 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 ## Finch constraints that shape this code
 
 - `Semaphore` traps when released above its starting count, so `Semaphore(0)` cannot be a signal. See `Outbox`.
-- Interpolating a `UnicodeScalar` prints its type name. Use `String.fromScalars`.
 - A struct that stores a closure is not `Send`, so it cannot be shared with the server's tasks. The compiler exempts only the standard router's private `RouteAction`. This is why `Routes` registers handlers through `http.RouterBuilder` and why middleware is a trait instead of a stored closure.
 - An associated value of an enum cannot have a default, so a field added to a client message must be sent by every client and test.
 - `cli` keeps only the last value of a repeated option. `main.finch` reads `--peer` from `process.args()`.
@@ -179,8 +178,6 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 - Field defaults must be compile-time constants. `[]` is accepted, `[:]` is not.
 - `guard let (a, b) = optionalTuple` does not work. Unwrap first, then destructure.
 - Every step of an optional chain needs its own `?.`, as in `reply.ok()?.headers?.get("X")`.
-- `Result` has no `Display`. Print one with `f"{value!r}"`.
-- Synthesized SQL row decoding (`sql.queryAllDecoded` and friends) fails on `Float64` fields.
 
 ## Where to look things up
 
