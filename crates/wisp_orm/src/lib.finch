@@ -1,0 +1,20 @@
+// Structs as rows, on SQLite, PostgreSQL and MySQL.
+//
+// ```finch,ignore
+// struct Bird: Encode, Decode, Equatable {
+//     let id: Int = 0
+//     let name: String
+//     let weight: Float64?
+// }
+//
+// impl wisp_orm.Model for Bird {
+//     static func table() -> String { "birds" }
+// }
+//
+// let wren = Bird(name: "Wren", weight: .some(9.5)).insert(db)?
+// let light = Bird.query().filter("weight", .less, 20.0).sorted(by: "name").fetch(db)?
+// ```
+//
+// `db` is anything that implements `sql.SqlExecutor`: a connection, a pool, or
+// what `sql.withTransaction` passes to its block. Errors are `sql.SqlError`, so
+// all of this mixes with SQL written by hand.

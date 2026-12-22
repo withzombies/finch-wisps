@@ -1,0 +1,152 @@
+// Conditions as values, so they can be stored, compared and combined.
+
+import sql
+
+pub enum Comparison: Equatable, Debug {
+    case equals
+    case differs
+    case less
+    case atMost
+    case more
+    case atLeast
+    /// These three compare text. `%` and `_` in it mean themselves. Whether
+    /// capitals matter is up to the database.
+    case contains
+    case startsWith
+    case endsWith
+}
+
+pub enum Filter: Equatable, Debug {
+    case compare(String, Comparison, sql.SqlValue)
+    case among(String, [sql.SqlValue])
+    /// The column's value is among those that another query selects.
+    case within(String, Selection)
+    case every([Filter])
+    case either([Filter])
+    case neither([Filter])
+    /// SQL for what is missing here, with `?` for each value. Never put anything
+    /// from a client in the text.
+    case raw(String, [sql.SqlValue])
+}
+
+impl Filter {
+    /// `Filter.on("name", "Wren")`. Comparing with nil finds rows without a value.
+    pub static func on<V: sql.ToSqlValue>(_ column: String, _ value: V) -> Filter {
+        .compare(column, .equals, value.toSqlValue())
+    }
+
+    pub static func on<V: sql.ToSqlValue>(_ column: String, _ comparison: Comparison, _ value: V) -> Filter {
+        .compare(column, comparison, value.toSqlValue())
+    }
+
+    pub static func on<V: sql.ToSqlValue>(_ column: String, among values: [V]) -> Filter {
+        .among(column, values.map { value in value.toSqlValue() })
+    }
+}
+
+/// One column of the rows a query finds. See `Query.selecting`.
+pub struct Selection: Equatable, Debug {
+    let column: String
+    let plan: Plan
+    let columns: [String]
+}
+
+// Writes a condition on `table`, which has these columns. A name is checked
+// here because SQLite takes a quoted name it does not know for a string, and
+// then finds nothing without saying why.
+func write(_ filter: Filter, to statement: Statement, _ table: String, _ columns: [String]) -> Result<Void, sql.SqlError> {
+    match filter {
+        case let .compare(column, comparison, value) => {
+            known(column, table, columns)?
+            // The table's name keeps it apart from a selection's columns.
+            statement.name(table).add(".").name(column)
+            match (comparison, value) {
+                case (.equals, .nullValue) => { statement.add(" IS NULL") }
+                case (.differs, .nullValue) => { statement.add(" IS NOT NULL") }
+                case (.equals, _) => { statement.add(" = ").value(value) }
+                case (.differs, _) => { statement.add(" <> ").value(value) }
+                case (.less, _) => { statement.add(" < ").value(value) }
+                case (.atMost, _) => { statement.add(" <= ").value(value) }
+                case (.more, _) => { statement.add(" > ").value(value) }
+                case (.atLeast, _) => { statement.add(" >= ").value(value) }
+                case (.contains, let .text(text)) => { like(statement, "%" + escaped(text) + "%") }
+                case (.startsWith, let .text(text)) => { like(statement, escaped(text) + "%") }
+                case (.endsWith, let .text(text)) => { like(statement, "%" + escaped(text)) }
+                case _ => { return .err(.typeMismatch(table + "." + column, "text to search for")) }
+            }
+        }
+        case let .among(column, values) => {
+            known(column, table, columns)?
+            // An empty list is not allowed in SQL.
+            if values.isEmpty {
+                statement.add("1 = 0")
+            } else {
+                statement.name(table)
+                    .add(".")
+                    .name(column)
+                    .add(" IN (")
+                    .values(values)
+                    .add(")")
+            }
+        }
+        case let .within(column, selection) => {
+            known(column, table, columns)?
+            known(selection.column, selection.plan.table, selection.columns)?
+            if selection.plan.limit.isSome || selection.plan.offset > 0 {
+                return .err(.syntax("a selection cannot have a limit, because MySQL refuses it"))
+            }
+            statement.name(table)
+                .add(".")
+                .name(column)
+                .add(" IN (SELECT ")
+                .name(selection.plan.table)
+                .add(".")
+                .name(selection.column)
+                .add(" FROM ")
+                .name(selection.plan.table)
+            selection.plan.writeFilters(to: statement, selection.columns)?
+            statement.add(")")
+        }
+        case let .every(filters) => { join(filters, " AND ", "1 = 1", statement, table, columns)? }
+        case let .either(filters) => { join(filters, " OR ", "1 = 0", statement, table, columns)? }
+        case let .neither(filters) => {
+            statement.add("NOT ")
+            join(filters, " OR ", "(1 = 0)", statement, table, columns)?
+        }
+        case let .raw(text, values) => {
+            statement.add("(" + text + ")")
+            statement.params = statement.params.appending(contentsOf: values)
+        }
+    }
+    return .ok(())
+}
+
+func join(_ filters: [Filter], _ word: String, _ empty: String, _ statement: Statement, _ table: String, _ columns: [String]) -> Result<Void, sql.SqlError> {
+    if filters.isEmpty {
+        statement.add(empty)
+        return .ok(())
+    }
+    statement.add("(")
+    for (index, filter) in filters.enumerated() {
+        if index > 0 { statement.add(word) }
+        write(filter, to: statement, table, columns)?
+    }
+    statement.add(")")
+    return .ok(())
+}
+
+func like(_ statement: Statement, _ pattern: String) -> Statement { statement.add(" LIKE ").value(.text(pattern)).add(" ESCAPE '!'") }
+
+func escaped(_ text: String) -> String {
+    text.replacing("!", with: "!!")
+        .replacing("%", with: "!%")
+        .replacing("_", with: "!_")
+}
+
+func known(_ column: String, _ table: String, _ columns: [String]) -> Result<Void, sql.SqlError> {
+    if columns.contains(column) {
+        .ok(())
+    } else {
+        .err(.columnNotFound(table + "." + column))
+    }
+}

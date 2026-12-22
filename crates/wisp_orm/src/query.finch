@@ -1,0 +1,131 @@
+// A question about one table, built up as a value. Every method answers with a
+// new query, so a shared one can be narrowed in several ways. Nothing is asked
+// before one of the methods that take a database.
+
+import sql
+
+pub struct Order: Equatable, Debug {
+    pub let column: String
+    pub let descending: Bool = false
+}
+
+/// A query without the type of its rows.
+struct Plan: Equatable, Debug {
+    let table: String
+    let filters: [Filter] = []
+    let orders: [Order] = []
+    let limit: Int? = nil
+    let offset: Int = 0
+}
+
+impl Plan {
+    func writeFilters(to statement: Statement, _ columns: [String]) -> Result<Void, sql.SqlError> {
+        for (index, filter) in self.filters.enumerated() {
+            statement.add(if index == 0 { " WHERE " } else { " AND " })
+            write(filter, to: statement, self.table, columns)?
+        }
+        return .ok(())
+    }
+
+    func writeEnd(to statement: Statement, _ columns: [String]) -> Result<Void, sql.SqlError> {
+        for (index, order) in self.orders.enumerated() {
+            known(order.column, self.table, columns)?
+            statement.add(if index == 0 { " ORDER BY " } else { ", " })
+                .name(self.table)
+                .add(".")
+                .name(order.column)
+            if order.descending { statement.add(" DESC") }
+        }
+        if let limit = self.limit {
+            _ = statement.add(" LIMIT \(limit.max(0))")
+        } else if self.offset > 0 && statement.dialect != .postgres {
+            // Only PostgreSQL takes an offset alone.
+            _ = statement.add(" LIMIT 9223372036854775807")
+        }
+        if self.offset > 0 { statement.add(" OFFSET \(self.offset)") }
+        return .ok(())
+    }
+}
+
+pub struct Query<M: Model>: Equatable, Debug {
+    let plan: Plan
+}
+
+impl<M: Model> Query<M> {
+    pub static func all() -> Query<M> { Query(plan: Plan(table: M.table())) }
+
+    /// Only rows for which this holds as well.
+    pub func filter(_ filter: Filter) -> Query<M> {
+        self.copy(plan: self.plan.copy(filters: self.plan.filters.appending(filter)))
+    }
+
+    /// The row with this key.
+    pub func keyed<V: sql.ToSqlValue>(_ key: V) -> Query<M> { self.filter(M.key(), key) }
+
+    pub func filter<V: sql.ToSqlValue>(_ column: String, _ value: V) -> Query<M> { self.filter(Filter.on(column, value)) }
+
+    pub func filter<V: sql.ToSqlValue>(_ column: String, _ comparison: Comparison, _ value: V) -> Query<M> {
+        self.filter(Filter.on(column, comparison, value))
+    }
+
+    pub func filter<V: sql.ToSqlValue>(_ column: String, among values: [V]) -> Query<M> {
+        self.filter(Filter.on(column, among: values))
+    }
+
+    /// `Bird.query().filter("id", within: Nest.query().selecting("bird_id"))`
+    pub func filter(_ column: String, within selection: Selection) -> Query<M> { self.filter(.within(column, selection)) }
+
+    /// Rows for which at least one of these holds.
+    pub func filter(either filters: [Filter]) -> Query<M> { self.filter(.either(filters)) }
+
+    /// Apply `change` only when there is a value, as with optional search fields.
+    pub func when<V>(_ value: V?, _ change: (Query<M>, V) -> Query<M>) -> Query<M> {
+        if let value {
+            change(self, value)
+        } else {
+            self
+        }
+    }
+
+    /// Sort by this, after what was said before. A name from a client is safe
+    /// here: one that is no column is an error.
+    pub func sorted(by column: String, descending: Bool = false) -> Query<M> {
+        self.copy(plan: self.plan.copy(orders: self.plan.orders.appending(Order(column: column, descending: descending))))
+    }
+
+    pub func limit(_ count: Int) -> Query<M> { self.copy(plan: self.plan.copy(limit: .some(count))) }
+
+    pub func skipping(_ count: Int) -> Query<M> { self.copy(plan: self.plan.copy(offset: count.max(0))) }
+
+    /// One column of these rows, for `filter(_:within:)`.
+    pub func selecting(_ column: String) -> Selection {
+        Selection(column: column, plan: self.plan, columns: M.columns().unwrapOr([]))
+    }
+
+    /// The SQL that `fetch` sends, with `?` for each value.
+    pub func text(_ dialect: sql.SqlDialect) -> Result<String, sql.SqlError> {
+        self.select(dialect).map { statement in statement.text() }
+    }
+
+    func select(_ dialect: sql.SqlDialect) -> Result<Statement, sql.SqlError> {
+        let columns = M.columns()?
+        let statement = Statement.over(dialect)
+            .add("SELECT ")
+            .names(columns)
+            .add(" FROM ")
+            .name(self.plan.table)
+        self.plan.writeFilters(to: statement, columns)?
+        self.plan.writeEnd(to: statement, columns)?
+        return .ok(statement)
+    }
+
+    // Rows that are equal in every other way still have an order, or a row
+    // could be on two pages and another on none.
+    func settled() -> Query<M> {
+        if self.plan.orders.contains(where: { order in order.column == M.key() }) {
+            self
+        } else {
+            self.sorted(by: M.key())
+        }
+    }
+}

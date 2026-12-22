@@ -1,0 +1,50 @@
+// SQL being written, with its values kept apart from its text.
+
+import sql
+
+/// Not to be shared: every call adds to it and returns it.
+class Statement {
+    let dialect: sql.SqlDialect
+    var parts: [String] = []
+    var params: [sql.SqlValue] = []
+}
+
+impl Statement {
+    static func over(_ dialect: sql.SqlDialect) -> Statement { Statement(dialect: dialect) }
+
+    func add(_ text: String) -> Statement {
+        self.parts = self.parts.appending(text)
+        return self
+    }
+
+    /// A table or column. Quoting makes any name safe, though not correct.
+    func name(_ name: String) -> Statement { self.add(self.dialect.quoteIdentifier(name)) }
+
+    func names(_ names: [String]) -> Statement {
+        self.add(names.map { name in self.dialect.quoteIdentifier(name) }.join(", "))
+    }
+
+    // Each driver turns `?` into what its database wants.
+    func value(_ value: sql.SqlValue) -> Statement {
+        self.params = self.params.appending(value)
+        return self.add("?")
+    }
+
+    func values(_ values: [sql.SqlValue]) -> Statement {
+        for (index, value) in values.enumerated() {
+            if index > 0 { self.add(", ") }
+            self.value(value)
+        }
+        return self
+    }
+
+    func text() -> String { self.parts.join("") }
+
+    func execute<DB: sql.SqlExecutor>(_ db: DB) -> Result<sql.ExecOutcome, sql.SqlError> {
+        db.execute(self.text(), params: self.params)
+    }
+
+    func query<DB: sql.SqlExecutor>(_ db: DB) -> Result<sql.QueryResult, sql.SqlError> {
+        db.query(self.text(), params: self.params)
+    }
+}

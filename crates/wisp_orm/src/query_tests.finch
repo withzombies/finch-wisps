@@ -1,0 +1,226 @@
+import sqlite
+
+enum Plumage: Encode, Decode, Equatable, Debug {
+    case plain
+    case banded(Int)
+}
+
+struct Bird: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let commonName: String
+    let isWild: Bool = true
+    let weight: Float64? = nil
+    let songs: [String] = []
+    let plumage: Plumage = .plain
+}
+
+impl Model for Bird {
+    static func table() -> String { "birds" }
+}
+
+let birdTable = "CREATE TABLE birds (id INTEGER PRIMARY KEY AUTOINCREMENT, common_name TEXT NOT NULL UNIQUE, is_wild INTEGER NOT NULL, weight REAL, songs TEXT NOT NULL, plumage TEXT NOT NULL)"
+
+// Finch, Wren and Owl, with a weight for the first two.
+func aviary(_ test: (sqlite.SqliteDb) -> Result<Void, sql.SqlError>) {
+    let done = sqlite.inMemory().andThen { db in
+        _ = db.execBatch(birdTable)?
+        _ = insertAll(db, [
+            Bird(commonName: "Finch", weight: .some(15.0)), Bird(commonName: "Wren", weight: .some(9.0)), Bird(commonName: "Owl", isWild: false)
+        ])?
+        return test(db)
+    }
+    #expect(done == .ok(()))
+}
+
+func flock(_ count: Int) -> [Bird] {
+    var birds: [Bird] = []
+    for n in 0..<count { birds = birds.appending(Bird(commonName: "b\(n)")) }
+    return birds
+}
+
+func names(_ birds: [Bird]) -> String { birds.map { bird in bird.commonName }.join(" ") }
+
+@Test
+func aRecordComesBackAsItWas() {
+    aviary { db in
+        let sent = Bird(commonName: "O'Tit", weight: .some(11.5), songs: ["tea", "cher"], plumage: .banded(3))
+        let saved = sent.insert(db)?
+        #expect(saved == sent.copy(id: 4))
+        #expect((Bird.find(db, 4)?) == .some(saved))
+        #expect((Bird.find(db, 99)?).isNone)
+        // The name of a case alone can be read and searched by people.
+        #expect((Bird.query().filter("plumage", "plain").count(db)?) == 3)
+        return .ok(())
+    }
+}
+
+@Test
+func savingDeletingAndMissingRows() {
+    aviary { db in
+        guard let owl = Bird.query()
+            .filter("common_name", "Owl")
+            .first(db)? else { return .err(.closed) }
+        owl.copy(weight: .some(300.0)).save(db)?
+        #expect((Bird.find(db, owl.id)?)?.weight == .some(300.0))
+        // The same again changes nothing and is no error.
+        #expect(owl.copy(weight: .some(300.0)).save(db).isOk)
+        #expect((owl.delete(db)?) && !(owl.delete(db)?))
+        #expect(owl.save(db) == .err(.unexpectedRowCount(0)))
+        return .ok(())
+    }
+}
+
+@Test
+func anUpsertKeepsTheKey() {
+    aviary { db in
+        Bird(commonName: "Wren", weight: .some(8.0)).upsert(db, conflict: ["common_name"])?
+        Bird(commonName: "Kite").upsert(db, conflict: ["common_name"])?
+        let wren = Bird.query().filter("common_name", "Wren").first(db)?
+        #expect(wren?.id == .some(2) && wren?.weight == .some(8.0) && (Bird.query().count(db)?) == 4)
+        #expect(Bird(commonName: "Kite").upsert(db, conflict: ["nmae"]) == .err(.columnNotFound("birds.nmae")))
+        return .ok(())
+    }
+}
+
+@Test
+func filtersCombine() {
+    aviary { db in
+        let all = Bird.query().sorted(by: "common_name")
+        #expect(names(all.filter("weight", .less, 15.0).fetch(db)?) == "Wren")
+        #expect(names(all.filter("weight", .atMost, 15.0).fetch(db)?) == "Finch Wren")
+        #expect(names(all.filter(.compare("weight", .equals, .nullValue)).fetch(db)?) == "Owl")
+        #expect(names(all.filter(.compare("weight", .differs, .nullValue)).fetch(db)?) == "Finch Wren")
+        #expect(names(all.filter("common_name", among: ["Owl", "Wren", "Emu"]).fetch(db)?) == "Owl Wren")
+        #expect(names(all.filter("id", among: [1].filter { n in n > 1 }).fetch(db)?) == "")
+        #expect(names(all.filter(either: [Filter.on("is_wild", false), Filter.on("weight", .more, 10.0)]).fetch(db)?) == "Finch Owl")
+        #expect(names(all.filter(.neither([Filter.on("id", 1), Filter.on("id", 2)])).fetch(db)?) == "Owl")
+        #expect(names(all.filter(.raw("length(common_name) = ?", [.int(3)])).filter("is_wild", false).fetch(db)?) == "Owl")
+        #expect(names(all.filter("id", within: all.filter("is_wild", true).selecting("id")).fetch(db)?) == "Finch Wren")
+        #expect((all.filter(either: []).count(db)?) == 0 && (all.filter(.every([])).count(db)?) == 3 && (all.filter(.neither([])).count(db)?) == 3)
+        return .ok(())
+    }
+}
+
+@Test
+func searchedTextMeansItself() {
+    aviary { db in
+        _ = Bird(commonName: "100% wild!").insert(db)?
+        let found = { (comparison: Comparison, text: String) -> Result<String, sql.SqlError> in
+            Bird.query()
+                .filter("common_name", comparison, text)
+                .sorted(by: "id")
+                .fetch(db).map { birds in names(birds) }
+        }
+        #expect(found(.contains, "0%") == .ok("100% wild!") && found(.contains, "_") == .ok("") && found(.endsWith, "d!") == .ok("100% wild!"))
+        #expect(found(.startsWith, "%") == .ok("") && found(.startsWith, "Fi") == .ok("Finch"))
+        #expect(found(.equals, "' OR 1=1 --") == .ok(""))
+        #expect(Bird.query().filter("common_name", .contains, 3).fetch(db).isErr)
+        return .ok(())
+    }
+}
+
+@Test
+func aNameThatIsNoColumnIsAnError() {
+    aviary { db in
+        let wrong: Result<Int, sql.SqlError> = .err(.columnNotFound("birds.nmae"))
+        #expect(Bird.query().filter("nmae", "x").count(db) == wrong)
+        #expect(Bird.query().filter(either: [.neither([Filter.on("nmae", 1)])]).delete(db) == wrong)
+        #expect(Bird.query().update(db, [Change.set("nmae", 1)]) == wrong)
+        #expect(Bird.query().sorted(by: "nmae").fetch(db).isErr && Bird.query().sum(db, "nmae").isErr)
+        #expect(Bird.query().filter("id", within: Bird.query().selecting("nmae")).count(db) == wrong)
+        #expect((Bird.query().count(db)?) == 3)
+        return .ok(())
+    }
+}
+
+@Test
+func changesInPlace() {
+    aviary { db in
+        #expect((Bird.query().filter("is_wild", true).update(db, [Change.add("weight", 1.0), Change.set("songs", "[\"new\"]")])?) == 2)
+        #expect((Bird.query().sum(db, "weight")?) == .float(26.0) && (Bird.query().most(db, "id")?) == .int(3))
+        #expect((Bird.find(db, 1)?)?.songs == .some(["new"]))
+        #expect(Bird.query().limit(1).delete(db).isErr && Bird.query().skipping(1).update(db, [Change.set("id", 9)]).isErr)
+        #expect((Bird.query().filter("weight", .more, 0.0).delete(db)?) == 2 && (Bird.query().exists(db)?))
+        return .ok(())
+    }
+}
+
+@Test
+func pagesCoverEveryRowOnce() {
+    aviary { db in
+        _ = insertAll(db, flock(1230))?
+        var seen: [Int: Bool] = [:]
+        var number = 1
+        while true {
+            // Nearly all rows are equal in this order.
+            let page = Bird.query()
+                .sorted(by: "is_wild")
+                .page(db, number: number, size: 100)?
+            for bird in page.items { seen[bird.id] = true }
+            #expect(page.total == 1233 && page.pages() == 13)
+            if !page.hasNext() { break }
+            number += 1
+        }
+        #expect(number == 13 && seen.count == 1233)
+        #expect((Bird.query().page(db, number: 0, size: 0)?).items.count == 1)
+        #expect((Bird.query().page(db, number: 9_223_372_036_854_775_807)?).items.isEmpty)
+        #expect((Bird.query().skipping(1230).fetch(db)?).count == 3)
+        #expect((Bird.query().filter("is_wild", true).after(db, 2, limit: 2)?).map { bird in bird.id } == [4, 5])
+        return .ok(())
+    }
+}
+
+@Test
+func batchesMayDeleteWhatTheyAreGiven() {
+    aviary { db in
+        _ = insertAll(db, flock(250))?
+        var sizes: [Int] = []
+        Bird.query().each(db, size: 100) { birds in
+            sizes = sizes.appending(birds.count)
+            for bird in birds { _ = bird.delete(db)? }
+            return .ok(())
+        }?
+        #expect(sizes == [100, 100, 53] && (Bird.query().count(db)?) == 0)
+        return .ok(())
+    }
+}
+
+struct Ringed: Encode, Decode {
+    let plumage: Plumage
+    let id: Int
+}
+
+impl Model for Ringed {
+    static func table() -> String { "ringed" }
+}
+
+@Test
+func columnsAreFoundOrAskedFor() {
+    #expect(Bird.columns() == .ok(["id", "common_name", "is_wild", "weight", "songs", "plumage"]))
+    #expect(Ringed.columns().isErr && Ringed.query().text(.sqlite).isErr)
+    #expect(columnName("isWildAGoose") == "is_wild_a_goose")
+}
+
+@Test
+func eachDatabaseGetsItsOwnWords() {
+    let query = Bird.query()
+        .filter("id", 7)
+        .sorted(by: "id", descending: true)
+        .skipping(5)
+    let columns = #""id", "common_name", "is_wild", "weight", "songs", "plumage""#
+    #expect(query.text(.postgres) == .ok(#"SELECT \#(columns) FROM "birds" WHERE "birds"."id" = ? ORDER BY "birds"."id" DESC OFFSET 5"#))
+    let quoted = columns.replacing("\"", with: "`")
+    #expect(query.text(.mysql) == .ok("SELECT \(quoted) FROM `birds` WHERE `birds`.`id` = ? ORDER BY `birds`.`id` DESC LIMIT 9223372036854775807 OFFSET 5"))
+}
+
+@Test
+func postgresAndMySqlInserts() {
+    let postgres = sql.MockSqlDb.create(dialect: .postgres)
+    postgres.expectQuery("RETURNING \"id\"", columns: ["id"], rows: [[.int(41)]])
+    #expect(Bird(commonName: "Emu").insert(postgres).map { bird in bird.id } == .ok(41))
+    let mysql = sql.MockSqlDb.create(dialect: .mysql)
+    mysql.expectExec("INSERT INTO `birds` (`common_name`", rowsAffected: 1, lastInsertId: .some(42))
+    #expect(Bird(commonName: "Emu").insert(mysql).map { bird in bird.id } == .ok(42))
+    mysql.expectExec("ON DUPLICATE KEY UPDATE `is_wild` = VALUES(`is_wild`)", rowsAffected: 2, lastInsertId: nil)
+    #expect(Bird(commonName: "Emu").upsert(mysql, conflict: ["common_name"]).isOk)
+}

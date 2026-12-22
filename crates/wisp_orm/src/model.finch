@@ -1,0 +1,174 @@
+// What makes a struct a model, and the commands for a single row.
+
+import sql
+
+/// A struct whose values are the rows of a table. The compiler can write
+/// `Encode` and `Decode`, so all that is left to say is the table's name.
+///
+/// Give a number the database chooses a default of 0. `insert` leaves such a
+/// key out, and answers with the record as saved.
+pub trait Model: Encode & Decode {
+    static func table() -> String
+
+    /// The column that names a row.
+    static func key() -> String { "id" }
+
+    /// Every column. This works by itself unless a field without a default is an
+    /// enum or a type that checks what it reads. Then queries say which field,
+    /// and the names have to be listed here.
+    static func columns() -> Result<[String], sql.SqlError> { columnsOf<Self>() }
+
+    /// Every row, to be narrowed down.
+    static func query() -> Query<Self> { Query<Self>.all() }
+
+    static func find<DB: sql.SqlExecutor, V: sql.ToSqlValue>(_ db: DB, _ key: V) -> Result<Self?, sql.SqlError> {
+        Query<Self>.all().keyed(key).first(db)
+    }
+
+    /// Save a new row, and answer with it and the key it was given.
+    func insert<DB: sql.SqlExecutor>(_ db: DB) -> Result<Self, sql.SqlError> { insertOne(db, self) }
+
+    /// Write every column of the row with this key. It is an error if there is
+    /// none, since someone may have deleted it. To change one column, or to add
+    /// to a number that others change too, use `Query.update`.
+    func save<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> { saveOne(db, self) }
+
+    /// Save a new row, or write over the one that has the same values in
+    /// `conflict`. Those columns need a unique index.
+    func upsert<DB: sql.SqlExecutor>(_ db: DB, conflict: [String]) -> Result<Void, sql.SqlError> {
+        upsertOne(db, self, conflict)
+    }
+
+    /// Whether there was a row to delete.
+    func delete<DB: sql.SqlExecutor>(_ db: DB) -> Result<Bool, sql.SqlError> {
+        Query<Self>.all()
+            .keyed(keyOf(self)?)
+            .delete(db).map { count in count > 0 }
+    }
+}
+
+/// The value of a record's key.
+pub func keyOf<M: Model>(_ record: M) -> Result<sql.SqlValue, sql.SqlError> { value(of: M.key(), in: record) }
+
+func value<M: Model>(of column: String, in record: M) -> Result<sql.SqlValue, sql.SqlError> {
+    let found = (cells(record)?).first(where: { cell in cell.column == column })
+    guard let found else { return .err(.columnNotFound(M.table() + "." + column)) }
+    return .ok(found.value)
+}
+
+// Rows in one statement, and values in one, that every database takes.
+let maxRows = 500
+let maxValues = 30_000
+
+/// Save many new rows with few statements. Answers with how many. Wrap it in
+/// `sql.withTransaction` if some must not be saved without the rest.
+pub func insertAll<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M]) -> Result<Int, sql.SqlError> {
+    var rows: [[Cell]] = []
+    for record in records { rows = rows.appending(withoutBlankKey(cells(record)?, M.key())) }
+    var total = 0
+    var from = 0
+    while from < rows.count {
+        // One statement has one list of columns.
+        let columns = rows[from].map { cell in cell.column }
+        let limit = maxRows.min((maxValues / columns.count.max(1)).max(1))
+        var to = from
+        while to < rows.count && to - from < limit && rows[to].map({ cell in cell.column }) == columns { to += 1 }
+        let statement = Statement.over(db.dialect())
+        writeInsert(statement, M.table(), rows.slice(from..<to))
+        total += (statement.execute(db)?).rowsAffected
+        from = to
+    }
+    return .ok(total)
+}
+
+func withoutBlankKey(_ row: [Cell], _ key: String) -> [Cell] {
+    row.filter { cell in cell.column != key || (cell.value != .int(0) && cell.value != .nullValue) }
+}
+
+func writeInsert(_ statement: Statement, _ table: String, _ rows: [[Cell]]) {
+    statement.add("INSERT INTO ").name(table)
+    if rows[0].isEmpty {
+        statement.add(if statement.dialect == .mysql { " () VALUES ()" } else { " DEFAULT VALUES" })
+        return
+    }
+    statement.add(" (")
+        .names(rows[0].map { cell in cell.column })
+        .add(") VALUES ")
+    for (index, row) in rows.enumerated() {
+        statement.add(if index > 0 { ", (" } else { "(" })
+            .values(row.map { cell in cell.value })
+            .add(")")
+    }
+}
+
+func insertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M) -> Result<M, sql.SqlError> {
+    let row = cells(record)?
+    let sent = withoutBlankKey(row, M.key())
+    let statement = Statement.over(db.dialect())
+    writeInsert(statement, M.table(), [sent])
+    if sent.count == row.count {
+        _ = statement.execute(db)?
+        return .ok(record)
+    }
+    let key: sql.SqlValue = if db.dialect() == .postgres {
+        statement.add(" RETURNING ").name(M.key())
+        let result = statement.query(db)?
+        guard let first = result.rows.first else { return .err(.unexpectedRowCount(0)) }
+        first.values[0]
+    } else {
+        guard let id = (statement.execute(db)?).lastInsertId else { return .err(.columnNotFound(M.table() + "." + M.key())) }
+            .int(id)
+    }
+    let saved = row.map { cell in if cell.column == M.key() { cell.copy(value: key) } else { cell } }
+    return read(sql.SqlRow(columns: saved.map { cell in cell.column }, values: saved.map { cell in cell.value }))
+}
+
+func saveOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M) -> Result<Void, sql.SqlError> {
+    let row = cells(record)?
+    let key = keyOf(record)?
+    let changes = row.filter { cell in cell.column != M.key() }.map { cell in Change.to(cell.column, cell.value) }
+    let same = M.query().filter(M.key(), key)
+    if changes.isEmpty || (same.update(db, changes)?) == 0 {
+        // MySQL counts only the rows that became different.
+        if !(same.exists(db)?) { return .err(.unexpectedRowCount(0)) }
+    }
+    return .ok(())
+}
+
+func upsertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict: [String]) -> Result<Void, sql.SqlError> {
+    let row = withoutBlankKey(cells(record)?, M.key())
+    for column in conflict {
+        if !row.contains(where: { cell in cell.column == column }) { return .err(.columnNotFound(M.table() + "." + column)) }
+    }
+    if conflict.isEmpty { return .err(.syntax("upsert needs the columns that say which row is the same")) }
+    let statement = Statement.over(db.dialect())
+    writeInsert(statement, M.table(), [row])
+    // The key of the row that is there stays what it was.
+    let changed = row.map { cell in cell.column }.filter { column in !conflict.contains(column) && column != M.key() }
+    if statement.dialect == .mysql {
+        // Something has to be set, so set what is equal anyway.
+        let set = if changed.isEmpty { conflict.prefix(1) } else { changed }
+        statement.add(" ON DUPLICATE KEY UPDATE ")
+        for (index, column) in set.enumerated() {
+            statement.add(if index > 0 { ", " } else { "" })
+                .name(column)
+                .add(" = VALUES(")
+                .name(column)
+                .add(")")
+        }
+    } else {
+        statement.add(" ON CONFLICT (").names(conflict).add(if changed.isEmpty {
+            ") DO NOTHING"
+        } else {
+            ") DO UPDATE SET "
+        })
+        for (index, column) in changed.enumerated() {
+            statement.add(if index > 0 { ", " } else { "" })
+                .name(column)
+                .add(" = excluded.")
+                .name(column)
+        }
+    }
+    _ = statement.execute(db)?
+    return .ok(())
+}

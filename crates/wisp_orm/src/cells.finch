@@ -1,0 +1,218 @@
+// Between a record and the cells of its row. The compiler writes `encode` and
+// `decode` for a struct, and these stand in for the format it writes to.
+//
+// A number, a Boolean, a string or nothing is one cell. An enum case without
+// values is its name. Anything else, such as a list, is JSON in a text cell.
+
+import json
+import sql
+
+/// One column of a row.
+pub struct Cell: Equatable, Debug {
+    pub let column: String
+    pub let value: sql.SqlValue
+}
+
+/// The cells of a record, in the order of its fields.
+pub func cells<T: Encode>(_ record: T) -> Result<[Cell], sql.SqlError> {
+    let writer = RowWriter()
+    match record.encode(to: writer) {
+        case .ok(_) => {}
+        case let .err(.failed(why)) => { return .err(.decode("cannot write a row: \(why)")) }
+        case let .err(.unsupportedName(name)) => { return .err(.decode("cannot write a row with a field \(name)")) }
+        case .err(.ambiguousNull) => { return .err(.decode("cannot write an optional inside another")) }
+    }
+    if writer.single.isSome { return .err(.decode("only a struct can be a row")) }
+    return .ok(writer.cells)
+}
+
+/// Reads a record from a row. Columns that it has no field for are ignored.
+pub func read<T: Decode>(_ row: sql.SqlRow) -> Result<T, sql.SqlError> {
+    T.decode(from: RowReader(row: row)).mapError { e in
+        match e {
+            case let .missingKey(name) => sql.SqlError.columnNotFound(columnName(name))
+            case let .invalidValue(name) => sql.SqlError.decode("cannot read \(name)")
+            case let .unknownKey(name) => sql.SqlError.decode("nothing takes \(name)")
+            case let .duplicateKey(name) => sql.SqlError.decode("\(name) appears twice")
+        }
+    }
+}
+
+/// `commonName` is `common_name` in the database.
+pub func columnName(_ field: String) -> String {
+    var name = ""
+    for scalar in field.scalars.toArray() {
+        let letter = String.fromScalars([scalar])
+        let small = letter.lowercased()
+        name += if small == letter || name.isEmpty { small } else { "_" + small }
+    }
+    return name
+}
+
+class RowWriter {
+    var cells: [Cell] = []
+    // What was written, if it was no record.
+    var single: sql.SqlValue? = nil
+}
+
+impl Encoder for RowWriter {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
+
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        self.cells = self.cells.appending(Cell(column: columnName(name), value: cell(value)?))
+        return .ok(())
+    }
+
+    func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func integer(_ value: Int) -> Result<Void, EncodeError> { self.write(.int(value)) }
+    func string(_ value: String) -> Result<Void, EncodeError> { self.write(.text(value)) }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { self.write(.bool(value)) }
+    func float(_ value: Float64) -> Result<Void, EncodeError> { self.write(.float(value)) }
+    func null() -> Result<Void, EncodeError> { self.write(.nullValue) }
+}
+
+impl RowWriter {
+    func write(_ value: sql.SqlValue) -> Result<Void, EncodeError> {
+        self.single = .some(value)
+        return .ok(())
+    }
+}
+
+func cell<T: Encode>(_ value: T) -> Result<sql.SqlValue, EncodeError> {
+    let inner = RowWriter()
+    if value.encode(to: inner).isOk {
+        if let single = inner.single { return .ok(single) }
+        if inner.cells.count == 1 && inner.cells[0].column == "case" { return .ok(inner.cells[0].value) }
+    }
+    return json.encode(value).map { text in sql.SqlValue.text(text) }.mapError { e in EncodeError.failed("\(e)") }
+}
+
+struct RowReader {
+    let row: sql.SqlRow
+}
+
+impl Decoder for RowReader {
+    func record(_ name: String) -> Result<RowReader, DecodeError> { .ok(self) }
+    func integer() -> Result<Int, DecodeError> { .err(.invalidValue("a whole row as a number")) }
+    func string() -> Result<String, DecodeError> { .err(.invalidValue("a whole row as text")) }
+    func optional<T: Decode>() -> Result<T?, DecodeError> { .err(.invalidValue("a whole row as an optional")) }
+}
+
+impl RecordDecoder for RowReader {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        let column = columnName(name)
+        guard let index = self.row.columns.firstIndex(of: column) else { return .ok(.missing) }
+        let value = self.row.values[index]
+        let plain: Result<T, DecodeError> = T.decode(from: CellReader(value: value))
+        if let found = plain.ok() { return .ok(.present(found)) }
+        // A list, a record or an enum case with values.
+        if case let .text(text) = value {
+            let nested: Result<T, JsonError> = json.decode(text)
+            if let found = nested.ok() { return .ok(.present(found)) }
+        }
+        return .err(.invalidValue("column \(column) from \(value.typeName())"))
+    }
+}
+
+struct CellReader {
+    let value: sql.SqlValue
+}
+
+impl Decoder for CellReader {
+    // Only an enum case without values is a record in a plain cell.
+    func record(_ name: String) -> Result<CaseReader, DecodeError> {
+        match self.value {
+            case let .text(text) if !text.hasPrefix("{") => .ok(CaseReader(name: text))
+            case _ => .err(.invalidValue(name))
+        }
+    }
+
+    func integer() -> Result<Int, DecodeError> {
+        if case let .int(number) = self.value { return .ok(number) }
+        return .err(.invalidValue("Int"))
+    }
+
+    func string() -> Result<String, DecodeError> {
+        if case let .text(text) = self.value { return .ok(text) }
+        return .err(.invalidValue("String"))
+    }
+
+    // Databases without a type for these answer 0 or 1.
+    func boolean() -> Result<Bool, DecodeError> {
+        match self.value {
+            case let .bool(value) => .ok(value)
+            case let .int(number) => .ok(number != 0)
+            case _ => .err(.invalidValue("Bool"))
+        }
+    }
+
+    func float() -> Result<Float64, DecodeError> {
+        match self.value {
+            case let .float(number) => .ok(number)
+            case let .int(number) => .ok(Float64(number))
+            case _ => .err(.invalidValue("Float64"))
+        }
+    }
+
+    func optional<T: Decode>() -> Result<T?, DecodeError> {
+        if self.value.isNull() { return .ok(nil) }
+        let value: T = T.decode(from: self)?
+        return .ok(.some(value))
+    }
+}
+
+struct CaseReader {
+    let name: String
+}
+
+impl RecordDecoder for CaseReader {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        if name != "case" { return .ok(.missing) }
+        let value: T = T.decode(from: CellReader(value: .text(self.name)))?
+        return .ok(.present(value))
+    }
+}
+
+// Asks a type which fields it has by letting it read from here.
+class FieldNames {
+    var columns: [String] = []
+    // The first field that cannot be made up, after which reading stops.
+    var stuck: String? = nil
+}
+
+struct FieldLister {
+    let names: FieldNames
+}
+
+func columnsOf<T: Decode>() -> Result<[String], sql.SqlError> {
+    let names = FieldNames()
+    let made: Result<T, DecodeError> = T.decode(from: FieldLister(names: names))
+    if made.isErr, let stuck = names.stuck {
+        return .err(.decode("write columns() by hand for this model, because nothing can stand in for its field \(stuck)"))
+    }
+    return .ok(names.columns)
+}
+
+impl Decoder for FieldLister {
+    func record(_ name: String) -> Result<FieldLister, DecodeError> { .ok(self) }
+    func integer() -> Result<Int, DecodeError> { .ok(0) }
+    func string() -> Result<String, DecodeError> { .ok("") }
+    func boolean() -> Result<Bool, DecodeError> { .ok(false) }
+    func float() -> Result<Float64, DecodeError> { .ok(0.0) }
+    func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
+}
+
+impl RecordDecoder for FieldLister {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        self.names.columns = self.names.columns.appending(columnName(name))
+        let plain: Result<T, DecodeError> = T.decode(from: FieldLister(names: FieldNames()))
+        if let value = plain.ok() { return .ok(.present(value)) }
+        for text in ["[]", "{}"] {
+            let nested: Result<T, JsonError> = json.decode(text)
+            if let value = nested.ok() { return .ok(.present(value)) }
+        }
+        if self.names.stuck.isNone { self.names.stuck = .some(columnName(name)) }
+        // Enough when the field has a default.
+        return .ok(.missing)
+    }
+}
