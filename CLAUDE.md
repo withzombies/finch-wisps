@@ -35,6 +35,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 finch check --workspace        # type-check and isolation checks, fastest loop
 finch test --workspace
 finch test -p wisp             # one package
+finch test -p folio --jobs 6    # a process for each test, much faster for folio
 finch test -p wisp splitsPath  # tests whose name contains a substring
 finch fmt --workspace          # add --check to verify only
 finch lint --workspace         # -D warnings to fail on warnings
@@ -58,7 +59,9 @@ finch run -p folio --bin folio -- --node-address 10.0.0.1:7000 --peer 10.0.0.2:7
 
 Each server lists all the others. The secret comes from that file or from `FOLIO_CLUSTER_SECRET`, never from an argument. The node address is not encrypted, so it needs a private network or a TLS proxy in front of it. It also serves `/livez`, `/readyz`, `/metrics` and `/peers`. Pass `--renamed` once after copying or restoring a database.
 
-Without a mail server, letters are saved in `./folio.sqlite-mail/` and the log says so. `--mail-settings file.toml` or `FOLIO_MAIL_*` variables name a server, as listed at the top of `mail_settings.finch`. A mail server also needs `FOLIO_PUBLIC_ADDRESS`, which the links in letters start with. Behind a proxy, pass `--trusted-proxies`.
+`finch run -p folio --bin folio -- --help` lists the other commands: `routes`, `jobs`, `jobs:retry` and `jobs:forget`. Options without a command go to `serve`.
+
+Without a mail server, letters are saved in `./folio.sqlite-mail/` for a month and the log says so. `--mail-settings file.toml` or `FOLIO_MAIL_*` variables name a server, as listed at the top of `mail_settings.finch`. A mail server also needs `FOLIO_PUBLIC_ADDRESS`, which the links in letters start with. Behind a proxy, pass `--trusted-proxies`.
 
 Client tests:
 
@@ -114,7 +117,11 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **The server checks everything.** The client's `Access.elm` only avoids offering what `access.finch` would refuse.
 - **Sessions carry a seal** made from the password's hash and the `session-generation` fact, in `credentials.finch`. Changing either ends every session on every server that hears of it, in any order. `Library.disconnect` closes the open documents of someone whose sessions ended.
 - **`Registrar` is the actor for mailed links**: confirming an address, choosing a new password and invitations. Its state is in facts, listed at the top of `registrar.finch`. Changes that need the password or end sessions go through it as well, with the seal that was checked, so that a request which began before a reset cannot finish after it. Only hashes of tokens are stored. A link carries its token after `#`, and the page sends it in a request body, so no log ever has it.
-- **Never let a reply depend on whether an address has an account.** `/password/forgot` only queues a `ResetLetter`, and the mail worker does the lookup. Titles and names in letters go through `quotable`, because strangers choose them.
+- **Letters are jobs** of `wisp_queue` in the server's own database, listed in `chores.finch`. A row says whom a letter is for and never holds a link: `Caretaker` makes the link when it sends the letter, and each attempt adds one without spoiling the earlier ones. The state of an invitation (`invite`) and the hashes of its links (`invite-link`) are separate facts, so a late letter cannot bring back an invitation that was withdrawn on another server.
+- **Never let a reply depend on whether an address has an account.** `/password/forgot` only queues a job, and the `Caretaker` does the lookup. Titles and names in letters go through `quotable`, because strangers choose them.
+
+- **The queue waits its turn.** It uses the database through `Turns`, because only one write at a time may run in a server (`journal.turn`). `Store.write` also takes the file's lock before it reads, so that `folio jobs:retry` can run beside the server. Do not add a command that does the jobs in another process: its `Registrar` would not know of the server's.
+- **`tidying.finch` deletes a picture only if no edit in the whole log names it**, a month after that was first noticed (`<hash>.unused` beside the file). A server that knows of others keeps every picture that has a fact, since another server may hold the edit.
 
 ### Several servers
 

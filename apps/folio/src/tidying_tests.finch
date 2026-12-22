@@ -72,7 +72,7 @@ func oldLettersAndFailuresAreForgotten() {
         #expect(store.later(.tidy).isOk)
         let caretaker = Caretaker.new(store, postTo(mailer).copy(folder: .some(mailer)))
         work(caretaker)
-        #expect(rows(store) == "" && must(fs.readDir(place).ok()).map { entry in entry.name }.contains("1000-0123abcd.eml") == false)
+        #expect(rows(store) == "" && !fs.exists(place + "/1000-0123abcd.eml"))
         #expect(must(fs.readDir(place).ok()).count == 4)
         return .ok(())
     }

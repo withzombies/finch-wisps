@@ -22,10 +22,15 @@ impl Console {
                     return ready.run(on: address).mapError { e in Failure.failed(e.description()) }
                 }
             )
-            .command("routes", about: "List the routes and what guards them") { _ in
-                print(routeTable((kernel()?).routes()))
-                return .ok(())
-            }
+            .routes { .ok((kernel()?).routes()) }
+    }
+
+    /// Add only `routes`, for a program with a `serve` of its own.
+    pub func routes(_ list: () -> Result<[wisp.RouteInfo], Failure>) -> Console {
+        self.command("routes", about: "List the routes and what guards them") { _ in
+            print(routeTable(list()?))
+            return .ok(())
+        }
     }
 
     /// Add `migrate`, `migrate:status`, `migrate:sql` and `migrate:undo`.
@@ -73,49 +78,27 @@ impl Console {
             )
     }
 
-    /// Add `jobs`, `jobs:work`, `jobs:retry` and `jobs:forget` for one queue.
-    /// `jobs:work` also keeps the timetable.
-    pub func jobs<J: Encode & Decode & Send, P: wisp_queue.Performer, DB: sql.SqlExecutor & Send>(
-        _ queue: wisp_queue.JobQueue<J>,
-        _ timetable: wisp_queue.Timetable<J>,
-        _ shift: wisp_queue.Shift,
-        performer: () -> Result<P, Failure>,
-        open: () -> Result<DB, sql.SqlError>
-    ) -> Console where P.Job == J {
+    /// Add `jobs`, `jobs:retry` and `jobs:forget` for one queue.
+    pub func jobs<J: Encode & Decode, DB: sql.SqlExecutor>(_ queue: wisp_queue.JobQueue<J>, _ open: () -> Result<DB, sql.SqlError>) -> Console {
+        self.jobs(queue, options: { spec in spec }, open: { _ in open().orFail() })
+    }
+
+    /// The same, when finding the database takes `options` of its own.
+    pub func jobs<J: Encode & Decode, DB: sql.SqlExecutor>(
+        _ queue: wisp_queue.JobQueue<J>, options: (cli.Command) -> cli.Command, open: (cli.Matches) -> Result<DB, Failure>
+    ) -> Console {
         self
-            .command("jobs", about: "Count the jobs, and list those given up") { _ in
-                let db = open().orFail()?
+            .command("jobs", about: "Count the jobs, and list those given up", options: options, action: { given in
+                let db = open(given)?
                 let tally = queue.tally(db).orFail()?
                 print("\(tally.waiting) waiting, \(tally.failed) given up")
                 let failures = queue.failures(db, limit: 20).orFail()?
                 if !failures.isEmpty { print(failureTable(failures)) }
                 return .ok(())
-            }
-            .command(
-                "jobs:work", about: "Do jobs until interrupted",
-                options: { spec in spec.flag(cli.Flag.bool("once", help: "Do what is due now, and stop")) },
-                action: { given in
-                    let db = open().orFail()?
-                    let crew = performer()?
-                    if given.bool("once") {
-                        _ = timetable.tick(db).orFail()?
-                        print("\(queue.drain(db, crew, shift).orFail()?) attempts")
-                        return .ok(())
-                    }
-                    let ended: Result<Void, process.SignalError<Never>> = process.withSignalCancel([.interrupt, .terminate]) { stop in
-                        print("working on \(queue.name)")
-                        withScope { scope in
-                            scope.spawn { timetable.run(db, shift, until: stop) }
-                            queue.run(db, crew, shift, until: stop)
-                        }
-                        return .ok(())
-                    }
-                    return ended.mapError { _ in Failure.failed("cannot listen for signals") }
-                }
-            )
+            })
             .command(
                 "jobs:retry", about: "Try jobs again that were given up",
-                options: { spec in spec.arg(cli.Arg.required("id", help: "Numbers from the list of `jobs`")).allowRest() },
+                options: { spec in options(spec).arg(cli.Arg.required("id", help: "Numbers from the list of `jobs`")).allowRest() },
                 action: { given in
                     var ids: [Int] = []
                     for text in [given.arg("id")].appending(contentsOf: given.rest) {
@@ -123,22 +106,55 @@ impl Console {
                             .ok() else { return .err(.usage("'\(text)' is not the number of a job")) }
                         ids = ids.appending(id)
                     }
-                    print("\(queue.revive(open().orFail()?, ids).orFail()?) queued again")
+                    print("\(queue.revive(open(given)?, ids).orFail()?) queued again")
                     return .ok(())
                 }
             )
             .command(
                 "jobs:forget", about: "Delete jobs that were given up long ago",
-                options: { spec in spec.option(cli.Opt.int("days", default: 30, nonNegative: true, help: "Keep those of the last N days")) },
+                options: { spec in options(spec).option(cli.Opt.int("days", default: 30, nonNegative: true, help: "Keep those of the last N days")) },
                 action: { given in
                     let days = given.int("days").min(36_500)
                     let before = datetime.Instant.now()
                         .toEpochMillis()
                         .unwrapOr(0) - days * 86_400_000
-                    print("\(queue.forget(open().orFail()?, failedBefore: before).orFail()?) deleted")
+                    print("\(queue.forget(open(given)?, failedBefore: before).orFail()?) deleted")
                     return .ok(())
                 }
             )
+    }
+
+    /// Add `jobs:work`, which does the jobs and keeps the timetable. Leave it out
+    /// if the server does that itself.
+    pub func worker<J: Encode & Decode & Send, P: wisp_queue.Performer, DB: sql.SqlExecutor & Send>(
+        _ queue: wisp_queue.JobQueue<J>,
+        _ timetable: wisp_queue.Timetable<J>,
+        _ shift: wisp_queue.Shift,
+        performer: () -> Result<P, Failure>,
+        open: () -> Result<DB, sql.SqlError>
+    ) -> Console where P.Job == J {
+        self.command(
+            "jobs:work", about: "Do jobs until interrupted",
+            options: { spec in spec.flag(cli.Flag.bool("once", help: "Do what is due now, and stop")) },
+            action: { given in
+                let db = open().orFail()?
+                let crew = performer()?
+                if given.bool("once") {
+                    _ = timetable.tick(db).orFail()?
+                    print("\(queue.drain(db, crew, shift).orFail()?) attempts")
+                    return .ok(())
+                }
+                let ended: Result<Void, process.SignalError<Never>> = process.withSignalCancel([.interrupt, .terminate]) { stop in
+                    print("working on \(queue.name)")
+                    withScope { scope in
+                        scope.spawn { timetable.run(db, shift, until: stop) }
+                        queue.run(db, crew, shift, until: stop)
+                    }
+                    return .ok(())
+                }
+                return ended.mapError { _ in Failure.failed("cannot listen for signals") }
+            }
+        )
     }
 }
 

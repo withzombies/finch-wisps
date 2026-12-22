@@ -6,7 +6,6 @@
 // link is made when the letter is sent. Trying again makes another link and
 // leaves the earlier ones alone, since the letter may have arrived after all.
 
-import json
 import log
 import sql
 import tasks

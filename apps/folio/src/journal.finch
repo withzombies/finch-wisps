@@ -67,6 +67,7 @@ impl Store {
         let journal = self.journal
         let result = journal.turn.withPermit {
             sql.withTransaction(self.pool, body: { db in
+                lock(db)?
                 let value = body(db)?
                 saw(db, journal.node, journal.clock.tick())?
                 return .ok(value)
@@ -78,6 +79,12 @@ impl Store {
 
     /// What this server has read from each of the others and from itself.
     func seen() -> Result<wisp_cluster.Version, StoreError> { seenBy(self.pool).mapError { e in StoreError.database(e) } }
+}
+
+// Take the lock of the file before reading anything. A transaction that reads
+// first fails if another program, such as `folio jobs:retry`, writes in between.
+func lock(_ db: sqlite.SqlitePool) -> Result<Void, sql.SqlError> {
+    sql.exec(db, "UPDATE settings SET value = value WHERE name = 'node'").map { _ in () }
 }
 
 func seenBy(_ db: sqlite.SqlitePool) -> Result<wisp_cluster.Version, sql.SqlError> {

@@ -53,6 +53,7 @@ impl Store {
     func receive(_ batch: wisp_cluster.Batch) -> Result<Received, StoreError> {
         self.journal.turn.withPermit {
             sql.withTransaction(self.pool, body: { db in
+                lock(db)?
                 var edits: [String: [Saved]] = [:]
                 var news: [(String, String)] = []
                 for entry in batch.entries {

@@ -8,4 +8,5 @@ wisp_crdt = { workspace = true }
 wisp_cluster = { workspace = true }
 wisp_mail = { workspace = true }
 wisp_queue = { workspace = true }
+wisp_cli = { workspace = true }
 html = { workspace = true }

@@ -1,0 +1,38 @@
+// What the program can do besides serving. The server does its chores itself, so
+// there is no command for that: two programs making links at once could undo each
+// other's work.
+
+import cli
+import fs
+import sqlite
+import wisp
+import wisp_cli
+
+/// Where documents are kept unless an option says otherwise.
+pub let usualDatabase = "folio.sqlite"
+
+/// Add `routes`, `jobs`, `jobs:retry` and `jobs:forget`. They may be used while
+/// the server runs.
+pub func addingCommands(to console: wisp_cli.Console) -> wisp_cli.Console {
+    console
+        .routes { allRoutes() }
+        .jobs(
+            chores(),
+            options: { spec in spec.option(cli.Opt.string("database", default: usualDatabase, help: "where documents are kept")) },
+            open: { given in existing(given.string("database")) }
+        )
+}
+
+// The table does not depend on what is in the database.
+func allRoutes() -> Result<[wisp.RouteInfo], wisp_cli.Failure> {
+    let store = Store.open(":memory:").mapError { e in wisp_cli.Failure.failed(f"{e!r}") }?
+    let assets = Assets(page: "", script: "", editor: "", style: "")
+    return app(Library.over(store), store: store, assets: assets, secure: false).map { kernel in kernel.routes() }
+        .mapError { e in wisp_cli.Failure.failed(e.description()) }
+}
+
+// Opening a file that is not there would create it.
+func existing(_ path: String) -> Result<sqlite.SqlitePool, wisp_cli.Failure> {
+    if !fs.exists(path) { return .err(.failed("there is no database at '\(path)'. Name it with --database")) }
+    return sqlite.openPool(path, maxConnections: 1).mapError { e in wisp_cli.Failure.failed("cannot open '\(path)': \(e)") }
+}

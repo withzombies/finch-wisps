@@ -7,12 +7,28 @@ import http
 import process
 import tasks
 import wisp
+import wisp_cli
 
-func main() -> Result<Void, String> {
-    let options = cli.Command.new("folio")
-        .about("A shared word processor.")
+func main() -> Result<Void, wisp_cli.Failure> {
+    let given = process.args().dropFirst(1)
+    // Without a command it serves, with or without options.
+    let first = given.first ?? "--"
+    let serves = first.hasPrefix("-") && first != "--help" && first != "-h"
+    let console = wisp_cli.Console.new("folio", about: "A shared word processor")
+        .command("serve", about: "Serve people, and other servers. The default", options: { spec in serving(spec) }, action: { options in
+            serve(options).mapError { why in .failed(why) }
+        })
+    return folio.addingCommands(to: console).run(if serves {
+        ["serve"].appending(contentsOf: given)
+    } else {
+        given
+    })
+}
+
+func serving(_ spec: cli.Command) -> cli.Command {
+    spec
         .option(cli.Opt.string("listen", default: "127.0.0.1:8080", help: "address to serve on"))
-        .option(cli.Opt.string("database", default: "folio.sqlite", help: "where to keep documents"))
+        .option(cli.Opt.string("database", default: folio.usualDatabase, help: "where to keep documents"))
         .option(cli.Opt.string("assets", default: "apps/folio/client/public", help: "built client files"))
         .flag(cli.Flag.bool("secure-cookies", help: "send cookies over HTTPS only"))
         .option(cli.Opt.string("node-address", default: "", help: "address for other folio servers. Keep it on a private network"))
@@ -23,8 +39,9 @@ func main() -> Result<Void, String> {
         .option(cli.Opt.string("mail-settings", default: "", help: "a TOML file, see mail_settings.finch"))
         .option(cli.Opt.string("mail-folder", default: "", help: "where letters go without a mail server"))
         .option(cli.Opt.string("trusted-proxies", default: "", help: "networks of your proxies, as in 10.0.0.0/8,127.0.0.1"))
-        .parseProcess()
-        .mapError { e in e.message() }?
+}
+
+func serve(_ options: cli.Matches) -> Result<Void, String> {
     let address = options.string("node-address")
     let cluster = folio.ClusterOptions(
         address: if address.isEmpty { nil } else { .some(address) },

@@ -64,7 +64,7 @@ func jobsAreDoneAndRevived() {
     #expect(wisp_orm.Migrator.new([wisp_queue.migration()]).rollBack(db) == .ok(["wisp_queue_1"]))
     #expect(wisp_orm.Migrator.new([wisp_queue.migration()]).run(db).isOk)
     let queue = wisp_queue.JobQueue<Work>.new("t")
-    let console = Console.new("t").jobs(
+    let console = Console.new("t").jobs(queue) { .ok(db) }.worker(
         queue, wisp_queue.Timetable<Work>.new(queue), wisp_queue.Shift.new(), performer: { .ok(Crew()) }, open: { .ok(db) }
     )
     #expect(queue.push(db, .fail) == .ok(true) && console.run(["jobs:work", "--once"]).isOk)

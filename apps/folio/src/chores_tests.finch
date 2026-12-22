@@ -70,7 +70,7 @@ func lettersSurviveARestartAndNoRowHoldsALink() {
         home.store.pool.close()
 
         let again = home.copy(store: must(Store.open(path).ok()))
-        #expect(rows(again.store).contains("lin@example.com") == false && rows(again.store).contains("invite"))
+        #expect(!rows(again.store).contains("lin@example.com") && rows(again.store).contains("invite"))
         let caretaker = again.caretaker()
         work(caretaker)
         let sent = letters(home.mail)
@@ -136,6 +136,15 @@ func aLateLetterDoesNotBringBackAnInvitation() {
     for server in [north, south] { #expect(Registrar.over(server.store).offer(link.token) == .err(.expired)) }
 }
 
+func failures(_ store: Store, _ writer: Int) -> Int {
+    var count = 0
+    for n in 0..<100 {
+        if store.later(.reset(address: "x\(n)@example.com")).isErr { count += 1 }
+        if store.setFact("email-pending", "\(writer)", .some("\(n)")).isErr { count += 1 }
+    }
+    return count
+}
+
 @Test
 func editsAreSavedWhileJobsAreWritten() {
     let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
@@ -145,14 +154,7 @@ func editsAreSavedWhileJobsAreWritten() {
         withScope { scope in
             scope.spawn { home.caretaker().run(until: stop, pollMs: 1) }
             withScope { writers in
-                for writer in 0..<4 {
-                    writers.spawn {
-                        for n in 0..<100 {
-                            if home.store.later(.reset(address: "x\(n)@example.com")).isErr { _ = failed.add(1) }
-                            if home.store.setFact("email-pending", "\(writer)", .some("\(n)")).isErr { _ = failed.add(1) }
-                        }
-                    }
-                }
+                for writer in 0..<4 { writers.spawn { _ = failed.add(failures(home.store, writer)) } }
             }
             for _ in 0..<2000 {
                 if rows(home.store) == "" { break }
@@ -161,6 +163,39 @@ func editsAreSavedWhileJobsAreWritten() {
             stop.cancel()
         }
         #expect(failed.read() == 0 && rows(home.store) == "")
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+func refusals(_ db: sqlite.SqlitePool) -> Int {
+    var count = 0
+    for n in 0..<400 { if sql.exec(db, "UPDATE wisp_jobs SET due_at = \(n)").isErr { count += 1 } }
+    return count
+}
+
+@Test
+func anotherProgramMayWriteToTheDatabase() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/folio.sqlite"
+        let home = Household.new(path)
+        // Shares nothing with the server but the file, as `folio jobs:retry` does.
+        let other = must(sqlite.openPool(path, maxConnections: 1).ok())
+        let failed = Atomic(0)
+        withScope { scope in
+            scope.spawn {
+                _ = failed.add(refusals(other))
+            }
+            for n in 0..<400 {
+                // It reads before it writes, as accepting a fact often does.
+                let saved = home.store.write { db in
+                    _ = seenBy(db)?
+                    return home.store.put(db, "email-pending", "x", .some("\(n)"))
+                }
+                if saved.isErr { _ = failed.add(1) }
+            }
+        }
+        #expect(failed.read() == 0)
         return .ok(())
     }
     #expect(used.isOk)
