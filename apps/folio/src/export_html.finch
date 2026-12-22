@@ -2,7 +2,7 @@
 // printed. It has no scripts, and tells the browser to run and load nothing.
 
 import encoding
-import wisp
+import html
 
 let htmlStyle = """
 :root { color-scheme: light dark; }
@@ -20,20 +20,22 @@ mark { color: #1d2426; } mark.red { background: #fbd9d5; } mark.orange { backgro
 func colourNames() -> [String] { ["red", "orange", "green", "blue", "purple", "gray"] }
 
 func htmlFile(_ draft: Draft) -> String {
-    let title = htmlText(draft.title)
-    return [
-        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">\n",
-        "<title>", title, "</title>\n<style>", htmlStyle, "</style>\n</head>\n<body>\n",
-        htmlBlocks(draft.blocks, draft.pictures),
-        "</body>\n</html>\n",
-    ].join("")
+    let policy = html.element("meta", html.nothing()).attr("http-equiv", "Content-Security-Policy")
+        .attr("content", "default-src 'none'; img-src data:; style-src 'unsafe-inline'")
+    // Nobody said which language it is in, and an empty name says just that.
+    return html.page(
+        title: printable(draft.title),
+        language: "",
+        head: [policy, html.element("style", html.raw(htmlStyle))],
+        body: htmlBlocks(draft.blocks, draft.pictures)
+    ).render()
 }
 
-func htmlText(_ text: String) -> String { wisp.escapeHtml(printable(text)) }
+// Line breaks between paragraphs, for whoever reads the source.
+let lineEnd = "\n"
 
-func htmlBlocks(_ blocks: [Block], _ pictures: [String: Picture]) -> String {
-    var parts: [String] = []
+func htmlBlocks(_ blocks: [Block], _ pictures: [String: Picture]) -> html.Html {
+    var parts: [html.Html] = []
     var together: [Paragraph] = []
     for block in blocks {
         match block {
@@ -45,137 +47,177 @@ func htmlBlocks(_ blocks: [Block], _ pictures: [String: Picture]) -> String {
             }
         }
     }
-    return parts.appending(htmlParagraphs(together, pictures)).join("")
+    return html.group(parts.appending(htmlParagraphs(together, pictures)))
 }
 
-func htmlTable(_ table: Table, _ pictures: [String: Picture]) -> String {
-    var parts = ["<table>\n"]
+func htmlTable(_ table: Table, _ pictures: [String: Picture]) -> html.Html {
+    var parts = [html.text(lineEnd)]
     for (index, row) in table.rows.enumerated() {
         let isHeader = table.hasHeader && index == 0
-        let (open, close) = if isHeader {
-            ("<th scope=\"col\">", "</th>")
-        } else {
-            ("<td>", "</td>")
-        }
-        if isHeader { parts = parts.appending("<thead>") }
-        parts = parts.appending("<tr>")
-        for cell in row {
-            parts = parts.appending(open)
-                .appending(htmlParagraphs(cell, pictures))
-                .appending(close)
-        }
-        parts = parts.appending("</tr>")
-        if isHeader { parts = parts.appending("</thead>") }
-        parts = parts.appending("\n")
+        let line = html.tr(row.map { cell in
+            let content = htmlParagraphs(cell, pictures)
+            return if isHeader { html.th(content).attr("scope", "col") } else { html.td(content) }
+        })
+        parts = parts.appending(if isHeader { html.thead(line) } else { line })
+            .appending(html.text(lineEnd))
     }
-    return parts.appending("</table>\n").join("")
+    return html.group([html.table(parts), html.text(lineEnd)])
 }
 
-// The lists that are open, outermost first, and whether each has an open item.
-struct OpenList {
+// A list that is still being written. As a class, so that adding to a long one
+// does not copy it.
+class OpenList {
     let kind: String
-    let hasItem: Bool
+    /// How many lists it is in.
+    let depth: Int
+    var items: [html.Html]
+    /// The item that can still get a list inside it.
+    var item: html.Html?
+    var inside: [html.Html]
 }
 
-func closing(_ list: OpenList) -> String {
-    (if list.hasItem { "</li>" } else { "" }) + (if list.kind == "number" {
-        "</ol>\n"
-    } else {
-        "</ul>\n"
-    })
+impl OpenList {
+    func begin(_ item: html.Html, _ content: html.Html) {
+        self.end()
+        self.item = .some(item)
+        self.inside = [content]
+    }
+
+    func end() {
+        guard let item = self.item else { return }
+        self.items = self.items.appending(item.containing(self.inside))
+        self.item = nil
+    }
+
+    func closed() -> html.Html {
+        self.end()
+        let list = if self.kind == "number" { html.ol(self.items) } else { html.ul(self.items) }
+        let numbered = match (self.kind, self.depth) {
+            case ("number", 1) => list.kind("a")
+            case ("number", 2) => list.kind("i")
+            case _ => list
+        }
+        return html.group([numbered, html.text(lineEnd)])
+    }
 }
 
-func htmlParagraphs(_ paragraphs: [Paragraph], _ pictures: [String: Picture]) -> String {
-    var parts: [String] = []
-    var lists: [OpenList] = []
-    var inCode = false
+class HtmlWriter {
+    var parts: [html.Html]
+    /// The lists that are open, outermost first.
+    var lists: [OpenList]
+    /// Lines of code, which share one element.
+    var code: [html.Html]
+}
+
+impl HtmlWriter {
+    // One at a time: only a single `appending` to a field adds in place, and
+    // this may be a very long document.
+    func add(_ part: html.Html) {
+        self.parts = self.parts.appending(part)
+        self.parts = self.parts.appending(html.text(lineEnd))
+    }
+
+    func addCode(_ line: html.Html) {
+        if !self.code.isEmpty { self.code = self.code.appending(html.text(lineEnd)) }
+        self.code = self.code.appending(line)
+    }
+
+    func close(downTo depth: Int) {
+        while let last = self.lists.last, self.lists.count > depth {
+            self.lists = self.lists.dropLast(1)
+            if let outer = self.lists.last {
+                outer.inside = outer.inside.appending(last.closed())
+            } else {
+                self.parts = self.parts.appending(last.closed())
+            }
+        }
+    }
+
+    func open(_ kind: String, depth: Int) {
+        self.close(downTo: depth)
+        if self.lists.count == depth, let last = self.lists.last, last.kind != kind { self.close(downTo: depth - 1) }
+        while self.lists.count < depth {
+            // HTML wants a nested list inside an item of the outer one.
+            if let last = self.lists.last, last.item.isNone { last.begin(html.li("").classes("bare"), html.nothing()) }
+            self.lists = self.lists.appending(OpenList(kind: kind, depth: self.lists.count, items: [], item: nil, inside: []))
+        }
+    }
+
+    func endCode() {
+        if self.code.isEmpty { return }
+        self.add(html.pre(self.code))
+        self.code = []
+    }
+}
+
+func htmlParagraphs(_ paragraphs: [Paragraph], _ pictures: [String: Picture]) -> html.Html {
+    let writer = HtmlWriter(parts: [], lists: [], code: [])
     for paragraph in paragraphs {
         let content = htmlInline(paragraph.content, pictures)
-        let isCode = paragraph.style["block"] == .some("code")
-        if inCode && !isCode { parts = parts.appending("</pre>\n") }
-        guard let kind = listKind(paragraph) else {
-            for list in lists.reversed() { parts = parts.appending(closing(list)) }
-            lists = []
-            if isCode {
-                parts = parts.appending(if inCode { "\n" } else { "<pre>" }).appending(content)
-            } else {
-                let tag = match paragraph.style["block"] ?? "" {
-                    case "h1" => "h1"
-                    case "h2" => "h2"
-                    case "h3" => "h3"
-                    case "quote" => "blockquote"
-                    case _ => "p"
-                }
-                parts = parts.appending("<\(tag) dir=\"auto\"\(htmlStyleOf(paragraph, indents: true))>")
-                    .appending(if content.isEmpty { "<br>" } else { content })
-                    .appending("</\(tag)>\n")
-            }
-            inCode = isCode
+        if let kind = listKind(paragraph) {
+            writer.endCode()
+            writer.open(kind, depth: indentLevel(paragraph.style) + 1)
+            writer.lists.last?.begin(styled(html.li(""), paragraph, indents: false), content)
             continue
         }
-        inCode = false
-        let depth = indentLevel(paragraph.style) + 1
-        while lists.count > depth || (lists.count == depth && lists.last?.kind != .some(kind)) {
-            if let last = lists.last { parts = parts.appending(closing(last)) }
-            lists = lists.dropLast(1)
+        writer.close(downTo: 0)
+        if paragraph.style["block"] == .some("code") {
+            writer.addCode(content)
+            continue
         }
-        while lists.count < depth {
-            if let last = lists.last, !last.hasItem {
-                // HTML wants a nested list inside an item of the outer one.
-                parts = parts.appending("<li class=\"bare\">")
-                lists = lists.dropLast(1).appending(last.copy(hasItem: true))
-            }
-            let numbering = match lists.count {
-                case 1 => " type=\"a\""
-                case 2 => " type=\"i\""
-                case _ => ""
-            }
-            parts = parts.appending(if kind == "number" { "<ol\(numbering)>" } else { "<ul>" })
-            lists = lists.appending(OpenList(kind: kind, hasItem: false))
+        writer.endCode()
+        let inner = if paragraph.content.isEmpty { html.br() } else { content }
+        let element = match paragraph.style["block"] ?? "" {
+            case "h1" => html.h1(inner)
+            case "h2" => html.h2(inner)
+            case "h3" => html.h3(inner)
+            case "quote" => html.blockquote(inner)
+            case _ => html.p(inner)
         }
-        if lists.last?.hasItem == .some(true) { parts = parts.appending("</li>") }
-        parts = parts.appending("<li dir=\"auto\"\(htmlStyleOf(paragraph, indents: false))>")
-            .appending(content)
-        lists = lists.dropLast(1).appending(OpenList(kind: kind, hasItem: true))
+        writer.add(styled(element, paragraph, indents: true))
     }
-    if inCode { parts = parts.appending("</pre>\n") }
-    for list in lists.reversed() { parts = parts.appending(closing(list)) }
-    return parts.join("")
+    writer.endCode()
+    writer.close(downTo: 0)
+    return html.group(writer.parts)
 }
 
-func htmlStyleOf(_ paragraph: Paragraph, indents: Bool) -> String {
+func styled(_ element: html.Html, _ paragraph: Paragraph, indents: Bool) -> html.Html {
     var rules: [String] = []
     if let align = paragraph.style["align"], ["center", "right", "justify"].contains(align) {
         rules = rules.appending("text-align: \(align)")
     }
     let level = indentLevel(paragraph.style)
     if indents && level > 0 { rules = rules.appending("margin-left: \(level * 2)em") }
-    return if rules.isEmpty { "" } else { " style=\"\(rules.join("; "))\"" }
+    let directed = element.attr("dir", "auto")
+    return if rules.isEmpty { directed } else { directed.attr("style", rules.join("; ")) }
 }
 
-func htmlInline(_ content: [Inline], _ pictures: [String: Picture]) -> String {
-    content.map { inline in
+func htmlInline(_ content: [Inline], _ pictures: [String: Picture]) -> html.Html {
+    html.group(content.map { inline in
         match inline {
-            case let .text(words, attributes) => wrapped(htmlText(words), attributes)
+            case let .text(words, attributes) => wrapped(html.text(printable(words)), attributes)
             case let .image(mark, attributes) => {
                 guard let picture = pictures[mark.hash] else {
-                    return wrapped(htmlText(imageWords(attributes)), attributes)
+                    return wrapped(html.text(printable(imageWords(attributes))), attributes)
                 }
                 let (width, height) = drawnSize(picture.shape, attributes, limit: 1600)
                 let source = "data:\(picture.shape.format.contentType());base64,\(encoding.encodeBase64(picture.data))"
-                return wrapped("<img src=\"\(source)\" alt=\"\(htmlText(attributes["alt"] ?? ""))\" width=\"\(width)\" height=\"\(height)\">", attributes)
+                let image = html.img(source, alt: printable(attributes["alt"] ?? ""))
+                    .attr("width", "\(width)")
+                    .attr("height", "\(height)")
+                return wrapped(image, attributes)
             }
         }
-    }.join("")
+    })
 }
 
-func wrapped(_ inner: String, _ attributes: [String: String]) -> String {
-    var text = inner
+func wrapped(_ inner: html.Html, _ attributes: [String: String]) -> html.Html {
+    var part = inner
     for (name, tag) in [("code", "code"), ("bold", "strong"), ("italic", "em"), ("underline", "u"), ("strike", "s")] {
-        if attributes[name].isSome { text = "<\(tag)>\(text)</\(tag)>" }
+        if attributes[name].isSome { part = html.element(tag, part) }
     }
-    if let colour = attributes["color"], colourNames().contains(colour) { text = "<span class=\"\(colour)\">\(text)</span>" }
-    if let colour = attributes["highlight"], colourNames().contains(colour) { text = "<mark class=\"\(colour)\">\(text)</mark>" }
-    if let address = safeAddress(attributes) { text = "<a href=\"\(htmlText(address))\" rel=\"noopener noreferrer nofollow\">\(text)</a>" }
-    return text
+    if let colour = attributes["color"], colourNames().contains(colour) { part = html.span(part).classes(colour) }
+    if let colour = attributes["highlight"], colourNames().contains(colour) { part = html.mark(part).classes(colour) }
+    if let address = safeAddress(attributes) { part = html.a(part).href(printable(address)).attr("rel", "noopener noreferrer nofollow") }
+    return part
 }

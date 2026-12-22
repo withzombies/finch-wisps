@@ -83,6 +83,12 @@ impl Html {
         return .element(name, others.appending(attribute), children)
     }
 
+    /// The same element with other content. Anything else becomes the content.
+    pub func containing<C: Content>(_ content: C) -> Html {
+        guard case let .element(name, attributes, _) = self else { return content.html() }
+        return .element(name, attributes, [content.html()])
+    }
+
     /// The value of an attribute.
     pub func attribute(_ name: String) -> String? {
         guard case let .element(_, attributes, _) = self else { return nil }

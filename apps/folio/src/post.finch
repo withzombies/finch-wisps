@@ -2,6 +2,7 @@
 // written, such as a title, is shortened and quoted, and left out if it could
 // pass for a link: the letter goes to people who trust folio, not its author.
 
+import html
 import wisp_mail
 
 /// Everything needed to send mail: the queue, who it is from, and the address
@@ -31,9 +32,10 @@ impl Post {
     func write(to address: String, _ subject: String, _ parts: [LetterPart]) -> Result<wisp_mail.Message, wisp_mail.MailError> {
         let to = wisp_mail.Address.new(address)?
         let text = parts.map { part in part.plain() }.join("\n\n") + "\n"
-        let html = parts.map { part in part.html() }.join("\n")
+        let page = html.div(parts.map { part in part.shown() })
+            .attr("style", "font: 16px/1.5 sans-serif; max-width: 34em")
         return .ok(wisp_mail.Message.new(from: self.from, to: [to], subject: subject, text: text)
-                .withHtml("<!doctype html>\n<div style=\"font: 16px/1.5 sans-serif; max-width: 34em\">\n" + html + "\n</div>\n")
+                .withHtml("<!doctype html>\n" + page.render() + "\n")
                 .sentByProgram())
     }
 
@@ -101,13 +103,10 @@ impl LetterPart {
         }
     }
 
-    func html() -> String {
+    func shown() -> html.Html {
         match self {
-            case let .words(text) => "<p>" + wisp_mail.escapeHtml(text) + "</p>"
-            case let .action(label, link) => {
-                let address = wisp_mail.escapeHtml(link)
-                return "<p><a href=\"\(address)\">\(wisp_mail.escapeHtml(label))</a></p>"
-            }
+            case let .words(text) => html.p(text)
+            case let .action(label, link) => html.p(html.a(label).href(link))
         }
     }
 }

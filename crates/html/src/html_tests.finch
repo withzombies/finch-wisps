@@ -27,6 +27,7 @@ func attributesAreSetOnce() {
         .flag("hidden")
         .flag("inert", false)
     #expect(link.render() == "<a href=\"/b\" class=\"x on\" hidden>Go</a>")
+    #expect(li("old").id("a").containing([text("new"), br()]).render() == "<li id=\"a\">new<br></li>" && text("a").containing("b") == text("b"))
     #expect(text("a").id("b").render() == "<span id=\"b\">a</span>")
 }
 
