@@ -102,7 +102,7 @@ impl RecordDecoder for RowReader {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
         let column = columnName(name)
         guard let index = self.row.columns.firstIndex(of: column) else { return .ok(.missing) }
-        let value = textual(self.row.values[index])
+        let value = self.row.values[index]
         let plain: Result<T, DecodeError> = T.decode(from: CellReader(value: value))
         if let found = plain.ok() { return .ok(.present(found)) }
         // A list, a record or an enum case with values.
@@ -112,13 +112,6 @@ impl RecordDecoder for RowReader {
         }
         return .err(.invalidValue("column \(column) from \(value.typeName())"))
     }
-}
-
-// Finch's MySQL driver answers with bytes for a TEXT column. No field reads
-// bytes, so nothing is lost by taking them for text.
-func textual(_ value: sql.SqlValue) -> sql.SqlValue {
-    guard case let .blob(bytes) = value, let text = sql.decodeUtf8(bytes) else { return value }
-    return .text(text)
 }
 
 struct CellReader {

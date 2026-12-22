@@ -81,11 +81,7 @@ func steps(_ blocks: [Block]) -> [[String: String]] {
         afterTable = isTable
         for paragraph in paragraphs {
             for inline in paragraph.content {
-                found = found.appending(match inline {
-                    // A comment inside a note is shown at its number.
-                    case let .note(_, words) => words.reduce([:]) { all, word in overlaid(all, attributesOf(word)) }
-                    case _ => attributesOf(inline)
-                })
+                found = found.appending(attributesOf(inline))
             }
             found = found.appending(paragraph.style)
         }
@@ -97,7 +93,8 @@ func attributesOf(_ inline: Inline) -> [String: String] {
     match inline {
         case let .text(_, attributes) => attributes
         case let .image(_, attributes) => attributes
-        case .note(_, _) => [:]
+        // A comment inside a note is shown at its number.
+        case let .note(_, words) => words.reduce([:]) { all, word in overlaid(all, attributesOf(word)) }
     }
 }
 

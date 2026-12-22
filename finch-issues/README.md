@@ -1,6 +1,18 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. All were run on 2026-12-21 with the installed toolchain, `~/.cargo/bin/finchc`, built from finch-lang `38bf0b2`. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 are fixed**, and 5 is as intended. The text below describes each as it was found. Run one with `finchc run <file>`.
+
+| # | Now |
+| --- | --- |
+| 1 | Fixed. The pool waits for the lock, and answers with an error if it stays locked, instead of keeping a connection without the checks |
+| 2 | Fixed |
+| 3 | Fixed. All five forms take 1 ms |
+| 4 | Fixed |
+| 5 | As intended. The error now says to write `Filter.on(...)` |
+| 6 | Fixed |
+| 7 | Fixed. `wisp_orm` no longer works around it |
+| 8 | Fixed for servers on the same machine. Elsewhere TLS is still needed |
+| 9 | Fixed |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |

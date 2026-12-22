@@ -76,7 +76,7 @@ A migration is a list of steps, and steps are values, so most can be taken back 
 ## Limits
 
 - The tests always run against SQLite. `tests/databases.finch` says how to run the same checks against PostgreSQL and MySQL. They pass on PostgreSQL 17 and MySQL 8.4.
-- Finch's MySQL driver needs TLS for the first login with a password after the server starts.
+- Without TLS, Finch's MySQL driver logs in with a password only on this machine, or if the server has seen that password since it started.
 - A model has one key column. A table with several can be used through `ManyToMany` or plain `sql`.
 - A `[UInt8]` field would be stored as a JSON list. Read and write large binary values with `sql`.
 - SQLite checks references only on connections with `PRAGMA foreign_keys = ON`. `sqlite.openPool` sets that for a file. For `:memory:`, and with `sqlite.open`, you have to.

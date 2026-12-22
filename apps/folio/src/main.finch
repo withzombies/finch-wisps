@@ -45,7 +45,7 @@ func serve(_ options: cli.Matches) -> Result<Void, String> {
     let address = options.string("node-address")
     let cluster = folio.ClusterOptions(
         address: if address.isEmpty { nil } else { .some(address) },
-        peers: everyPeer(process.args()),
+        peers: options.strings("peer"),
         secret: if address.isEmpty { nil } else { secret(options.string("cluster-secret-file"))? },
         authority: contents(options.string("peer-ca-file"))?
     ).checked()?
@@ -76,16 +76,6 @@ func serve(_ options: cli.Matches) -> Result<Void, String> {
         stop.cancel()
         return result
     }
-}
-
-// The parser keeps only the last value of an option.
-func everyPeer(_ args: [String]) -> [String] {
-    var peers: [String] = []
-    for (index, each) in args.enumerated() {
-        if each == "--peer" && index + 1 < args.count { peers = peers.appending(args[index + 1]) }
-        if each.hasPrefix("--peer=") { peers = peers.appending(each.dropFirst(7)) }
-    }
-    return peers
 }
 
 func contents(_ path: String) -> Result<String?, String> {

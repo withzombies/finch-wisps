@@ -202,20 +202,20 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 
 ## Packages in `crates`
 
-- They name each other by path, never with `{ workspace = true }`, which would stop projects outside this workspace from using them.
+- They name each other by path, so that a package can be moved out of this workspace as it is.
 - `crates/wisp_cli/starter` is a real member of the workspace, so its tests cover what `wisp new` makes. The word `starter` in its files becomes the name of the new project, so use it for nothing else there. Files in new folders are copied only if `starting.finch` lists the folder.
 
 ## Finch constraints that shape this code
 
 Bugs in Finch itself, each with a program that shows it, are in `finch-issues/README.md`. Add new ones there, and only with a repro that was run.
 
-- `Semaphore` traps when released above its starting count, so `Semaphore(0)` cannot be a signal. See `Outbox`.
+- `Semaphore` traps without at least one permit, so `Semaphore(0)` cannot be a signal. See `Outbox`.
 - A struct that stores a closure is not `Send`, so it cannot be shared with the server's tasks. The compiler exempts only the standard router's private `RouteAction`. This is why `Routes` registers handlers through `http.RouterBuilder` and why middleware is a trait instead of a stored closure.
 - An associated value of an enum cannot have a default, so a field added to a client message must be sent by every client and test.
-- `cli` keeps only the last value of a repeated option. `main.finch` reads `--peer` from `process.args()`.
-- `websocket` refuses a `tlsConfig` for `ws://`, and `Connection.sender()` does not work on a `wss://` client.
+- `cli` has `strings` and `ints` for an option that may be repeated, as `--peer` is. `string` and `int` give the last one.
+- `websocket` refuses a `tlsConfig` for `ws://`.
 - Module-level `let` accepts only constants, `Atomic` and `Service`. A `tasks.Scoped` key has to live in a value.
-- Field defaults must be compile-time constants. `[]` is accepted, `[:]` is not.
+- Field defaults must be compile-time constants. `[]` and `[:]` are accepted.
 - `guard let (a, b) = optionalTuple` does not work. Unwrap first, then destructure.
 - Every step of an optional chain needs its own `?.`, as in `reply.ok()?.headers?.get("X")`.
 

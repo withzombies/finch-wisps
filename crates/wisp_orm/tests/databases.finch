@@ -3,11 +3,7 @@
 //
 //   docker run -d -e POSTGRES_PASSWORD=wisp -e POSTGRES_DB=wisp -p 127.0.0.1:55432:5432 postgres:17-alpine
 //   docker run -d -e MYSQL_ROOT_PASSWORD=wisp -e MYSQL_DATABASE=wisp -p 127.0.0.1:53306:3306 mysql:8.4
-//   docker exec <the second> mysql -h127.0.0.1 -uroot -pwisp -e 'select 1'
 //   WISP_POSTGRES_PORT=55432 WISP_MYSQL_PORT=53306 finch test -p wisp_orm
-//
-// The third line is needed after each start of MySQL. Without TLS, Finch can
-// only log in with a password that the server has seen since then.
 
 import fs
 import mysql
