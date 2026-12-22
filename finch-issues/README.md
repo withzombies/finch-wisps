@@ -138,3 +138,17 @@ finchc run mysql-text-is-bytes.finch      # works
 Refusing to send a password in the clear is right. MySQL also offers to encrypt it with the server's RSA key, which the driver does not support.
 
 **Here:** the notes in `crates/wisp_orm/tests/databases.finch` include that extra login.
+
+## 9. A package with `{ workspace = true }` cannot be used from outside its workspace
+
+`workspace-dependency/lib` is a workspace in which `b` depends on `a` with `{ workspace = true }`. It checks there. `workspace-dependency/app` is a separate package that depends on `b` by path, and fails:
+
+```text
+error: dependency `a` in `b` specifies `workspace = true`, but no enclosing `[workspace]` manifest was found
+```
+
+The manifest that encloses `b` is one folder above it. Finch seems to look only around the package being built.
+
+**Suggested fix:** look from the folder of the dependency, as Cargo does.
+
+**Here:** packages in `crates/` name each other by path. Only `apps/` and the starter use `workspace = true`.

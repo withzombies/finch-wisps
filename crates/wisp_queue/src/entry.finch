@@ -72,5 +72,5 @@ pub func migration() -> wisp_orm.Migration {
         .column(column("name", .string(190)))
         .column(column("slot", .integer))
         .key(["name"])
-    return wisp_orm.Migration.new("wisp_queue_1", [.create(jobs), .create(beats)])
+    return wisp_orm.Migration.new("wisp_queue_1", [.create(jobs), .create(beats)], undo: [.drop("wisp_beats"), .drop("wisp_jobs")])
 }

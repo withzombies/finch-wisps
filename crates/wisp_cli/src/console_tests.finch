@@ -1,0 +1,91 @@
+import sqlite
+
+func office() -> Result<sqlite.SqlitePool, sql.SqlError> { sqlite.openPool(":memory:", maxConnections: 1) }
+
+func isUsage(_ result: Result<Void, Failure>) -> Bool {
+    if case .err(.usage(_)) = result {
+        true
+    } else {
+        false
+    }
+}
+
+class Sum { let n: Atomic<Int> }
+
+@Test
+func aCommandIsChosenByName() {
+    let total = Sum(n: Atomic(0))
+    let console = Console.new("t")
+        .command("add", about: "Add", options: { spec in spec.arg(cli.Arg.required("n")).option(cli.Opt.int("times", default: 1)) }, action: { given in
+            guard let n = strings.parseInt(given.arg("n"))
+                .ok() else { return .err(.failed("no number")) }
+            _ = total.n.add(n * given.int("times"))
+            return .ok(())
+        })
+        .command("fail", about: "Fail") { _ in .err(.failed("on purpose")) }
+    #expect(console.run(["add", "2", "--times", "3"]) == .ok(()) && total.n.read() == 6)
+    #expect(console.run(["add", "x"]) == .err(.failed("no number")) && console.run(["fail"]) == .err(.failed("on purpose")))
+    #expect(isUsage(console.run(["add"])) && isUsage(console.run(["add", "1", "--nope"])) && isUsage(console.run(["ad"])))
+    #expect(console.run([]).isOk && console.run(["help"]).isOk && console.run(["add", "--help"]).isOk && total.n.read() == 6)
+    #expect(console.help().contains("  add   Add\n  fail  Fail\n"))
+    #expect(console.command("add", about: "Again") { _ in .ok(()) }.run(["add", "1"]) == .err(.failed("two commands are called add")))
+}
+
+@Test
+func migrationsAreMadeAndUndone() {
+    let db = office().ok()!
+    let table = wisp_orm.Table.new("birds").id()
+    let migrator = wisp_orm.Migrator.new([wisp_orm.Migration.new("1_birds", [.create(table)], undo: [.drop("birds")])])
+    let console = Console.new("t").database(migrator) { .ok(db) }
+    #expect(migrationTable(migrator.status(db).unwrapOr([])) == "1_birds  waiting")
+    #expect(console.run(["migrate"]).isOk && console.run(["migrate"]).isOk && console.run(["migrate:sql"]).isOk)
+    let states = migrator.status(db).unwrapOr([])
+    #expect(migrationTable(states) == "1_birds  made in run 1" && latest(states) == ["1_birds"])
+    // It takes a second word to delete anything.
+    #expect(console.run(["migrate:undo"]).isOk && migrator.status(db) == .ok(states))
+    #expect(console.run(["migrate:undo", "--yes"]).isOk && latest(migrator.status(db).unwrapOr([])) == [])
+    let broken = Console.new("t")
+        .database(migrator) { () -> Result<sqlite.SqlitePool, sql.SqlError> in .err(.closed) }
+    #expect(broken.run(["migrate"]).isErr)
+}
+
+enum Work: Encode, Decode { case fail }
+
+struct Crew {}
+
+impl wisp_queue.Performer for Crew {
+    func perform(_ work: Work, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> { .err(.never("bad\u{1b}[2J")) }
+}
+
+@Test
+func jobsAreDoneAndRevived() {
+    let db = office().ok()!
+    #expect(wisp_orm.Migrator.new([wisp_queue.migration()]).run(db).isOk)
+    #expect(wisp_orm.Migrator.new([wisp_queue.migration()]).rollBack(db) == .ok(["wisp_queue_1"]))
+    #expect(wisp_orm.Migrator.new([wisp_queue.migration()]).run(db).isOk)
+    let queue = wisp_queue.JobQueue<Work>.new("t")
+    let console = Console.new("t").jobs(
+        queue, wisp_queue.Timetable<Work>.new(queue), wisp_queue.Shift.new(), performer: { .ok(Crew()) }, open: { .ok(db) }
+    )
+    #expect(queue.push(db, .fail) == .ok(true) && console.run(["jobs:work", "--once"]).isOk)
+    let failures = queue.failures(db).unwrapOr([])
+    #expect(failures.count == 1 && console.run(["jobs"]).isOk && failureTable(failures).contains("bad<U+001B>[2J"))
+    #expect(isUsage(console.run(["jobs:retry", "x"])) && console.run(["jobs:retry", "\(failures[0].id)"]).isOk)
+    #expect(queue.tally(db).map { each in each.waiting } == .ok(1))
+    #expect(console.run(["jobs:work", "--once"]).isOk && console.run(["jobs:forget"]).isOk && queue.tally(db).map { each in each.failed } == .ok(1))
+}
+
+@Test
+func routesAreListed() {
+    let routes = wisp.Routes.new()
+        .get("/") { _ in wisp.text("a") }.named("home").post("/birds") { _ in wisp.text("b") }
+    #expect(routeTable(routes.list()) == "GET   /       home  \nPOST  /birds        ")
+}
+
+@Test(arguments: ["", "1a", "a-b", "A", "../x", "a\"b", "wisp", "http", "for", "ä"])
+func someNamesAreRefused(_ name: String) { #expect(isUsage(checkName(name))) }
+
+@Test
+func aManifestQuotesItsPath() {
+    #expect(checkName("my_birds2").isOk && manifest("a", "/x\"y").contains("wisp = { path = \"/x\\\"y/crates/wisp\" }"))
+}

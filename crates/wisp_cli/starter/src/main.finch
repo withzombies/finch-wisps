@@ -1,0 +1,30 @@
+// Run it without arguments to see the commands.
+
+import crypto
+import process
+import starter
+import wisp_cli
+import wisp_queue
+
+func main() -> Result<Void, wisp_cli.Failure> {
+    wisp_cli.Console.new("starter", about: "Which birds people saw")
+        .site(address: "127.0.0.1:8080") {
+            let db = starter.open().mapError { e in wisp_cli.Failure.failed("\(e)") }?
+            return starter.kernel(db, secret: secret()?, folder: "public").mapError { e in wisp_cli.Failure.failed(e.description()) }
+        }
+        .database(starter.migrator()) { starter.open() }
+        .jobs(
+            starter.queue(), starter.timetable(), wisp_queue.Shift.new(),
+            performer: { starter.open().map { db in starter.crew(db) }.mapError { e in wisp_cli.Failure.failed("\(e)") } },
+            open: { starter.open() }
+        )
+        .run()
+}
+
+// Without APP_SECRET, forms that were open when the server restarts must be sent
+// again.
+func secret() -> Result<[UInt8], wisp_cli.Failure> {
+    if let given = process.envVar("APP_SECRET") { return .ok(given.utf8.toArray()) }
+    print("APP_SECRET is not set, so this server makes up its own")
+    return crypto.randomBytes(32).mapError { _ in wisp_cli.Failure.failed("no random numbers") }
+}

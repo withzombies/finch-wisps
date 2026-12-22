@@ -1,0 +1,47 @@
+import crypto
+
+func app(_ db: sqlite.SqlitePool) -> wisp.Kernel {
+    _ = migrator().run(db)
+    return kernel(db, secret: crypto.randomBytes(32).unwrapOr([]), folder: ".").ok()!
+}
+
+func office() -> sqlite.SqlitePool { sqlite.openPool(":memory:", maxConnections: 1).ok()! }
+
+// Opens the page as a browser would, then sends its form.
+func send(_ app: wisp.Kernel, bird: String, place: String) -> http.Response {
+    let page = app.handle(http.Request.get("/").withHeader("Accept", "text/html"))
+    let cookie = (page.headers.get("Set-Cookie") ?? "").split(separator: ";")[0]
+    let token = page.text()
+        .unwrapOr("")
+        .split(separator: "name=\"_csrf\" value=\"")[1]
+        .split(separator: "\"")[0]
+    let form = [("_csrf", token), ("bird", bird), ("place", place)]
+    return app.handle(http.Request.post("/sightings").withHeader("Cookie", cookie).withForm(form))
+}
+
+@Test
+func aSightingIsSavedShownAndAnnounced() {
+    let db = office()
+    let app = app(db)
+    #expect(send(app, bird: "Wren <3", place: "Bath").status == 303)
+    #expect(app.handle(http.Request.get("/")).text().unwrapOr("").contains("<li><strong>Wren &lt;3</strong> in Bath</li>"))
+    #expect(app.handle(http.Request.get("/api/sightings")).text().unwrapOr("").contains("\"bird\":\"Wren <3\""))
+    #expect(queue().drain(db, crew(db), wisp_queue.Shift.new()) == .ok(1) && queue().tally(db).map { each in each.failed } == .ok(0))
+}
+
+@Test
+func aWrongFormComesBack() {
+    let db = office()
+    let app = app(db)
+    let reply = send(app, bird: "Wren", place: " ")
+    let page = reply.text().unwrapOr("")
+    #expect(reply.status == 422 && page.contains("value=\"Wren\"") && page.contains("Please fill this in."))
+    #expect(latest(db) == .ok([]))
+}
+
+@Test
+func aFormFromAnotherSiteIsRefused() {
+    let app = app(office())
+    let reply = app.handle(http.Request.post("/sightings").withForm([("bird", "a"), ("place", "b")]))
+    #expect(reply.status == 403)
+}

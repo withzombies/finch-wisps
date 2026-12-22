@@ -1,0 +1,8 @@
+[package]
+name = "wisp_cli"
+version = "0.1.0"
+
+[dependencies]
+wisp = { path = "../wisp" }
+wisp_orm = { path = "../wisp_orm" }
+wisp_queue = { path = "../wisp_queue" }

@@ -3,4 +3,4 @@ name = "wisp_queue"
 version = "0.1.0"
 
 [dependencies]
-wisp_orm = { workspace = true }
+wisp_orm = { path = "../wisp_orm" }

@@ -1,0 +1,41 @@
+// What is saved, and what may be.
+
+import sql
+import wisp_orm
+
+pub struct Sighting: Encode, Decode, Equatable, Debug {
+    pub let id: Int = 0
+    pub let bird: String
+    pub let place: String
+}
+
+impl wisp_orm.Model for Sighting {
+    static func table() -> String { "sightings" }
+}
+
+func sightings() -> wisp_orm.Migration {
+    let table = wisp_orm.Table.new("sightings")
+        .id()
+        .column("bird", .string(100))
+        .column("place", .string(100))
+        .index(["bird"])
+    return wisp_orm.Migration.new("0001_sightings", [.create(table)], undo: [.drop("sightings")])
+}
+
+func latest<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Sighting], sql.SqlError> {
+    Sighting.query()
+        .sorted(by: "id", descending: true)
+        .limit(50)
+        .fetch(db)
+}
+
+// What is wrong with each field of a form.
+func problems(_ entered: [String: String]) -> [String: String] {
+    var found: [String: String] = [:]
+    for name in ["bird", "place"] {
+        let text = (entered[name] ?? "").trimmed()
+        if text.isEmpty { found[name] = "Please fill this in." }
+        if text.count > 100 { found[name] = "Please use at most 100 characters." }
+    }
+    return found
+}

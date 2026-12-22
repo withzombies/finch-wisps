@@ -1,0 +1,50 @@
+// People note which birds they saw. The program is in main.finch, and the rest
+// is a library, so that tests can use it without a network.
+
+import fs
+import http
+import sql
+import sqlite
+import wisp
+import wisp_orm
+import wisp_queue
+
+/// Every migration there has ever been, oldest first. Add new ones at the end
+/// and never change one that was used.
+pub func migrator() -> wisp_orm.Migrator { wisp_orm.Migrator.new([sightings(), wisp_queue.migration()]) }
+
+/// To use another database, return a `postgres.PostgresPool` or a
+/// `mysql.MySqlPool` here. Nothing else has to change.
+pub func open() -> Result<sqlite.SqlitePool, sql.SqlError> { sqlite.openPool("starter.sqlite", maxConnections: 8) }
+
+/// `secret` signs the tokens in forms. It needs 32 bytes and must be the same on
+/// every server. `folder` holds the files that anyone may fetch.
+pub func kernel<DB: sql.SqlExecutor & Send>(_ db: DB, secret: [UInt8], folder: String) -> Result<wisp.Kernel, StartError> {
+    let csrf = wisp.Csrf.new(secret: secret, sessionCookie: "session").mapError { e in StartError.settings("\(e)") }?
+    let files = wisp.StaticFiles.open(folder, at: "/public").mapError { e in StartError.files(e) }?
+    let routes = wisp.Routes.new()
+        .group("/") { site in
+            site.use(csrf)
+                .get("/") { req in list(db, req, blank()) }.named("home")
+                .post("/sightings") { req in store(db, req) }.named("sightings.store")
+        }
+        .get("/api/sightings") { _ in wisp.json(latest(db).orAbort()?) }
+    let kernel = wisp.Kernel.new(wisp.Health.new().attached(to: routes)).mapError { e in StartError.routes(e) }?
+    return .ok(kernel.use(wisp.RequestId.new()).use(wisp.AccessLog.new()).use(wisp.SecurityHeaders.new()).use(files))
+}
+
+pub enum StartError: Debug {
+    case settings(String)
+    case files(fs.FsError)
+    case routes(http.HttpError)
+}
+
+impl Display for StartError {
+    func description() -> String {
+        match self {
+            case let .settings(why) => why
+            case let .files(e) => "cannot open the folder with public files: " + e.description()
+            case let .routes(e) => "the routes do not fit together: " + e.description()
+        }
+    }
+}

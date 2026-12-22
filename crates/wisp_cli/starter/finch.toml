@@ -1,0 +1,10 @@
+[package]
+name = "starter"
+version = "0.1.0"
+
+[dependencies]
+html = { workspace = true }
+wisp = { workspace = true }
+wisp_cli = { workspace = true }
+wisp_orm = { workspace = true }
+wisp_queue = { workspace = true }

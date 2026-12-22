@@ -1,0 +1,24 @@
+// Making a project. Whether it works is what the tests in `starter` say, which
+// is the same program under another name.
+
+import fs
+import tempfile
+import wisp_cli
+
+// Tests run in the package or in the workspace.
+func checkout() -> String { if fs.exists("crates/wisp") { "." } else { "../.." } }
+
+@Test
+func aProjectIsMadeOnce() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let place = folder.path() + "/some where/finches"
+        let files = wisp_cli.start("finches", in: place, framework: checkout()).unwrapOr([])
+        #expect(files.contains("src/main.finch") && files.contains("public/app.css") && files.contains("finch.toml"))
+        for file in files { #expect(!(fs.readString(place + "/" + file)?).contains("starter")) }
+        #expect((fs.readString(place + "/src/main.finch")?).contains("import finches\n"))
+        #expect(wisp_cli.start("finches", in: place, framework: checkout()).isErr)
+        #expect(wisp_cli.start("finches", in: folder.path() + "/b", framework: folder.path()).isErr && !fs.exists(folder.path() + "/b"))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}

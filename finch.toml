@@ -7,6 +7,8 @@ members = [
     "crates/wisp_orm",
     "crates/html",
     "crates/wisp_queue",
+    "crates/wisp_cli",
+    "crates/wisp_cli/starter",
     "apps/folio",
 ]
 
@@ -18,3 +20,4 @@ wisp_mail = { path = "crates/wisp_mail" }
 wisp_orm = { path = "crates/wisp_orm" }
 html = { path = "crates/html" }
 wisp_queue = { path = "crates/wisp_queue" }
+wisp_cli = { path = "crates/wisp_cli" }

@@ -1,0 +1,63 @@
+// Making a new project, by copying the one in `starter` under another name.
+
+import fs
+
+/// Make a project called `name` in `folder`, which must not exist yet.
+/// `framework` is a checkout of the repository that holds `wisp`. Answers with
+/// the files it wrote.
+pub func start(_ name: String, in folder: String, framework: String) -> Result<[String], Failure> {
+    checkName(name)?
+    let source = framework + "/crates/wisp_cli/starter"
+    if !fs.exists(source + "/finch.toml") {
+        return .err(.usage("'\(framework)' is not a checkout of wisp. Name one with --framework"))
+    }
+    let root = fs.canonicalize(framework).mapError { e in problem(framework, e) }?
+    if fs.exists(folder) { return .err(.failed("'\(folder)' exists already")) }
+    fs.createDirAll(folder).mapError { e in problem(folder, e) }?
+    var written: [String] = []
+    for part in ["src", "public"] {
+        fs.createDir(folder + "/" + part).mapError { e in problem(folder, e) }?
+        let entries = fs.readDir(source + "/" + part).mapError { e in problem(source, e) }?
+        for file in entries.map({ entry in entry.name }).sorted() {
+            let text = fs.readString(source + "/" + part + "/" + file).mapError { e in problem(file, e) }?
+            written = written.appending(write(folder, part + "/" + file, text.replacing("starter", with: name))?)
+        }
+    }
+    written = written.appending(write(folder, "finch.toml", manifest(name, root))?)
+    // The database, and what SQLite keeps beside it.
+    written = written.appending(write(folder, ".gitignore", "target/\n.finch-cache/\n*.sqlite\n*.sqlite-shm\n*.sqlite-wal\n")?)
+    return .ok(written)
+}
+
+func write(_ folder: String, _ file: String, _ text: String) -> Result<String, Failure> {
+    fs.writeString(folder + "/" + file, text).mapError { e in problem(file, e) }.map { _ in file }
+}
+
+func problem(_ what: String, _ error: fs.FsError) -> Failure { .failed("\(what): " + error.description()) }
+
+func manifest(_ name: String, _ root: String) -> String {
+    let safe = root.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")
+    let lines = ["html", "wisp", "wisp_cli", "wisp_orm", "wisp_queue"].map { each in "\(each) = { path = \"\(safe)/crates/\(each)\" }" }
+    return "[package]\nname = \"\(name)\"\nversion = \"0.1.0\"\n\n[dependencies]\n" + lines.join("\n") + "\n"
+}
+
+// The name becomes that of a module, so it must not be a word of the language or
+// a module that the project uses.
+func checkName(_ name: String) -> Result<Void, Failure> {
+    let bytes = name.utf8.toArray()
+    let isWord = bytes.allSatisfy { byte in (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95 }
+    guard let first = bytes.first, isWord, first >= 97, first <= 122, bytes.count <= 60 else {
+        return .err(.usage("a name starts with a small letter, and has only small letters, digits and _"))
+    }
+    let taken = [
+        "crypto", "fs", "html", "http", "process", "sql", "sqlite", "wisp", "wisp_cli", "wisp_orm", "wisp_queue", "actor", "as", "break", "case",
+        "class", "continue", "defer", "else", "enum", "false", "for", "func", "guard", "if", "impl", "import", "in", "init", "is", "let", "match",
+        "move", "nil", "par", "pub", "return", "scoped", "self", "static", "struct", "trait", "true", "typealias", "unsafe", "var", "weak",
+        "where", "while"
+    ]
+    return if taken.contains(name) {
+        .err(.usage("'\(name)' means something else already"))
+    } else {
+        .ok(())
+    }
+}

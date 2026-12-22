@@ -82,7 +82,7 @@ func loggedPath(_ req: Request) -> String {
 
 /// Escape characters that could end a line, drive a terminal or reorder what a
 /// reader sees, and shorten very long text.
-func printable(_ text: String) -> String {
+pub func printable(_ text: String) -> String {
     let limit = 512
     var safe = ""
     var count = 0

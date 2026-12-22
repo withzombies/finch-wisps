@@ -1,0 +1,40 @@
+// The page, and what answers its form.
+
+import html
+import sql
+import wisp
+
+func blank() -> html.Form { html.Form.blank() }
+
+func list<DB: sql.SqlExecutor>(_ db: DB, _ req: wisp.Request, _ form: html.Form, status: Int = 200) -> wisp.Reply {
+    let seen = latest(db).orAbort()?
+    let body = html.main([
+        html.h1("Birds we saw"),
+        form.post("/sightings", [
+            html.hidden("_csrf", req.csrfToken()),
+            form.field("bird", label: "Bird"),
+            form.field("place", label: "Place"),
+            html.button("Add")
+        ]),
+        if seen.isEmpty { html.p("None yet.") } else { html.ul(seen.map { each in row(each) }) }
+    ])
+    return wisp.html(html.page(title: "Birds we saw", head: [html.stylesheet("/public/app.css")], body: body).render(), status: status)
+}
+
+func row(_ sighting: Sighting) -> html.Html {
+    html.li([html.strong(sighting.bird), html.text(" in "), html.text(sighting.place)])
+}
+
+func store<DB: sql.SqlExecutor>(_ db: DB, _ req: wisp.Request) -> wisp.Reply {
+    let entered = req.form()?
+    let problems = problems(entered)
+    if !problems.isEmpty { return list(db, req, html.Form.new(values: entered, errors: problems), status: 422) }
+    let sighting = Sighting(bird: (entered["bird"] ?? "").trimmed(), place: (entered["place"] ?? "").trimmed())
+    // Both are saved, or neither.
+    sql.withTransaction(db) { tx in
+        let saved = sighting.insert(tx)?
+        _ = queue().push(tx, .announce(sighting: saved.id))?
+        return .ok(())
+    }.orAbort()?
+    return wisp.redirect(to: "/")
+}

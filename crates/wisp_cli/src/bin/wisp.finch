@@ -1,0 +1,25 @@
+// Starts new projects: finch run -p wisp_cli --bin wisp -- new ../birds
+
+import cli
+import path
+import wisp_cli
+
+func main() -> Result<Void, wisp_cli.Failure> {
+    wisp_cli.Console.new("wisp", about: "Start a project")
+        .command(
+            "new", about: "Make a project with a page, a form, a database and a queue",
+            options: { spec in
+                spec.arg(cli.Arg.required("folder", help: "Where to make it. Its last part is the name"))
+                    .option(cli.Opt.string("name", valueName: "NAME", help: "Another name than that of the folder"))
+                    .option(cli.Opt.string("framework", default: ".", valueName: "DIR", help: "The checkout of wisp to use"))
+            },
+            action: { given in
+                let folder = given.arg("folder")
+                let name = given.optString("name") ?? path.split(path.normalize(folder)).last ?? ""
+                for file in wisp_cli.start(name, in: folder, framework: given.string("framework"))? { print("  " + file) }
+                print("\nNow try:\n  cd \(folder)\n  finch test\n  finch run -- migrate\n  finch run -- serve")
+                return .ok(())
+            }
+        )
+        .run()
+}

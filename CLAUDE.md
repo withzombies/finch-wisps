@@ -18,6 +18,9 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp_cluster`: links between nodes that exchange what each lacks. It knows nothing about documents. Read its `README.md` before changing it.
 - `crates/wisp_mail`: writing and sending mail, usable without the framework.
 - `crates/wisp_orm`: structs as rows, queries, relations and migrations, usable without the framework. See its `README.md`.
+- `crates/html`: pages as typed values, escaped unless told otherwise. It depends on nothing.
+- `crates/wisp_queue`: jobs kept in the program's database, on top of `wisp_orm`. See its `README.md`.
+- `crates/wisp_cli`: the commands of a program (`serve`, `migrate`, `jobs:work`), and `wisp new`, which copies `crates/wisp_cli/starter` under another name. See its `README.md`.
 - `apps/folio`: the demo, a shared word processor. `apps/folio/client` is its browser side, written in Elm.
 
 `folio` has accounts, sharing, rich text, tables, pictures, comments, suggested edits, presence and revision history. It runs on one node, or on several that each accept edits, also while cut off, and exchange what the others lack.
@@ -36,6 +39,8 @@ finch test -p wisp splitsPath  # tests whose name contains a substring
 finch fmt --workspace          # add --check to verify only
 finch lint --workspace         # -D warnings to fail on warnings
 ```
+
+`wisp_orm` and `wisp_queue` also run on PostgreSQL and MySQL when `WISP_POSTGRES_PORT` and `WISP_MYSQL_PORT` are set. How to start both is at the top of `crates/wisp_orm/tests/databases.finch`.
 
 To run `folio`, build the client first. The server reads it at startup.
 
@@ -167,6 +172,11 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 - **Removing a row or column** empties its cells and sets the record `table/<table>/gone/<name>`. It is shown again if someone wrote in it meanwhile, so no words vanish.
 - **`Tables.perform` is where every editing command starts.** It handles what touches more than one cell and leaves the rest to `Rich.perform`. `Cut.elm` decides which line breaks a deletion may take.
 - **Exports** (`export*.finch`) all start from the blocks of `layout.finch`. Each escapes everything itself. Element order in `export_docx.finch` matters to Word. `heft` refuses documents that would swell: one mark can put a long address on a million lines.
+
+## Packages in `crates`
+
+- They name each other by path, never with `{ workspace = true }`, which would stop projects outside this workspace from using them.
+- `crates/wisp_cli/starter` is a real member of the workspace, so its tests cover what `wisp new` makes. The word `starter` in its files becomes the name of the new project, so use it for nothing else there. Files in new folders are copied only if `starting.finch` lists the folder.
 
 ## Finch constraints that shape this code
 

@@ -1,0 +1,110 @@
+// The commands of a program, and choosing one of them.
+
+import cli
+import process
+
+/// Why a command did not do what it was asked. Return it from `main`, and the
+/// program ends with status 1 and this on standard error.
+pub enum Failure: Equatable, Debug {
+    /// It was called in a way it does not understand.
+    case usage(String)
+    case failed(String)
+}
+
+impl Display for Failure {
+    func description() -> String {
+        match self {
+            case let .usage(why) => why
+            case let .failed(why) => why
+        }
+    }
+}
+
+struct Order {
+    let name: String
+    let about: String
+    let spec: cli.Command
+    let action: (cli.Matches) -> Result<Void, Failure>
+}
+
+pub struct Console {
+    let name: String
+    let about: String
+    let orders: [Order]
+}
+
+impl Console {
+    pub static func new(_ name: String, about: String = "") -> Console { Console(name: name, about: about, orders: []) }
+
+    /// Add a command without arguments.
+    pub func command(_ name: String, about: String, _ action: (cli.Matches) -> Result<Void, Failure>) -> Console {
+        self.command(name, about: about, options: { spec in spec }, action: action)
+    }
+
+    /// Add a command. `options` says what it takes:
+    /// `{ spec in spec.arg(cli.Arg.required("name")) }`.
+    pub func command(
+        _ name: String,
+        about: String,
+        options: (cli.Command) -> cli.Command,
+        action: (cli.Matches) -> Result<Void, Failure>
+    ) -> Console {
+        let spec = options(cli.Command.new(self.name + " " + name).about(about))
+        return self.copy(orders: self.orders.appending(Order(name: name, about: about, spec: spec, action: action)))
+    }
+
+    /// Do what the arguments of this process say.
+    pub func run() -> Result<Void, Failure> { self.run(process.args().dropFirst(1)) }
+
+    /// Do what `args` say, which do not include the name of the program.
+    pub func run(_ args: [String]) -> Result<Void, Failure> {
+        for (at, order) in self.orders.enumerated() {
+            if self.orders.dropFirst(at + 1).contains(where: { other in other.name == order.name }) {
+                return .err(.failed("two commands are called \(order.name)"))
+            }
+        }
+        guard let name = args.first, name != "help", name != "--help", name != "-h" else {
+            print(self.help())
+            return .ok(())
+        }
+        guard let order = self.orders.first(where: { each in each.name == name }) else {
+            return .err(.usage("there is no command '\(name)'\n\n" + self.help()))
+        }
+        let given = order.spec.parseArgs(args.dropFirst(1)).mapError { e in Failure.usage(e.message() + "\n\n" + order.spec.helpText()) }?
+        if given.helpRequested {
+            print(order.spec.helpText())
+            return .ok(())
+        }
+        return order.action(given)
+    }
+
+    /// Every command with what it does.
+    pub func help() -> String {
+        let title = if self.about.isEmpty { self.name } else { self.name + ": " + self.about }
+        let rows = self.orders.map { order in ["  " + order.name, order.about] }
+        return title + "\n\nCommands:\n" + columns(rows) + "\n\nAdd --help to a command to see what it takes."
+    }
+}
+
+// Lines with every column as wide as its widest cell.
+func columns(_ rows: [[String]]) -> String {
+    var widths: [Int] = []
+    for row in rows {
+        for (at, cell) in row.enumerated() {
+            let width = cell.count
+            widths = if at < widths.count {
+                widths.replacing(at: at, with: widths[at].max(width))
+            } else {
+                widths.appending(width)
+            }
+        }
+    }
+    return rows.map { row in
+        var line = ""
+        for (at, cell) in row.enumerated() {
+            line = line + cell
+            if at < row.count - 1 { line = line + " ".repeating(widths[at] - cell.count + 2) }
+        }
+        return line
+    }.join("\n")
+}
