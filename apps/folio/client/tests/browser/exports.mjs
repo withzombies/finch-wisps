@@ -23,7 +23,7 @@ export const downloadingADocument = async (world) => {
   assert.equal((await exported(ada, "docx")).status, 200);
   await ada.click("Download, print or import");
   await until("the menu", () => ada.run(`document.querySelector("#downloads").matches(":popover-open")`));
-  assert.equal(await ada.run(`document.querySelectorAll("#downloads a[download]").length`), 4);
+  assert.equal(await ada.run(`document.querySelectorAll("#downloads a[download]").length`), 5);
 };
 
 export const versionsWithTables = async (world) => {

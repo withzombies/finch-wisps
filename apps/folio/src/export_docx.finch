@@ -14,6 +14,8 @@ let pageWidth = 600
 
 /// The text as it is written, and everything in it that is referred to by number.
 class DocxText {
+    /// Where comments begin and end.
+    let remarks: DocxRemarks
     var xml: [String] = []
     /// Link addresses, each once. The first is `link1`.
     var links: [String] = []
@@ -47,7 +49,7 @@ impl DocxText {
 
 func docxFile(_ draft: Draft) -> Result<[UInt8], ExportError> {
     let blank = Paragraph(content: [], style: [:])
-    let out = DocxText()
+    let out = DocxText(remarks: DocxRemarks.of(draft))
     var together: [Paragraph] = []
     var afterTable = false
     for block in draft.blocks {
@@ -68,18 +70,20 @@ func docxFile(_ draft: Draft) -> Result<[UInt8], ExportError> {
     }
     if together.isEmpty { together = [blank] }
     docxParagraphs(together, draft.pictures, pageWidth, false, out)
+    // Comments whose words are gone, or not in this file, are still worth reading.
+    if let stray = out.remarks.strays() { out.add("<w:p>" + stray + "</w:p>") }
     let document = [docxOpening].appending(contentsOf: out.xml)
         .appending(docxClosing)
         .join("")
     var files = [
-        ("[Content_Types].xml", docxContentTypes),
+        ("[Content_Types].xml", docxContentTypes(remarks: !draft.remarks.isEmpty)),
         ("_rels/.rels", docxRelations),
         ("docProps/core.xml", docxProperties(draft.title)),
         ("word/document.xml", document),
-        ("word/_rels/document.xml.rels", docxDocumentRelations(links: out.links, pictures: out.pictures, draft.pictures)),
+        ("word/_rels/document.xml.rels", docxDocumentRelations(links: out.links, pictures: out.pictures, draft.pictures, remarks: !draft.remarks.isEmpty)),
         ("word/styles.xml", docxStyles),
         ("word/numbering.xml", docxNumbering(out.numberedLists)),
-    ].map { file in (file.0, file.1.utf8.toArray()) }
+    ].appending(contentsOf: docxRemarkFiles(draft.remarks)).map { file in (file.0, file.1.utf8.toArray()) }
     for hash in out.pictures {
         if let picture = draft.pictures[hash] { files = files.appending(("word/media/" + pictureName(hash, picture), picture.data)) }
     }
@@ -150,8 +154,13 @@ func docxParagraphs(_ paragraphs: [Paragraph], _ pictures: [String: Picture], _ 
         }
         inNumbers = kind == .some("number")
         out.add("<w:p>" + docxParagraphStyle(paragraph, out.numberedLists))
-        for inline in paragraph.content { docxInline(inline, pictures, room, bold, out) }
-        out.add("</w:p>")
+        for inline in paragraph.content {
+            out.add(out.remarks.before())
+            docxInline(inline, pictures, room, bold, out)
+            out.add(out.remarks.after())
+        }
+        // The line break counts too, since a comment may be on that alone.
+        out.add(out.remarks.before() + out.remarks.after() + "</w:p>")
     }
 }
 

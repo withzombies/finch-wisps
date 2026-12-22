@@ -1,0 +1,156 @@
+// Comments in a Word document. The text says where each begins and ends, one
+// file holds the words, and another says which answers which and what is
+// resolved. An answer is a comment of its own on the same words.
+
+import datetime
+
+let wordSpace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+/// Counts through the text as it is written and says what to put between.
+/// A step is a run, a picture or the end of a paragraph.
+class DocxRemarks {
+    /// What begins before a step and what ends after it, as XML.
+    let starts: [Int: String]
+    let ends: [Int: String]
+    /// The marks of those that are nowhere in the text.
+    let lost: [String]
+    var step: Int = 0
+}
+
+impl DocxRemarks {
+    static func of(_ draft: Draft) -> DocxRemarks {
+        var first: [String: Int] = [:]
+        var last: [String: Int] = [:]
+        if !draft.remarks.isEmpty {
+            var step = 0
+            for attributes in steps(draft.blocks) {
+                for name in attributes.keys() {
+                    if !name.hasPrefix(commentPrefix) { continue }
+                    if first[name].isNone { first[name] = step }
+                    last[name] = step
+                }
+                step += 1
+            }
+        }
+        var starts: [Int: String] = [:]
+        var ends: [Int: String] = [:]
+        var lost: [String] = []
+        var id = 0
+        for remark in draft.remarks {
+            var open = ""
+            var close = ""
+            var marks = ""
+            for _ in remark.messages {
+                open += "<w:commentRangeStart w:id=\"\(id)\"/>"
+                close += "<w:commentRangeEnd w:id=\"\(id)\"/>"
+                marks += "<w:r><w:commentReference w:id=\"\(id)\"/></w:r>"
+                id += 1
+            }
+            let name = commentPrefix + remark.thread
+            if let from = first[name], let to = last[name] {
+                starts[from] = (starts[from] ?? "") + open
+                ends[to] = (ends[to] ?? "") + close + marks
+            } else {
+                lost = lost.appending(marks)
+            }
+        }
+        return DocxRemarks(starts: starts, ends: ends, lost: lost)
+    }
+
+    func before() -> String { self.starts[self.step] ?? "" }
+
+    func after() -> String {
+        self.step += 1
+        return self.ends[self.step - 1] ?? ""
+    }
+
+    func strays() -> String? {
+        if self.lost.isEmpty { return nil }
+        return .some("<w:r><w:rPr><w:i/></w:rPr><w:t>Comments on words that are not here:</w:t></w:r>" + self.lost.join(""))
+    }
+}
+
+// The attributes of each step, in the order in which docxFile writes them.
+func steps(_ blocks: [Block]) -> [[String: String]] {
+    var found: [[String: String]] = []
+    let blank = Paragraph(content: [], style: [:])
+    var afterTable = false
+    for block in blocks {
+        let paragraphs = match block {
+            case let .paragraph(paragraph) => [paragraph]
+            case let .table(table) => (if afterTable { [blank] } else { [] })
+                .appending(contentsOf: table.rows.flatMap { row in row.flatMap { cell in cell } })
+        }
+        afterTable = if case .table(_) = block { true } else { false }
+        for paragraph in paragraphs {
+            for inline in paragraph.content {
+                found = found.appending(match inline {
+                    case let .text(_, attributes) => attributes
+                    case let .image(_, attributes) => attributes
+                })
+            }
+            found = found.appending(paragraph.style)
+        }
+    }
+    return found
+}
+
+/// About how much the comments come to. A line is short to write and long in XML.
+func remarksHeft(_ remarks: [Remark]) -> Int {
+    remarks.flatMap { remark in remark.messages }.reduce(0) { total, said in
+        total + 600 + said.text.utf8.count + 100 * said.text.split(separator: "\n").count
+    }
+}
+
+/// Nothing at all when there are no comments.
+func docxRemarkFiles(_ remarks: [Remark]) -> [(String, String)] {
+    if remarks.isEmpty { return [] }
+    var words = [xmlStart, "<w:comments xmlns:w=\"\(wordSpace)\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\">"]
+    var states = [xmlStart, "<w15:commentsEx xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\">"]
+    var id = 0
+    for remark in remarks {
+        let parent = id
+        for said in remark.messages {
+            let name = xmlText(said.by.replacing("\n", with: " "))
+            words = words.appending("<w:comment w:id=\"\(id)\" w:author=\"\(name)\" w:date=\"\(wordDate(said.at))\" w:initials=\"\(xmlText(initials(said.by)))\">")
+            let lines = said.text.split(separator: "\n")
+            for (index, line) in lines.enumerated() {
+                // The last paragraph is what the other file knows it by.
+                let mark = if index == lines.count - 1 {
+                    " w14:paraId=\"\(paragraphName(id))\""
+                } else {
+                    ""
+                }
+                let pieces = line.split(separator: "\t").map { piece in "<w:t xml:space=\"preserve\">" + xmlText(piece) + "</w:t>" }
+                words = words.appending("<w:p\(mark)><w:r>" + pieces.join("<w:tab/>") + "</w:r></w:p>")
+            }
+            words = words.appending("</w:comment>")
+            let answers = if id == parent {
+                ""
+            } else {
+                " w15:paraIdParent=\"\(paragraphName(parent))\""
+            }
+            let done = if remark.resolved { "1" } else { "0" }
+            states = states.appending("<w15:commentEx w15:paraId=\"\(paragraphName(id))\"\(answers) w15:done=\"\(done)\"/>")
+            id += 1
+        }
+    }
+    return [
+        ("word/comments.xml", words.appending("</w:comments>").join("")),
+        ("word/commentsExtended.xml", states.appending("</w15:commentsEx>").join("")),
+    ]
+}
+
+// Eight hexadecimal digits, not zero and less than 80000000.
+func paragraphName(_ id: Int) -> String { f"{0x10000000 + id:08X}" }
+
+// A writer's clock can say anything, and Word wants a year of four digits.
+func wordDate(_ at: Int) -> String {
+    datetime.Instant.fromEpochMillis(at.max(0).min(253_402_300_799_000))
+        .toRfc3339()
+        .prefix(19) + "Z"
+}
+
+func initials(_ name: String) -> String {
+    name.split(separator: " ").filter { word in !word.isEmpty }.prefix(3).map { word in word.prefix(1) }.join("")
+}

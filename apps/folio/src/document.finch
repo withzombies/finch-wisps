@@ -313,7 +313,10 @@ impl Document {
     pub func contents() -> String { self.text.toString() }
 
     /// The document as it is now, for writing to a file.
-    pub func shown() -> Shown { Shown.forExport(self.text, claims(self.log.map { saved in saved.operation })) }
+    pub func shown(remarks: Bool = false) -> Shown {
+        let said = if remarks { remarksIn(self.text, self.people) } else { [] }
+        return Shown.forExport(self.text, claims(self.log.map { saved in saved.operation }), remarks: said)
+    }
 
     /// The log with its verdicts, which is the same on every server that has
     /// received the same. Read it outside this actor's turn, so that nobody

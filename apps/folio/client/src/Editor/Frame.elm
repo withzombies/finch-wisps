@@ -116,9 +116,9 @@ downloads { document, canWrite } =
     div []
         [ button [ type_ "button", class "tool", attribute "popovertarget" "downloads", attribute "aria-label" "Download, print or import", title "Download, print or import" ] [ Icon.view "download" ]
         , div [ id "downloads", class "popover downloads", attribute "popover" "" ]
-            (List.map file [ ( "docx", "Word document" ), ( "html", "Web page" ), ( "markdown", "Markdown" ), ( "text", "Plain text" ) ]
+            (List.map file [ ( "docx", "Word document with comments" ), ( "docx?comments=no", "Word document without comments" ), ( "html", "Web page" ), ( "markdown", "Markdown" ), ( "text", "Plain text" ) ]
                 ++ [ button [ type_ "button", class "menu-item", attribute "popovertarget" "downloads", onClick PrintPressed ] [ text "Print" ]
-                   , p [ class "fine" ] [ text "Open suggestions and comments are left out." ]
+                   , p [ class "fine" ] [ text "Open suggestions are left out." ]
                    ]
                 ++ (if canWrite then
                         [ button [ type_ "button", class "menu-item", attribute "popovertarget" "downloads", onClick ImportPressed ] [ text "Import a file…" ]

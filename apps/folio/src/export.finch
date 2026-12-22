@@ -44,6 +44,7 @@ pub struct Draft {
     pub let title: String
     pub let blocks: [Block]
     pub let pictures: [String: Picture]
+    pub let remarks: [Remark] = []
 }
 
 pub struct Exported {
@@ -81,7 +82,7 @@ func heft(of paragraph: Paragraph) -> Int {
 }
 
 pub func export(_ draft: Draft, as format: ExportFormat) -> Result<Exported, ExportError> {
-    if heft(draft.blocks) > maxExportHeft { return .err(.tooLarge) }
+    if heft(draft.blocks) + remarksHeft(draft.remarks) > maxExportHeft { return .err(.tooLarge) }
     let base = fileName(draft.title)
     return match format {
         case .html => .ok(Exported(name: base + ".html", contentType: "text/html; charset=utf-8", data: htmlFile(draft).utf8.toArray()))

@@ -195,3 +195,26 @@ export const notesInMarkdown = async (world) => {
   await give(ada, [file("notes.md", "A claim[^b] and[^a], not [^c].\n\n[^a]: Second *one*.\n\n    More.\n[^b]: First [link](https://x.test/)\ngoes on\n\n```\n[^d]: code\n```\n\nLast[^b]\n\n[^e]: Alone\n")]);
   await looks(ada, "A claim[1] and[2], not [^c].;[^d]: code;Last[1];Notes;[1] First link goes on;[2] Second one.;More.;[3] Alone");
 };
+
+export const commentsComeBackFromWord = async (world) => {
+  const ada = await writer(world);
+  await give(ada, [fullDocument()]);
+  await until("the file", async () => (await ada.text()).includes("Copyright us"));
+  await until("the comments", async () => (await ada.run(`document.querySelectorAll(".anchor").length`)) > 1);
+  const file = await download(ada, "docx");
+  const bare = await download(ada, "docx?comments=no");
+  const again = await writer(world, "cy", "Cy Twombly");
+  await give(again, [file]);
+  await until("the file again", async () => (await again.text()).includes("Copyright us"));
+  await again.click("Comments");
+  await until("the open comments", async () => (await remarks(again)).length === 2);
+  const [first] = await remarks(again);
+  assert.equal(first[0], "doubtful number");
+  assert.match(first[1], /^Cy Twombly\|Ada Lovelace, \d+ \w+ \d+:\nGrace Hopper, 1 March 2024/);
+  assert.equal(first.length, 3);
+  await again.sees("1 resolved");
+  const without = await writer(world, "di", "Di");
+  await give(without, [bare]);
+  await until("the bare file", async () => (await without.text()).includes("Copyright us"));
+  assert.equal(await without.run(`document.querySelectorAll(".anchor").length`), 0);
+};

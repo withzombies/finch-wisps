@@ -19,7 +19,13 @@ let docxClosing = """
 <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>
 """
 
-let docxContentTypes = """
+func docxContentTypes(remarks: Bool) -> String {
+    if !remarks { return docxPlainTypes }
+    let main = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    return docxPlainTypes.replacing("</Types>", with: "<Override PartName=\"/word/comments.xml\" ContentType=\"\(main).comments+xml\"/><Override PartName=\"/word/commentsExtended.xml\" ContentType=\"\(main).commentsExtended+xml\"/></Types>")
+}
+
+let docxPlainTypes = """
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -90,11 +96,14 @@ func docxProperties(_ title: String) -> String {
     return xmlStart + "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><dc:title>\(xmlText(title))</dc:title><dcterms:created xsi:type=\"dcterms:W3CDTF\">\(at)</dcterms:created></cp:coreProperties>"
 }
 
-func docxDocumentRelations(links: [String], pictures hashes: [String], _ pictures: [String: Picture]) -> String {
+func docxDocumentRelations(links: [String], pictures hashes: [String], _ pictures: [String: Picture], remarks: Bool) -> String {
     var parts = [
         xmlStart, "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
         "<Relationship Id=\"rId1\" Type=\"\(officeRelations)/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId2\" Type=\"\(officeRelations)/numbering\" Target=\"numbering.xml\"/>",
     ]
+    if remarks {
+        parts = parts.appending("<Relationship Id=\"rId3\" Type=\"\(officeRelations)/comments\" Target=\"comments.xml\"/><Relationship Id=\"rId4\" Type=\"http://schemas.microsoft.com/office/2011/relationships/commentsExtended\" Target=\"commentsExtended.xml\"/>")
+    }
     for (index, hash) in hashes.enumerated() {
         guard let picture = pictures[hash] else { continue }
         parts = parts.appending("<Relationship Id=\"picture\(index + 1)\" Type=\"\(officeRelations)/image\" Target=\"media/\(pictureName(hash, picture))\"/>")

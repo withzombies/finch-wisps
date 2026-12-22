@@ -184,3 +184,50 @@ func markdownNeighboursDoNotChangeEachOther() {
     let words = [run("ab", ["code": "on"]), run("c<d>", ["code": "on"]).copy(site: "t")]
     #expect(markdownFile(draft([words])) == "<code>ab</code><code>c\\<d\\></code>\n")
 }
+
+@Test
+func wordFilesHoldComments() {
+    let on = { (thread: String) -> [String: String] in ["comment:\(thread)": "on"] }
+    let said = { (by: String, at: Int, text: String) -> Said in Said(by: by, at: at, text: text) }
+    let whole = Draft(
+        title: "Plan", blocks: shown([
+            [run("a "), run("b", on("t1")), run("\n", on("t1")), run("c", on("t1")), run(" d\n")],
+            cell("x", "r1", "c1"), [run("y", on("t2")), run("\n", ["cell": "t/r1/c2"])],
+        ]), pictures: [:], remarks: [
+            Remark(thread: "t1", resolved: true, messages: [said("Ada <L>", 1_709_287_200_000, "Is & it?\nReally"), said("Lin", Int.max, "Yes")]),
+            Remark(thread: "t2", resolved: false, messages: [said("Lin", 0, "Hm")]),
+            Remark(thread: "t3", resolved: false, messages: [said("Lin", 0, "Gone")]),
+        ]
+    )
+    let files = export(whole, as: .docx).map { file in pieces(file.data) }.unwrapOr([:])
+    let body = files["word/document.xml"] ?? ""
+    let start = { (id: Int) -> String in "<w:commentRangeStart w:id=\"\(id)\"/>" }
+    let end = { (id: Int) -> String in "<w:commentRangeEnd w:id=\"\(id)\"/>" }
+    let text = { (words: String) -> String in "<w:r><w:t xml:space=\"preserve\">\(words)</w:t></w:r>" }
+    #expect(body.contains(text("a ") + start(0) + start(1) + text("b") + "</w:p><w:p>" + text("c") + end(0) + end(1)))
+    #expect(body.contains(start(2) + text("y") + end(2) + "<w:r><w:commentReference w:id=\"2\"/></w:r></w:p></w:tc>"))
+    #expect(body.contains("not here:</w:t></w:r><w:r><w:commentReference w:id=\"3\"/>") && !body.contains(start(3)))
+    let words = files["word/comments.xml"] ?? ""
+    #expect(words.contains("w:author=\"Ada &lt;L&gt;\" w:date=\"2024-03-01T10:00:00Z\" w:initials=\"A&lt;\""))
+    #expect(words.contains("Is &amp; it?") && words.contains("w:date=\"9999-12-31T23:59:59Z\""))
+    let states = files["word/commentsExtended.xml"] ?? ""
+    #expect(states.contains("w15:paraId=\"10000001\" w15:paraIdParent=\"10000000\" w15:done=\"1\"/>"))
+    #expect((files["[Content_Types].xml"] ?? "").contains("/word/comments.xml"))
+    // Without any there is no sign of them.
+    let plain = export(whole.copy(remarks: []), as: .docx).map { file in pieces(file.data) }.unwrapOr([:])
+    #expect(plain["word/comments.xml"].isNone && !(plain["word/document.xml"] ?? "").contains("w:comment"))
+    #expect(!(plain["[Content_Types].xml"] ?? "").contains("comments") && !(plain["word/_rels/document.xml.rels"] ?? "").contains("comments"))
+}
+
+@Test
+func remarksAreReadAsThePageReadsThem() {
+    let put = { (text: wisp_crdt.Text, key: String, value: String) -> wisp_crdt.Text in text.put(key, .some(value)).0 }
+    var text = wisp_crdt.Text.empty(site: "a")
+    text = put(text, "comment/t/b/9", #"{"text":"second","at":5,"edited":true}"#)
+    text = put(text, "comment/t/a/2", #"{"text":"first"}"#)
+    text = put(text, "comment/t/a/x", #"{"text":"no number"}"#)
+    text = put(text, "comment/u/a/3", "nonsense")
+    text = put(text, "resolved/t", "yes")
+    let lin = Person(id: "1", name: "lin", display: "Lin")
+    #expect(remarksIn(text, ["b": lin]) == [Remark(thread: "t", resolved: true, messages: [Said(by: "Someone", at: 0, text: "first"), Said(by: "Lin", at: 5, text: "second")])])
+}
