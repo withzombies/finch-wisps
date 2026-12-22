@@ -1,4 +1,4 @@
-module TablesTest exposing (suite)
+module TablesTest exposing (pastedTable, sample, sketch, suite)
 
 import Dict exposing (Dict)
 import Expect

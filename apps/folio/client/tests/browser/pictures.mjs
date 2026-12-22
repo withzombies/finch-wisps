@@ -123,9 +123,15 @@ export const picturesNeedPermission = async (world) => {
   const { ada, lin } = await pair(world, "commenter");
   await give(ada, [png("a.png", 30, 30)]);
   await loaded(lin, 1);
-  await give(lin, [png("b.png", 30, 30)]);
+  // From a commenter it is a suggestion, and from a reader nothing.
+  await give(lin, [png("b.png", 20, 30)]);
+  await looks(ada, "[30][20]");
+  assert.equal(await ada.run(`document.querySelector("ins .picture").width`), 20);
+  await changeRole(ada, "lin", "viewer");
+  await until("a page to read", () => lin.run(`document.querySelector(".text").contentEditable === "false"`));
+  await give(lin, [png("c.png", 10, 30)]);
   await sleep(200);
-  assert.equal(await outline(lin), "[30]");
+  assert.equal(await outline(lin), "[30][20]");
   const source = await lin.run(`document.querySelector(".picture").src`);
   const get = () => lin.run(`fetch(${JSON.stringify(source)}, { cache: "reload" }).then((reply) => reply.status)`);
   assert.equal(await get(), 200);

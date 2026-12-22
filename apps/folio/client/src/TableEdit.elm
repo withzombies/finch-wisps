@@ -1,10 +1,13 @@
-module TableEdit exposing (addBreaks, command, fill, insert)
+module TableEdit exposing (Step(..), addBreaks, breakRuns, command, fill, insert, placed, plan, planFill, planInsert)
 
 {-| Changing the shape of a table. Rows and columns have names that no one else
 will ever make, so two people adding rows at once get both.
 
 Removing a row leaves its line breaks and says in a record that it is gone. A
 row that someone was typing in at that moment comes back with their words.
+
+What a command would change is worked out first, as a `Step`. Editing carries it
+out here, and Suggest.Tables makes a proposal of it.
 
 -}
 
@@ -20,6 +23,56 @@ import Style exposing (Attributes)
 import Text exposing (Text)
 
 
+{-| What to change. `Grow` puts in `breaks`, which are positions in the document
+as it is, in order, and changes which cells are in the `heads`. `isEnding` says
+that the last paragraph was moved up, and that an empty one takes its place.
+`Hide` is about the `lines`, rows or columns, that `lost` cells are in.
+-}
+type Step
+    = Grow { heads : List ( Int, Maybe String ), breaks : List ( Int, Attributes ), caret : Maybe Int, isEnding : Bool }
+    | Hide Grid { lost : List Grid.Cell, left : List Grid.Cell, lines : List String, kind : String }
+    | Whole Grid
+    | Idle
+
+
+carryOut : String -> Range -> Step -> Text -> Edit
+carryOut site range step doc =
+    case step of
+        Grow { heads, breaks, caret, isEnding } ->
+            let
+                turn ( position, value ) ( current, done ) =
+                    Text.format site { position = position, count = 1, name = "head", value = value, grows = False } current
+                        |> Tuple.mapSecond (\operations -> done ++ operations)
+
+                ( turned, turning ) =
+                    List.foldl turn ( doc, [] ) heads
+
+                ( grown, growing ) =
+                    if List.isEmpty breaks then
+                        ( turned, [] )
+
+                    else
+                        addBreaks site breaks turned
+
+                ( plain, more ) =
+                    if isEnding then
+                        Rich.setParagraph site (Text.drawing grown).size Dict.empty grown
+
+                    else
+                        ( grown, [] )
+            in
+            { doc = plain, operations = turning ++ growing ++ more, selection = Maybe.map (\at -> { from = at, to = at }) caret }
+
+        Hide grid lines ->
+            hide site grid lines range doc
+
+        Whole grid ->
+            deleteTable site grid doc
+
+        Idle ->
+            { doc = doc, operations = [], selection = Nothing }
+
+
 {-| Put line breaks with these attributes in, each at a position in the document
 as it is now. They must be in order.
 
@@ -30,8 +83,32 @@ have the same place to follow as the new line breaks, so those take greater ids.
 addBreaks : String -> List ( Int, Attributes ) -> Text -> ( Text, List Operation )
 addBreaks site breaks doc =
     let
-        -- Neighbours go in as one piece, so that rows added by two people at
-        -- the same place never get mixed up.
+        insertRun ( position, count ) ( current, done ) =
+            Text.splice site { position = position, removed = 0, inserted = String.repeat count "\n" } current
+                |> Tuple.mapSecond (\operations -> done ++ operations)
+
+        ( longer, inserting ) =
+            List.foldl insertRun ( Text.leap doc, [] ) (breakRuns breaks)
+
+        ( styled, styling ) =
+            Style.match site Style.everyName { wanted = placed breaks, ending = Nothing } longer
+    in
+    ( styled, inserting ++ styling )
+
+
+{-| Where the breaks will be once all of them are in.
+-}
+placed : List ( Int, Attributes ) -> List Style.Wanted
+placed =
+    List.indexedMap (\index ( position, attributes ) -> { position = position + index, size = 1, attributes = attributes })
+
+
+{-| Neighbours go in as one piece, so that rows added by two people at the same
+place never get mixed up. The last piece comes first.
+-}
+breakRuns : List ( Int, Attributes ) -> List ( Int, Int )
+breakRuns breaks =
+    let
         add ( position, _ ) runs =
             case runs of
                 ( at, count ) :: earlier ->
@@ -43,21 +120,8 @@ addBreaks site breaks doc =
 
                 [] ->
                     [ ( position, 1 ) ]
-
-        insertRun ( position, count ) ( current, done ) =
-            Text.splice site { position = position, removed = 0, inserted = String.repeat count "\n" } current
-                |> Tuple.mapSecond (\operations -> done ++ operations)
-
-        ( longer, inserting ) =
-            List.foldl insertRun ( Text.leap doc, [] ) (List.foldl add [] breaks)
-
-        wanted =
-            List.indexedMap (\index ( position, attributes ) -> { position = position + index, size = 1, attributes = attributes }) breaks
-
-        ( styled, styling ) =
-            Style.match site Style.everyName { wanted = wanted, ending = Nothing } longer
     in
-    ( styled, inserting ++ styling )
+    List.foldl add [] breaks
 
 
 cellMark : Bool -> Address -> Attributes
@@ -77,6 +141,11 @@ cellMark header address =
 -}
 insert : String -> Range -> { rows : Int, columns : Int } -> Text -> Edit
 insert site range size doc =
+    carryOut site range (planInsert site range size doc) doc
+
+
+planInsert : String -> Range -> { rows : Int, columns : Int } -> Text -> Step
+planInsert site range size doc =
     let
         drawing =
             Text.drawing doc
@@ -107,48 +176,40 @@ insert site range size doc =
 
             else
                 ( paragraph.end + 1, [], [] )
-
-        ( done, operations ) =
-            addBreaks site (List.map (Tuple.pair position) (above ++ cells ++ below)) doc
-
-        ( plain, more ) =
-            if List.isEmpty above then
-                ( done, [] )
-
-            else
-                Rich.setParagraph site (Text.drawing done).size Dict.empty done
-
-        caret =
-            position + List.length above
     in
     if Grid.at range.from doc /= Nothing then
-        nothing doc
+        Idle
 
     else
-        { doc = plain, operations = operations ++ more, selection = Just { from = caret, to = caret } }
-
-
-nothing : Text -> Edit
-nothing doc =
-    { doc = doc, operations = [], selection = Nothing }
+        Grow
+            { heads = []
+            , breaks = List.map (Tuple.pair position) (above ++ cells ++ below)
+            , caret = Just (position + List.length above)
+            , isEnding = not (List.isEmpty above)
+            }
 
 
 command : String -> Range -> Command -> Text -> Edit
 command site range wanted doc =
+    carryOut site range (plan site range wanted doc) doc
+
+
+plan : String -> Range -> Command -> Text -> Step
+plan site range wanted doc =
     case Grid.at range.from doc of
         Nothing ->
-            nothing doc
+            Idle
 
         Just grid ->
             case Grid.picked { range | to = min range.to (grid.end - 1) } grid of
                 Nothing ->
-                    nothing doc
+                    Idle
 
                 Just rectangle ->
                     change site range grid rectangle wanted doc
 
 
-change : String -> Range -> Grid -> Rectangle -> Command -> Text -> Edit
+change : String -> Range -> Grid -> Rectangle -> Command -> Text -> Step
 change site range grid rectangle wanted doc =
     let
         first =
@@ -189,46 +250,45 @@ change site range grid rectangle wanted doc =
 
         DeleteRows ->
             if List.length rectangle.rows == List.length grid.rows then
-                deleteTable site grid doc
+                Whole grid
 
             else
-                hide site grid (\cell -> List.member cell.row rectangle.rows) rectangle.rows range doc
+                losing grid (\cell -> List.member cell.row rectangle.rows) rectangle.rows "row"
 
         DeleteColumns ->
             if List.length rectangle.columns == List.length grid.columns then
-                deleteTable site grid doc
+                Whole grid
 
             else
-                hide site grid (\cell -> List.member cell.column rectangle.columns) rectangle.columns range doc
+                losing grid (\cell -> List.member cell.column rectangle.columns) rectangle.columns "column"
 
         DeleteTable ->
-            deleteTable site grid doc
+            Whole grid
 
         HeaderRow ->
             let
-                top =
-                    first grid.rows
+                value =
+                    if grid.header then
+                        Nothing
 
-                turn cell ( current, done ) =
-                    Text.format site
-                        { position = cell.paragraph.end
-                        , count = 1
-                        , name = "head"
-                        , value =
-                            if grid.header then
-                                Nothing
-
-                            else
-                                Just "on"
-                        , grows = False
-                        }
-                        current
-                        |> Tuple.mapSecond (\operations -> done ++ operations)
-
-                ( done_, all ) =
-                    List.foldl turn ( doc, [] ) (List.filter (\cell -> cell.row == top) grid.cells)
+                    else
+                        Just "on"
             in
-            { doc = done_, operations = all, selection = Nothing }
+            Grow
+                { heads = List.filter (\cell -> cell.row == first grid.rows) grid.cells |> List.map (\cell -> ( cell.paragraph.end, value ))
+                , breaks = []
+                , caret = Nothing
+                , isEnding = False
+                }
+
+
+losing : Grid -> (Grid.Cell -> Bool) -> List String -> String -> Step
+losing grid isGone lines kind =
+    let
+        ( lost, left ) =
+            List.partition isGone (List.filter (\cell -> List.member cell.row grid.rows && List.member cell.column grid.columns) grid.cells)
+    in
+    Hide grid { lost = lost, left = left, lines = lines, kind = kind }
 
 
 after : String -> List String -> Maybe String
@@ -252,7 +312,7 @@ before name list =
 
 {-| `below` is the row that will follow. If it was the header, the new row is.
 -}
-addRow : String -> Range -> Grid -> Int -> String -> Text -> Edit
+addRow : String -> Range -> Grid -> Int -> String -> Text -> Step
 addRow site range grid position below doc =
     let
         row =
@@ -275,21 +335,12 @@ addRow site range grid position below doc =
                 )
                 grid.columns
 
-        ( demoted, demoting ) =
+        heads =
             if isHeader then
-                List.foldl
-                    (\cell ( current, done ) ->
-                        Text.format site { position = cell.paragraph.end, count = 1, name = "head", value = Nothing, grows = False } current
-                            |> Tuple.mapSecond (\operations -> done ++ operations)
-                    )
-                    ( doc, [] )
-                    (List.filter (\cell -> cell.row == below) grid.cells)
+                List.filter (\cell -> cell.row == below) grid.cells |> List.map (\cell -> ( cell.paragraph.end, Nothing ))
 
             else
-                ( doc, [] )
-
-        ( done_, adding ) =
-            addBreaks site breaks demoted
+                []
 
         -- The caret stays in its column. The new cells are one break each.
         caret =
@@ -300,15 +351,15 @@ addRow site range grid position below doc =
                 Nothing ->
                     position
     in
-    { doc = done_, operations = demoting ++ adding, selection = Just { from = caret, to = caret } }
+    Grow { heads = heads, breaks = breaks, caret = Just caret, isEnding = False }
 
 
-addColumn : String -> Range -> Grid -> String -> Maybe String -> Text -> Edit
+addColumn : String -> Range -> Grid -> String -> Maybe String -> Text -> Step
 addColumn site range grid left right doc =
     case Names.between ((Names.make site doc).tail 0) left right of
         Just column ->
             if List.length grid.names >= 50 then
-                nothing doc
+                Idle
 
             else
                 let
@@ -325,29 +376,23 @@ addColumn site range grid left right doc =
                             grid.rows
                             |> List.sortBy Tuple.first
 
-                    ( done_, operations ) =
-                        addBreaks site (List.map (Tuple.mapSecond Tuple.second) spots) doc
-
                     caret =
                         List.indexedMap (\index ( position, ( row, _ ) ) -> ( row, position + index )) spots
                             |> List.filter (Tuple.first >> (==) here)
                             |> List.head
-                            |> Maybe.map (\( _, position ) -> { from = position, to = position })
+                            |> Maybe.map Tuple.second
                 in
-                { doc = done_, operations = operations, selection = caret }
+                Grow { heads = [], breaks = List.map (Tuple.mapSecond Tuple.second) spots, caret = caret, isEnding = False }
 
         Nothing ->
-            nothing doc
+            Idle
 
 
 {-| Empty some cells and record that their row or column is gone.
 -}
-hide : String -> Grid -> (Grid.Cell -> Bool) -> List String -> Range -> Text -> Edit
-hide site grid isGone lines range doc =
+hide : String -> Grid -> { a | lost : List Grid.Cell, left : List Grid.Cell, lines : List String } -> Range -> Text -> Edit
+hide site grid { lost, left, lines } range doc =
     let
-        ( lost, left ) =
-            List.partition isGone (List.filter (\cell -> List.member cell.row grid.rows && List.member cell.column grid.columns) grid.cells)
-
         cleared =
             List.foldr
                 (\{ paragraph } state -> Cut.dropText site { from = paragraph.start, to = paragraph.end } state)
@@ -396,20 +441,27 @@ that `near` is in, because a table that was cut in two has its name twice.
 -}
 fill : String -> Int -> String -> Text -> Edit
 fill site near mark doc =
+    carryOut site { from = near, to = near } (planFill near mark doc) doc
+
+
+planFill : Int -> String -> Text -> Step
+planFill near mark doc =
     case Maybe.map2 Tuple.pair (Content.address mark) (Grid.at near doc) of
         Just ( address, grid ) ->
             let
                 position =
                     Grid.spot address.row address.column grid
-
-                ( done, operations ) =
-                    addBreaks site [ ( position, cellMark (grid.header && List.head grid.rows == Just address.row) address ) ] doc
             in
             if address.table == grid.table && List.member address.row grid.rows && List.member address.column grid.columns then
-                { doc = done, operations = operations, selection = Just { from = position, to = position } }
+                Grow
+                    { heads = []
+                    , breaks = [ ( position, cellMark (grid.header && List.head grid.rows == Just address.row) address ) ]
+                    , caret = Just position
+                    , isEnding = False
+                    }
 
             else
-                nothing doc
+                Idle
 
         Nothing ->
-            nothing doc
+            Idle

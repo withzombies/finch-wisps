@@ -15,8 +15,8 @@
 //    mark is accepting, which takes an editor.
 // 3. Delete text that is still proposed in their name. If an editor accepted it
 //    earlier in the log, even on another server, it stays.
-// 4. Give such text a look or a cell with a mark that ends on it, unless someone
-//    else has written inside it.
+// 4. Give such text a look or a cell, or make a picture of it, with a mark that
+//    ends on it, unless someone else has written inside it.
 // 5. Propose a removal or a change of look for any text.
 
 import wisp_crdt
@@ -62,9 +62,9 @@ func maySuggest(_ change: wisp_crdt.Change) -> Bool {
     }
 }
 
-// New text may say which cell it is in, but pictures cannot be suggested.
+// New text may also be a picture, or say which cell it is in.
 func isLook(_ name: String, _ value: String?) -> Bool {
-    isFormat(name) || (["cell", "head"].contains(name) && isContentMark(name, value) == .some(true))
+    isFormat(name) || isContentMark(name, value) == .some(true)
 }
 
 func stretch(_ from: wisp_crdt.Edge, _ to: wisp_crdt.Edge) -> Stretch? {

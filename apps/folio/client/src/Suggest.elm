@@ -7,8 +7,8 @@ which makes the same changes outright.
   - Deleting one's own proposed text really deletes it.
   - Text typed beside one's own open suggestion joins it, so that a replaced
     word is one suggestion and not two.
-  - Pictures and tables are changed outright or not at all. The words in a cell
-    are like any others, but a line break that ends a cell stays.
+  - The words in a cell are like any others, but a line break that ends a cell
+    stays. Suggest.Tables proposes changes to the shape of a table.
   - Every mark ends on the characters it is about, since the server refuses one
     from a commenter that reaches further.
 
@@ -18,11 +18,15 @@ import Claims exposing (Kind(..), Shown, markName, shown, within)
 import Dict exposing (Dict)
 import Grid
 import Look exposing (Range, inlineOnly, linkAround, look, paragraphAt, selected)
+import Names
 import Operation exposing (CharId, Operation, advance, scalars)
 import Rich exposing (Action(..), Edit, Pasted, indentedBy)
 import Style exposing (Attributes)
 import Suggest.Mark exposing (Author, markAll, markOver, ours)
 import Suggest.Restyle exposing (Target(..), breakOf, propose)
+import Suggest.Tables
+import TableEdit
+import Tables
 import Text exposing (Text)
 
 
@@ -38,10 +42,7 @@ limit =
 -}
 refusal : Range -> Action -> Text -> Maybe String
 refusal range action doc =
-    if isContent action then
-        Just "Pictures and tables cannot be changed as a suggestion. Switch to editing, or ask someone who can edit."
-
-    else if isTooMuch range (shown (Claims.read (Text.marks doc)) (Text.drawing doc)) then
+    if isTooMuch (reach range action doc) (shown (Claims.read (Text.marks doc)) (Text.drawing doc)) then
         Just "That is too much to suggest at once. Select less of the text."
 
     else
@@ -53,26 +54,16 @@ isTooMuch range parts =
     List.length (within range parts) > limit
 
 
-isContent : Action -> Bool
-isContent action =
-    case action of
-        SetPicture _ ->
-            True
-
-        InsertTable _ ->
-            True
-
-        Table _ ->
-            True
-
-        FillCell _ ->
-            True
-
-        Set name _ ->
-            Style.isContent name
+{-| Deleting part of a table may concern all of it.
+-}
+reach : Range -> Action -> Text -> Range
+reach range action doc =
+    case ( action, Grid.at range.from doc ) of
+        ( Table _, Just grid ) ->
+            { from = grid.start, to = grid.end }
 
         _ ->
-            False
+            range
 
 
 {-| The parts of a selection that a command is about: the chosen cells of a
@@ -135,10 +126,13 @@ perform author typing range action doc =
         write pasted =
             insert author typing range ranges pasted parts doc
 
+        shape step =
+            Suggest.Tables.carryOut author parts step doc
+
         unchanged =
             { doc = doc, operations = [], selection = Nothing }
     in
-    if isTooMuch range parts then
+    if isTooMuch (reach range action doc) parts then
         unchanged
 
     else
@@ -213,8 +207,20 @@ perform author typing range action doc =
                         ( Nothing, Nothing ) ->
                             unchanged
 
-            _ ->
-                unchanged
+            SetPicture { alt, width } ->
+                inside ranges parts
+                    |> List.filter (.attributes >> Dict.member "image")
+                    |> List.map (\part -> ( Over part, Dict.fromList [ ( "alt", alt ), ( "width", width ) ] ))
+                    |> (\targets -> propose author targets doc)
+
+            InsertTable size ->
+                shape (TableEdit.planInsert author.site range size doc)
+
+            Table command ->
+                shape (TableEdit.plan author.site range command doc)
+
+            FillCell mark ->
+                shape (TableEdit.planFill range.from mark doc)
 
 
 inside : List Range -> List Shown -> List Shown
@@ -309,15 +315,19 @@ insert author typing range ranges writing parts doc =
         at =
             struck.at
 
+        -- Of several cells the first is written in, wherever the selection began.
+        first_ =
+            List.head ranges |> Maybe.withDefault range
+
         paragraph =
-            paragraphAt range.from (Text.drawing doc)
+            paragraphAt first_.from (Text.drawing doc)
 
         runs =
             case writing of
                 Typed text ->
                     let
                         look_ =
-                            Dict.foldl (\name value -> Dict.update name (always value)) (surrounding range paragraph.start parts) typing
+                            Dict.foldl (\name value -> Dict.update name (always value)) (surrounding first_ paragraph.start parts) typing
                     in
                     List.map
                         (\piece ->
@@ -333,10 +343,21 @@ insert author typing range ranges writing parts doc =
                         (pieces text)
 
                 Copied pasted ->
-                    joinFirst (range.from > paragraph.start) paragraph.attributes (List.map textOnly pasted.runs)
+                    -- Words to be replaced are still there, before `at`.
+                    Tables.fitted (Names.make author.site doc) paragraph at pasted
+                        |> .runs
+                        |> List.map honest
+                        |> joinFirst (first_.from > paragraph.start) paragraph.attributes
 
         ( longer, inserting ) =
-            Text.splice author.site { position = at, removed = 0, inserted = String.concat (List.map .text runs) } struck.doc
+            Text.splice author.site
+                { position = at, removed = 0, inserted = String.concat (List.map .text runs) }
+                (if List.any (.attributes >> Dict.member "cell") runs then
+                    Text.leap struck.doc
+
+                 else
+                    struck.doc
+                )
 
         size =
             List.sum (List.map (.text >> scalars) runs)
@@ -369,11 +390,15 @@ pieces text =
     String.split "\n" text |> List.intersperse "\n" |> List.filter ((/=) "")
 
 
-{-| Pasted text without its pictures and tables.
+{-| Only the character for a picture is one, and only when it says which.
 -}
-textOnly : Run -> Run
-textOnly run =
-    { text = String.replace "￼" "" run.text, attributes = Dict.filter (\name _ -> not (Style.isContent name)) run.attributes }
+honest : Run -> Run
+honest run =
+    if Dict.member "image" run.attributes && String.replace "￼" "" run.text == "" then
+        run
+
+    else
+        { text = String.replace "￼" "" run.text, attributes = Dict.filter (\name _ -> not (List.member name [ "image", "alt", "width" ])) run.attributes }
 
 
 {-| The first pasted line continues the paragraph it lands in.

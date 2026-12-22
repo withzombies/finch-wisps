@@ -123,9 +123,8 @@ class FolioEditor extends HTMLElement {
     const { focusNode, isCollapsed } = getSelection();
     const blank = isCollapsed && (focusNode?.closest ? focusNode : focusNode?.parentElement)?.closest("[data-cell]");
     const block = blank && this.shown.blocks.find((each) => each.table && each.element.contains(blank));
-    // Whoever may only suggest cannot change a table, and this would.
-    if (block && this.kind === "edit") this.makeCell(block, blank.dataset.cell);
-    return !block || this.kind === "edit";
+    if (block && this.kind !== "read") this.makeCell(block, blank.dataset.cell);
+    return !block || this.kind !== "read";
   }
 
   // The position says which table, since one that was cut in two has its name twice.
@@ -214,7 +213,7 @@ class FolioEditor extends HTMLElement {
   // Put something in where it was meant to go. The caret comes along only if it
   // is still there.
   insertAt(at, pasted) {
-    if (this.kind !== "edit" || !this.shown) return false;
+    if (this.kind === "read" || !this.shown) return false;
     const { from, to } = this.range();
     this.intend(from === at && to === at ? "paste" : "drop", { from: at, to: at }, pasted);
     return true;
@@ -228,7 +227,7 @@ class FolioEditor extends HTMLElement {
     const { block, at } = here;
     const next = block.cells[at + step];
     const missing = next ? !next.paragraphs.length : true;
-    if (missing && (this.kind !== "edit" || (!next && step < 0))) return;
+    if (missing && (this.kind === "read" || (!next && step < 0))) return;
     if (!next) this.intend("next-row", this.range());
     else if (!next.paragraphs.length) this.makeCell(block, next.address);
     else {
@@ -415,12 +414,7 @@ class FolioEditor extends HTMLElement {
     const files = [...data.files].filter((file) => file.type.startsWith("image/"));
     // Copying a picture gives both the file and some HTML around its address.
     const isPicture = files.length && !pasted.runs.some((run) => (run.text !== imageChar || run.attributes.image) && run.text.trim());
-    if (this.kind === "suggest" && (isPicture || pasted.runs.some((run) => run.source))) {
-      this.uploads.tell("Pictures cannot be suggested. Ask someone who can edit to add them.");
-      if (isPicture) return;
-      pasted.runs = pasted.runs.filter((run) => !run.source);
-      if (pasted.runs.length) this.intend("paste", range, pasted);
-    } else if (isPicture || pasted.runs.some((run) => run.source)) {
+    if (isPicture || pasted.runs.some((run) => run.source)) {
       if (isPicture) this.uploads.addFiles(files, range); else this.uploads.addText(pasted, range);
     } else if (paragraphs.length) this.intend("paste", range, pasted);
     else {

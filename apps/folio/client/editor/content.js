@@ -80,7 +80,7 @@ class Content {
       else runs.push({ text, key, attributes });
     };
     const end = (attributes) => {
-      const style = { block: attributes.block, align: attributes.align, indent: attributes.indent, cell: attributes.cell, head: attributes.head, suggested: suggestionsIn(attributes), restyled: attributes["change:restyled"] };
+      const style = { block: attributes.block, align: attributes.align, indent: attributes.indent, cell: attributes.cell, head: attributes.head, suggested: suggestionsIn(attributes), restyled: attributes["change:restyled"], gone: attributes.gone };
       const key = JSON.stringify(style) + runs.map((run) => `\u0001${run.key}\u0002${run.text}`).join("");
       this.paragraphs.push({ start, size, runs, style, key, element: null, nodes: [] });
       start += size + 1;
@@ -92,7 +92,7 @@ class Content {
       const lines = text.split("\n");
       lines.forEach((line, index) => { add(line, key, attributes); if (index < lines.length - 1) end(attributes); });
     }
-    end({ ...ending, cell: undefined, head: undefined });
+    end({ ...ending, cell: undefined, head: undefined, gone: undefined });
     this.size = start - 1;
     this.blocks = layOut(this.paragraphs, new Set(gone));
     this.drawn = inLists(this.blocks);

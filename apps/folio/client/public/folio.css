@@ -235,6 +235,13 @@ folio-editor { display: block; }
 .text :is(.break-insert, .break-delete):has(> br) { position: relative; }
 .text :is(.break-insert, .break-delete):has(> br)::after { position: absolute; top: 0; left: 0.2em; }
 .text .break-format { outline: 1px dashed var(--peer); outline-offset: 0.2em; }
+/* A cell is proposed as a whole, so the line break that ends it does not show. */
+.grid :is(.proposed-insert, .proposed-delete) { --peer: var(--quiet); border-style: dashed; border-width: 2px; }
+.grid .proposed-insert { background: color-mix(in srgb, var(--act) 8%, transparent); }
+.grid .proposed-delete { background: repeating-linear-gradient(-45deg, transparent 0 0.5em, var(--well) 0.5em 1em); text-decoration: line-through; }
+.grid .proposed-insert > :last-child.break-insert::after, .grid .proposed-insert > .list:last-child > :last-child.break-insert::after { content: none; }
+.grid .proposed-delete .break-format { outline: none; }
+.text :is(ins, del, span).suggested:has(> .picture) { outline: 2px dashed var(--peer); }
 .color-red { color: var(--red); } .color-orange { color: var(--orange); } .color-green { color: var(--green); } .color-blue { color: var(--blue); } .color-purple { color: var(--purple); } .color-gray { color: var(--gray); }
 .text .highlight-red, .highlight-red .swatch-sample { background: var(--red-wash); } .text .highlight-orange, .highlight-orange .swatch-sample { background: var(--orange-wash); } .text .highlight-green, .highlight-green .swatch-sample { background: var(--green-wash); }
 .text .highlight-blue, .highlight-blue .swatch-sample { background: var(--blue-wash); } .text .highlight-purple, .highlight-purple .swatch-sample { background: var(--purple-wash); } .text .highlight-gray, .highlight-gray .swatch-sample { background: var(--gray-wash); }

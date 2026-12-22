@@ -44,7 +44,7 @@ colours =
 
 
 {-| Whether an attribute says what is there, a picture or a cell, and not how it
-looks. Those cannot be suggested.
+looks.
 -}
 isContent : String -> Bool
 isContent name =

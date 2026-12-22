@@ -1,4 +1,4 @@
-module Suggest.Restyle exposing (Target(..), breakOf, propose)
+module Suggest.Restyle exposing (Target(..), breakOf, propose, proposeAs)
 
 {-| Proposing how text should look, without changing how it does.
 -}
@@ -31,7 +31,19 @@ breakOf paragraph parts =
 there. Asking for the look that is there already takes our proposal back.
 -}
 propose : Author -> List ( Target, Claims.Change ) -> Text -> Edit
-propose author targets doc =
+propose =
+    proposeIn Nothing
+
+
+{-| The same as a part of one suggestion.
+-}
+proposeAs : String -> Author -> List ( Target, Claims.Change ) -> Text -> Edit
+proposeAs =
+    proposeIn << Just
+
+
+proposeIn : Maybe String -> Author -> List ( Target, Claims.Change ) -> Text -> Edit
+proposeIn given author targets doc =
     let
         board =
             Claims.read (Text.marks doc)
@@ -59,14 +71,11 @@ propose author targets doc =
                 Nothing
 
         name =
-            case ( ours author [ Formatting ] covered, ending ) of
-                ( Just known, _ ) ->
+            case List.filterMap identity [ given, ours author [ Formatting ] covered, ending ] of
+                known :: _ ->
                     known
 
-                ( Nothing, Just known ) ->
-                    known
-
-                ( Nothing, Nothing ) ->
+                [] ->
                     ours author [ Insertion ] covered |> Maybe.withDefault (Claims.newName author.site doc)
 
         mark =

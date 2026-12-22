@@ -97,6 +97,9 @@ const drawTable = (block, old, spoiled) => {
       if (tag === "th") cell.element.scope = "col";
       if (!known?.paragraphs.length) cell.element.replaceChildren();
       drawBlocks(cell.element, known?.drawn ?? [], cell.drawn, spoiled);
+      // Its last line break stands for the cell.
+      cell.element.classList.toggle("proposed-insert", Boolean(cell.paragraphs[cell.paragraphs.length - 1]?.style.suggested?.insert));
+      cell.element.classList.toggle("proposed-delete", cell.paragraphs.some((paragraph) => paragraph.style.gone));
       if (!cell.paragraphs.length) {
         // Nobody has made this cell yet. Going there does.
         cell.element.dataset.cell = cell.address;

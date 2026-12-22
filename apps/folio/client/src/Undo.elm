@@ -19,7 +19,6 @@ import Proposed
 import Set exposing (Set)
 import Style
 import Text exposing (Text)
-import Text.Block as Block
 
 
 {-| To reverse a step, delete `erase`, bring back `return` and cancel `marks`,
@@ -458,7 +457,7 @@ patch by fresh state doc =
                 pieces
     in
     (if by.strictly then
-        Style.matchWith (exactly by.site fresh)
+        Style.matchWith (Proposed.exactly by.site fresh)
 
      else
         Style.match by.site
@@ -466,20 +465,6 @@ patch by fresh state doc =
         (Style.everyName ++ comments)
         { wanted = List.reverse reversed, ending = Just ending }
         doc
-
-
-{-| Set an attribute on the characters of `fresh` alone, with marks that end on
-them.
--}
-exactly : String -> List Span -> { a | from : Int, to : Int, name : String, value : Maybe String } -> Text -> ( Text, List Operation )
-exactly site fresh { from, to, name, value } doc =
-    List.foldl
-        (\{ start, length } ( current, done ) ->
-            Text.mark site { from = Before start, to = After (advance (length - 1) start), name = name, value = value } current
-                |> Tuple.mapSecond (\more -> done ++ more)
-        )
-        ( doc, [] )
-        (Block.spans from (to - from) (Text.blocks doc) |> List.concatMap (\span -> List.filterMap (overlap span) fresh))
 
 
 {-| Make the suggestions what they ought to be, as `patch` does for looks.

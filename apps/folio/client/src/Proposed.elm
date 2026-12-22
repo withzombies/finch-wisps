@@ -1,4 +1,4 @@
-module Proposed exposing (lawful, match, stillProposed)
+module Proposed exposing (exactly, lawful, match, stillProposed)
 
 {-| What someone who may only suggest can do to a document, matching
 `permitsBatch` in src/suggestions.finch, and how undo puts suggestions back.
@@ -12,6 +12,7 @@ import Dict exposing (Dict)
 import Operation exposing (Edge(..), Operation, Span, advance, scalars)
 import Style
 import Text exposing (Text)
+import Text.Block as Block
 
 
 {-| Whether the server would take all of these from someone with a role. From a
@@ -34,7 +35,7 @@ lawful role mine doc operations =
 
                         ( Nothing, Before low, After high ) ->
                             -- The look of new text.
-                            (List.member mark.name Style.everyName && not (List.member mark.name [ "image", "alt", "width" ]))
+                            List.member mark.name Style.everyName
                                 && (low.site == high.site)
                                 && List.any (holds { start = low, length = high.counter - low.counter + 1 }) (join inserted)
 
@@ -96,6 +97,20 @@ lawful role mine doc operations =
         && List.all fits others
         && (join inserted == join claimed)
         && List.all (\span -> List.any (holds span) open) (join deleted)
+
+
+{-| Set an attribute on the characters of `fresh` alone, with marks that end on
+them.
+-}
+exactly : String -> List Span -> { a | from : Int, to : Int, name : String, value : Maybe String } -> Text -> ( Text, List Operation )
+exactly site fresh { from, to, name, value } doc =
+    List.foldl
+        (\{ start, length } ( current, done ) ->
+            Text.mark site { from = Before start, to = After (advance (length - 1) start), name = name, value = value } current
+                |> Tuple.mapSecond (\more -> done ++ more)
+        )
+        ( doc, [] )
+        (Block.spans from (to - from) (Text.blocks doc) |> List.concatMap (\span -> List.filterMap (overlap span) fresh))
 
 
 {-| Characters that suggestions of ours propose, deleted ones included.

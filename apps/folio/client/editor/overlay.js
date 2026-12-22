@@ -44,7 +44,8 @@ class FolioOverlay extends HTMLElement {
       each.classList.remove(...[...each.classList].filter((name) => name.startsWith("peer-")));
       if (people.length) each.classList.add(`peer-${people[0].colour}`);
       each.classList.toggle("active", here.includes(active));
-      const what = each.localName === "ins" ? "add this" : each.localName === "del" ? "delete this" : each.localName === "span" ? "change how this looks" : "change this paragraph";
+      const cell = each.closest("td, th");
+      const what = each.classList.contains("break-insert") && cell?.classList.contains("proposed-insert") ? "add this cell" : each.classList.contains("break-format") && cell?.classList.contains("proposed-delete") ? "delete this cell" : each.localName === "ins" ? "add this" : each.localName === "del" ? "delete this" : each.localName === "span" ? "change how this looks" : "change this paragraph";
       if (people.length) each.title = `${[...new Set(people.map(({ name }) => name))].join(" and ")} suggested to ${what}`; else each.removeAttribute("title");
     }
     const { shown } = this.editor;

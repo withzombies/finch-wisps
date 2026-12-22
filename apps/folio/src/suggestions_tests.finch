@@ -405,3 +405,32 @@ func manySuggestionsAreCheckedQuickly() {
     #expect(wouldCount([cut], as: .commenter, after: history))
     #expect(now() - began < 3_000)
 }
+
+@Test
+func aCommenterMaySuggestPicturesAndCells() {
+    guard let desk = desk() else {
+        #expect(false)
+        return
+    }
+    let first = desk.next()
+    let insert = desk.named(desk.lin, "insert")
+    let mine = { (name: String, value: String) -> Craft in desk.over(desk.lin, first, first, name, .some(value)) }
+    let claimed = { (more: [Craft]) -> [Craft] in
+        [insertion("\u{fffc}", after: .some(desk.at(desk.ada, 2))), desk.over(desk.lin, first, first, insert, .some("1"))].appending(contentsOf: more)
+    }
+    // Not for text that is there already, and not without the claim.
+    #expect(desk.refuses([desk.over(desk.ada, 1, 1, "image", .some("a".repeating(64) + "-10x20"))]))
+    #expect(desk.refuses([desk.over(desk.ada, 1, 1, "cell", .some("t/r/c"))]))
+    #expect(desk.refuses(claimed([mine("image", "https://example.com/spy.png")])))
+    #expect(desk.sends(desk.lin, claimed([mine("image", "a".repeating(64) + "-10x20"), mine("alt", "A hill")])).isOk)
+    let runs = desk.drawn().runs
+    #expect(runs.contains(where: { run in run.attributes["alt"] == .some("A hill") }))
+    #expect(!withoutSuggestions(desk.drawn()).runs.contains(where: { run in run.attributes["image"].isSome }))
+}
+
+@Test
+func whatALookMayPropose() {
+    let ok = { (set: String) -> Bool in isProposal("suggest-format", "{\"at\":1,\"set\":" + set + "}") }
+    for set in [#"{"gone":"row"}"#, #"{"gone":"table"}"#, #"{"head":null}"#, #"{"alt":"A cat","width":"40"}"#] { #expect(ok(set)) }
+    for set in [#"{"gone":"all"}"#, #"{"gone":null}"#, #"{"cell":"t/r/c"}"#, #"{"image":null}"#, #"{"width":"wide"}"#, #"{"head":"yes"}"#] { #expect(!ok(set)) }
+}

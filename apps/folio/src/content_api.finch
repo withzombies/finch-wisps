@@ -51,15 +51,20 @@ func contentApi(_ routes: wisp.Routes, _ library: Library, _ store: Store) -> wi
     return routes
         .post("/documents/{id}/images") { req in
             let person = caller(req)?
-            let (id, _) = allowed(req, store, .editor)?
+            let (id, role) = allowed(req, store, .commenter)?
+            let most = if role.includes(.editor) {
+                maxImagesPerDocument
+            } else {
+                maxSuggestedImages
+            }
             // One that belongs here but was lost with another server is welcome back.
             let name = hash.sha256Hex(req.raw.body)
             if store.isAttached(name, to: id).orAbort()? && (store.images.read(name).orAbort()?).isNone {
                 return uploaded(store.images.write(req.raw.body).orAbort()?)
             }
             uploads.use(person.id, now: now())?
-            if (store.images(of: id).orAbort()?).count >= maxImagesPerDocument {
-                return .err(wisp.Abort.conflict("this document already has \(maxImagesPerDocument) pictures"))
+            if (store.images(of: id).orAbort()?).count >= most {
+                return .err(wisp.Abort.conflict("this document already has \(most) pictures"))
             }
             let image = store.images.write(req.raw.body).orAbort()?
             store.attach(image, to: id, by: person).orAbort()?

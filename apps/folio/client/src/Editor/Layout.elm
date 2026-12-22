@@ -237,7 +237,7 @@ page clock model =
                 ]
             , case lens of
                 Just verdict ->
-                    div [ class "sheet preview" ] [ Surface.settled session.screen.gone (Decide.preview verdict session.screen.doc) ]
+                    div [ class "sheet preview" ] [ Decide.preview verdict session.screen.doc |> (\{ drawing, gone } -> Surface.settled gone drawing) ]
 
                 Nothing ->
                     Html.map HistorySaid (History.preview model.history)

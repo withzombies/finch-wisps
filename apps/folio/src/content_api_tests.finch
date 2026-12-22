@@ -32,7 +32,10 @@ func picturesAreForReadersOfTheirDocument() {
 
     #expect(ada.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"commenter"}}"#).status == 200)
     #expect(lin.get("\(place)/\(mark.hash)").status == 200)
-    #expect(lin.send(http.Request.post(place).withBytes(png(30, 20))).status == 403)
+    // Whoever may suggest may add a picture to do it with. A reader may not.
+    #expect(lin.send(http.Request.post(place).withBytes(png(31, 20))).status == 201)
+    #expect(ada.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"viewer"}}"#).status == 200)
+    #expect(lin.send(http.Request.post(place).withBytes(png(32, 20))).status == 403)
 
     for hostile in ["<svg onload='alert(1)'/>", "<html>", ""] {
         #expect(ada.send(http.Request.post(place).withHeader("Content-Type", "image/png").withBytes(words(hostile))).status == 415)
@@ -113,4 +116,41 @@ func picturesAndDownloadsAreLimited() {
     let id = made(ada)
     for _ in 0..<120 { #expect(ada.get("/api/documents/\(id)/export/text").status == 200) }
     #expect(ada.get("/api/documents/\(id)/export/text").status == 429)
+}
+
+@Test
+func aDocumentAndAnHourHaveRoomForSoManyPictures() {
+    let assets = Assets(page: "page", script: "", editor: "", style: "")
+    guard let store = Store.open(":memory:").ok(), let kernel = app(Library.over(store), store: store, assets: assets, secure: false).ok() else {
+        #expect(false)
+        return
+    }
+    let (ada, lin) = (visitor(kernel, "ada"), visitor(kernel, "lin"))
+    let (id, other) = (made(ada), made(ada))
+    #expect(ada.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"commenter"}}"#).status == 200)
+    let adds = { (who: Browser, document: String, width: Int) -> Int in
+        who.send(http.Request.post("/api/documents/\(document)/images").withBytes(png(width, 1))).status
+    }
+    let fill = { (from: Int, to: Int) -> Bool in
+        for number in from..<to {
+            if store.setFact(imageFact, "\(id)/" + hash.sha256Hex(words("\(number)")), .some("image/png 1x1 x")).isErr { return false }
+        }
+        return true
+    }
+    // People who only suggest leave half of the room to the others.
+    #expect(fill(0, maxSuggestedImages - 1))
+    #expect(adds(lin, id, 1) == 201)
+    #expect(adds(lin, id, 2) == 409)
+    #expect(adds(ada, id, 2) == 201)
+    #expect(fill(maxSuggestedImages, maxImagesPerDocument - 1))
+    #expect(adds(ada, id, 3) == 409)
+    #expect(adds(ada, other, 3) == 201)
+    // Ada sent three of her 200 for this hour, and the refused one counts too.
+    for width in 4..<201 { #expect(adds(ada, other, width) == 201) }
+    let late = ada.send(http.Request.post("/api/documents/\(other)/images").withBytes(png(300, 1)))
+    #expect(late.status == 429 && late.headers.get("Retry-After").isSome)
+    // It is an allowance for each person, and one that was lost costs nothing.
+    #expect(adds(lin, id, 5) == 409)
+    #expect(store.setFact(imageFact, "\(other)/" + hash.sha256Hex(png(301, 1)), .some("image/png 301x1 x")).isOk)
+    #expect(adds(ada, other, 301) == 201)
 }

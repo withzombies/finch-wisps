@@ -113,7 +113,19 @@ func isProposal(_ kind: String, _ value: String) -> Bool {
     }
     let proposal: Result<FormatProposal, JsonError> = json.decode(value)
     guard let proposal = proposal.ok() else { return false }
-    return !proposal.set.isEmpty && proposal.set.keys().allSatisfy { name in isFormat(name) }
+    return !proposal.set.isEmpty && proposal.set.keys().allSatisfy { name in
+        let wanted = proposal.set[name] ?? nil
+        return isFormat(name) || isSuggestedContent(name, wanted)
+    }
+}
+
+// How a picture is described and sized, which row is the header, and which rows
+// and columns should go. The last is said by the line breaks of their cells as
+// `gone`, and accepting it sets the usual record. What a picture shows and which
+// cell a line break ends can only be said of new text.
+func isSuggestedContent(_ name: String, _ value: String?) -> Bool {
+    if name == "gone" { return ["row", "column", "table"].contains(value ?? "") }
+    return ["alt", "width", "head"].contains(name) && isContentMark(name, value) == .some(true)
 }
 
 /// The suggestion marks among the edits that count.

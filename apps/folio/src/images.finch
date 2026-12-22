@@ -113,6 +113,8 @@ let imageFact = "image"
 
 /// A document may show at most this many different pictures.
 let maxImagesPerDocument = 1000
+// People who may only suggest leave room for those who edit.
+let maxSuggestedImages = 500
 
 impl Store {
     /// Note that `document` contains a picture, which lets its readers see it.

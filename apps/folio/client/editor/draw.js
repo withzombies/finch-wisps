@@ -83,7 +83,10 @@ const styleParagraph = (element, { block, align, indent, suggested, restyled }) 
   if (suggested) {
     element.classList.add("suggested", ...Object.keys(suggested).map((kind) => `break-${kind}`));
     element.dataset.suggestions = JSON.stringify(Object.values(suggested).flat());
-  } else delete element.dataset.suggestions;
+  } else {
+    delete element.dataset.suggestions;
+    element.removeAttribute("title");
+  }
 };
 
 // Bring a paragraph's element up to date with `next`, reusing what it can.

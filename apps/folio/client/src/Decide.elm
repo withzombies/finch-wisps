@@ -9,7 +9,10 @@ characters it accepts.
 -}
 
 import Claims exposing (Kind(..), Shown, kindOf, markName, shown)
+import Content
 import Dict
+import Grid
+import Look
 import Operation exposing (Edge(..), Operation, advance)
 import Rich exposing (Action(..))
 import Set
@@ -103,28 +106,107 @@ decide site verdict chosen doc =
                 |> restyle site (having Formatting) (about Formatting board.ending)
                 |> clear Formatting
                 |> clearEnding
+                |> hideAll site (having Formatting)
                 |> removeAll site (List.map .part (having Removal))
                 |> clearLeft
                 |> note
 
         _ ->
+            let
+                -- Words that someone else wrote in a proposed cell keep it, or
+                -- they would end up in the next one. Whoever takes back their
+                -- own suggestion may not accept a part of it.
+                ( kept, dropped ) =
+                    if verdict == Withdrawn then
+                        ( [], having Insertion )
+
+                    else
+                        List.partition (.part >> holdsOthers (List.map .part (having Insertion)) parts doc) (having Insertion)
+            in
             ( doc, [] )
                 |> clear Removal
                 |> clear Formatting
                 |> clearEnding
-                |> andThen (Text.erase site (spansOf (List.map .part (having Insertion))))
+                |> andThen (Text.erase site (spansOf (List.map .part dropped)))
+                |> clearAll site (List.map (\{ part, suggestion } -> ( markName Insertion suggestion, part )) kept)
                 |> note
 
 
 {-| How the document would look with every suggestion settled one way.
 -}
-preview : Verdict -> Text -> Drawing
+preview : Verdict -> Text -> { drawing : Drawing, gone : List String }
 preview verdict doc =
     if Claims.isEmpty (Claims.read (Text.marks doc)) then
-        Text.drawing doc
+        { drawing = Text.drawing doc, gone = Grid.removed doc }
 
     else
-        decide "preview" verdict (always True) doc |> Tuple.first |> Claims.annotate
+        decide "preview" verdict (always True) doc |> Tuple.first |> (\settled -> { drawing = Claims.annotate settled, gone = Grid.removed settled })
+
+
+{-| Whether a proposed line break makes a new cell in which there is more than
+what is proposed along with it.
+-}
+holdsOthers : List Shown -> List Shown -> Text -> Shown -> Bool
+holdsOthers proposed parts doc =
+    let
+        dropped =
+            List.map .position proposed |> Set.fromList
+
+        cell =
+            .attributes >> Dict.get "cell"
+
+        -- Another line break in the same cell means that it was there before.
+        older =
+            List.filter (\part -> String.endsWith "\n" part.text && not (Set.member part.position dropped)) parts
+                |> List.filterMap cell
+                |> Set.fromList
+
+        isNew part =
+            cell part |> Maybe.map (\address -> not (Set.member address older)) |> Maybe.withDefault False
+    in
+    \part -> part.text == "\n" && isNew part && isShared proposed doc part
+
+
+isShared : List Shown -> Text -> Shown -> Bool
+isShared proposed doc part =
+    let
+        paragraph =
+            Look.paragraphAt part.position (Text.drawing doc)
+
+        inside =
+            Claims.within { from = paragraph.start, to = paragraph.end } proposed |> List.map (\each -> ( each.position, each.size )) |> Dict.fromList |> Dict.values |> List.sum
+    in
+    inside < paragraph.end - paragraph.start
+
+
+{-| Record that rows, columns or tables are gone, as their cells propose.
+-}
+hideAll : String -> List { a | part : Shown, value : String } -> Work -> Work
+hideAll site found work =
+    let
+        key { part, value } =
+            Maybe.map2
+                (\kind { table, row, column } ->
+                    Grid.recordKey table
+                        (case kind of
+                            "row" ->
+                                row
+
+                            "column" ->
+                                column
+
+                            _ ->
+                                table
+                        )
+                )
+                (Dict.get "gone" (Claims.changeOf value) |> Maybe.andThen identity)
+                (Dict.get "cell" part.attributes |> Maybe.andThen Content.address)
+
+        known =
+            Set.fromList (Grid.removed (Tuple.first work))
+    in
+    Set.diff (Set.fromList (List.filterMap key found)) known
+        |> Set.foldl (\each -> andThen (Text.put site each (Just "yes"))) work
 
 
 andThen : (Text -> Work) -> Work -> Work
@@ -214,7 +296,19 @@ restyle site found ending work =
             andThen (Text.format site { position = position, count = count, name = name, value = value, grows = Style.grows name })
 
         fits part ( name, _ ) =
-            List.member name Style.inlineNames || part.text == "\n"
+            case name of
+                "gone" ->
+                    False
+
+                "head" ->
+                    part.text == "\n" && Dict.member "cell" part.attributes
+
+                _ ->
+                    if Style.isContent name then
+                        Dict.member "image" part.attributes
+
+                    else
+                        List.member name Style.inlineNames || part.text == "\n"
 
         inline =
             List.foldl

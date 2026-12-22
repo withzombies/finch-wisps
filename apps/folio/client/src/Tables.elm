@@ -1,4 +1,4 @@
-module Tables exposing (perform)
+module Tables exposing (fitted, perform)
 
 {-| Every editing command starts here. Those that have nothing to do with a
 table go on to Rich, and so do the parts of the others that stay in one cell.
@@ -254,19 +254,33 @@ paste site typing range pasted doc =
                 base (Paste { runs = List.map (\run -> { run | attributes = withoutCell run.attributes }) pasted.runs, ending = withoutCell pasted.ending }) doc
 
         else
-            let
-                fresh =
-                    renamed (Names.make site doc) pasted
+            base (Paste (apart target range.from (renamed (Names.make site doc) pasted))) doc
 
-                -- Text before the caret must not end up in the first cell.
-                apart =
-                    if range.from > target.start && List.head addresses /= Just Nothing then
-                        [ { text = "\n", attributes = target.attributes } ]
 
-                    else
-                        []
-            in
-            base (Paste { fresh | runs = apart ++ fresh.runs }) doc
+{-| What is pasted as part of a suggestion. Its tables get names of their own, but
+in a cell there is only room for their words.
+-}
+fitted : Names -> Look.Paragraph -> Int -> Pasted -> Pasted
+fitted names target at pasted =
+    if not (List.any (.attributes >> Dict.member "cell") (breaksOf pasted)) then
+        pasted
+
+    else if Dict.member "cell" target.attributes then
+        { runs = List.map (\run -> { run | attributes = withoutCell run.attributes }) pasted.runs, ending = withoutCell pasted.ending }
+
+    else
+        apart target at (renamed names pasted)
+
+
+{-| Text before the caret must not end up in the first cell.
+-}
+apart : Look.Paragraph -> Int -> Pasted -> Pasted
+apart target at pasted =
+    if at > target.start && (List.head (breaksOf pasted) |> Maybe.andThen (.attributes >> Dict.get "cell")) /= Nothing then
+        { pasted | runs = { text = "\n", attributes = target.attributes } :: pasted.runs }
+
+    else
+        pasted
 
 
 isLoneTable : Pasted -> Bool

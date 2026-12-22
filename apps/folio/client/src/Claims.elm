@@ -89,7 +89,9 @@ encodeChange at change =
         )
 
 
-{-| Other people write these, so only what the editor knows is kept.
+{-| Other people write these, so only what the editor knows is kept. `gone` is
+not an attribute that text ever has. On the line break of a cell it says that
+the row, the column or the table should go.
 -}
 changeOf : String -> Change
 changeOf value =
@@ -97,8 +99,12 @@ changeOf value =
         |> Result.withDefault Dict.empty
         |> Dict.filter
             (\name each ->
-                not (Style.isContent name)
-                    && (case each of
+                if name == "gone" then
+                    List.member each [ Just "row", Just "column", Just "table" ]
+
+                else
+                    not (List.member name [ "image", "cell" ])
+                        && (case each of
                             Just new ->
                                 not (Dict.isEmpty (Style.clean (Dict.singleton name new)))
 

@@ -1,6 +1,7 @@
 // Suggested edits: an editor and someone who may only comment.
 import assert from "node:assert/strict";
 import { sleep, until } from "./harness.mjs";
+import { cell, give, looks as outlined, png } from "./files.mjs";
 import { askFor, both, pair, same, versionNow } from "./people.mjs";
 
 // The text with proposals marked, as in "a -cat-+dog+ sat".
@@ -221,4 +222,78 @@ export const composingASuggestion = async (world) => {
   await lin.type("!");
   await bothLook(ada, lin, "a+日本!+b");
   assert.equal(await lin.caret(), 4);
+};
+
+// How each cell of the table is drawn: + for proposed and - for one that should go.
+const shape = (page) => page.run(`[...document.querySelectorAll(".sheet:not(.preview) .grid tr")].map((row) => [...row.children].map((each) => (each.classList.contains("proposed-insert") ? "+" : "") + (each.classList.contains("proposed-delete") ? "-" : "") + each.textContent).join("|")).join("/")`);
+const shaped = (page, wanted) => until(wanted, async () => (await shape(page)) === wanted)
+  .catch(async (error) => { throw new Error(`${error.message}, got ${await shape(page)}`); });
+
+export const suggestingTablesAndPictures = async (world) => {
+  const { ada, lin } = await pair(world, "commenter");
+  await ada.type("top");
+  await ada.click("Table");
+  await ada.fill("#table-rows", "2");
+  await ada.fill("#table-columns", "2");
+  await ada.press("Enter");
+  await until("the table", () => ada.run(`!!document.querySelector(".grid") && document.activeElement.className.includes("text")`));
+  await ada.type("a");
+  await ada.press("Tab");
+  await ada.type("b");
+  await ada.press("Tab");
+  await ada.type("c");
+  await ada.press("Tab");
+  await ada.type("d");
+  await shaped(lin, "a|b/c|d");
+  // A row from the menu, with words in it, and another by Tab at the end.
+  await lin.clickOn(cell(1, 1));
+  await lin.click("Table");
+  await lin.click("Insert row below");
+  await sleep(60);
+  await lin.type("new");
+  for (const page of [ada, lin]) await shaped(page, "a|b/+new|+/c|d");
+  await ada.click("Comments");
+  await ada.sees("1 suggestion");
+  assert.deepEqual(await cards(ada), ["Lin Clark: Add a table row with new"]);
+  assert.equal(await ada.run(`document.querySelector(".proposed-insert p").title`), "Lin Clark suggested to add this cell");
+  await lin.clickOn(cell(3, 1));
+  await lin.click("Table");
+  await lin.click("Delete row");
+  await sleep(60);
+  for (const page of [ada, lin]) await shaped(page, "a|b/+new|+/-c|-d");
+  assert.deepEqual((await cards(ada)).sort(), ["Lin Clark: Add a table row with new", "Lin Clark: Delete a table row including cd"]);
+  // A preview has it both ways before anybody decides.
+  await mode(ada, "Preview: all accepted");
+  await outlined(ada, "top;#a|#b/new|;", ".preview");
+  await ada.click("Back");
+  await mode(ada, "Preview: none accepted");
+  await outlined(ada, "top;#a|#b/c|d;", ".preview");
+  await ada.click("Back");
+  if (!(await ada.shows("Accept all"))) await ada.click("Comments");
+  await ada.click("Accept all");
+  for (const page of [ada, lin]) await outlined(page, "top;#a|#b/new|;");
+  await ada.run(`document.querySelector(".text").focus()`);
+  await ada.press("Mod+Z");
+  for (const page of [ada, lin]) await shaped(page, "a|b/+new|+/-c|-d");
+  await ada.click("Reject all");
+  for (const page of [ada, lin]) await outlined(page, "top;#a|#b/c|d;");
+  // A picture, and then how it is described.
+  await lin.select(3);
+  await give(lin, [png("a.png", 30, 20)]);
+  for (const page of [ada, lin]) await outlined(page, "top[30];#a|#b/c|d;");
+  await until("the picture", () => ada.run(`(() => { const picture = document.querySelector("ins .picture"); return picture?.complete && picture.naturalWidth === 30; })()`));
+  assert.deepEqual(await cards(ada), ["Lin Clark: Add [picture]"]);
+  await ada.click("Accept");
+  await until("the decision", () => lin.run(`!document.querySelector("ins")`));
+  await lin.clickOn(".picture");
+  await lin.click("Picture");
+  await lin.fill("#picture-alt", "A hill");
+  await lin.fill("#picture-width", "50");
+  await lin.press("Enter");
+  for (const page of [ada, lin]) await outlined(page, "top[A hill 50];#a|#b/c|d;");
+  await ada.click("Reject");
+  for (const page of [ada, lin]) await outlined(page, "top[30];#a|#b/c|d;");
+  await ada.select(0);
+  await same(ada, lin);
+  assert.equal(await ada.run(`!!document.querySelector(".text [title]")`), false);
 };

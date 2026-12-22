@@ -11,13 +11,15 @@ Accepting one that removes the words also ends the other.
 
 import Claims exposing (Kind(..))
 import Comments exposing (Message)
+import Content
 import Dict exposing (Dict)
 import Json.Decode as Decode
 import Set
 import Text exposing (Drawing, Text)
 
 
-{-| `looks` are the proposed changes of look. `at` is when it was begun, in
+{-| `looks` are the proposed changes of look, and `cells` says what is added to a
+table, if anything. `at` is when it was begun, in
 milliseconds since 1970.
 -}
 type alias Suggestion =
@@ -27,6 +29,7 @@ type alias Suggestion =
     , added : String
     , removed : String
     , looks : List ( String, Maybe String )
+    , cells : String
     , at : Int
     , replies : List Message
     }
@@ -54,7 +57,7 @@ list drawing doc =
                         (\known ->
                             let
                                 found =
-                                    Maybe.withDefault { id = id, site = Claims.suggester id, position = position, added = "", removed = "", looks = [], at = 0, replies = [] } known
+                                    Maybe.withDefault { id = id, site = Claims.suggester id, position = position, added = "", removed = "", looks = [], cells = "", at = 0, replies = [] } known
                             in
                             Just
                                 (case kind of
@@ -86,12 +89,64 @@ list drawing doc =
             began =
                 times doc
 
+            breaks =
+                List.filter (\piece -> piece.text == "\n") drawing.pieces
+                    |> List.filterMap (\{ attributes } -> Dict.get "cell" attributes |> Maybe.andThen Content.address |> Maybe.map (Tuple.pair attributes))
+
             spoken =
                 Comments.messages "suggestion" (Text.records doc)
         in
         Dict.values all
-            |> List.map (\each -> { each | at = Maybe.withDefault 0 (Dict.get each.id began), replies = Maybe.withDefault [] (Dict.get each.id spoken) })
+            |> List.map (\each -> { each | cells = newCells each.id breaks, at = Maybe.withDefault 0 (Dict.get each.id began), replies = Maybe.withDefault [] (Dict.get each.id spoken) })
             |> List.sortBy (\each -> ( each.position, each.id ))
+
+
+{-| Which part of a table is new, given the line breaks that end cells. A cell
+that has another line break is not, as someone only made a paragraph in it.
+-}
+newCells : String -> List ( Dict String String, Content.Address ) -> String
+newCells id breaks =
+    let
+        ( mine, others ) =
+            List.partition (Tuple.first >> Dict.member (Claims.markName Insertion id)) breaks
+                |> Tuple.mapBoth (List.map Tuple.second) (List.map Tuple.second)
+
+        names field =
+            List.map (\each -> ( each.table, field each )) >> Set.fromList
+
+        cellsOf =
+            names (\each -> each.row ++ "/" ++ each.column)
+
+        fresh =
+            Set.diff (cellsOf mine) (cellsOf others)
+
+        found =
+            List.filter (\each -> Set.member ( each.table, each.row ++ "/" ++ each.column ) fresh) mine
+
+        ( rows, columns ) =
+            ( Set.size (names .row found), Set.size (names .column found) )
+
+        count number word =
+            if number == 1 then
+                "a table " ++ word
+
+            else
+                String.fromInt number ++ " table " ++ word ++ "s"
+    in
+    if Set.isEmpty fresh then
+        ""
+
+    else if Set.isEmpty (Set.intersect (names .table found) (names .table others)) then
+        "a table, " ++ String.fromInt rows ++ " by " ++ String.fromInt columns
+
+    else if Set.isEmpty (Set.intersect (names .row found) (names .row others)) then
+        count rows "row"
+
+    else if Set.isEmpty (Set.intersect (names .column found) (names .column others)) then
+        count columns "column"
+
+    else
+        count (Set.size fresh) "cell"
 
 
 {-| The names of suggestions that show in a drawing.
@@ -141,24 +196,59 @@ times doc =
 -}
 summary : Suggestion -> List ( String, String )
 summary suggestion =
-    (case ( suggestion.removed, suggestion.added ) of
-        ( "", "" ) ->
-            []
+    let
+        ( gone, looks ) =
+            List.partition (Tuple.first >> (==) "gone") suggestion.looks
 
-        ( "", added ) ->
-            [ ( "Add", added ) ]
+        words =
+            String.replace "￼" "[picture]"
 
-        ( removed, "" ) ->
-            [ ( "Delete", removed ) ]
+        added =
+            if suggestion.cells == "" then
+                words suggestion.added
 
-        ( removed, added ) ->
-            [ ( "Replace", removed ), ( "with", added ) ]
-    )
-        ++ (if List.isEmpty suggestion.looks then
+            else
+                String.join " " (String.words (words suggestion.added))
+    in
+    List.map (\( _, what ) -> ( "Delete", "a table" ++ (if what == Just "table" then "" else " " ++ Maybe.withDefault "" what) )) gone
+        ++ (if suggestion.cells == "" then
                 []
 
             else
-                [ ( "Format", String.join ", " (List.map describe suggestion.looks) ) ]
+                [ ( "Add", suggestion.cells ) ]
+           )
+        ++ (case ( words suggestion.removed, added ) of
+                ( "", "" ) ->
+                    []
+
+                ( "", new ) ->
+                    [ ( if suggestion.cells == "" then
+                            "Add"
+
+                        else
+                            "with"
+                      , new
+                      )
+                    ]
+
+                ( removed, "" ) ->
+                    [ ( if List.isEmpty gone then
+                            "Delete"
+
+                        else
+                            "including"
+                      , removed
+                      )
+                    ]
+
+                ( removed, new ) ->
+                    [ ( "Replace", removed ), ( "with", new ) ]
+           )
+        ++ (if List.isEmpty looks then
+                []
+
+            else
+                [ ( "Format", String.join ", " (List.map describe looks) ) ]
            )
 
 
@@ -188,6 +278,24 @@ describe ( name, value ) =
 
         ( "link", Just address ) ->
             "link to " ++ address
+
+        ( "alt", Just description ) ->
+            "described as “" ++ description ++ "”"
+
+        ( "alt", Nothing ) ->
+            "no description"
+
+        ( "width", Just width ) ->
+            width ++ " pixels wide"
+
+        ( "width", Nothing ) ->
+            "the picture's own size"
+
+        ( "head", Just _ ) ->
+            "header row"
+
+        ( "head", Nothing ) ->
+            "no header row"
 
         ( "align", Just side ) ->
             "align " ++ shade side
