@@ -91,7 +91,7 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 
 **There is one idea of the client's address**, `req.clientIp()` in `client_address.finch`. It is what `TrustedProxies` accepted, or else the connection's own address, and nil if neither is known. `ByClientAddress` and `AccessLog` use it, so never read `X-Forwarded-For` yourself. Behind a proxy without `TrustedProxies`, everybody has the proxy's address and shares one allowance.
 
-`Routes.socket` registers a WebSocket. The group's middleware runs on the opening request, so a guard covers sockets as well as pages. `runOpening` shows middleware an accepted socket as a 101 response, whose headers it may extend. `Outbox` is the bounded queue between many senders and one slow reader.
+`Routes.socket` registers a WebSocket. The group's middleware runs on the opening request, so a guard covers sockets as well as pages. `runOpening` shows middleware an accepted socket as a 101 response, whose headers it may extend. `Outbox` is the bounded queue between many senders and one slow reader. News that only counts when it is the latest is pushed `over` what it replaces.
 
 ## Architecture of `folio`
 

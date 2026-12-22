@@ -31,13 +31,19 @@ impl<T: Send> Outbox<T> {
 
     /// Queue an item. Returns false when closed, or when the reader is `limit`
     /// items behind, which also closes the outbox.
-    pub func push(_ item: T) -> Bool {
+    pub func push(_ item: T) -> Bool { self.push(item, over: { _ in false }) }
+
+    /// Queue an item and drop those still waiting that `stale` picks. For news
+    /// that only counts when it is the latest, such as progress, so that a slow
+    /// reader is not cut off for falling behind on it.
+    pub func push(_ item: T, over stale: (T) -> Bool) -> Bool {
         let (accepted, signal) = self.state.withLock { now in
             if now.closed { return (now, (false, false)) }
-            if now.items.count >= self.limit {
+            let waiting = now.items.filter { each in !stale(each) }
+            if waiting.count >= self.limit {
                 return (now.copy(signalled: true, closed: true), (false, !now.signalled))
             }
-            return (now.copy(items: now.items.appending(item), signalled: true), (true, !now.signalled))
+            return (now.copy(items: waiting.appending(item), signalled: true), (true, !now.signalled))
         }
         if signal { self.wake.release() }
         return accepted
@@ -100,4 +106,12 @@ func slowReadersAreCutOff() {
     #expect(box.push(1) && box.push(2) && !box.push(3) && !box.push(4))
     #expect(box.next() == .some([1, 2]))
     #expect(box.next().isNone)
+}
+
+@Test
+func onlyTheLatestNewsWaits() {
+    let box = Outbox<Int>.new(limit: 2)
+    #expect(box.push(-1))
+    for n in 1...100 { #expect(box.push(n, over: { each in each > 0 })) }
+    #expect(box.next() == .some([-1, 100]))
 }

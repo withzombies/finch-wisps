@@ -127,7 +127,9 @@ export class FirefoxWorld extends World {
   }
 
   heard({ type, id, method, params, result, error, message }) {
-    if (method === "log.entryAdded" && params.level === "error" && (params.type === "javascript" || params.method === "error")) this.problems.push(params.text);
+    // Firefox also reports every refused socket there, which some scenarios
+    // cause.
+    if (method === "log.entryAdded" && params.level === "error" && (params.type === "javascript" || params.method === "error") && !/^Firefox can’t establish a connection to/.test(params.text)) this.problems.push(params.text);
     if (method === "browsingContext.userPromptOpened") {
       this.dialogs.push(params.type);
       // Left to itself, Firefox accepts but never answers the navigation.

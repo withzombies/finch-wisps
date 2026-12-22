@@ -35,8 +35,11 @@ export const give = (page, files, at, texts = {}) => page.run(`(() => {
   for (const [type, value] of Object.entries(${JSON.stringify(texts)})) data.setData(type, value);
   const target = document.querySelector(".text");
   const at = ${JSON.stringify(at ?? null)};
-  target.dispatchEvent(at ? new DragEvent("drop", { dataTransfer: data, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true })
-    : new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  const event = at ? new DragEvent("drop", { dataTransfer: data, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true })
+    : new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+  // Firefox leaves the files out of an event that a script makes.
+  if (!at) Object.defineProperty(event, "clipboardData", { value: data });
+  target.dispatchEvent(event);
 })()`);
 
 export const png = (name, width, height, colour) => ({ name, type: "image/png", data: picture(width, height, colour) });

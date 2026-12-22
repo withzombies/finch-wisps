@@ -324,7 +324,7 @@ impl Document {
         self.seats = self.seats.map { seat in
             let kept = self.keptSeq(of: seat.peer.identity.site)
             if kept <= seat.kept { return seat }
-            _ = seat.peer.outbox.push(.kept(seq: kept))
+            _ = seat.peer.tell(.kept(seq: kept))
             return seat.copy(kept: kept)
         }
     }

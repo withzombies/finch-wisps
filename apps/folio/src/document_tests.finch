@@ -114,3 +114,24 @@ func longHistoriesArriveInParts() {
     // One that is too big alone still goes out.
     #expect(inParts(operations, limit: 1).count == 50)
 }
+
+// A page that hands over many edits at once gets two answers to each. They may
+// not fill its outbox before it has read any.
+@Test
+func answersToABurstDoNotPileUp() {
+    guard let store = Store.open(":memory:").ok() else { return #expect(false) }
+    let owner = person(store, "ada")
+    let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")
+    guard let document = Library.over(store)
+        .document(id)
+        .ok() else { return #expect(false) }
+    let ada = enter(document, store, owner)
+    _ = ada.outbox.next()
+    var text = wisp_crdt.Text.empty(site: ada.identity.site)
+    for n in 0..<120 {
+        let (next, op) = text.insert("x", at: n)
+        text = next
+        #expect(document.edit([op], from: ada).isOk)
+    }
+    #expect(ada.outbox.next() == .some([.kept(seq: 120), .saved(seq: 120)]))
+}

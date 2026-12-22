@@ -14,6 +14,19 @@ pub struct Peer {
     pub let connection: Int = 0
 }
 
+impl Peer {
+    /// Answer an edit. An answer holds for every edit up to its number, so it
+    /// replaces the one before, and a burst of edits does not fill the outbox.
+    func tell(_ answer: ServerMessage) -> Bool {
+        self.outbox.push(answer, over: { each in
+            match (each, answer) {
+                case (.saved(_), .saved(_)) | (.kept(_), .kept(_)) => true
+                case _ => false
+            }
+        })
+    }
+}
+
 struct Seat {
     let peer: Peer
     let role: Role
@@ -140,7 +153,7 @@ impl Document {
         self.hold(taken.waiting, for: peer)
         self.settle(peer)
         // So that the page knows they outlive it.
-        if taken.waiting.count < offered.count { _ = peer.outbox.push(.saved(seq: self.text.version.seq(of: site))) }
+        if taken.waiting.count < offered.count { _ = peer.tell(.saved(seq: self.text.version.seq(of: site))) }
         // A page may bring what edits from other pages are waiting for.
         if taken.isNews { self.retry() }
         return .ok(())
