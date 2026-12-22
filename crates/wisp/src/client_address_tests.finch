@@ -77,8 +77,41 @@ func theAccessLogRecordsTheClient() {
     #expect(logged == [.some(.text("127.0.0.1")), .some(.text("203.0.113.9"))])
 }
 
-// The server's own knowledge of the peer needs a standard library that has it.
-// See `connectedAddress`.
+// Over a real socket, where only the server can say who connected.
+@Test(arguments: [false, true])
+func theServerKnowsWhoConnected(_ proxied: Bool) {
+    let (logger, sink) = log.memoryLogger(target: "http")
+    let routes = Routes.new()
+        .use(RateLimit.new(limit: 2, perSeconds: 60, by: ByClientAddress.new()))
+        .get("/") { req in text(req.clientIp() ?? "?") }
+    var app = Kernel.new(routes).ok()!.use(AccessLog.to(logger))
+    if proxied { app = app.use(TrustedProxies.networks(["127.0.0.0/8"]).ok()!) }
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4).ok()!
+    let stop = tasks.Cancellation()
+    par let serving = server.serve(app, until: stop)
+    let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+    let ask = { (claimed: String) -> (Int, String) in
+        let request = http.Request.get("http://127.0.0.1:\(server.localPort())/")
+            .withHeader("X-Forwarded-For", claimed)
+            .withTimeoutMs(10_000)
+        guard let reply = client.send(request).ok() else { return (0, "") }
+        return (reply.status, if reply.status == 200 { reply.text().unwrapOr("") } else { "" })
+    }
+    let answers = ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.3", "192.0.2.3"].map { claimed in ask(claimed) }
+    stop.cancel()
+    #expect(serving.isOk)
+    let clients = sink.records().map { line in line.attrs.first(where: { attr in attr.key == "client" })?.value }
+    if proxied {
+        #expect(answers.map { answer in answer.0 } == [200, 200, 200, 200, 429])
+        #expect(answers[0].1 == "192.0.2.1" && clients.first == .some(.some(.text("192.0.2.1"))))
+    } else {
+        // Whatever the visitor claims, it is one visitor.
+        #expect(answers.map { answer in answer.0 } == [200, 200, 429, 429, 429])
+        #expect(answers[0].1 == "127.0.0.1")
+        #expect(clients.count == 5 && clients.allSatisfy { client in client == .some(.text("127.0.0.1")) })
+    }
+}
+
 @Test
 func aRequestNobodyDescribedHasNoClient() {
     #expect(Request.from(http.Request.get("/")).facts().clientIp.isNone)

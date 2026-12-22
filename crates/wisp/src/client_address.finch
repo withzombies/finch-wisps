@@ -45,14 +45,12 @@ impl Request {
     }
 }
 
-// What the server saw. `http.Request.peer` exists in newer standard libraries
-// only. Once the toolchain has it, the body becomes
-// `raw.peer.map { endpoint in endpoint.address().unmapped() }`, and nothing else
-// needs to change.
-func connectedAddress(_ raw: http.Request) -> ip.IpAddress? { nil }
+// An IPv4 address seen through an IPv6 socket must still match an IPv4 network.
+func connectedAddress(_ raw: http.Request) -> ip.IpAddress? {
+    raw.peer.map { endpoint in endpoint.address().unmapped() }
+}
 
-// Some proxies add the port. An IPv4 address seen through an IPv6 socket
-// must still match an IPv4 network.
+// Some proxies add the port.
 func parseAddress(_ text: String) -> ip.IpAddress? {
     if let address = ip.IpAddress.parse(text).ok() { return .some(address.unmapped()) }
     return ip.SocketAddress.parse(text).ok().map { endpoint in endpoint.address().unmapped() }

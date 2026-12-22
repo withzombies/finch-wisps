@@ -88,7 +88,7 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 
 **Do not protect routes by testing `req.path` in global middleware.** The path is still percent-encoded and the router matches decoded segments, so `/%61dmin` slips past. Put the guard in the route's `group`.
 
-**There is one idea of the client's address**, `req.clientIp()` in `client_address.finch`. It is what `TrustedProxies` accepted, or else the connection's own address, and nil if neither is known. `ByClientAddress` and `AccessLog` use it, so never read `X-Forwarded-For` yourself. The connection's address comes from `http.Request.peer`, which older toolchains lack. Until the toolchain has it, `connectedAddress` answers nil, and its comment has the one line to change. Without it `TrustedProxies.networks`, and so folio's `--trusted-proxies`, matches nothing. `sharedSecret` and `assumingOnlyProxiesConnect` still work.
+**There is one idea of the client's address**, `req.clientIp()` in `client_address.finch`. It is what `TrustedProxies` accepted, or else the connection's own address, and nil if neither is known. `ByClientAddress` and `AccessLog` use it, so never read `X-Forwarded-For` yourself. Behind a proxy without `TrustedProxies`, everybody has the proxy's address and shares one allowance.
 
 `Routes.socket` registers a WebSocket. The group's middleware runs on the opening request, so a guard covers sockets as well as pages. `runOpening` shows middleware an accepted socket as a 101 response, whose headers it may extend. `Outbox` is the bounded queue between many senders and one slow reader.
 
