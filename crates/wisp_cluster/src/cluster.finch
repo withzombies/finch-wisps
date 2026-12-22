@@ -83,8 +83,8 @@ impl Cluster {
         return websocket.accept(request, options: options) { channel in
             match self.welcome(channel) {
                 case let .err(error) => logger().warn("turned a node away: " + error.description())
-                case let .ok(node) => {
-                    let ended = self.feed(channel, node)
+                case let .ok((node, tunnel)) => {
+                    let ended = self.feed(tunnel, node)
                     if self.stopping.read() == 0 { logger().info("\(node) stopped reading: " + ended.description()) }
                 }
             }
@@ -141,10 +141,10 @@ impl Cluster {
                 return socket.use { channel in
                     match self.greet(channel) {
                         case let .err(error) => (error, false)
-                        case let .ok(node) => {
+                        case let .ok((node, tunnel)) => {
                             self.peers.connected(address, node, now: self.clock.now())
                             logger().info("linked to \(node) at \(address)")
-                            let ended = self.follow(channel, node, address)
+                            let ended = self.follow(tunnel, node, address)
                             self.replica.lost(node)
                             return (ended, true)
                         }

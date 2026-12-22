@@ -1,0 +1,67 @@
+// What is said after the handshake. Every message is sealed with a key that
+// only the two ends of this link know. Each direction has a key of its own, and
+// the number of the message is sealed with it, so whoever sits between the ends
+// can read nothing, and can change, repeat, drop or reorder nothing unnoticed.
+//
+// The keys come from numbers made for this link and forgotten with it. Someone
+// who records the traffic and learns the cluster's secret later still cannot
+// read it.
+
+import crypto
+import io
+import json
+import tasks
+import websocket
+
+/// One end of a link whose other end has proved itself. For one task only.
+class Tunnel {
+    let channel: websocket.Connection
+    let sending: crypto.SymmetricKey
+    let receiving: crypto.SymmetricKey
+    var sent: Int = 0
+    var received: Int = 0
+}
+
+/// The keys of one link, for what the dialer says and what the acceptor says.
+struct LinkKeys {
+    let dialer: crypto.SymmetricKey
+    let acceptor: crypto.SymmetricKey
+}
+
+impl LinkKeys {
+    func tunnel(_ channel: websocket.Connection, as side: Side) -> Tunnel {
+        match side {
+            case .dialer => Tunnel(channel: channel, sending: self.dialer, receiving: self.acceptor)
+            case .acceptor => Tunnel(channel: channel, sending: self.acceptor, receiving: self.dialer)
+        }
+    }
+}
+
+impl Tunnel {
+    func say<T: Encode>(_ message: T, timeoutMs: Int) -> Result<Void, LinkError> {
+        let text = json.encode(message).mapError { _ in LinkError.refused("cannot encode a message") }?
+        let sealed = crypto.encrypt(key: self.sending, plaintext: text.utf8.toArray(), aad: numbered(self.sent))
+            .mapError { _ in LinkError.refused("cannot encrypt a message") }?
+        self.sent += 1
+        let channel = self.channel
+        return tasks.withTimeout(milliseconds: timeoutMs) { channel.send(bytes: sealed) }.mapError { e in broken(e) }
+    }
+
+    func hear<T: Decode>(timeoutMs: Int) -> Result<T, LinkError> {
+        let channel = self.channel
+        let message = tasks.withTimeout(milliseconds: timeoutMs) { channel.receive() }.mapError { e in broken(e) }?
+        match message {
+            case let .binary(sealed) => {
+                let plain = crypto.decrypt(key: self.receiving, sealed: sealed, aad: numbered(self.received))
+                    .mapError { _ in LinkError.refused("a message was changed on its way") }?
+                self.received += 1
+                let decoded: Result<T, JsonError> = json.decode(io.decodeUtf8(plain) ?? "")
+                return decoded.mapError { _ in LinkError.refused("it sent something unreadable") }
+            }
+            case .text(_) => { return .err(.refused("it sent something that is not encrypted")) }
+            case .closed(_, _) => { return .err(.connection("closed by the other end")) }
+        }
+    }
+}
+
+func numbered(_ count: Int) -> [UInt8] { "\(count)".utf8.toArray() }

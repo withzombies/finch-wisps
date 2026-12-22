@@ -125,7 +125,7 @@ func aNodeWithAWrongClockIsRefused() {
 func handshakesCannotBeReplayedOrReflected() {
     let north = member("north")
     let south = member("south")
-    guard let a = north.hello().ok(), let b = south.hello().ok(), let c = south.hello().ok() else {
+    guard let a = north.open().ok()?.hello, let b = south.open().ok()?.hello, let c = south.open().ok()?.hello else {
         #expect(false)
         return
     }
@@ -137,6 +137,7 @@ func handshakesCannotBeReplayedOrReflected() {
     #expect(!north.accepts(proof, from: .acceptor, exchange))
     #expect(!south.accepts(proof, from: .dialer, Exchange(dialer: a, acceptor: c)))
     #expect(!south.accepts(proof, from: .dialer, Exchange(dialer: a.copy(node: "west"), acceptor: b)))
+    #expect(!south.accepts(proof, from: .dialer, Exchange(dialer: a.copy(key: c.key), acceptor: b)))
     #expect(!south.accepts(proof.copy(now: 6), from: .dialer, exchange))
     #expect(!member("south", "another secret of at least 32 bytes").accepts(proof, from: .dialer, exchange))
     #expect(!south.accepts(Answer(now: 5, proof: ""), from: .dialer, exchange))
@@ -187,13 +188,13 @@ func answerTo(_ greeting: String?, _ station: Station) -> String {
 @Test
 func strangersGetLittle() {
     let north = station("north", [])
-    let hello = json.encode(must(member("south").hello().ok())).unwrapOr("")
+    let hello = json.encode(must(member("south").open().ok()).hello).unwrapOr("")
     #expect(answerTo(.some(hello), north).contains("north"))
     // Only members may send much, and even they have no reason to.
     #expect(answerTo(.some(" ".repeating(2 * maxPullBytes) + hello), north) == "closed")
     // Someone who says nothing is not waited for.
     #expect(answerTo(nil, north) == "closed")
-    let odd = ["", "[]", "{}", "\u{0}", hello.replacing("south", with: "north"), hello.replacing(":1,", with: ":-9223372036854775808,"), hello.replacing(":1,", with: ":99999999999999999999,")]
+    let odd = ["", "[]", "{}", "\u{0}", hello.replacing("south", with: "north"), hello.replacing(":2,", with: ":-9223372036854775808,"), hello.replacing(":2,", with: ":99999999999999999999,")]
     for text in odd { #expect(answerTo(.some(text), north) == "closed") }
 }
 
@@ -216,7 +217,7 @@ func aRecordedProofOpensNothing() {
     let server = listener()
     let stop = tasks.Cancellation()
     let south = member("south")
-    let hello = must(south.hello().ok())
+    let hello = must(south.open().ok()).hello
     // Says the same hello each time, and proves it as `prove` says.
     let attempt = { (prove: (Exchange) -> Answer) -> Result<Answer, LinkError> in
         websocket.connect("ws://\(addressOf(server))\(path)").mapError { e in LinkError.connection(e.description()) }.andThen { socket in
@@ -245,4 +246,60 @@ func aRecordedProofOpensNothing() {
         #expect((attempt { exchange in member("south", "another secret of at least 32 bytes").prove(.dialer, exchange, now: now) }).isErr)
         stop.cancel()
     }
+}
+
+/// Two ends of one link, each over a real socket to `body`.
+func withTunnels(_ body: (Tunnel, Tunnel) -> Void) {
+    let (north, south) = (member("north"), member("south"))
+    let (a, b) = (must(north.open().ok()), must(south.open().ok()))
+    let exchange = Exchange(dialer: a.hello, acceptor: b.hello)
+    let (ours, theirs) = (must(north.keys(a, with: b.hello, exchange).ok()), must(south.keys(b, with: a.hello, exchange).ok()))
+    // An echo, so that what one end says can be heard by the other as it was.
+    let server = listener()
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        scope.spawn {
+            let router = http.Router.builder().upgrade(path) { route in
+                websocket.accept(route.request) { channel in
+                    while case let .ok(.binary(data)) = channel.receive() { _ = channel.send(bytes: data) }
+                    return .ok(())
+                }
+            }.build()
+            if let router = router.ok() { _ = server.serve(router, until: stop) }
+        }
+        _ = websocket.connect("ws://\(addressOf(server))\(path)").map { socket in
+            socket.use { channel in body(ours.tunnel(channel, as: .dialer), theirs.tunnel(channel, as: .acceptor)) }
+        }
+        stop.cancel()
+    }
+}
+
+func heard(_ tunnel: Tunnel) -> Result<String, LinkError> { tunnel.hear(timeoutMs: 3000) }
+
+@Test
+func whatIsSaidOnALinkCannotBeReadOrChanged() {
+    let ran = Atomic(0)
+    withTunnels { north, south in
+        #expect(north.say("the plans", timeoutMs: 3000).isOk && heard(south) == .ok("the plans"))
+        #expect(south.say("thanks", timeoutMs: 3000).isOk && heard(north) == .ok("thanks"))
+        // Nothing readable is on the wire.
+        #expect(north.say("the plans", timeoutMs: 3000).isOk)
+        guard case let .ok(.binary(sealed)) = south.channel.receive() else { return }
+        #expect(!sealed.map { byte in "\(byte)" }.join(",").contains("the plans".utf8.toArray().map { byte in "\(byte)" }.join(",")))
+        let refused = { () -> Bool in heard(south) == .err(.refused("a message was changed on its way")) }
+        // One bit changed, one message left out, one sent back to its sender.
+        _ = north.channel.send(bytes: sealed.enumerated().map { pair in if pair.0 == 20 { pair.1 ^ 1 } else { pair.1 } })
+        #expect(refused())
+        _ = north.say("the one after", timeoutMs: 3000)
+        #expect(refused())
+        _ = south.say("mine", timeoutMs: 3000)
+        #expect(refused())
+        // In its place it is still good, and a second time it is not.
+        _ = north.channel.send(bytes: sealed)
+        #expect(heard(south) == .ok("the plans"))
+        _ = north.channel.send(bytes: sealed)
+        #expect(refused())
+        _ = ran.add(1)
+    }
+    #expect(ran.read() == 1)
 }

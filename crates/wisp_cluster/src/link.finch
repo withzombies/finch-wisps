@@ -42,6 +42,7 @@ struct Pull: Encode, Decode {
 }
 
 struct Push: Encode, Decode {
+    /// What the clock of the sender's computer says, uncorrected.
     let now: Int
     let batch: Batch
     let notices: [Notice]
@@ -74,40 +75,41 @@ func broken(_ error: TimeoutError<websocket.WebSocketError>) -> LinkError {
 
 impl Cluster {
     /// Speak first and learn who answered.
-    func greet(_ channel: websocket.Connection) -> Result<String, LinkError> {
+    func greet(_ channel: websocket.Connection) -> Result<(String, Tunnel), LinkError> {
         let limit = self.settings.timeoutMs
-        let mine = self.membership.hello()?
-        say(channel, mine, timeoutMs: limit)?
+        let opening = self.membership.open()?
+        say(channel, opening.hello, timeoutMs: limit)?
         let theirs: Hello = hear(channel, timeoutMs: limit)?
         self.membership.check(theirs)?
-        let exchange = Exchange(dialer: mine, acceptor: theirs)
-        say(channel, self.membership.prove(.dialer, exchange, now: self.clock.now()), timeoutMs: limit)?
+        let exchange = Exchange(dialer: opening.hello, acceptor: theirs)
+        say(channel, self.membership.prove(.dialer, exchange, now: self.clock.reading()), timeoutMs: limit)?
         let answer: Answer = hear(channel, timeoutMs: limit)?
         if !self.membership.accepts(answer, from: .acceptor, exchange) { return .err(.refused("it does not know the cluster's secret")) }
         self.checkClock(answer.now)?
-        return .ok(theirs.node)
+        self.clock.compare(answer.now, of: theirs.node)
+        return .ok((theirs.node, (self.membership.keys(opening, with: theirs, exchange)?).tunnel(channel, as: .dialer)))
     }
 
-    func welcome(_ channel: websocket.Connection) -> Result<String, LinkError> {
+    func welcome(_ channel: websocket.Connection) -> Result<(String, Tunnel), LinkError> {
         let limit = self.settings.timeoutMs
         let theirs: Hello = hear(channel, timeoutMs: limit)?
         self.membership.check(theirs)?
-        let mine = self.membership.hello()?
-        say(channel, mine, timeoutMs: limit)?
-        let exchange = Exchange(dialer: theirs, acceptor: mine)
+        let opening = self.membership.open()?
+        say(channel, opening.hello, timeoutMs: limit)?
+        let exchange = Exchange(dialer: theirs, acceptor: opening.hello)
         let answer: Answer = hear(channel, timeoutMs: limit)?
         if !self.membership.accepts(answer, from: .dialer, exchange) { return .err(.refused("it does not know the cluster's secret")) }
         // Answer before judging the time, so that both ends can log the reason.
-        say(channel, self.membership.prove(.acceptor, exchange, now: self.clock.now()), timeoutMs: limit)?
+        say(channel, self.membership.prove(.acceptor, exchange, now: self.clock.reading()), timeoutMs: limit)?
         self.checkClock(answer.now)?
-        return .ok(theirs.node)
+        return .ok((theirs.node, (self.membership.keys(opening, with: theirs, exchange)?).tunnel(channel, as: .acceptor)))
     }
 
     /// Stamps decide what was done first, so a node whose clock is far off
     /// would have its edits judged at the wrong time.
     func checkClock(_ theirs: Int) -> Result<Void, LinkError> {
         // Compared before subtracting, since the number came from outside.
-        let ours = self.clock.now()
+        let ours = self.clock.reading()
         if theirs < 0 || theirs > ours * 2 { return .err(.refused("its clock makes no sense")) }
         let off = theirs - ours
         if off.abs() <= self.settings.maxSkewMs { return .ok(()) }
@@ -116,11 +118,11 @@ impl Cluster {
     }
 
     /// Read everything `node` has to say until the link breaks.
-    func follow(_ channel: websocket.Connection, _ node: String, _ address: String) -> LinkError {
+    func follow(_ tunnel: Tunnel, _ node: String, _ address: String) -> LinkError {
         var heard = 0
         let errand = Errand.new(self.fetching)
         while true {
-            match self.pull(channel, node, heard, errand) {
+            match self.pull(tunnel, node, heard, errand) {
                 case let .ok((serial, current)) => {
                     heard = serial
                     self.peers.heard(address, node, current: current, now: self.clock.now())
@@ -135,12 +137,13 @@ impl Cluster {
     }
 
     // The new serial, and whether this node now has all that the other had.
-    func pull(_ channel: websocket.Connection, _ node: String, _ heard: Int, _ errand: Errand) -> Result<(Int, Bool), LinkError> {
+    func pull(_ tunnel: Tunnel, _ node: String, _ heard: Int, _ errand: Errand) -> Result<(Int, Bool), LinkError> {
         let version = self.replica.version().mapError { e in LinkError.storage(e) }?
         let wants = errand.next(self.replica.missingFiles(), now: self.clock.now())
-        say(channel, Pull(version: version, heard: heard, wants: wants), timeoutMs: self.settings.timeoutMs)?
-        let push: Push = hear(channel, timeoutMs: self.settings.timeoutMs)?
+        tunnel.say(Pull(version: version, heard: heard, wants: wants), timeoutMs: self.settings.timeoutMs)?
+        let push: Push = tunnel.hear(timeoutMs: self.settings.timeoutMs)?
         self.checkClock(push.now)?
+        self.clock.compare(push.now, of: node)
         let news = push.batch.isNews(to: version)
         if news {
             for (origin, stamp) in push.batch.version.newest { self.checkStamp(stamp, origin)? }
@@ -163,18 +166,18 @@ impl Cluster {
     }
 
     /// Answer one reader until the link breaks.
-    func feed(_ channel: websocket.Connection, _ node: String) -> LinkError {
+    func feed(_ tunnel: Tunnel, _ node: String) -> LinkError {
         self.beacon.withBell { bell in
             while true {
-                if case let .err(error) = self.answer(channel, node, bell) { return error }
+                if case let .err(error) = self.answer(tunnel, node, bell) { return error }
             }
             return .silent
         }
     }
 
-    func answer(_ channel: websocket.Connection, _ node: String, _ bell: Bell) -> Result<Void, LinkError> {
+    func answer(_ tunnel: Tunnel, _ node: String, _ bell: Bell) -> Result<Void, LinkError> {
         // Generous, because the reader saves a batch before it asks again.
-        let pull: Pull = hear(channel, timeoutMs: self.settings.timeoutMs * 4)?
+        let pull: Pull = tunnel.hear(timeoutMs: self.settings.timeoutMs * 4)?
         self.peers.reads(node, pull.version, now: self.clock.now())
         self.replica.confirmed(pull.version, by: node)
         var push = self.compose(pull)?
@@ -183,13 +186,13 @@ impl Cluster {
             if self.stopping.read() > 0 { return .err(.connection("this node is stopping")) }
             push = self.compose(pull)?
         }
-        return say(channel, push, timeoutMs: self.settings.timeoutMs)
+        return tunnel.say(push, timeoutMs: self.settings.timeoutMs)
     }
 
     func compose(_ pull: Pull) -> Result<Push, LinkError> {
         let batch = self.replica.missing(from: pull.version).mapError { e in LinkError.storage(e) }?
         guard let changes = self.roster.changes(after: pull.heard) else { return .err(.refused("it fell too far behind")) }
-        return .ok(Push(now: self.clock.now(), batch: batch, notices: changes.0, heard: changes.1, piece: pull.wants.map { wanted in piece(of: self.replica.file(wanted.name), wanted) }))
+        return .ok(Push(now: self.clock.reading(), batch: batch, notices: changes.0, heard: changes.1, piece: pull.wants.map { wanted in piece(of: self.replica.file(wanted.name), wanted) }))
     }
 }
 

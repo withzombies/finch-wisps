@@ -206,17 +206,13 @@ func aRestoredServerFindsWhatItLost() {
             exchange(north, south)
             let store = must(Store.over(backup, as: Part(secret: .some(simulatedSecret), others: 2, renamed: renamed), clock: north.clock, images: must(Images.inMemory().ok())).ok())
             let back = Machine(pool: backup, clock: north.clock, store: store, node: Node.new(store, Library.over(store)))
-            // A new name makes it safe to write before hearing from anyone.
-            if renamed { #expect(store.setFact("note", "early", .some("y")).isOk) }
+            // Safe before hearing from anyone, since each start saves under a new name.
+            #expect(store.setFact("note", "early", .some("y")).isOk)
             exchange(back, south)
             #expect(store.setFact("note", "later", .some("z")).isOk)
             exchange(back, south)
             #expect(store.facts("note") == south.store.facts("note"))
-            #expect(store.facts("note").map { all in all.count } == .ok(if renamed {
-                3
-            } else {
-                2
-            }))
+            #expect(store.facts("note").map { all in all.count } == .ok(3))
             #expect(must(back.node.library.document(scene.id).ok()).history().log == scene.there.history().log)
         }
         return .ok(())

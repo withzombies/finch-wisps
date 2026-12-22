@@ -14,21 +14,52 @@ pub class Clock {
     let last: Mutex<Int>
     // Time in milliseconds for tests, or -1 to follow the system clock.
     let fixed: Atomic<Int>
+    // How far each other node's clock is ahead of this computer's, by the last
+    // few messages from it.
+    let others: Mutex<Others>
 }
+
+struct Others {
+    let ahead: [String: [Int]]
+    /// What to add to a reading.
+    let correction: Int
+}
+
+/// Messages that one estimate of another clock is made from.
+let samples = 32
 
 impl Clock {
     /// A clock that follows the system's. `after` is the newest stamp this node
     /// has saved, so that a restart cannot give out an older one.
-    pub static func system(after: Int = 0) -> Clock { Clock(last: Mutex(after), fixed: Atomic(-1)) }
+    pub static func system(after: Int = 0) -> Clock { Clock(last: Mutex(after), fixed: Atomic(-1), others: Mutex(Others(ahead: [:], correction: 0))) }
 
     /// A clock that moves only when a test says so.
-    pub static func manual(at millis: Int) -> Clock { Clock(last: Mutex(0), fixed: Atomic(millis)) }
+    pub static func manual(at millis: Int) -> Clock { Clock(last: Mutex(0), fixed: Atomic(millis), others: Mutex(Others(ahead: [:], correction: 0))) }
 
     /// Move a manual clock forward, or back when `millis` is negative.
     pub func advance(by millis: Int) { _ = self.fixed.add(millis) }
 
-    /// This computer's idea of the time, in milliseconds since 1970.
-    pub func now() -> Int {
+    /// The time in milliseconds since 1970, as the nodes that know each other
+    /// agree on it. See `compare`.
+    pub func now() -> Int { self.reading() + self.others.read().correction }
+
+    /// Note what the clock of another node's computer said a moment ago. The
+    /// nodes meet at the middle of all their clocks. Everyone compares plain
+    /// readings, so all arrive at the same time, and what is left of the
+    /// difference is about as long as a message takes.
+    func compare(_ theirs: Int, of node: String) {
+        let ahead = theirs - self.reading()
+        self.others.withLock { others in
+            let next = others.ahead.inserting((others.ahead[node] ?? []).appending(ahead).suffix(samples), forKey: node)
+            // A message is always late, never early, so the greatest is nearest.
+            let all = next.values().map { each in each.reduce(each[0]) { a, b in a.max(b) } }.appending(0)
+                .sorted()
+            return (Others(ahead: next, correction: (all[all.count / 2] + all[(all.count - 1) / 2]) / 2), ())
+        }
+    }
+
+    /// What this computer's clock says, uncorrected.
+    func reading() -> Int {
         let fixed = self.fixed.read()
         return if fixed >= 0 { fixed } else { datetime.Instant.now().toEpochMillis().unwrapOr(0) }
     }
@@ -48,7 +79,7 @@ impl Clock {
         self.last.withLock { last in (last.max(stamp), ()) }
     }
 
-    /// How many milliseconds `stamp` is ahead of this computer's time.
+    /// How many milliseconds `stamp` is ahead of the time here.
     pub func lead(of stamp: Int) -> Int { millis(of: stamp) - self.now() }
 }
 
@@ -69,4 +100,25 @@ func stampsIncreaseEvenWhenTimeDoesNot() {
     #expect(millis(of: clock.tick()) == 2000)
     clock.observe(stamp(ofMillis: 3000))
     #expect(clock.tick() == stamp(ofMillis: 3000) + 1 && clock.lead(of: stamp(ofMillis: 3000)) == 1000)
+}
+
+@Test
+func clocksMeetInTheMiddle() {
+    let clocks = [("a", Clock.manual(at: 100_000)), ("b", Clock.manual(at: 108_000)), ("c", Clock.manual(at: 101_000))]
+    for (name, clock) in clocks {
+        for (other, theirs) in clocks { if other != name { clock.compare(theirs.reading(), of: other) } }
+    }
+    #expect(clocks.map { pair in pair.1.now() } == [101_000, 101_000, 101_000])
+    // A message that took long says less than one that did not.
+    clocks[0].1.compare(105_000, of: "b")
+    #expect(clocks[0].1.now() == 101_000)
+    // Two alone meet halfway, and one that is alone keeps its own.
+    let pair = (Clock.manual(at: 0), Clock.manual(at: 8_000))
+    pair.0.compare(8_000, of: "b")
+    pair.1.compare(0, of: "a")
+    #expect(pair.0.now() == 4_000 && pair.1.now() == 4_000 && Clock.manual(at: 7).now() == 7)
+    // Stamps never go back, whatever the correction does.
+    let last = pair.1.tick()
+    pair.1.compare(-2_000, of: "a")
+    #expect(pair.1.tick() == last + 1)
 }

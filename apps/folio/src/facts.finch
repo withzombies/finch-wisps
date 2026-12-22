@@ -53,7 +53,7 @@ impl Store {
 
     /// Set a fact as part of a larger change.
     func put(_ db: sqlite.SqlitePool, _ kind: String, _ key: String, _ value: String?) -> Result<Void, sql.SqlError> {
-        let fact = Fact(kind: kind, key: key, value: value, stamp: self.journal.clock.tick(), node: self.journal.node)
+        let fact = Fact(kind: kind, key: key, value: value, stamp: self.journal.clock.tick(), node: self.journal.log)
         _ = keep(db, fact)?
         return .ok(())
     }

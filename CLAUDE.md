@@ -57,7 +57,7 @@ apps/folio/cluster.sh              # three on this machine, http://127.0.0.1:808
 finch run -p folio --bin folio -- --node-address 10.0.0.1:7000 --peer 10.0.0.2:7000 --peer wss://south.example --cluster-secret-file secret
 ```
 
-Each server lists all the others. The secret comes from that file or from `FOLIO_CLUSTER_SECRET`, never from an argument. The node address is not encrypted, so it needs a private network or a TLS proxy in front of it. It also serves `/livez`, `/readyz`, `/metrics` and `/peers`. Pass `--renamed` once after copying or restoring a database.
+Each server lists all the others. The secret comes from that file or from `FOLIO_CLUSTER_SECRET`, never from an argument. Links between servers are encrypted, but the node address also serves `/livez`, `/readyz`, `/metrics` and `/peers` to anyone, so keep it on a private network. Pass `--renamed` once after copying a database to another server.
 
 `finch run -p folio --bin folio -- --help` lists the other commands: `routes`, `jobs`, `jobs:retry` and `jobs:forget`. Options without a command go to `serve`.
 
@@ -127,6 +127,7 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 
 - **Two kinds of thing are shared: document edits and facts.** Everything another server needs goes through `store.append` or `setFact` in `facts.finch`, which save it with a stamp. The tables `accounts`, `sessions`, `documents` and `grants` are made from facts by `projections.finch`, so never write to them directly. `settings` and `seen` belong to one server.
 - **Whatever a server accepts goes through `Store.write`**, which hands out stamps and commits in the same order. A stamp taken outside it can be skipped by the other servers for ever.
+- **A server in a cluster saves under a new name each time it starts** (`journal.log`), while `journal.node` is its lasting name. A database restored from a backup therefore never reuses stamps, and gets back what it lost. Everything that is stamped must use `log`.
 - **An edit counts if its author's role allowed it when a server first accepted it**, by stamp. `AccessHistory` holds every change of access and works this out anew, so the verdict is never saved or sent between servers. An edit that does not count is `void`: a void insertion is invisible but keeps its place, and other void changes do nothing. Its text can still be built on.
 - **The log is sorted by stamp, then server.** All servers have the same order, hence the same revisions. An edit that two servers accepted counts from the first time.
 - **`saved` and `kept` are two promises.** `saved` means that this server has a page's edits up to a number, so closing the page loses nothing. `kept` means that every server has them. Until then the page and its browser hold on to them, since the next server may lack them. An edit that builds on text a server has not received waits there (`waiting`). An edit is on one server's disk when it is accepted, and on the others moments later. If that disk is lost in between, only the author's browser still has it. Waiting for a second server before accepting was rejected, because a server that is cut off must go on working.

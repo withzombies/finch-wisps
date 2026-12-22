@@ -86,6 +86,7 @@ impl Store {
         let secret = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
         // Names this server among others, and stays the same when it restarts.
         let name = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
+        let log = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
         wisp_queue.install(pool).mapError { e in StoreError.database(e) }?
         let (own, node) = sql.withTransaction(pool, body: { db in
             let old = isOld(db)?
@@ -115,7 +116,7 @@ impl Store {
                 .mapError { _ in StoreError.entropy }?
             keys = [key].appending(contentsOf: keys)
         }
-        return .ok(Store(pool: pool, keys: keys, journal: Journal.new(node: node, clock: clock, clustered: part.secret.isSome, others: part.others), images: images))
+        return .ok(Store(pool: pool, keys: keys, journal: Journal.new(node: node, log: if part.secret.isSome { log } else { node }, clock: clock, clustered: part.secret.isSome, others: part.others), images: images))
     }
 
     /// Every operation of a document in the order of acceptance. None is marked
@@ -135,7 +136,7 @@ impl Store {
             var saved: [Saved] = []
             for op in operations {
                 let stamp = self.journal.clock.tick()
-                let each = Saved(operation: op, at: wisp_cluster.millis(of: stamp), stamp: stamp, node: self.journal.node, author: author)
+                let each = Saved(operation: op, at: wisp_cluster.millis(of: stamp), stamp: stamp, node: self.journal.log, author: author)
                 keepEdit(db, each, in: document)?
                 saved = saved.appending(each)
             }

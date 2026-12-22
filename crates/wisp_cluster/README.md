@@ -54,7 +54,9 @@ batches. Name files after a digest of their content, and check it in `keepFile`.
 Until a file has been copied, losing the node that has it loses the file.
 
 **Clocks.** Entries are judged by when they happened, so a wrong clock does harm.
-A node refuses to talk to one whose clock differs by more than ten seconds
+Nodes compare their clocks with every message and all go by the middle one, which
+leaves a difference of about the time a message takes. A node that starts while it
+can reach nobody goes by its own clock until a link is up. A node refuses to talk to one whose clock differs by more than ten seconds
 (`maxSkewMs`) and logs which way it is off. It also refuses entries with stamps
 further ahead than that. Use a time service on every node.
 
@@ -65,10 +67,16 @@ sends a random number, and each answers with an HMAC-SHA-256 over its role as
 dialer or acceptor, both names, both numbers and its time. A recorded handshake
 is useless later, and a proof cannot be sent back to whoever made it.
 
-**The link itself is neither encrypted nor signed.** Someone who can change the
-traffic can take over a link after the handshake. Run it over a private network,
-or give peers as `wss://` addresses with a TLS proxy in front of each node. For
-certificates from an authority of your own, set `Settings.tlsConfig`.
+**Everything after that is encrypted**, with ChaCha20-Poly1305 and keys that are
+made by X25519 for each link and forgotten with it. The proofs cover the public
+keys, so nobody in between can put in their own. The number of each message is
+sealed with it, so a message that is changed, repeated, dropped or moved ends the
+link. Traffic recorded today stays secret even if the cluster's secret leaks
+later. Someone who watches still sees the names of the nodes, and how much they
+say and when.
+
+Peers behind a TLS proxy can be given as `wss://` addresses. For certificates
+from an authority of your own, set `Settings.tlsConfig`.
 
 Serve `cluster.accept` on a listener that only nodes can reach, never beside
 the routes for users. It turns away any request with an `Origin` or a `Cookie`.
