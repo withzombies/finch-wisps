@@ -191,7 +191,10 @@ func judgingByPageAgreesWithTheRule() {
             #expect(docket.judge(batch) == after.dropFirst(log.count))
             #expect(docket.revives(batch) == changed)
             if changed { revived += 1 }
-            for counts in after.dropFirst(log.count) { if counts { some += 1 } else { none += 1 } }
+            let fresh = after.dropFirst(log.count)
+            let good = fresh.filter { counts in counts }.count
+            some += good
+            none += fresh.count - good
             log = log.appending(contentsOf: batch)
             if changed {
                 docket = Docket()

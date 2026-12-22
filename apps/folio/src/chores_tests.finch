@@ -145,6 +145,14 @@ func failures(_ store: Store, _ writer: Int) -> Int {
     return count
 }
 
+func failuresOfFour(_ store: Store) -> Int {
+    par let one = failures(store, 0)
+    par let two = failures(store, 1)
+    par let three = failures(store, 2)
+    par let four = failures(store, 3)
+    return one + two + three + four
+}
+
 @Test
 func editsAreSavedWhileJobsAreWritten() {
     let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
@@ -153,9 +161,7 @@ func editsAreSavedWhileJobsAreWritten() {
         let failed = Atomic(0)
         withScope { scope in
             scope.spawn { home.caretaker().run(until: stop, pollMs: 1) }
-            withScope { writers in
-                for writer in 0..<4 { writers.spawn { _ = failed.add(failures(home.store, writer)) } }
-            }
+            _ = failed.add(failuresOfFour(home.store))
             for _ in 0..<2000 {
                 if rows(home.store) == "" { break }
                 tasks.sleep(milliseconds: 10)

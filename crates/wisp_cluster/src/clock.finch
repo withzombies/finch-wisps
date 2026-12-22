@@ -113,12 +113,12 @@ func clocksMeetInTheMiddle() {
     clocks[0].1.compare(105_000, of: "b")
     #expect(clocks[0].1.now() == 101_000)
     // Two alone meet halfway, and one that is alone keeps its own.
-    let pair = (Clock.manual(at: 0), Clock.manual(at: 8_000))
-    pair.0.compare(8_000, of: "b")
-    pair.1.compare(0, of: "a")
-    #expect(pair.0.now() == 4_000 && pair.1.now() == 4_000 && Clock.manual(at: 7).now() == 7)
+    let (one, two) = (Clock.manual(at: 0), Clock.manual(at: 8_000))
+    one.compare(8_000, of: "b")
+    two.compare(0, of: "a")
+    #expect(one.now() == 4_000 && two.now() == 4_000 && Clock.manual(at: 7).now() == 7)
     // Stamps never go back, whatever the correction does.
-    let last = pair.1.tick()
-    pair.1.compare(-2_000, of: "a")
-    #expect(pair.1.tick() == last + 1)
+    let last = two.tick()
+    two.compare(-2_000, of: "a")
+    #expect(two.tick() == last + 1)
 }

@@ -1,6 +1,7 @@
 // Files from other programs, and our own files coming back.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { deflateRawSync } from "node:zlib";
 import { until } from "./harness.mjs";
 import { changeRole, pair, writer } from "./people.mjs";
 import { give, looks, outline, png } from "./files.mjs";
@@ -77,18 +78,13 @@ export const filesThatCannotBeRead = async (world) => {
   await refused(file("a.txt", "\n\n"), "There is no text in it.");
   await refused(file("a.txt", "x".repeat(2_000_001)), "more text than one document should hold");
   // A small file that swells to 200 MB.
-  const bomb = await ada.run(`(async () => {
-    const zeros = new Blob(Array(200).fill(new Uint8Array(1_048_576)));
-    const packed = new Uint8Array(await new Response(zeros.stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
-    const name = new TextEncoder().encode("word/document.xml");
-    const head = (size, values) => { const view = new DataView(new ArrayBuffer(size)); for (const [at, width, value] of values) view["setUint" + width](at, value, true); return new Uint8Array(view.buffer); };
-    const local = head(30, [[0, 32, 0x04034b50], [8, 16, 8], [18, 32, packed.length], [26, 16, name.length]]);
-    const entry = head(46, [[0, 32, 0x02014b50], [10, 16, 8], [20, 32, packed.length], [28, 16, name.length]]);
-    const start = 30 + name.length + packed.length;
-    const end = head(22, [[0, 32, 0x06054b50], [8, 16, 1], [10, 16, 1], [12, 32, 46 + name.length], [16, 32, start]]);
-    const bytes = new Uint8Array(await new Blob([local, name, packed, entry, name, end]).arrayBuffer());
-    return btoa(Array.from(bytes, (each) => String.fromCharCode(each)).join(""));
-  })()`);
+  const packed = deflateRawSync(Buffer.alloc(200 * 1_048_576));
+  const name = Buffer.from("word/document.xml");
+  const head = (size, values) => { const made = Buffer.alloc(size); for (const [at, bytes, value] of values) made.writeUIntLE(value, at, bytes); return made; };
+  const local = head(30, [[0, 4, 0x04034b50], [8, 2, 8], [18, 4, packed.length], [26, 2, name.length]]);
+  const entry = head(46, [[0, 4, 0x02014b50], [10, 2, 8], [20, 4, packed.length], [28, 2, name.length]]);
+  const end = head(22, [[0, 4, 0x06054b50], [8, 2, 1], [10, 2, 1], [12, 4, 46 + name.length], [16, 4, 30 + name.length + packed.length]]);
+  const bomb = Buffer.concat([local, name, packed, entry, name, end]).toString("base64");
   await refused({ name: "bomb.docx", type: "", data: bomb }, "It holds more than fits in a document.");
 };
 

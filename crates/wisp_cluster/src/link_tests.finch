@@ -248,6 +248,10 @@ func aRecordedProofOpensNothing() {
     }
 }
 
+func echo(_ channel: websocket.Connection) {
+    while case let .ok(.binary(data)) = channel.receive() { _ = channel.send(bytes: data) }
+}
+
 /// Two ends of one link, each over a real socket to `body`.
 func withTunnels(_ body: (Tunnel, Tunnel) -> Void) {
     let (north, south) = (member("north"), member("south"))
@@ -260,10 +264,7 @@ func withTunnels(_ body: (Tunnel, Tunnel) -> Void) {
     withScope { scope in
         scope.spawn {
             let router = http.Router.builder().upgrade(path) { route in
-                websocket.accept(route.request) { channel in
-                    while case let .ok(.binary(data)) = channel.receive() { _ = channel.send(bytes: data) }
-                    return .ok(())
-                }
+                websocket.accept(route.request) { channel in .ok(echo(channel)) }
             }.build()
             if let router = router.ok() { _ = server.serve(router, until: stop) }
         }
