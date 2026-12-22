@@ -1,0 +1,27 @@
+// Work that is done later, by any server that shares the database, and again if
+// it fails or the server doing it dies.
+//
+// ```finch,ignore
+// enum Work: Encode, Decode {
+//     case welcome(email: String)
+//     case resize(image: String)
+// }
+//
+// struct Crew { let mailer: Mailer }
+//
+// impl wisp_queue.Performer for Crew {
+//     func perform(_ work: Work, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
+//         match work {
+//             case let .welcome(email) => self.mailer.greet(email).mapError { e in .again("\(e)") }
+//             case let .resize(image) => resize(image).mapError { e in .never("\(e)") }
+//         }
+//     }
+// }
+//
+// let queue = wisp_queue.JobQueue<Work>.new("default")
+// _ = queue.push(db, .welcome(email: "ada@example.org"))?
+// queue.run(db, Crew(mailer: mailer), until: stop)
+// ```
+//
+// A job may be done twice: a server can die after the work and before writing
+// that down. Write jobs so that a second time does no harm.

@@ -1,0 +1,77 @@
+// The rows behind a queue.
+
+import sql
+import wisp_orm
+
+// A job as saved. Times are milliseconds since 1970.
+struct Entry: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let queue: String
+    let body: String
+    // How often it was begun.
+    let attempts: Int = 0
+    // Not before this.
+    let dueAt: Int
+    // Who is doing it, and until when nobody else may.
+    let token: String = ""
+    let leasedUntil: Int = 0
+    // Set once it is given up.
+    let failedAt: Int? = nil
+    // Why the last attempt failed.
+    let error: String? = nil
+    // Only one job with the same key can wait.
+    let onlyOne: String? = nil
+}
+
+/// A job that was given up.
+pub struct Failure: Encode, Equatable, Debug {
+    pub let id: Int
+    /// The job as JSON.
+    pub let body: String
+    pub let attempts: Int
+    /// Milliseconds since 1970.
+    pub let at: Int
+    pub let error: String
+}
+
+impl wisp_orm.Model for Entry {
+    static func table() -> String { "wisp_jobs" }
+}
+
+impl Entry {
+    func given() -> Failure {
+        Failure(id: self.id, body: self.body, attempts: self.attempts, at: self.failedAt ?? 0, error: self.error ?? "")
+    }
+}
+
+struct Beat: Encode, Decode {
+    let name: String
+    let slot: Int
+}
+
+impl wisp_orm.Model for Beat {
+    static func table() -> String { "wisp_beats" }
+    static func key() -> String { "name" }
+}
+
+/// The tables that queues need. Put it among the migrations of the program.
+pub func migration() -> wisp_orm.Migration {
+    let column = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.Column in wisp_orm.Column.of(name, kind) }
+    let jobs = wisp_orm.Table.new("wisp_jobs")
+        .id()
+        .column(column("queue", .string(60)))
+        .column(column("body", .text))
+        .column(column("attempts", .integer).defaults(to: 0))
+        .column(column("due_at", .integer))
+        .column(column("token", .string(40)).defaults(to: ""))
+        .column(column("leased_until", .integer).defaults(to: 0))
+        .column(column("failed_at", .integer).optional())
+        .column(column("error", .text).optional())
+        .column(column("only_one", .string(190)).optional())
+        .index(["queue", "failed_at", "due_at"]).unique(["only_one"])
+    let beats = wisp_orm.Table.new("wisp_beats")
+        .column(column("name", .string(190)))
+        .column(column("slot", .integer))
+        .key(["name"])
+    return wisp_orm.Migration.new("wisp_queue_1", [.create(jobs), .create(beats)])
+}

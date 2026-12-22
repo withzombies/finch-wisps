@@ -1,0 +1,167 @@
+// Putting work into a queue, and taking one piece out.
+//
+// A server takes a job by writing its own token on it, with a time until which
+// nobody else may. While it works it moves that time on. If it dies, the time
+// passes and another server takes the job. Everything it writes afterwards
+// names the token, so a server that was only slow cannot disturb the next one.
+
+import crypto
+import datetime
+import json
+import sql
+import wisp_orm
+
+/// What a queue does with its jobs. `J` is usually an enum with a case for each
+/// kind of work.
+pub struct JobQueue<J: Encode & Decode> {
+    pub let name: String
+    let attempts: Int = 5
+    let firstPauseMs: Int = 15_000
+    let leaseMs: Int = 60_000
+}
+
+/// When and how to queue a job.
+pub struct Terms: Equatable, Debug {
+    let afterMs: Int = 0
+    let onlyOne: String? = nil
+}
+
+impl Terms {
+    pub static func now() -> Terms { Terms() }
+    pub static func after(milliseconds: Int) -> Terms { Terms(afterMs: milliseconds.max(0)) }
+
+    /// Do not queue it while another job with this key waits or is being done,
+    /// such as "rebuild-search".
+    pub func once(_ key: String) -> Terms { self.copy(onlyOne: .some(key)) }
+}
+
+/// How many jobs a queue has.
+pub struct Tally: Equatable, Debug, Encode {
+    /// Not done yet, whether due, being done, or to be tried again.
+    pub let waiting: Int
+    /// Given up.
+    pub let failed: Int
+}
+
+impl<J: Encode & Decode> JobQueue<J> {
+    /// Jobs are tried five times, 15 seconds after the first failure and three
+    /// times as long after each further one.
+    pub static func new(_ name: String) -> JobQueue<J> { JobQueue(name: name) }
+
+    pub func trying(times: Int, firstPauseMs: Int = 15_000) -> JobQueue<J> {
+        self.copy(attempts: times.max(1), firstPauseMs: firstPauseMs.max(0))
+    }
+
+    /// How long after a server died its jobs are taken over. The servers' clocks
+    /// must not differ by nearly this much. The default is a minute.
+    pub func takingOver(afterMs: Int) -> JobQueue<J> { self.copy(leaseMs: afterMs.max(100)) }
+
+    /// Queue a job. Pass a transaction, and the job exists only if everything
+    /// else in the transaction does. False when `once` found another.
+    pub func push<DB: sql.SqlExecutor>(_ db: DB, _ job: J, _ terms: Terms) -> Result<Bool, sql.SqlError> {
+        let body = json.encode(job).mapError { e in sql.SqlError.decode("cannot write the job: \(e)") }?
+        let entry = Entry(queue: self.name, body: body, dueAt: now() + terms.afterMs)
+        guard let key = terms.onlyOne else { return entry.insert(db).map { _ in true } }
+        return entry.copy(onlyOne: .some(self.name + "/" + key))
+            .insertUnlessTaken(db, conflict: ["only_one"])
+    }
+
+    pub func push<DB: sql.SqlExecutor>(_ db: DB, _ job: J) -> Result<Bool, sql.SqlError> { self.push(db, job, Terms.now()) }
+
+    pub func tally<DB: sql.SqlExecutor>(_ db: DB) -> Result<Tally, sql.SqlError> {
+        .ok(Tally(waiting: self.waiting().count(db)?, failed: self.given().count(db)?))
+    }
+
+    /// Jobs that were given up, the latest first.
+    pub func failures<DB: sql.SqlExecutor>(_ db: DB, limit: Int = 100) -> Result<[Failure], sql.SqlError> {
+        self.given()
+            .sorted(by: "failed_at", descending: true)
+            .sorted(by: "id")
+            .limit(limit)
+            .fetch(db)
+            .map { entries in entries.map { each in each.given() } }
+    }
+
+    /// Try jobs again that were given up. Answers with how many.
+    pub func revive<DB: sql.SqlExecutor>(_ db: DB, _ ids: [Int]) -> Result<Int, sql.SqlError> {
+        self.given().filter("id", among: ids).update(db, [
+            wisp_orm.Change.to("failed_at", .nullValue), wisp_orm.Change.set("attempts", 0), wisp_orm.Change.set("due_at", now()),
+            wisp_orm.Change.set("leased_until", 0)
+        ])
+    }
+
+    /// Delete jobs that were given up before this moment.
+    pub func forget<DB: sql.SqlExecutor>(_ db: DB, failedBefore: Int) -> Result<Int, sql.SqlError> {
+        self.given().filter("failed_at", .less, failedBefore).delete(db)
+    }
+
+    func all() -> wisp_orm.Query<Entry> { wisp_orm.Query<Entry>.all().filter("queue", self.name) }
+    func waiting() -> wisp_orm.Query<Entry> { self.all().filter(.compare("failed_at", .equals, .nullValue)) }
+    func given() -> wisp_orm.Query<Entry> { self.all().filter(.compare("failed_at", .differs, .nullValue)) }
+
+    // The job that is due longest, if any, now belonging to the caller.
+    func take<DB: sql.SqlExecutor>(_ db: DB) -> Result<Entry?, sql.SqlError> {
+        let at = now()
+        // More than one, because others may take the first ones meanwhile.
+        let due = self.waiting()
+            .filter("due_at", .atMost, at)
+            .filter("leased_until", .atMost, at)
+            .sorted(by: "due_at")
+            .sorted(by: "id")
+            .limit(8)
+            .fetch(db)?
+        for entry in due {
+            guard let token = crypto.randomHex(16)
+                .ok() else { return .err(.connection("no random numbers")) }
+            // Matches only if nobody has written to it since.
+            let mine = self.held(entry).update(db, [
+                wisp_orm.Change.set("token", token), wisp_orm.Change.set("leased_until", at + self.leaseMs), wisp_orm.Change.add("attempts", 1)
+            ])?
+            if mine == 1 { return .ok(.some(entry.copy(attempts: entry.attempts + 1, token: token, leasedUntil: at + self.leaseMs))) }
+        }
+        return .ok(nil)
+    }
+
+    // The row as long as it belongs to whoever has this entry.
+    func held(_ entry: Entry) -> wisp_orm.Query<Entry> {
+        wisp_orm.Query<Entry>.all()
+            .keyed(entry.id)
+            .filter("token", entry.token)
+            .filter("attempts", entry.attempts)
+    }
+
+    // False when somebody else has it by now.
+    func renew<DB: sql.SqlExecutor>(_ db: DB, _ entry: Entry) -> Result<Bool, sql.SqlError> {
+        self.held(entry)
+            .update(db, [wisp_orm.Change.set("leased_until", now() + self.leaseMs)]).map { count in count > 0 }
+    }
+
+    func settle<DB: sql.SqlExecutor>(_ db: DB, _ entry: Entry, _ outcome: Outcome) -> Result<Void, sql.SqlError> {
+        let free = wisp_orm.Change.set("leased_until", 0)
+        let count = match outcome {
+            case .done => self.held(entry).delete(db)?
+            case let .willRetry(why, pause) => self.held(entry).update(db, [
+                free, wisp_orm.Change.set("due_at", now() + pause), wisp_orm.Change.set("error", why)
+            ])?
+            // Its key is free again, or the same job could never be queued.
+            case let .failed(why) => self.held(entry).update(db, [
+                free, wisp_orm.Change.set("failed_at", now()), wisp_orm.Change.set("error", why), wisp_orm.Change.to("only_one", .nullValue)
+            ])?
+            // As if it had not been begun.
+            case .interrupted => self.held(entry)
+                .update(db, [free, wisp_orm.Change.add("attempts", -1)])?
+            case .lost => 1
+        }
+        return if count > 0 { .ok(()) } else { .err(.unexpectedRowCount(0)) }
+    }
+
+    // The pause before the next attempt. A little of it depends on the job, so
+    // that those which failed together do not all come back together.
+    func pause(_ entry: Entry) -> Int {
+        var pause = self.firstPauseMs
+        for _ in 1..<entry.attempts.max(1) { pause = (pause * 3).min(6 * 3_600_000) }
+        return pause + pause / 20 * (entry.id % 5)
+    }
+}
+
+func now() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }

@@ -1,0 +1,224 @@
+// Doing the work of a queue.
+
+import json
+import sql
+import tasks
+
+/// Does the jobs of a queue. It holds what they need, such as a mailer.
+pub trait Performer: Send {
+    associatedtype Job: Encode & Decode
+    func perform(_ job: Self.Job, _ turn: Turn) -> Result<Void, Setback>
+}
+
+pub struct Turn: Equatable, Debug {
+    /// The same for every attempt at a job, so it can serve to notice that
+    /// something was done before.
+    pub let id: Int
+    /// The first is 1.
+    pub let attempt: Int
+    pub let isLast: Bool
+}
+
+/// Why a job was not done. The text is kept with the job.
+pub enum Setback: Equatable, Debug {
+    /// Try again later.
+    case again(String)
+    case after(milliseconds: Int, String)
+    /// It would fail every time.
+    case never(String)
+}
+
+pub enum Outcome: Equatable, Debug {
+    case done
+    case willRetry(String, afterMs: Int)
+    case failed(String)
+    /// The server is stopping, and another may take it at once.
+    case interrupted
+    /// It took so long to say it is still at work that another server took over.
+    case lost
+}
+
+pub struct JobEvent: Equatable, Debug {
+    pub let queue: String
+    /// 0 when it is about no job in particular.
+    pub let id: Int
+    pub let attempt: Int
+    pub let outcome: Outcome
+}
+
+/// Told what becomes of each attempt. Never about what is in a job.
+pub trait JobLog: Send {
+    func note(_ event: JobEvent)
+    /// The database failed. The queue goes on trying.
+    func trouble(_ queue: String, _ error: sql.SqlError)
+}
+
+/// Writes everything but success to standard output.
+pub struct ConsoleJobLog {}
+
+impl ConsoleJobLog {
+    pub static func new() -> ConsoleJobLog { ConsoleJobLog() }
+}
+
+impl JobLog for ConsoleJobLog {
+    func note(_ event: JobEvent) {
+        if event.outcome != .done { print("job \(event.id) of \(event.queue), attempt \(event.attempt): \(event.outcome.debugDescription())") }
+    }
+
+    func trouble(_ queue: String, _ error: sql.SqlError) { print("queue \(queue): \(error)") }
+}
+
+/// How a server works on a queue.
+pub struct Shift {
+    let workers: Int = 4
+    let pollMs: Int = 1000
+    let graceMs: Int = 10_000
+    let log: any JobLog & Send
+}
+
+impl Shift {
+    /// Four jobs at a time, asking for more every second when there are none.
+    pub static func new() -> Shift { Shift.new(log: ConsoleJobLog.new()) }
+
+    pub static func new<L: JobLog>(log: L) -> Shift {
+        let boxed: any JobLog & Send = log
+        return Shift(log: boxed)
+    }
+
+    pub func workers(_ count: Int) -> Shift { self.copy(workers: count.max(1)) }
+    pub func polling(everyMs: Int) -> Shift { self.copy(pollMs: everyMs.max(1)) }
+
+    /// How long jobs may go on after the queue is told to stop. Those that take
+    /// longer are cancelled and left to another server.
+    pub func grace(ms: Int) -> Shift { self.copy(graceMs: ms.max(0)) }
+}
+
+impl<J: Encode & Decode> JobQueue<J> {
+    /// Do jobs until `stop` is cancelled, then finish those in progress. With
+    /// `process.withSignalCancel` that is when the program is asked to end.
+    pub func run<DB: sql.SqlExecutor & Send, P: Performer>(_ db: DB, _ performer: P, _ shift: Shift, until stop: tasks.Cancellation) where P.Job == J {
+        let force = tasks.Cancellation()
+        let finished = tasks.Cancellation()
+        withScope { scope in
+            scope.spawn {
+                withScope { workers in
+                    for _ in 0..<shift.workers { workers.spawn { self.work(db, performer, shift, stop, force) } }
+                }
+                finished.cancel()
+            }
+            // Give those in progress their time once it is over.
+            rest(1 << 40, unless: stop)
+            rest(shift.graceMs, unless: finished)
+            force.cancel()
+        }
+    }
+
+    /// Do the jobs that are due now, one after the other, and stop. For tests,
+    /// and for programs that something else starts from time to time.
+    pub func drain<DB: sql.SqlExecutor & Send, P: Performer>(_ db: DB, _ performer: P, _ shift: Shift) -> Result<Int, sql.SqlError> where P.Job == J {
+        let never = tasks.Cancellation()
+        var count = 0
+        while let entry = self.take(db)? {
+            self.attempt(db, performer, shift, entry, never)
+            count += 1
+        }
+        return .ok(count)
+    }
+
+    func work<DB: sql.SqlExecutor & Send, P: Performer>(
+        _ db: DB, _ performer: P, _ shift: Shift, _ stop: tasks.Cancellation, _ force: tasks.Cancellation
+    ) where P.Job == J {
+        while !stop.isCancelled() {
+            match self.take(db) {
+                case let .ok(.some(entry)) => self.attempt(db, performer, shift, entry, force)
+                case .ok(nil) => rest(shift.pollMs, unless: stop)
+                case let .err(error) => {
+                    shift.log.trouble(self.name, error)
+                    rest(shift.pollMs.max(1000), unless: stop)
+                }
+            }
+        }
+    }
+
+    func attempt<DB: sql.SqlExecutor & Send, P: Performer>(
+        _ db: DB, _ performer: P, _ shift: Shift, _ entry: Entry, _ force: tasks.Cancellation
+    ) where P.Job == J {
+        let outcome = self.outcome(db, performer, entry, force)
+        shift.log.note(JobEvent(queue: self.name, id: entry.id, attempt: entry.attempts, outcome: outcome))
+        // The job is done or not, so do not give up on writing that down at once.
+        for pause in [100, 1000, 0] {
+            match self.settle(db, entry, outcome) {
+                case .ok(_) => { return }
+                // Someone else has it.
+                case .err(.unexpectedRowCount(_)) => { return }
+                case let .err(error) => {
+                    shift.log.trouble(self.name, error)
+                    tasks.sleep(milliseconds: pause)
+                }
+            }
+        }
+    }
+
+    func outcome<DB: sql.SqlExecutor & Send, P: Performer>(
+        _ db: DB, _ performer: P, _ entry: Entry, _ force: tasks.Cancellation
+    ) -> Outcome where P.Job == J {
+        // Whoever began it last never said how it went.
+        if entry.attempts > self.attempts { return .failed("the server stopped during every attempt") }
+        let read: Result<J, JsonError> = json.decode(entry.body)
+        guard let job = read.ok() else { return .failed("this program cannot read the job") }
+        let turn = Turn(id: entry.id, attempt: entry.attempts, isLast: entry.attempts >= self.attempts)
+        let ended = tasks.Cancellation()
+        let lost = tasks.Cancellation()
+        var result: Result<Result<Void, Setback>, Bool> = .err(false)
+        withScope { scope in
+            scope.spawn { self.keep(db, entry, ended, lost) }
+            result = unless(force) { unless(lost) { .ok(performer.perform(job, turn)) } }
+            ended.cancel()
+        }
+        match result {
+            case .ok(.ok(_)) => { return .done }
+            case let .ok(.err(.never(why))) => { return .failed(why) }
+            case let .ok(.err(.again(why))) => { return self.again(entry, why, self.pause(entry)) }
+            case let .ok(.err(.after(pause, why))) => { return self.again(entry, why, pause.max(0)) }
+            case .err(_) => { return if lost.isCancelled() { .lost } else { .interrupted } }
+        }
+    }
+
+    func again(_ entry: Entry, _ why: String, _ pause: Int) -> Outcome {
+        if entry.attempts >= self.attempts {
+            .failed(why)
+        } else {
+            .willRetry(why, afterMs: pause)
+        }
+    }
+
+    // Goes on saying that the job is being done.
+    func keep<DB: sql.SqlExecutor & Send>(_ db: DB, _ entry: Entry, _ ended: tasks.Cancellation, _ lost: tasks.Cancellation) {
+        var until = entry.leasedUntil
+        while !ended.isCancelled() {
+            rest(self.leaseMs / 4, unless: ended)
+            if ended.isCancelled() { return }
+            match self.renew(db, entry) {
+                case .ok(true) => { until = now() + self.leaseMs }
+                case .ok(false) => {
+                    lost.cancel()
+                    return
+                }
+                // Stop in time, before another server may begin.
+                case .err(_) => { if now() + self.leaseMs / 4 >= until { lost.cancel() } }
+            }
+        }
+    }
+}
+
+// Runs `body`, or gives up when `stop` is cancelled.
+func unless<T>(_ stop: tasks.Cancellation, _ body: () -> Result<T, Bool>) -> Result<T, Bool> {
+    tasks.withCancellation(stop, body).mapError { _ in false }
+}
+
+func rest(_ ms: Int, unless stop: tasks.Cancellation) {
+    let _: Result<Void, tasks.CancellationError<Never>> = tasks.withCancellation(stop) {
+        tasks.sleep(milliseconds: ms)
+        return .ok(())
+    }
+}

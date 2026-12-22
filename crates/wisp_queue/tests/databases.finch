@@ -1,0 +1,105 @@
+// Several servers at one queue, on every database. How to start PostgreSQL and
+// MySQL is written in crates/wisp_orm/tests/databases.finch.
+
+import fs
+import mysql
+import postgres
+import process
+import sql
+import sqlite
+import strings
+import tasks
+import tempfile
+import wisp_orm
+import wisp_queue
+
+enum Work: Encode, Decode {
+    case add(Int)
+    case tidy
+}
+
+class Crew {
+    let sum: Atomic<Int>
+    let begun: Atomic<Int>
+}
+
+impl wisp_queue.Performer for Crew {
+    func perform(_ work: Work, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
+        // Some of them fail at first.
+        if case let .add(n) = work, n % 10 == 0, turn.attempt == 1 { return .err(.after(milliseconds: 1, "later")) }
+        if case let .add(n) = work { _ = self.sum.add(n) }
+        _ = self.begun.add(1)
+        return .ok(())
+    }
+}
+
+class Notes {
+    let troubles: Atomic<Int>
+}
+
+impl wisp_queue.JobLog for Notes {
+    func note(_ event: wisp_queue.JobEvent) {}
+    func trouble(_ queue: String, _ error: sql.SqlError) {
+        _ = self.troubles.add(1)
+        print("\(queue): \(error)")
+    }
+}
+
+func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for table in ["wisp_jobs", "wisp_beats", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
+    _ = wisp_orm.Migrator.new([wisp_queue.migration()]).run(db)?
+    let queue = wisp_queue.JobQueue<Work>.new("shared")
+    sql.withTransaction(db) { tx in
+        for n in 1...300 { _ = queue.push(tx, .add(n))? }
+        return .ok(())
+    }?
+    let once = wisp_queue.Terms.now().once("tidy")
+    #expect((queue.push(db, .tidy, once)?) && !(queue.push(db, .tidy, once)?))
+    let crew = Crew(sum: Atomic(0), begun: Atomic(0))
+    let notes = Notes(troubles: Atomic(0))
+    let stop = tasks.Cancellation()
+    let shift = wisp_queue.Shift.new(log: notes).polling(everyMs: 5)
+    withScope { scope in
+        for _ in 0..<3 { scope.spawn { queue.run(db, crew, shift, until: stop) } }
+        for _ in 0..<600 {
+            if queue.tally(db).map({ each in each.waiting }) == .ok(0) { break }
+            tasks.sleep(milliseconds: 50)
+        }
+        stop.cancel()
+    }
+    #expect(crew.begun.read() == 301 && crew.sum.read() == 45_150 && notes.troubles.read() == 0)
+    #expect((queue.tally(db)?) == wisp_queue.Tally(waiting: 0, failed: 0))
+    return .ok(())
+}
+
+func port(_ name: String) -> Int? {
+    guard let text = process.envVar(name) else { return nil }
+    return strings.parseInt(text).ok()
+}
+
+@Test
+func onSqlite() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(sqlite.openPool(folder.path() + "/db.sqlite", maxConnections: 4).andThen { pool in contract(pool) } == .ok(()))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+@Test
+func onPostgres() {
+    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
+    let pool = postgres.PostgresPool.create(config, maxConnections: 12)
+    #expect(contract(pool) == .ok(()))
+    pool.close()
+}
+
+@Test
+func onMySql() {
+    guard let port = port("WISP_MYSQL_PORT") else { return }
+    let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
+    let pool = mysql.MySqlPool.create(config, maxConnections: 12)
+    #expect(contract(pool) == .ok(()))
+    pool.close()
+}

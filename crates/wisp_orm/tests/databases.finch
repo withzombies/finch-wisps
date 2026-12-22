@@ -111,6 +111,9 @@ func rows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     #expect(owl.copy(id: 99_999).save(db) == .err(.unexpectedRowCount(0)))
     Bird(commonName: "Wren", weight: .some(8.0)).upsert(db, conflict: ["common_name"])?
     #expect((Bird.query().filter("common_name", "Wren").first(db)?)?.weight == .some(8.0) && (Bird.query().count(db)?) == 4)
+    #expect(!(Bird(commonName: "Wren", weight: .some(1.0)).insertUnlessTaken(db, conflict: ["common_name"])?))
+    #expect((Bird(commonName: "Emu").insertUnlessTaken(db, conflict: ["common_name"])?) && (Bird.query().filter("common_name", "Emu").delete(db)?) == 1)
+    #expect((Bird.query().filter("common_name", "Wren").first(db)?)?.weight == .some(8.0))
     let twice = Bird(commonName: "Wren").insert(db)
     #expect(match twice {
         case .err(.constraint(_)) => true

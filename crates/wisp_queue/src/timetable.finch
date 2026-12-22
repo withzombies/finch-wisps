@@ -1,0 +1,89 @@
+// Jobs that come back at set times. Every server may have the same timetable.
+// Only the first to notice that a moment has come queues the job.
+//
+// ```finch,ignore
+// let timetable = wisp_queue.Timetable<Work>.new(queue)
+//     .add("tidy", .hourly(minute: 10), .tidy)
+//     .add("letters", .daily(hour: 6, minute: 0), .weeklyLetter)
+// timetable.run(db, until: stop)
+// ```
+
+import sql
+import tasks
+import wisp_orm
+
+/// Times are in UTC.
+pub enum Every: Equatable, Debug {
+    /// Each time this many minutes have passed since midnight, 1 January 1970.
+    case minutes(Int)
+    case hourly(minute: Int)
+    case daily(hour: Int, minute: Int)
+    /// Monday is 1.
+    case weekly(day: Int, hour: Int, minute: Int)
+}
+
+impl Every {
+    // Counts the moments that have passed.
+    func slot(at ms: Int) -> Int {
+        let minute = ms / 60_000
+        return match self {
+            case let .minutes(count) => minute / count.max(1)
+            case let .hourly(at) => (minute - at) / 60
+            case let .daily(hour, at) => (minute - hour * 60 - at) / 1440
+            // The first day of 1970 was a Thursday.
+            case let .weekly(day, hour, at) => (minute - ((day + 3) % 7) * 1440 - hour * 60 - at) / 10_080
+        }
+    }
+}
+
+struct Moment<J: Encode & Decode> {
+    let name: String
+    let every: Every
+    let job: J
+}
+
+pub struct Timetable<J: Encode & Decode> {
+    let queue: JobQueue<J>
+    let moments: [Moment<J>]
+}
+
+impl<J: Encode & Decode> Timetable<J> {
+    pub static func new(_ queue: JobQueue<J>) -> Timetable<J> { Timetable(queue: queue, moments: []) }
+
+    /// `name` must stay the same, and says which jobs of several servers are one.
+    pub func add(_ name: String, _ every: Every, _ job: J) -> Timetable<J> {
+        self.copy(moments: self.moments.appending(Moment(name: self.queue.name + "/" + name, every: every, job: job)))
+    }
+
+    /// Queue what is due, and answer with the names. A moment that passed while
+    /// no server ran is made up for once, however many there were. One that was
+    /// just added waits for its first moment.
+    pub func tick<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> { self.tick(db, at: now()) }
+
+    func tick<DB: sql.SqlExecutor>(_ db: DB, at ms: Int) -> Result<[String], sql.SqlError> {
+        var queued: [String] = []
+        for moment in self.moments {
+            let slot = moment.every.slot(at: ms)
+            let beat = wisp_orm.Query<Beat>.all().keyed(moment.name)
+            guard let last = beat.first(db)? else {
+                _ = Beat(name: moment.name, slot: slot).insertUnlessTaken(db, conflict: ["name"])?
+                continue
+            }
+            if last.slot >= slot { continue }
+            let isMine = sql.withTransaction(db) { tx in
+                if (beat.filter("slot", .less, slot).update(tx, [wisp_orm.Change.set("slot", slot)])?) == 0 { return .ok(false) }
+                return self.queue.push(tx, moment.job)
+            }?
+            if isMine { queued = queued.appending(moment.name) }
+        }
+        return .ok(queued)
+    }
+
+    /// Look at the clock every few seconds until `stop` is cancelled.
+    pub func run<DB: sql.SqlExecutor>(_ db: DB, _ shift: Shift, until stop: tasks.Cancellation) {
+        while !stop.isCancelled() {
+            if let error = self.tick(db).err() { shift.log.trouble(self.queue.name, error) }
+            rest(5000, unless: stop)
+        }
+    }
+}

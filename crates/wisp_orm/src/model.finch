@@ -39,6 +39,13 @@ pub trait Model: Encode & Decode {
         upsertOne(db, self, conflict)
     }
 
+    /// Save a new row unless there is one with the same values in `conflict`,
+    /// which need a unique index. Answers with whether it was saved. Unlike a
+    /// failed `insert`, this does not end a transaction on PostgreSQL.
+    func insertUnlessTaken<DB: sql.SqlExecutor>(_ db: DB, conflict: [String]) -> Result<Bool, sql.SqlError> {
+        insertNew(db, self, conflict)
+    }
+
     /// Whether there was a row to delete.
     func delete<DB: sql.SqlExecutor>(_ db: DB) -> Result<Bool, sql.SqlError> {
         Query<Self>.all()
@@ -135,12 +142,42 @@ func saveOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M) -> Result<Voi
     return .ok(())
 }
 
+func insertNew<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict: [String]) -> Result<Bool, sql.SqlError> {
+    let row = withoutBlankKey(cells(record)?, M.key())
+    checkConflict(M.table(), row, conflict)?
+    let statement = Statement.over(db.dialect())
+    writeInsert(statement, M.table(), [row])
+    if statement.dialect != .mysql {
+        statement.add(" ON CONFLICT (")
+            .names(conflict)
+            .add(") DO NOTHING")
+        return statement.execute(db).map { outcome in outcome.rowsAffected > 0 }
+    }
+    // INSERT IGNORE would hide every other mistake too. An error does not end a
+    // transaction on MySQL, so see what it was about.
+    match statement.execute(db) {
+        case .ok(_) => { return .ok(true) }
+        case let .err(.constraint(why)) => {
+            let same = row.filter { cell in conflict.contains(cell.column) }.map { cell in Filter.compare(cell.column, .equals, cell.value) }
+            return if M.query().filter(.every(same)).exists(db)? {
+                .ok(false)
+            } else {
+                .err(.constraint(why))
+            }
+        }
+        case let .err(error) => { return .err(error) }
+    }
+}
+
+func checkConflict(_ table: String, _ row: [Cell], _ conflict: [String]) -> Result<Void, sql.SqlError> {
+    if conflict.isEmpty { return .err(.syntax("name the columns that say which row is the same")) }
+    for column in conflict { known(column, table, row.map { cell in cell.column })? }
+    return .ok(())
+}
+
 func upsertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict: [String]) -> Result<Void, sql.SqlError> {
     let row = withoutBlankKey(cells(record)?, M.key())
-    for column in conflict {
-        if !row.contains(where: { cell in cell.column == column }) { return .err(.columnNotFound(M.table() + "." + column)) }
-    }
-    if conflict.isEmpty { return .err(.syntax("upsert needs the columns that say which row is the same")) }
+    checkConflict(M.table(), row, conflict)?
     let statement = Statement.over(db.dialect())
     writeInsert(statement, M.table(), [row])
     // The key of the row that is there stays what it was.
