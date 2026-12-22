@@ -57,6 +57,7 @@ export const inlineFormatting = async (world) => {
   await ada.click("Highlight");
   await ada.click("None");
   await ada.click("Text colour");
+  await until("the other menu", () => ada.run(`!!document.querySelector("#swatch-color-none") && !document.querySelector("#swatch-highlight-none")`));
   await ada.click("Blue");
   await until("blue", async () => (await ada.html()).includes("color-blue"));
 };
@@ -92,11 +93,12 @@ export const composingACharacter = async (world) => {
   const ada = await writer(world);
   await ada.type("ab");
   await ada.select(1);
-  const compose = (text) => ada.call("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+  const compose = (text) => ada.compose(text);
   await compose("に");
   await compose("にほ");
-  assert.equal(await ada.text(), "aにほb");
-  await ada.call("Input.insertText", { text: "日本" });
+  // Firefox composes in another process, so the page hears of it a little later.
+  await becomes(ada, "aにほb");
+  await ada.insert("日本");
   await becomes(ada, "a日本b");
   assert.equal(await ada.caret(), 3);
   await ada.type("!");

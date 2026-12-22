@@ -9,8 +9,8 @@ import Cut
 import Dict exposing (Dict)
 import Grid exposing (Grid)
 import Look exposing (Range)
-import Rich exposing (Action(..), Edit, Pasted)
 import Names exposing (Names)
+import Rich exposing (Action(..), Edit, Pasted)
 import TableEdit
 import TableFill exposing (breaksOf, fillFrom, unique, withoutCell)
 import Text exposing (Text)

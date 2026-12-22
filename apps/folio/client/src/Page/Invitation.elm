@@ -8,6 +8,7 @@ import Access exposing (Person, Role(..))
 import Api exposing (Problem)
 import Api.Account as Account exposing (Offer)
 import Browser.Navigation as Nav
+import Device
 import Field
 import Html exposing (Html, a, button, div, h1, main_, p, strong, text)
 import Html.Attributes exposing (attribute, class, disabled, href, type_)
@@ -83,7 +84,7 @@ update msg model =
             ( { model | busy = True, problem = Nothing }, Api.signOut SignedOut )
 
         SignedOut (Ok ()) ->
-            ( model, Nav.pushUrl model.key (Route.login (Route.Invite model.token)) )
+            ( model, Cmd.batch [ Device.replaced, Nav.pushUrl model.key (Route.login (Route.Invite model.token)) ] )
 
         SignedOut (Err problem) ->
             ( { model | busy = False, problem = Just problem }, Cmd.none )

@@ -32,15 +32,15 @@ func editsReachOtherEditorsAndSurviveReopening() {
     let op = typed(ada, "hello")
     #expect(document.edit([op], from: ada).isOk && document.edit([op], from: ada).isOk)
     #expect(lin.outbox.next() == .some([.edit(operations: [op])]))
-    #expect(document.revisions().map { r in (r.position) } == [1])
+    #expect(ada.outbox.next().map { all in all.contains(.saved(seq: 1)) } == .some(true))
+    #expect(revisions(document.history()).map { r in r.seen } == [[ada.identity.site: 1]])
 
     guard let later = Store.open(path).ok(), let reopened = Library.over(later).document(id).ok() else {
         #expect(false)
         return
     }
     #expect(reopened.contents() == "hello")
-    #expect(reopened.rendered(at: 0).runs.isEmpty && reopened.rendered(at: 1).runs.count == 1)
-    #expect(reopened.revisions().first?.people == .some([owner]))
+    #expect(revisions(reopened.history()).first?.people == .some([owner]))
     #expect(later.owns(ada.identity, owner) && !later.owns(ada.identity, guest))
     _ = fs.removeFile(path)
 }

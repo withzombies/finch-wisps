@@ -1,8 +1,6 @@
 // Accounts, mailed links and invitations on two servers, which have to give the
 // same answers once they have heard from each other.
 
-@Test import crypto
-
 func proven(_ server: Machine, _ person: Person, _ password: String = "correct horse") -> String {
     server.store.provenPassword(of: person.id, password).unwrapOr("")
 }

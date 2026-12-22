@@ -6,6 +6,7 @@ module Page.Login exposing (Model, Msg, init, update, view)
 import Access exposing (Person)
 import Api exposing (Problem)
 import Browser.Navigation as Nav
+import Device
 import Field
 import Html exposing (Html, a, button, div, form, h1, main_, p, text)
 import Html.Attributes exposing (autofocus, class, href, required, type_)
@@ -73,8 +74,8 @@ update msg model =
                 Api.signIn { name = name, password = model.password } Answered
             )
 
-        Answered (Ok _) ->
-            ( model, Nav.replaceUrl model.key (Route.after model.next) )
+        Answered (Ok person) ->
+            ( model, Cmd.batch [ Device.signedIn person, Nav.replaceUrl model.key (Route.after model.next) ] )
 
         Answered (Err problem) ->
             ( { model | busy = False, problem = Just problem }, Cmd.none )
@@ -167,4 +168,3 @@ nameHint joining =
 
     else
         ""
-

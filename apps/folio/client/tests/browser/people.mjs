@@ -2,8 +2,8 @@
 import { until } from "./harness.mjs";
 
 // Someone with a new document open.
-export const writer = async (world, name = "ada", display = "Ada Lovelace") => {
-  const page = await world.signUp(name, display);
+export const writer = async (world, name = "ada", display = "Ada Lovelace", options) => {
+  const page = await world.signUp(name, display, "/", options);
   await page.click("New document");
   await page.ready();
   page.address = await page.run("location.pathname");
@@ -23,6 +23,15 @@ export const share = async (page, name, role) => {
 };
 
 export const changeRole = (page, name, role) => page.run(`fetch("/api/documents/" + location.pathname.split("/")[2] + "/sharing", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: ${JSON.stringify(name)}, role: ${role ? `{ case: ${JSON.stringify(role)} }` : "null"} }) }).then((reply) => reply.status)`);
+
+// The document as it is on the server now, named by what has been seen.
+export const versionNow = (page) => page.run(`fetch("/api/documents/" + location.pathname.split("/")[2] + "/versions").then((reply) => reply.json()).then((all) => ({ seen: Object.assign({}, ...all.map((version) => version.seen)) }))`);
+
+export const viewVersion = (page, version, base = null) => page.run(`fetch("/api/documents/" + location.pathname.split("/")[2] + "/versions/view", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(${JSON.stringify({ version, base })}) }).then((reply) => reply.json())`);
+
+// Edits made seconds apart are one version, so make the page's next questions
+// ask for this version whichever is chosen.
+export const askFor = (page, version, base = null) => page.run(`{ const real = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.send = function (body) { return real.call(this, String(body).includes('"version"') ? ${JSON.stringify(JSON.stringify({ version, base }))} : body); }; }`);
 
 // Two people in one document.
 export const pair = async (world, role = "editor") => {

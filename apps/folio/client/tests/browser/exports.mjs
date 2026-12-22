@@ -1,7 +1,7 @@
 // Documents as files, earlier versions, and marks no page of ours would send.
 import assert from "node:assert/strict";
 import { sleep, until } from "./harness.mjs";
-import { writer } from "./people.mjs";
+import { askFor, versionNow, viewVersion, writer } from "./people.mjs";
 import { cell, give, looks, outline, png } from "./files.mjs";
 
 const exported = (page, format) => page.run(`fetch("/api/documents/" + location.pathname.split("/")[2] + "/export/${format}").then(async (reply) => ({ status: reply.status, name: reply.headers.get("Content-Disposition"), text: await reply.text() }))`);
@@ -30,20 +30,25 @@ export const versionsWithTables = async (world) => {
   const ada = await writer(world);
   await ada.paste({ "text/html": `<p>top</p><table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table><p>end</p>` });
   await looks(ada, "top;a|b/c|d;end");
-  // Seconds apart, edits by one person are one version, so set the clock back.
   await sleep(200);
-  const position = await ada.run(`fetch("/api/documents/" + location.pathname.split("/")[2] + "/revisions").then((reply) => reply.json()).then((all) => all.at(-1).position)`);
+  const before = await versionNow(ada);
   await ada.clickOn(cell(1, 1));
   await ada.click("Table");
   await ada.click("Delete row");
   await looks(ada, "top;c|d;end");
   await sleep(200);
-  const read = (at) => ada.run(`fetch("/api/documents/" + location.pathname.split("/")[2] + "/revisions/${at}").then((reply) => reply.json())`);
-  assert.deepEqual((await read(position)).gone, []);
+  assert.deepEqual((await viewVersion(ada, before)).gone, []);
   await ada.click("Version history");
   await ada.clickOn(".revision");
   await looks(ada, "top;c|d;end", ".sheet.preview");
-  assert.equal((await read(1_000_000)).gone.length, 1);
+  const after = await versionNow(ada);
+  assert.equal((await viewVersion(ada, after)).gone.length, 1);
+  // Beside the version before, the row that went is still there, crossed out.
+  await ada.click("Back");
+  await askFor(ada, after, before);
+  await ada.clickOn(".revision");
+  await until("the row that went", () => ada.run(`[...document.querySelectorAll(".preview .grid tr:first-child .change.removed")].map((each) => each.textContent).join("|") === "a|b"`));
+  await ada.sees("Ada Lovelace removed 2 characters");
 };
 
 // Another client may send any marks that the server accepts. The page and the
@@ -63,7 +68,7 @@ export const strangeTables = async (world) => {
     const lines = ${JSON.stringify(lines)}, gone = ${JSON.stringify(gone)};
     const open = async () => {
       const socket = new WebSocket(location.href.replace("http", "ws") + "/socket");
-      const welcome = await new Promise((done) => { socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} } } })); socket.onmessage = ({ data }) => done(JSON.parse(data).data._0); });
+      const welcome = await new Promise((done) => { socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} }, void: [] } })); socket.onmessage = ({ data }) => done(JSON.parse(data).data._0); });
       return { socket, site: welcome.identity.site, top: Math.max(...welcome.operations.map(({ change }) => (change.data.id?.counter ?? 0) + Math.max(0, (change.data.text?.length ?? 0) - 1))) };
     };
     const { socket, site, top } = await open();

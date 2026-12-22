@@ -7,7 +7,7 @@ import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer as createSecureServer } from "node:tls";
-import { until, World } from "./harness.mjs";
+import { freePort, until, World } from "./harness.mjs";
 
 // Passes bytes on. While `cut` it neither closes anything nor lets anything
 // through, which is how a broken network looks from either end.
@@ -65,10 +65,9 @@ const certificate = (work) => {
 
 export class Cluster extends World {
   async begin() {
-    Object.assign(this, { work: mkdtempSync(join(tmpdir(), "folio-cluster-")), problems: [], waiting: new Map(), listeners: new Map(), calls: 0, nodes: [], links: new Map() });
+    Object.assign(this, { work: mkdtempSync(join(tmpdir(), "folio-cluster-")), problems: [], dialogs: [], waiting: new Map(), listeners: new Map(), calls: 0, nodes: [], links: new Map() });
     const secure = certificate(this.work);
-    const first = 20000 + Math.floor(Math.random() * 30000);
-    this.nodes = [0, 1, 2].map((index) => ({ index, port: first + index * 2, inner: first + index * 2 + 1, authority: secure.authority }));
+    this.nodes = await Promise.all([0, 1, 2].map(async (index) => ({ index, port: await freePort(), inner: await freePort(), authority: secure.authority })));
     for (const node of this.nodes) node.base = `http://127.0.0.1:${node.port}`;
     for (const from of this.nodes) {
       for (const to of this.nodes) {

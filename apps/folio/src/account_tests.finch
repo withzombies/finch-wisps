@@ -2,7 +2,6 @@
 // The mail is kept in memory, and the tests follow the links they find in it.
 
 import tasks
-@Test import tempfile
 
 struct Site {
     let kernel: wisp.Kernel

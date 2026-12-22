@@ -33,8 +33,10 @@ type Status
 
 
 {-| `unconfirmed` holds our own edits until every server has them, since the next
-server this page connects to may lack what the last one had. `waiting` is set
-while some of them build on text that this server has yet to receive.
+server this page connects to may lack what the last one had. `saved` is the
+number of the latest that some server has, and `stored` of the latest that this
+browser has stored. `waiting` is set while some of them build on text that this
+server has yet to receive.
 `placed` is where an edit of ours last put the selection. `suggesting` is what
 an editor chose, and `now` is the time for dating suggestions.
 -}
@@ -52,7 +54,8 @@ type alias Session =
     , look : Look
     , undo : Undo
     , unconfirmed : List Operation
-    , unsaved : Bool
+    , saved : Int
+    , stored : Int
     , waiting : Bool
     , demoted : Bool
     , notice : Maybe String
@@ -78,7 +81,8 @@ init =
     , look = { inline = Dict.empty, paragraph = Dict.empty, table = Nothing }
     , undo = Undo.empty
     , unconfirmed = []
-    , unsaved = False
+    , saved = 0
+    , stored = 0
     , waiting = False
     , demoted = False
     , notice = Nothing
@@ -131,7 +135,6 @@ hasStopped session =
 suggests : Session -> Bool
 suggests session =
     canComment session && (session.suggesting || not (canEdit session))
-
 
 
 {-| The person has read the notice.
@@ -301,7 +304,7 @@ commit operations selection session =
                     session
 
         next =
-            { placed | screen = Screen.draw session.screen, unconfirmed = session.unconfirmed ++ operations, unsaved = session.unsaved || not live }
+            { placed | screen = Screen.draw session.screen, unconfirmed = session.unconfirmed ++ operations }
     in
     ( examine next
     , if live then

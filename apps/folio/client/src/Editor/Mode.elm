@@ -68,7 +68,7 @@ picker choices now =
 -}
 bar : Verdict -> msg -> Html msg
 bar verdict back =
-    div [ class "toolbar-row preview-bar" ]
+    div [ class "toolbar-row preview-bar", attribute "role" "region", attribute "aria-label" "Preview" ]
         [ p [ attribute "role" "status" ]
             [ text
                 (if verdict == Accepted then

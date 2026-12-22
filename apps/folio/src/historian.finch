@@ -1,0 +1,53 @@
+// Answers questions about the past of a document without holding up those who
+// are writing in it. There is one for each document people are looking back at.
+
+import wisp_crdt
+
+pub actor Historian {
+    let document: Document
+    var chronicle: Chronicle?
+}
+
+impl Historian {
+    pub static func of(_ document: Document) -> Historian { Historian(document: document, chronicle: nil) }
+
+    /// Draw a version. With `base`, also show what changed since that one.
+    pub func compare(_ version: wisp_crdt.Version, with base: wisp_crdt.Version?) -> Comparison {
+        let history = self.document.history()
+        return self.recent(history, for: version, base).compare(version, with: base, history.people)
+    }
+
+    // An older chronicle will do as long as it knows both versions, so edits
+    // that arrive while someone reads the history cost nothing. It will not do
+    // once other edits count than did when it was made.
+    func recent(_ history: History, for version: wisp_crdt.Version, _ base: wisp_crdt.Version?) -> Chronicle {
+        if let kept = self.chronicle, kept.rulings == history.rulings {
+            let enough = kept.covers(version) && (base.map { other in kept.covers(other) } ?? true)
+            if enough || kept.count == history.log.count { return kept }
+        }
+        let made = Chronicle.of(history.log, rulings: history.rulings)
+        self.chronicle = .some(made)
+        return made
+    }
+}
+
+// Chronicles take about as much memory as their documents.
+let maxHistorians = 8
+
+pub actor Historians {
+    let library: Library
+    // The one asked last comes last.
+    var kept: [(String, Historian)]
+}
+
+impl Historians {
+    pub static func over(_ library: Library) -> Historians { Historians(library: library, kept: []) }
+
+    pub func historian(of id: String) -> Result<Historian, StoreError> {
+        let others = self.kept.filter { each in each.0 != id }
+        let found = self.kept.first(where: { each in each.0 == id }).map { each in each.1 }
+        let historian = found ?? Historian.of(self.library.document(id)?)
+        self.kept = others.suffix(maxHistorians - 1).appending((id, historian))
+        return .ok(historian)
+    }
+}

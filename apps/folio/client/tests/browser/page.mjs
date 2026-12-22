@@ -5,7 +5,7 @@ const mac = process.platform === "darwin";
 const special = { Enter: 13, Backspace: 8, Delete: 46, Tab: 9, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35 };
 
 export class Page {
-  constructor(world, sessionId, targetId, base) { Object.assign(this, { world, sessionId, targetId, base }); }
+  constructor(world, sessionId, targetId, base = world.base) { Object.assign(this, { world, sessionId, targetId, base }); }
 
   call(method, params) { return this.world.call(method, params, this.sessionId); }
 
@@ -15,10 +15,23 @@ export class Page {
     return result.value;
   }
 
+  // The steps below, down to "The document", are all that differs in other
+  // browsers. See firefox.mjs, webkit.mjs and safari.mjs.
+  navigate(url) { return this.call("Page.navigate", { url }); }
+
+  // Text as if from a keyboard, all at once.
+  insert(text) { return this.call("Input.insertText", { text }); }
+
+  // What an input method does while it is still choosing, and "" to give up.
+  // `insert` then settles it.
+  compose(text) { return this.call("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length }); }
+
   async go(path) {
-    await this.call("Page.navigate", { url: this.base + path });
+    await this.navigate(this.base + path);
     await until("the page", () => this.run(`location.origin === ${JSON.stringify(this.base)} && document.readyState === "complete"`));
   }
+
+  close() { return this.world.call("Target.closeTarget", { targetId: this.targetId }); }
 
   look({ width = 1280, height = 860, dark = false }) {
     return Promise.all([
@@ -142,10 +155,11 @@ export class Page {
 
   async fill(selector, text) {
     await until(selector, () => this.run(`(() => { const field = document.querySelector(${JSON.stringify(selector)}); if (!field) return false; field.focus(); field.select?.(); return document.activeElement === field; })()`));
-    await this.call("Input.insertText", { text });
+    await this.insert(text);
   }
 
-  choose(selector, value) {
+  async choose(selector, value) {
+    await until(`the choice ${value}`, () => this.run(`!!document.querySelector(${JSON.stringify(selector)})`));
     return this.run(`(() => { const list = document.querySelector(${JSON.stringify(selector)}); list.value = ${JSON.stringify(value)}; list.dispatchEvent(new Event("change", { bubbles: true })); })()`);
   }
 

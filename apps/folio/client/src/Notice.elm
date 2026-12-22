@@ -37,7 +37,7 @@ offlineSettled =
 
 waiting : String
 waiting =
-    "Your latest edits build on text that has not reached this server yet. They are safe on this page and will be saved when it arrives, so keep the page open."
+    "Your latest edits build on text that has not reached this server yet. They will be saved when it arrives."
 
 
 nowYouCan : Role -> String

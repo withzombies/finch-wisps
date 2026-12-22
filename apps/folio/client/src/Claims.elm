@@ -1,4 +1,4 @@
-module Claims exposing (Board, Change, Kind(..), Segment, Shown, annotate, changeOf, cut, dressed, encodeChange, isEmpty, kindOf, markName, newName, plain, read, readThrough, shown, suggester, within)
+module Claims exposing (Board, Change, Kind(..), Segment, Shown, annotate, changeOf, cut, dressed, encodeChange, isEmpty, isProposed, kindOf, markName, newName, plain, read, readThrough, shown, suggester, within)
 
 {-| Which text is only proposed, matching src/suggestions.finch.
 
@@ -267,6 +267,13 @@ plain attributes =
 
     else
         attributes
+
+
+{-| Whether text with these attributes is not accepted yet.
+-}
+isProposed : Attributes -> Bool
+isProposed attributes =
+    Dict.keys attributes |> List.any (String.startsWith (prefix Insertion))
 
 
 {-| A piece in parts, by the marks in force on its characters.

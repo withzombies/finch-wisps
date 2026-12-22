@@ -10,9 +10,11 @@ import Api exposing (Problem)
 import Browser.Dom
 import Browser.Navigation as Nav
 import Connection
+import Device
 import Editor.Frame as Frame exposing (Panel(..))
 import Editor.History as History
 import Editor.Layout exposing (Model, Msg(..), title)
+import Editor.Leftover as Leftover
 import Editor.Mode as Mode
 import Editor.Proposals as Proposals
 import Editor.Remarks as Remarks
@@ -28,6 +30,7 @@ import Rewind
 import Route
 import Screen
 import Session exposing (Session, Status(..))
+import Session.Stored as Stored
 import Task
 import Text
 import When exposing (Clock)
@@ -49,6 +52,8 @@ init { key, origin, mac } id =
       , createdAs = Nothing
       , titleDraft = Nothing
       , guarded = False
+      , handed = 0
+      , leftover = Nothing
       , missing = False
       }
     , Cmd.batch [ Ports.openSocket (socketPath id), probe id ]
@@ -76,12 +81,12 @@ leave model =
 
 unsaved : Model -> Bool
 unsaved model =
-    model.session.unsaved || model.session.waiting
+    Stored.unsaved model.session
 
 
 subscriptions : Model -> Sub Msg
 subscriptions _ =
-    Ports.socket Socket
+    Sub.batch [ Ports.socket Socket, Device.events DeviceSaid ]
 
 
 update : Clock -> Msg -> Model -> ( Model, Cmd Msg )
@@ -200,13 +205,26 @@ step clock msg model =
 
                 ( next, sending ) =
                     case outcome of
-                        History.Restored revision ->
-                            apply (Rewind.restore revision model.session) model
+                        History.Restored version ->
+                            apply (Rewind.restore version model.session) model
+
+                        History.Change change ->
+                            apply (Session.change change model.session) model
 
                         History.None ->
                             ( model, Cmd.none )
             in
-            ( { next | history = history }, Cmd.batch [ Cmd.map HistorySaid cmd, sending ] )
+            ( { next | history = history }
+            , Cmd.batch
+                [ Cmd.map HistorySaid cmd
+                , sending
+                , if inner == History.NamePressed then
+                    focus "version-name"
+
+                  else
+                    Cmd.none
+                ]
+            )
 
         SharingSaid Sharing.Close ->
             ( { model | sharing = Nothing }, focus "share-button" )
@@ -226,6 +244,21 @@ step clock msg model =
         FrameSaid inner ->
             onFrame inner model
 
+        LeftoverSaid Leftover.Copied ->
+            ( model, model.leftover |> Maybe.map (.words >> Ports.copy) |> Maybe.withDefault Cmd.none )
+
+        LeftoverSaid Leftover.Discarded ->
+            ( { model | leftover = Nothing }
+            , if model.missing then
+                Device.dropDocument model.id
+
+              else
+                Device.dropLeftovers model.id
+            )
+
+        DeviceSaid event ->
+            ( onDevice event model, Cmd.none )
+
         Focused ->
             ( model, Cmd.none )
 
@@ -235,13 +268,40 @@ focus name =
     Task.attempt (\_ -> Focused) (Browser.Dom.focus name)
 
 
-{-| Take a new session and send what it wants sent.
+onDevice : Device.Event -> Model -> Model
+onDevice event model =
+    case event of
+        Device.Stored site seq ->
+            { model | session = Stored.stored site seq model.session }
+
+        Device.GotRecalled copy ->
+            { model | session = Stored.recalled copy model.session, createdAs = Just copy.title }
+
+        Device.Leftover found ->
+            { model | leftover = Just (Leftover.from found) }
+
+        _ ->
+            model
+
+
+{-| Take a new session, store what is new in it and send what it wants sent.
 -}
 apply : ( Session, List Protocol.ClientMessage ) -> Model -> ( Model, Cmd Msg )
 apply ( session, messages ) model =
-    ( { model | session = session }
+    let
+        fresh =
+            List.filter (\op -> op.seq > model.handed) session.unconfirmed
+    in
+    ( { model | session = session, handed = List.foldl (.seq >> max) model.handed fresh }
     , Cmd.batch
-        (List.map (Protocol.encodeClientMessage >> Encode.encode 0 >> Ports.send) messages
+        ((case ( session.identity, fresh ) of
+            ( Just identity, _ :: _ ) ->
+                Device.keep identity fresh
+
+            _ ->
+                Cmd.none
+         )
+            :: List.map (Protocol.encodeClientMessage >> Encode.encode 0 >> Ports.send) messages
             ++ (case ( session.status, model.session.status ) of
                     ( Stopped _, Stopped _ ) ->
                         []
@@ -275,8 +335,18 @@ onSocket event model =
             case Decode.decodeString Protocol.serverMessageDecoder raw of
                 Ok message ->
                     let
-                        ( next, cmd ) =
+                        ( merged, sending ) =
                             apply (Connection.received message model.session) model
+
+                        -- Edits given up because access changed or a suggestion
+                        -- was settled. The page goes on under another name.
+                        ( next, cmd ) =
+                            case ( message, model.session.identity, merged.session.status ) of
+                                ( Protocol.Refused _, Just identity, Offline ) ->
+                                    ( { merged | handed = 0 }, Cmd.batch [ sending, Device.dropSite identity.site ] )
+
+                                _ ->
+                                    ( merged, sending )
 
                         untitled =
                             model.session.identity == Nothing && List.isEmpty (Text.entries "title" next.session.screen.doc)
@@ -296,7 +366,7 @@ onSocket event model =
 refused : Problem -> Model -> ( Model, Cmd Msg )
 refused problem model =
     if Api.isSignedOut problem then
-        if unsaved model then
+        if Stored.unsent model.session then
             ( { model | session = Connection.signedOut model.session }, Cmd.none )
 
         else
@@ -304,7 +374,9 @@ refused problem model =
 
     else if problem.status == 404 then
         if model.session.identity == Nothing then
-            ( { model | missing = True }, Ports.closeSocket (socketPath model.id) )
+            ( { model | missing = True }
+            , Cmd.batch [ Ports.closeSocket (socketPath model.id), Device.dropCopy model.id ]
+            )
 
         else
             apply (Connection.stop "you no longer have access to this document" model.session) model
@@ -398,7 +470,7 @@ onFrame msg model =
                         Just panel
 
                 fresh =
-                    { history | loaded = False, chosen = Nothing, preview = Nothing, problem = Nothing }
+                    History.init history.document
             in
             ( { model | panel = next, history = fresh }
             , case next of

@@ -16,11 +16,12 @@ const reads = (pages, text) => everyone(pages, async (page) => (await page.text(
 const accounts = async (world, page, id) => {
   const cookie = (await page.call("Network.getCookies", { urls: [page.base] })).cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
   return Promise.all(world.nodes.map(async (node) => {
-    const parts = await Promise.all(["revisions", "sharing", "activity"].map((part) => fetch(`${node.base}/api/documents/${id}/${part}`, { headers: { cookie } })));
+    const parts = await Promise.all(["versions", "sharing", "activity"].map((part) => fetch(`${node.base}/api/documents/${id}/${part}`, { headers: { cookie } })));
     for (const part of parts) assert.equal(part.status, 200);
-    const [revisions, sharing, activity] = await Promise.all(parts.map((part) => part.json()));
-    const text = await fetch(`${node.base}/api/documents/${id}/revisions/${revisions[0].position}`, { headers: { cookie } }).then((reply) => reply.json());
-    return { revisions, sharing, activity, text };
+    const [versions, sharing, activity] = await Promise.all(parts.map((part) => part.json()));
+    const seen = Object.assign({}, ...versions.map((version) => version.seen));
+    const text = await fetch(`${node.base}/api/documents/${id}/versions/view`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ version: { seen }, base: { seen: versions[0].seen } }) }).then((reply) => reply.json());
+    return { versions, sharing, activity, text };
   }));
 };
 

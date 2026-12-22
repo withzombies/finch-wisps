@@ -61,6 +61,9 @@ received message session =
             , []
             )
 
+        Saved seq ->
+            ( { session | saved = max seq session.saved }, [] )
+
         Kept seq ->
             ( { session | unconfirmed = List.filter (\op -> op.seq > seq) session.unconfirmed }, [] )
 
@@ -160,7 +163,7 @@ merge operations session =
 -}
 stop : String -> Session -> ( Session, List ClientMessage )
 stop reason session =
-    ( { session | status = Stopped reason, present = [], cursors = Dict.empty, unsaved = False }, [] )
+    ( { session | status = Stopped reason, present = [], cursors = Dict.empty }, [] )
 
 
 welcomed : Welcome -> Session -> ( Session, List ClientMessage )
@@ -183,7 +186,7 @@ welcomed welcome session =
                 , people = Dict.union welcome.people session.people
                 , present = welcome.present
                 , unconfirmed = List.filter (\op -> op.seq > welcome.kept) session.unconfirmed
-                , unsaved = False
+                , saved = seen
                 , waiting = False
                 , demoted = False
                 , notice =

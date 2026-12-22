@@ -170,9 +170,9 @@ func errorPage(_ status: Int, _ reason: String, _ requestId: String) -> String {
     } else {
         "<p><small>Request \(escapeHtml(requestId))</small></p>"
     }
-    return "<!doctype html><html><head><meta charset=\"utf-8\"><title>\(status)</title></head>" +
+    return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>\(status)</title></head>" +
         "<body style=\"font-family:system-ui;margin:4rem auto;max-width:32rem\">" +
-        "<h1>\(status)</h1><p>\(safe)</p>\(reference)</body></html>"
+        "<main><h1>\(status)</h1><p>\(safe)</p>\(reference)</main></body></html>"
 }
 
 /// Escape text for an HTML body or a double-quoted attribute.

@@ -54,18 +54,10 @@ impl Store {
                 var edits: [String: [Saved]] = [:]
                 var news: [(String, String)] = []
                 for entry in batch.entries {
-                    let shared: Shared = opened(entry.body)?
-                    match shared {
-                        case let .edit(document, author, body) => {
-                            let saved = Saved(operation: opened(body)?, at: wisp_cluster.millis(of: entry.stamp), stamp: entry.stamp, node: entry.node, author: author)
-                            keepEdit(db, saved, in: document)?
-                            edits[document] = (edits[document] ?? []).appending(saved)
-                        }
-                        case let .fact(kind, key, value) => {
-                            if keep(db, Fact(kind: kind, key: key, value: value, stamp: entry.stamp, node: entry.node))? {
-                                news = news.appending((kind, key))
-                            }
-                        }
+                    match keepEntry(db, entry)? {
+                        case let .edit(document, saved) => { edits[document] = (edits[document] ?? []).appending(saved) }
+                        case let .fact(kind, key) => { news = news.appending((kind, key)) }
+                        case .oldFact => {}
                     }
                 }
                 for (node, stamp) in batch.version.newest { saw(db, node, stamp)? }
@@ -91,6 +83,28 @@ impl Store {
             ) { row in row.int("n") }.mapError { e in StoreError.database(e) }?
         }
         return .ok(total)
+    }
+}
+
+enum Kept {
+    case edit(String, Saved)
+    case fact(String, String)
+    /// Something newer is known already.
+    case oldFact
+}
+
+func keepEntry(_ db: sqlite.SqlitePool, _ entry: wisp_cluster.Entry) -> Result<Kept, sql.SqlError> {
+    let shared: Shared = opened(entry.body)?
+    match shared {
+        case let .edit(document, author, body) => {
+            let saved = Saved(operation: opened(body)?, at: wisp_cluster.millis(of: entry.stamp), stamp: entry.stamp, node: entry.node, author: author)
+            keepEdit(db, saved, in: document)?
+            return .ok(.edit(document, saved))
+        }
+        case let .fact(kind, key, value) => {
+            let isNew = keep(db, Fact(kind: kind, key: key, value: value, stamp: entry.stamp, node: entry.node))?
+            return .ok(if isNew { .fact(kind, key) } else { .oldFact })
+        }
     }
 }
 

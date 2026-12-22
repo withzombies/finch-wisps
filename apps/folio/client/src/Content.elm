@@ -1,6 +1,6 @@
 module Content exposing (Address, Picture, address, encode, isWidth, picture)
 
-{-| The values that images and tables keep in attributes. src/content_marks.finch
+{-| The values that images and tables keep in attributes. src/content\_marks.finch
 checks the same things on the server.
 -}
 

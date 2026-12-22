@@ -46,6 +46,8 @@ pub enum ServerMessage: Encode, Decode, Equatable, Debug {
     case welcome(Welcome)
     /// An edit the client already has, but with another verdict, replaces it.
     case edit(operations: [wisp_crdt.Operation])
+    /// This client's own edits are safe here up to `seq`.
+    case saved(seq: Int)
     case refused(reason: String)
     /// Every server has the client's own edits up to this number. The client
     /// keeps later ones, to offer to whichever server it connects to next.

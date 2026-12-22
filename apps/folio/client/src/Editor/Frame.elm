@@ -38,6 +38,7 @@ type alias Frame =
     , canRename : Bool
     , status : Status
     , started : Bool
+    , kept : Bool
     , notice : Maybe String
     , me : Maybe Person
     , others : List Person
@@ -77,7 +78,7 @@ header frame =
                 [ panelButton frame
                     Remarks
                     "comment"
-                    (String.join ", " ("Comments" :: tally frame.openComments "open" ++ tally frame.suggestions "suggested"))
+                    (remarksLabel frame)
                     [ if frame.openComments + frame.suggestions == 0 then
                         text ""
 
@@ -121,13 +122,22 @@ downloads document =
         ]
 
 
-tally : Int -> String -> List String
-tally number what =
-    if number == 0 then
-        []
+{-| Holds the number that the button shows, so that saying it works.
+-}
+remarksLabel : Frame -> String
+remarksLabel frame =
+    case ( frame.openComments, frame.suggestions ) of
+        ( 0, 0 ) ->
+            "Comments"
 
-    else
-        [ String.fromInt number ++ " " ++ what ]
+        ( open, 0 ) ->
+            "Comments, " ++ String.fromInt open ++ " open"
+
+        ( 0, suggested ) ->
+            "Comments, " ++ String.fromInt suggested ++ " suggested"
+
+        ( open, suggested ) ->
+            "Comments, " ++ String.fromInt (open + suggested) ++ " in all, " ++ String.fromInt open ++ " open, " ++ String.fromInt suggested ++ " suggested"
 
 
 titleKeys : Decode.Decoder Msg
@@ -157,8 +167,14 @@ describe frame =
             "Connected"
 
         Offline ->
-            if frame.started then
+            if frame.started && frame.kept then
+                "Offline. Your edits are kept in this browser and sent when you reconnect."
+
+            else if frame.started then
                 "Offline. Keep this page open and your edits will be sent when you reconnect."
+
+            else if frame.title /= "Untitled" then
+                "Offline. You can read this copy, and edit once you reconnect."
 
             else
                 "Cannot reach the server. Retrying…"
@@ -264,7 +280,7 @@ commentButton =
 -}
 limited : Session -> Html Msg
 limited session =
-    div [ class "toolbar-row limited" ]
+    div [ class "toolbar-row limited", attribute "role" "region", attribute "aria-label" "What you can do" ]
         (if session.identity == Nothing || isStopped session.status then
             [ p [] [ text "\u{00A0}" ] ]
 

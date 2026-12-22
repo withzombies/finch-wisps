@@ -65,7 +65,7 @@ permits role op =
                    )
 
         Put _ key _ ->
-            canEdit role || (key /= "title" && not (String.startsWith "table/" key) && canComment role)
+            canEdit role || (key /= "title" && not (List.any (\kind -> String.startsWith kind key) [ "table/", "version/" ]) && canComment role)
 
         _ ->
             canEdit role

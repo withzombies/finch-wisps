@@ -36,16 +36,19 @@ class FolioEditor extends HTMLElement {
       this.root.addEventListener(name, (event) => this[`on${name}`](event));
     }
     this.onselection = () => this.readSelection();
+    this.onkeyboard = () => { if (document.activeElement === this.root && this.selection && this.shown) this.keepInView(); };
   }
 
   connectedCallback() {
     if (!this.root.isConnected) this.append(this.root, this.uploads.list, this.spoken);
     document.addEventListener("selectionchange", this.onselection);
+    globalThis.visualViewport?.addEventListener("resize", this.onkeyboard);
     this.observer.observe(this.root, { childList: true, characterData: true, subtree: true });
   }
 
   disconnectedCallback() {
     document.removeEventListener("selectionchange", this.onselection);
+    globalThis.visualViewport?.removeEventListener("resize", this.onkeyboard);
     this.observer.disconnect();
   }
 
@@ -101,7 +104,9 @@ class FolioEditor extends HTMLElement {
   // --- The selection
 
   readSelection(quietly) {
-    if (!this.shown || this.composing) return;
+    // Without the focus nobody is choosing anything here. When what is selected
+    // gets drawn again, WebKit moves the selection by itself.
+    if (!this.shown || this.composing || document.activeElement !== this.root) return;
     const selection = getSelection();
     if (!selection.rangeCount || !this.root.contains(selection.anchorNode) || !this.root.contains(selection.focusNode)) return;
     const anchor = positionOf(this.root, this.shown, selection.anchorNode, selection.anchorOffset);
@@ -180,8 +185,10 @@ class FolioEditor extends HTMLElement {
   // Bring the caret out from under the toolbar or the edge of the window.
   keepInView() {
     const box = caretBox(this.shown, this.selection.head);
-    const top = (document.querySelector(".tools")?.getBoundingClientRect().bottom ?? 0) + 16;
-    const bottom = (globalThis.visualViewport?.height ?? innerHeight) - 32;
+    // An on-screen keyboard covers part of the page without resizing it.
+    const seen = globalThis.visualViewport ?? { offsetTop: 0, height: innerHeight };
+    const top = Math.max(document.querySelector(".tools")?.getBoundingClientRect().bottom ?? 0, seen.offsetTop) + 16;
+    const bottom = seen.offsetTop + seen.height - 32;
     if (box.top < top) scrollBy(0, box.top - top);
     else if (box.bottom > bottom) scrollBy(0, box.bottom - bottom);
   }
@@ -250,7 +257,11 @@ class FolioEditor extends HTMLElement {
     const range = this.range();
     const target = event.getTargetRanges?.()[0];
     const aimed = target && this.positions(target);
-    const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
+    let text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
+    // Firefox can deliver a character beyond the first 65,536 in two halves.
+    if (/[\ud800-\udbff]$/.test(text)) { this.half = text; return; }
+    if (/^[\udc00-\udfff]/.test(text)) text = (this.half ?? "") + text;
+    this.half = null;
     if (/^insert(Text|ReplacementText|FromYank|Transpose)$/.test(inputType)) {
       // Corrections name the word they replace, which is not the selection.
       const clean = cleanText(text);

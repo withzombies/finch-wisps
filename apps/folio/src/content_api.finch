@@ -11,8 +11,8 @@ struct Uploaded: Encode, Decode, Equatable, Debug {
     let height: Int
 }
 
-/// A document or an earlier revision of it, with what is needed to draw it.
-pub struct Shown: Encode, Decode, Equatable, Debug {
+/// A document with what is needed to write it to a file.
+pub struct Shown: Equatable, Debug {
     pub let runs: [wisp_crdt.Run]
     pub let ending: [String: String]
     /// Keys of the records about removed rows and columns. See layout.finch.
@@ -25,12 +25,8 @@ impl Shown {
     static func forExport(_ text: wisp_crdt.Text, _ claims: [Claim]) -> Shown {
         let insertions = claims.filter { claim in claim.name.hasPrefix(insertPrefix) }
         let whole = rendered(text, insertions, showing: { name in isFormat(name) || isContentMark(name, nil).isSome })
-        return Shown.of(text, withoutSuggestions(whole))
-    }
-
-    static func of(_ text: wisp_crdt.Text, _ rendered: wisp_crdt.Rendered) -> Shown {
-        let gone = text.entries(prefix: "table/").map { entry in entry.key }
-        return Shown(runs: rendered.runs, ending: rendered.ending, gone: gone)
+        let accepted = withoutSuggestions(whole)
+        return Shown(runs: accepted.runs, ending: accepted.ending, gone: text.entries(prefix: "table/").map { entry in entry.key })
     }
 
     pub func blocks() -> [Block] {

@@ -9,8 +9,7 @@ their words are still there, and those that were open then do not return.
 
 -}
 
-import Claims exposing (Kind(..), Shown)
-import Dict
+import Claims exposing (Shown)
 import Diff
 import Operation exposing (Operation)
 import Style exposing (Attributes, Wanted)
@@ -30,11 +29,11 @@ restore site revision doc =
     let
         target =
             revision.runs
-                |> List.filter (.attributes >> isProposal >> not)
+                |> List.filter (.attributes >> Claims.isProposed >> not)
                 |> List.map (\run -> { size = scalars run.text, text = run.text, attributes = Claims.plain run.attributes })
 
         accepted =
-            List.filter (.proposals >> isProposal >> not) (shown doc)
+            List.filter (.proposals >> Claims.isProposed >> not) (shown doc)
 
         ( rewritten, edits ) =
             Diff.splices (String.concat (List.map .text accepted)) (String.concat (List.map .text target))
@@ -64,11 +63,6 @@ restore site revision doc =
 shown : Text -> List Shown
 shown doc =
     Claims.shown (Claims.read (Text.marks doc)) (Text.drawing doc)
-
-
-isProposal : Attributes -> Bool
-isProposal attributes =
-    Dict.keys attributes |> List.any (String.startsWith (Claims.markName Insertion ""))
 
 
 scalars : String -> Int
@@ -112,7 +106,7 @@ dress : List Shown -> List { size : Int, text : String, attributes : Attributes 
 dress parts runs done =
     case ( parts, runs ) of
         ( part :: laterParts, run :: laterRuns ) ->
-            if isProposal part.proposals then
+            if Claims.isProposed part.proposals then
                 dress laterParts runs ({ position = part.position, size = part.size, attributes = part.attributes } :: done)
 
             else

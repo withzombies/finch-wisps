@@ -91,9 +91,9 @@ func onlyEditsAfterLosingAccessAreLost() {
     // The edit from before arrives after the removal, and still counts.
     exchange(north, south)
     #expect(here.contents() == "kept " && there.contents() == "kept ")
-    #expect(here.history() == there.history() && here.history().map { saved in saved.operation.void } == [false, true])
+    #expect(here.history().log == there.history().log && here.history().log.map { saved in saved.operation.void } == [false, true])
     #expect(heard(peer) == [.refused(reason: "you no longer have access to this document. What you wrote after losing it was not kept")])
-    #expect(there.revisions() == here.revisions())
+    #expect(revisions(there.history()) == revisions(here.history()))
 }
 
 @Test
@@ -152,7 +152,7 @@ func editsAreSafeOnceEveryServerHasThem() {
     let writer = enter(here, north.store, ada)
     _ = heard(writer)
     #expect(here.edit([typed(writer, "one")], from: writer).isOk)
-    #expect(heard(writer).isEmpty)
+    #expect(heard(writer) == [.saved(seq: 1)])
     _ = carry(from: north, to: south)
     // This cluster has a third server, which has said nothing.
     #expect(heard(writer).isEmpty)
@@ -245,6 +245,6 @@ func onePageTellingTwoServersDifferentThingsCannotSplitThem() {
     let other = typed(liar, "a longer text")
     #expect(there.edit([other, then(other, liar, "more ")], from: again).isOk)
     exchange(north, south)
-    #expect(here.history() == there.history() && here.contents() == there.contents())
+    #expect(here.history().log == there.history().log && here.contents() == there.contents())
     #expect(here.contents() == "more one")
 }

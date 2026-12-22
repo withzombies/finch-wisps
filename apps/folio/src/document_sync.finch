@@ -98,6 +98,7 @@ impl Document {
         let now = built.log
         self.text = built.text
         self.log = now
+        self.rulings += 1
         self.isMended = built.isMended
         self.hasProposals = access.hasProposals(now)
         self.alone = self.store.journal.unsafe(now)
@@ -138,6 +139,7 @@ impl Document {
         let built = rebuilt(judged)
         self.text = built.text
         self.log = built.log
+        self.rulings += 1
         self.isMended = self.isMended || built.isMended
         self.retitle(self.log)
         return changed.map { index in self.log[index] }
@@ -252,10 +254,6 @@ impl Document {
 
     /// Correct the lists after loading a document only for that.
     func relist() { self.retitle(self.log) }
-
-    /// The log with its verdicts, which is the same on every server that has
-    /// received the same.
-    pub func history() -> [Saved] { self.log }
 
     func version() -> wisp_crdt.Version { self.text.version }
 

@@ -87,7 +87,7 @@ export const theToolbarByKeyboard = async (world) => {
 export const openingAHugeHistory = async (world) => {
   const ada = await writer(world);
   await ada.type("Still here");
-  const result = await ada.call("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `new Promise((done) => {
+  const result = await ada.run(`new Promise((done) => {
     const socket = new WebSocket(location.href.replace("http", "ws") + "/socket");
     let sent = false;
     socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} }, void: [] } }));
@@ -103,13 +103,15 @@ export const openingAHugeHistory = async (world) => {
         const change = { case: "put", data: { id: { counter: clock + n, site }, key: "comment/t/" + site + "/1", value: "x".repeat(16000) } };
         socket.send(JSON.stringify({ case: "edit", data: { operations: [{ site, seq: n, change }] } }));
       }
-      const wait = setInterval(async () => {
+      // One question at a time, so none is left when the page goes away.
+      const ask = async () => {
         const events = await (await fetch("/api/documents/" + location.pathname.split("/")[2] + "/activity")).json();
-        if (events.filter((event) => event.kind === "commented").length === 640) { clearInterval(wait); done("saved"); }
-      }, 500);
+        if (events.filter((event) => event.kind === "commented").length === 640) done("saved"); else setTimeout(ask, 500);
+      };
+      ask();
     };
-  })` });
-  assert.equal(result.result.value, "saved");
+  })`);
+  assert.equal(result, "saved");
   await ada.go(ada.address);
   await ada.ready();
   assert.equal(await ada.text(), "Still here");

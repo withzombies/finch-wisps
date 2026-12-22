@@ -49,8 +49,7 @@ func rendered(_ text: wisp_crdt.Text, _ claims: [Claim], showing isWanted: (Stri
 pub func withoutSuggestions(_ document: wisp_crdt.Rendered) -> wisp_crdt.Rendered {
     var runs: [wisp_crdt.Run] = []
     for run in document.runs {
-        if run.attributes.keys()
-            .contains(where: { name in name.hasPrefix(insertPrefix) }) { continue }
+        if isProposed(run.attributes) { continue }
         runs = adding(run.copy(attributes: unmarked(run.attributes)), to: runs)
     }
     return wisp_crdt.Rendered(runs: runs, ending: unmarked(document.ending))

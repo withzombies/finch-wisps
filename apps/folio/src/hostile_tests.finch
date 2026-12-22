@@ -17,11 +17,11 @@ impl Dice {
 // What a batch by Lin must never change: the accepted text with its look, and
 // everything that Ada proposed.
 func untouchable(_ desk: Room) -> [String] {
-    let whole = desk.document.rendered(at: desk.history().count)
-    let settled = withoutSuggestions(wisp_crdt.Rendered(runs: whole.runs, ending: whole.ending))
-    var lines = [looks(settled.ending)]
+    let whole = desk.drawn()
+    let settled = withoutSuggestions(whole)
+    var lines = [described(settled.ending)]
     for run in settled.runs {
-        lines = lines.appending(contentsOf: run.text.scalars.toArray().map { char in String.fromScalars([char]) + looks(run.attributes) })
+        lines = lines.appending(contentsOf: run.text.scalars.toArray().map { char in String.fromScalars([char]) + described(run.attributes) })
     }
     for run in whole.runs {
         // Letter by letter, because words put between them cut a run in two.
@@ -32,7 +32,7 @@ func untouchable(_ desk: Room) -> [String] {
     return lines
 }
 
-func looks(_ attributes: [String: String]) -> String {
+func described(_ attributes: [String: String]) -> String {
     let names = attributes.keys().sorted().map { name in name + "=" + (attributes[name] ?? "") }
     return if names.isEmpty { "" } else { "[" + names.join(",") + "]" }
 }
@@ -147,7 +147,7 @@ func aRevisionBetweenTextAndItsMarkStillShowsAProposal() {
         return
     }
     _ = desk.proposes(" and")
-    // Anyone can ask for any position, not only those in the list of revisions.
-    let names = desk.document.rendered(at: desk.history().count - 1).runs.map { run in run.attributes.keys() }
+    // Anyone can ask for any version, not only those in the list of revisions.
+    let names = desk.drawn(at: desk.history().count - 1).runs.map { run in run.attributes.keys() }
     #expect(names == [[], [desk.named(desk.lin, "insert")], []])
 }

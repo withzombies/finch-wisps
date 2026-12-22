@@ -136,7 +136,7 @@ impl Simulation {
             let known = self.counted[site] ?? 0
             let now = version.seq(of: site)
             if now <= known { continue }
-            for saved in document.history() {
+            for saved in document.history().log {
                 let op = saved.operation
                 if op.site != site || op.seq <= known { continue }
                 self.expected[editId(saved)] = self.roles[tab.person.id].map { role in allows(role, op.change) } ?? false

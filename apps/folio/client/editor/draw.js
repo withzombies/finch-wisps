@@ -53,6 +53,11 @@ const makeRun = (run) => {
     link.rel = "noopener noreferrer nofollow";
     link.title = address;
   }
+  // Only an old version from the server is drawn with these.
+  for (const [fate, tag] of [["added", "ins"], ["accepted", "ins"], ["removed", "del"], ["restyled", "span"]]) {
+    const by = attributes[`change:${fate}`];
+    if (by) wrap(tag, `change ${fate} peer-${(parseInt(by, 10) || 0) % 8}`).title = `${fate} by ${by.slice(by.indexOf(" ") + 1)}`;
+  }
   const threads = Object.keys(attributes).filter((name) => name.startsWith("comment:")).map((name) => name.slice(8));
   if (threads.length) wrap("span", "anchor").dataset.threads = JSON.stringify(threads);
   // Elements that also say what they are to someone who cannot see the marks.
@@ -64,8 +69,9 @@ const makeRun = (run) => {
   return { node, text, key: run.key };
 };
 
-const styleParagraph = (element, { block, align, indent, suggested }) => {
+const styleParagraph = (element, { block, align, indent, suggested, restyled }) => {
   element.className = ["bullet", "number"].includes(block) ? block : "";
+  if (restyled) element.classList.add("change", `peer-${(parseInt(restyled, 10) || 0) % 8}`);
   element.style.textAlign = ["center", "right", "justify"].includes(align) ? align : "";
   const level = Math.min(Math.max(parseInt(indent, 10) || 0, 0), 8);
   if (level) element.dataset.indent = level; else delete element.dataset.indent;

@@ -7,27 +7,33 @@ import Api exposing (Problem)
 import Browser.Navigation as Nav
 import Comments
 import Decide exposing (Verdict)
+import Device
 import Dict
+import Editor.Activity as Activity
 import Editor.Frame as Frame exposing (Panel(..))
 import Editor.History as History
+import Editor.Leftover as Leftover exposing (Leftover)
 import Editor.Mode as Mode
 import Editor.Proposals as Proposals
 import Editor.Remarks as Remarks
 import Editor.Sharing as Sharing
 import Editor.Surface as Surface exposing (Mode(..))
 import Editor.Toolbar as Toolbar
-import Html exposing (Html, button, div, main_, p, text)
-import Html.Attributes exposing (class, classList, id, type_)
-import Html.Events exposing (onClick)
+import Html exposing (Html, div, main_, text)
+import Html.Attributes exposing (attribute, class, classList, id)
+import Past
 import Peers
 import Ports exposing (Socket)
 import Session exposing (Session)
+import Session.Stored as Stored
 import Suggestions
 import Text
 import Undo
 import When exposing (Clock)
 
 
+{-| `handed` is the number of our latest edit given to the browser to store.
+-}
 type alias Model =
     { key : Nav.Key
     , id : String
@@ -43,6 +49,8 @@ type alias Model =
     , createdAs : Maybe String
     , titleDraft : Maybe String
     , guarded : Bool
+    , handed : Int
+    , leftover : Maybe Leftover
     , missing : Bool
     }
 
@@ -59,6 +67,8 @@ type Msg
     | HistorySaid History.Msg
     | SharingSaid Sharing.Msg
     | FrameSaid Frame.Msg
+    | LeftoverSaid Leftover.Msg
+    | DeviceSaid Device.Event
     | Focused
 
 
@@ -75,10 +85,17 @@ title model =
 view : Clock -> Model -> Html Msg
 view clock model =
     if model.missing then
-        Frame.missing
+        div [] [ leftovers model, Frame.missing ]
 
     else
         page clock model
+
+
+leftovers : Model -> Html Msg
+leftovers model =
+    model.leftover
+        |> Maybe.map (Leftover.view >> Html.map LeftoverSaid)
+        |> Maybe.withDefault (text "")
 
 
 page : Clock -> Model -> Html Msg
@@ -106,7 +123,7 @@ page clock model =
             }
 
         lens =
-            if chosen == Nothing then
+            if not chosen then
                 model.lens
 
             else
@@ -151,6 +168,7 @@ page clock model =
             , canRename = editing
             , status = session.status
             , started = session.identity /= Nothing
+            , kept = not (Stored.unsaved session)
             , notice = session.notice
             , me = Peers.me session
             , others = Peers.others session
@@ -168,24 +186,14 @@ page clock model =
     div [ class "editor", classList [ ( "with-panel", model.panel /= Nothing ) ] ]
         [ Html.map FrameSaid (Frame.header frame)
         , case ( chosen, lens, canComment ) of
-            ( Just revision, _, _ ) ->
-                Html.map HistorySaid
-                    (div [ class "toolbar-row preview-bar" ]
-                        [ p [] [ text ("Version from " ++ When.ago clock revision.ended) ]
-                        , button [ type_ "button", class "secondary", onClick History.Back ] [ text "Back" ]
-                        , if editing then
-                            button [ type_ "button", class "primary", onClick History.RestorePressed ] [ text "Restore this version" ]
+            ( True, _, _ ) ->
+                Html.map HistorySaid (History.bar clock editing model.history)
 
-                          else
-                            text ""
-                        ]
-                    )
-
-            ( Nothing, Just verdict, _ ) ->
+            ( False, Just verdict, _ ) ->
                 Mode.bar verdict (ModeChosen mode)
 
-            ( Nothing, Nothing, True ) ->
-                div [ class "tools" ]
+            ( False, Nothing, True ) ->
+                div [ class "tools", attribute "role" "region", attribute "aria-label" "Tools" ]
                     [ Html.map ToolbarSaid
                         (Toolbar.view
                             { look = Session.toolbar session
@@ -199,7 +207,7 @@ page clock model =
                     , Html.map FrameSaid Frame.commentButton
                     ]
 
-            ( Nothing, Nothing, False ) ->
+            ( False, Nothing, False ) ->
                 div [ class "tools" ]
                     [ Html.map FrameSaid (Frame.limited session)
                     , if List.isEmpty suggestions then
@@ -209,7 +217,8 @@ page clock model =
                         Html.map ModeChosen (Mode.picker modes mode)
                     ]
         , main_ [ id "page", class "desk" ]
-            [ div [ class "sheet", classList [ ( "away", chosen /= Nothing || lens /= Nothing ) ] ]
+            [ leftovers model
+            , div [ class "sheet", classList [ ( "away", chosen || lens /= Nothing ) ] ]
                 [ Html.map SurfaceSaid
                     (Surface.view
                         (case mode of
@@ -226,20 +235,12 @@ page clock model =
                     )
                 , Surface.overlay { peers = Peers.peers session, threads = Comments.anchors threads, active = shownThread, suggesters = suggesters }
                 ]
-            , case ( chosen, model.history.preview ) of
-                ( Just _, Just ( position, revision ) ) ->
-                    div [ class "sheet preview" ] [ Surface.preview position revision ]
+            , case lens of
+                Just verdict ->
+                    div [ class "sheet preview" ] [ Surface.settled session.screen.gone (Decide.preview verdict session.screen.doc) ]
 
-                ( Just _, Nothing ) ->
-                    div [ class "sheet preview" ] [ p [ class "hint" ] [ text "Loading…" ] ]
-
-                _ ->
-                    case lens of
-                        Just verdict ->
-                            div [ class "sheet preview" ] [ Surface.settled session.screen.gone (Decide.preview verdict session.screen.doc) ]
-
-                        Nothing ->
-                            text ""
+                Nothing ->
+                    Html.map HistorySaid (History.preview model.history)
             ]
         , case model.panel of
             Just Remarks ->
@@ -250,10 +251,10 @@ page clock model =
                     |> Frame.side FrameSaid Remarks
 
             Just History ->
-                Html.map HistorySaid (History.view clock model.history) |> Frame.side FrameSaid History
+                Html.map HistorySaid (History.view clock (Past.named (Text.records session.screen.doc)) model.history) |> Frame.side FrameSaid History
 
             Just Activity ->
-                History.activity clock model.history |> Frame.side FrameSaid Activity
+                Activity.view clock model.history |> Frame.side FrameSaid Activity
 
             Nothing ->
                 text ""

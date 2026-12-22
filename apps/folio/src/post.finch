@@ -28,7 +28,7 @@ impl Post {
         return .err(wisp.Abort.unavailable("too much mail is waiting, try again later"))
     }
 
-    func write(to address: String, _ subject: String, _ parts: [Passage]) -> Result<wisp_mail.Message, wisp_mail.MailError> {
+    func write(to address: String, _ subject: String, _ parts: [LetterPart]) -> Result<wisp_mail.Message, wisp_mail.MailError> {
         let to = wisp_mail.Address.new(address)?
         let text = parts.map { part in part.plain() }.join("\n\n") + "\n"
         let html = parts.map { part in part.html() }.join("\n")
@@ -88,12 +88,12 @@ impl Post {
     }
 }
 
-enum Passage {
+enum LetterPart {
     case words(String)
     case action(String, String)
 }
 
-impl Passage {
+impl LetterPart {
     func plain() -> String {
         match self {
             case let .words(text) => text

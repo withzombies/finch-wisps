@@ -1,13 +1,15 @@
-module Api exposing (Event, Listing, Member, Problem, Reply, Revision, Sharing, activity, createDocument, documents, get, isSignedOut, me, revision, revisions, send, setLink, share, sharing, signIn, signOut, signUp)
+module Api exposing (Event, Listing, Member, Problem, Reply, Sharing, activity, compare, createDocument, documents, get, isSignedOut, me, moments, send, setLink, share, sharing, signIn, signOut, signUp, steps)
 
 {-| Requests to the server for everything but live editing, as in src/api.finch.
 -}
 
 import Access exposing (Person, Role, encodeRole, personDecoder, roleDecoder)
+import Dict
 import Http
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode exposing (Value)
-import Restore
+import Operation exposing (Version)
+import Past exposing (Comparison, Moment)
 
 
 {-| `status` is 0 when the server could not be reached. `reason` is fit to show.
@@ -26,10 +28,6 @@ type alias Member =
 
 type alias Sharing =
     { role : Role, link : Maybe Role, members : List Member }
-
-
-type alias Revision =
-    { position : Int, began : Int, ended : Int, people : List Person }
 
 
 type alias Event =
@@ -118,34 +116,33 @@ setLink id role =
     send "PUT" (document id "link") (Encode.object [ ( "role", optionalRole role ) ]) sharingDecoder
 
 
-revisions : String -> Reply (List Revision) msg -> Cmd msg
-revisions id =
-    get (document id "revisions")
-        (Decode.list
-            (Decode.map4 Revision
-                (Decode.field "position" Decode.int)
-                (Decode.field "began" Decode.int)
-                (Decode.field "ended" Decode.int)
-                (Decode.field "people" (Decode.list personDecoder))
-            )
-        )
+{-| Every version worth offering, oldest first.
+-}
+moments : String -> Reply (List Moment) msg -> Cmd msg
+moments id =
+    get (document id "versions") (Past.momentsDecoder Dict.empty)
 
 
-revision : String -> Int -> Reply Restore.Revision msg -> Cmd msg
-revision id position =
-    get (document id "revisions/" ++ String.fromInt position)
-        (Decode.map3 Restore.Revision
-            (Decode.field "runs"
-                (Decode.list
-                    (Decode.map2 (\text attributes -> { text = text, attributes = attributes })
-                        (Decode.field "text" Decode.string)
-                        (Decode.field "attributes" (Decode.dict Decode.string))
-                    )
-                )
-            )
-            (Decode.field "ending" (Decode.dict Decode.string))
-            (Decode.field "gone" (Decode.list Decode.string))
+{-| What happened between two versions, in finer steps.
+-}
+steps : String -> { base : Version, version : Version } -> Reply (List Moment) msg -> Cmd msg
+steps id { base, version } =
+    send "POST"
+        (document id "versions/steps")
+        (Encode.object [ ( "version", Past.encodeVersion version ), ( "base", Past.encodeVersion base ) ])
+        (Past.momentsDecoder base)
+
+
+compare : String -> { base : Maybe Version, version : Version } -> Reply Comparison msg -> Cmd msg
+compare id { base, version } =
+    send "POST"
+        (document id "versions/view")
+        (Encode.object
+            [ ( "version", Past.encodeVersion version )
+            , ( "base", Maybe.withDefault Encode.null (Maybe.map Past.encodeVersion base) )
+            ]
         )
+        Past.comparisonDecoder
 
 
 activity : String -> Reply (List Event) msg -> Cmd msg

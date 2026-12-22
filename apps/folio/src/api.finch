@@ -120,14 +120,8 @@ func api(_ routes: wisp.Routes, _ library: Library, _ store: Store, _ desk: Desk
             let detail = if let open = form.role { open.name() } else { "" }
             return changed(id, person, "link", detail, library, store)
         }
-        .get("/documents/{id}/revisions") { req in wisp.json((document(req, library, store)?).revisions()) }
-        .get("/documents/{id}/revisions/{position}") { req in
-            let position = req.intParam("position")?
-            return wisp.json((document(req, library, store)?).rendered(at: position))
-        }
-        .get("/documents/{id}/activity") { req in
-            wisp.json((document(req, library, store)?).activity().orAbort()?)
-        }
+        .group("/documents/{id}") { inner in historyApi(inner, library, store) }
+        .group("/documents/{id}") { inner in unsentApi(inner, library, store) }
 }
 
 func signIn(_ person: Person, _ token: String, _ secure: Bool) -> wisp.Reply {

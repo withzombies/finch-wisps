@@ -1,4 +1,4 @@
-module Protocol exposing (ClientMessage(..), Identity, ServerMessage(..), Welcome, encodeClientMessage, encodeOperation, operationDecoder, serverMessageDecoder)
+module Protocol exposing (ClientMessage(..), Identity, ServerMessage(..), Welcome, encodeClientMessage, encodeIdentity, encodeOperation, identityDecoder, operationDecoder, serverMessageDecoder)
 
 {-| The JSON messages of src/protocol.finch. The server rejects unknown and
 missing keys, so these must match it exactly.
@@ -36,6 +36,9 @@ type alias Welcome =
     }
 
 
+{-| `Saved` holds the number of our latest edit that this server has, and `Kept`
+of the latest that every server has.
+-}
 type ServerMessage
     = Welcomed Welcome
     | Edited (List Operation)
@@ -43,6 +46,7 @@ type ServerMessage
     | Kept Int
     | Waiting Bool
     | Known (Dict String Person)
+    | Saved Int
     | Refused String
     | AccessChanged Role
     | Arrived String Person
@@ -166,6 +170,7 @@ serverMessageDecoder =
         , ( "kept", Decode.map Kept (Decode.field "seq" Decode.int) )
         , ( "waiting", Decode.map Waiting (Decode.field "_0" Decode.bool) )
         , ( "known", Decode.map Known (Decode.field "people" (Decode.dict personDecoder)) )
+        , ( "saved", Decode.map Saved (Decode.field "seq" Decode.int) )
         , ( "refused", Decode.map Refused (Decode.field "reason" Decode.string) )
         , ( "access", Decode.map AccessChanged (Decode.field "role" roleDecoder) )
         , ( "arrived", Decode.map2 Arrived (Decode.field "site" Decode.string) (Decode.field "person" personDecoder) )

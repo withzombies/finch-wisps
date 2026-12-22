@@ -38,15 +38,15 @@ func anOldDatabaseKeepsEverything() {
         let store = must(Store.over(db, as: Part(), clock: clock, images: must(Images.inMemory().ok())).ok())
         let document = must(Document.open("d1", from: store).ok())
         #expect(document.contents() == "shared words")
-        #expect(document.history().map { saved in saved.author } == ["a1", "b2"])
-        #expect(document.history().map { saved in saved.at } == [1_700_000_000_000, 1_700_000_000_010])
+        #expect(document.history().log.map { saved in saved.author } == ["a1", "b2"])
+        #expect(document.history().log.map { saved in saved.at } == [1_700_000_000_000, 1_700_000_000_010])
         #expect(store.person(named: "lin").map { found in found?.id } == .ok(.some("b2")))
         #expect(store.person(forSession: "cookie").map { found in found?.id } == .ok(.some("a1")))
         #expect(store.role(of: "a1", in: "d1") == .ok(.some(.owner)) && store.role(of: "b2", in: "d1") == .ok(.some(.viewer)))
         #expect(store.role(of: "c3", in: "d1") == .ok(.some(.commenter)))
         #expect(store.fact("theme", "a1") == .ok(.some("dark")))
         #expect(store.documents(for: "a1").map { all in all.map { each in each.title } } == .ok(["Plan"]))
-        #expect(document.activity().map { all in all.contains(where: { event in event.detail == "bob" }) } == .ok(true))
+        #expect(activity(document.history().log, [:], store.events(of: "d1").unwrapOr([])).contains(where: { event in event.detail == "bob" }))
     }
 }
 
@@ -58,7 +58,7 @@ func anOldDatabaseCanStartACluster() {
     exchange(north, south)
     let here = must(Document.open("d1", from: north.store).ok())
     let there = must(Document.open("d1", from: south.store).ok())
-    #expect(there.contents() == "shared words" && there.history() == here.history())
+    #expect(there.contents() == "shared words" && there.history().log == here.history().log)
     #expect(south.store.members(of: "d1") == north.store.members(of: "d1"))
     #expect(south.store.person(forSession: "cookie").map { found in found?.id } == .ok(.some("a1")))
 }

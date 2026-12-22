@@ -222,6 +222,9 @@ subscriptions model =
             EditorPage page ->
                 Sub.map EditorSaid (Editor.subscriptions page)
 
+            DocumentsPage page ->
+                Sub.map DocumentsSaid (Documents.subscriptions page)
+
             _ ->
                 Sub.none
         ]

@@ -1,7 +1,7 @@
 // Suggested edits: an editor and someone who may only comment.
 import assert from "node:assert/strict";
 import { sleep, until } from "./harness.mjs";
-import { both, pair, same } from "./people.mjs";
+import { askFor, both, pair, same, versionNow } from "./people.mjs";
 
 // The text with proposals marked, as in "a -cat-+dog+ sat".
 const marked = (page) => page.run(`[...document.querySelectorAll(".sheet:not(.preview) .text > *")].map((paragraph) => {
@@ -156,7 +156,7 @@ export const aLyingCommenterIsRefused = async (world) => {
   await both(ada, lin, "safe");
   const attempt = (changes) => lin.run(`new Promise((done) => {
     const socket = new WebSocket(location.href.replace("http", "ws") + "/socket");
-    socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} } } }));
+    socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} }, void: [] } }));
     socket.onmessage = ({ data }) => {
       const message = JSON.parse(data);
       if (message.case === "refused") done(message.data.reason);
@@ -191,11 +191,11 @@ export const versionsKeepProposalsApart = async (world) => {
   await lin.selectWords("words");
   await lin.type("text");
   await bothLook(ada, lin, "first -words-+text+");
-  const first = await ada.run(`fetch("/api/documents/" + location.pathname.split("/")[2] + "/revisions").then((reply) => reply.json()).then((all) => all.at(-1).position)`);
+  const first = await versionNow(ada);
   await ada.select(0, 5);
   await ada.type("last");
   await bothLook(ada, lin, "last -words-+text+");
-  await ada.run(`{ const real = XMLHttpRequest.prototype.open; XMLHttpRequest.prototype.open = function (method, url, ...rest) { return real.call(this, method, url.replace(/revisions\\/\\d+$/, "revisions/${first}"), ...rest); }; }`);
+  await askFor(ada, first);
   await ada.click("Version history");
   await until("a revision", () => ada.run(`!!document.querySelector(".revision")`));
   await ada.clickOn(".revision");

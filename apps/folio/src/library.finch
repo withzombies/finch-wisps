@@ -1,59 +1,107 @@
 // The documents that are open on this server.
 
 /// Finds open documents, loading each from the store on first use.
-pub actor Library {
+pub struct Library {
     let store: Store
-    var open: [String: Document]
-    // Who is connected to each of the other servers, for documents opened later.
-    var visitors: [String: [String: Visitor]]
+    let shelf: Shelf
 }
 
 impl Library {
-    pub static func over(_ store: Store) -> Library { Library(store: store, open: [:], visitors: [:]) }
+    pub static func over(_ store: Store) -> Library { Library(store: store, shelf: Shelf(places: [:], visitors: [:])) }
 
-    pub func document(_ id: String) -> Result<Document, StoreError> {
-        if let found = self.open[id] { return .ok(found) }
-        let loaded = Document.open(id, from: self.store)?
-        for (node, visitors) in self.visitors {
-            for (key, visitor) in visitors {
-                if visitor.document == id { loaded.visit(node + "/" + key, .some(visitor)) }
-            }
-        }
-        self.open[id] = loaded
-        return .ok(loaded)
-    }
+    pub func document(_ id: String) -> Result<Document, StoreError> { self.shelf.place(for: id).open(id, from: self.store, self.shelf) }
 
-    /// The document if it is open. One opened after this call has everything
-    /// that was saved before it.
-    func opened(_ id: String) -> Document? { self.open[id] }
+    /// The document if it is open, after waiting for one that is being loaded.
+    /// One opened after this call has everything that was saved before it.
+    func opened(_ id: String) -> Document? { self.shelf.found(id)?.current() }
 
-    func everyOpen() -> [Document] { self.open.values() }
+    func everyOpen() -> [Document] { self.shelf.everyPlace().compactMap { place in place.current() } }
 
     /// Close every connection of one person on this server, once their sessions
     /// have ended.
     pub func disconnect(_ account: String) {
-        for (_, document) in self.open { document.disconnect(account) }
+        for document in self.everyOpen() { document.disconnect(account) }
     }
 
     /// Show the name that someone has now.
     func rename(_ person: Person) {
-        for (_, document) in self.open { document.rename(person) }
+        for document in self.everyOpen() { document.rename(person) }
     }
 
     func visit(_ node: String, _ key: String, _ visitor: Visitor?) {
+        let document = self.shelf.note(node, key, visitor)
+        self.opened(document)?.visit(node + "/" + key, visitor)
+    }
+
+    /// Everyone on a server that this one lost touch with.
+    func forget(_ node: String) {
+        for (key, visitor) in self.shelf.clear(node) { self.opened(visitor.document)?.visit(node + "/" + key, nil) }
+    }
+}
+
+// Never waits for a document, so that a long one holds up nobody else.
+actor Shelf {
+    var places: [String: Place]
+    // Who is connected to each of the other servers, for documents opened later.
+    var visitors: [String: [String: Visitor]]
+}
+
+impl Shelf {
+    func place(for id: String) -> Place {
+        if let found = self.places[id] { return found }
+        let made = Place(document: nil)
+        self.places[id] = made
+        return made
+    }
+
+    func found(_ id: String) -> Place? { self.places[id] }
+
+    func everyPlace() -> [Place] { self.places.values() }
+
+    /// Remember a visitor, or with nil forget one, and say which document they
+    /// are in.
+    func note(_ node: String, _ key: String, _ visitor: Visitor?) -> String {
         let known = self.visitors[node] ?? [:]
-        let document = visitor?.document ?? known[key]?.document ?? ""
         self.visitors[node] = if let visitor {
             known.inserting(visitor, forKey: key)
         } else {
             known.removing(key)
         }
-        self.open[document]?.visit(node + "/" + key, visitor)
+        return visitor?.document ?? known[key]?.document ?? ""
     }
 
-    /// Everyone on a server that this one lost touch with.
-    func forget(_ node: String) {
-        for (key, visitor) in self.visitors[node] ?? [:] { self.open[visitor.document]?.visit(node + "/" + key, nil) }
+    func clear(_ node: String) -> [String: Visitor] {
+        let gone = self.visitors[node] ?? [:]
         self.visitors = self.visitors.removing(node)
+        return gone
     }
+
+    func visitors(of id: String) -> [String: Visitor] {
+        var found: [String: Visitor] = [:]
+        for (node, visitors) in self.visitors {
+            for (key, visitor) in visitors {
+                if visitor.document == id { found[node + "/" + key] = visitor }
+            }
+        }
+        return found
+    }
+}
+
+// Where one document goes. Loading a long one takes a while, and only those who
+// want the same one wait for it.
+actor Place {
+    var document: Document?
+}
+
+impl Place {
+    func open(_ id: String, from store: Store, _ shelf: Shelf) -> Result<Document, StoreError> {
+        if let found = self.document { return .ok(found) }
+        let loaded = Document.open(id, from: store)?
+        // Whoever comes or goes from here on is told to this place, and waits.
+        for (key, visitor) in shelf.visitors(of: id) { loaded.visit(key, .some(visitor)) }
+        self.document = .some(loaded)
+        return .ok(loaded)
+    }
+
+    func current() -> Document? { self.document }
 }

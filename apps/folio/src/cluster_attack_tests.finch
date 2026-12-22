@@ -67,8 +67,8 @@ func changingACommentWaitsForTheComment() {
     _ = scene.there.edit([forged], from: stranger)
     exchange(north, south)
     for document in [scene.here, scene.there] {
-        #expect(document.history().filter { saved in saved.operation == forged }.isEmpty)
-        #expect(document.history().contains(where: { saved in saved.operation == better }))
+        #expect(document.history().log.filter { saved in saved.operation == forged }.isEmpty)
+        #expect(document.history().log.contains(where: { saved in saved.operation == better }))
     }
 }
 
@@ -137,7 +137,7 @@ func aLieThatOnlyOneServerSawCannotSplitThem() {
     #expect(scene.here.edit([two], from: bad).isOk)
     exchange(north, south)
     #expect(scene.here.contents() == scene.there.contents())
-    #expect(scene.here.history() == scene.there.history())
+    #expect(scene.here.history().log == scene.there.history().log)
 }
 
 @Test
@@ -155,8 +155,8 @@ func anEditAndARemovalAtTheSameStampAreJudgedAlike() {
         (if flip { scene.there } else { scene.here }).recheck()
         #expect(document.edit([typed(guest, "x")], from: guest).isOk)
         exchange(north, south)
-        #expect(scene.here.history() == scene.there.history())
-        let edit = scene.here.history()[0]
+        #expect(scene.here.history().log == scene.there.history().log)
+        let edit = scene.here.history().log[0]
         let removal = (north.store.facts("access").unwrapOr([])).filter { fact in fact.value.isNone } [0]
         #expect(edit.stamp == removal.stamp && edit.operation.void == (removal.node < edit.node))
     }
@@ -185,7 +185,7 @@ func accessRemovedRestoredAndRemovedAgain() {
     }
     exchange(north, south)
     #expect(scene.here.contents() == "02" && scene.there.contents() == "02")
-    #expect(scene.here.history() == scene.there.history() && scene.here.history().count == 5)
+    #expect(scene.here.history().log == scene.there.history().log && scene.here.history().log.count == 5)
 }
 
 /// A copy of a server's database, as a backup makes it.
@@ -219,7 +219,7 @@ func aRestoredServerFindsWhatItLost() {
             } else {
                 2
             }))
-            #expect(must(back.node.library.document(scene.id).ok()).history() == scene.there.history())
+            #expect(must(back.node.library.document(scene.id).ok()).history().log == scene.there.history().log)
         }
         return .ok(())
     }
@@ -267,7 +267,7 @@ func aLongCatchUpInterleavesTheLogs() {
         #expect(scene.here.edit(left, from: mine).isOk && scene.there.edit(right, from: theirs).isOk)
     }
     exchange(north, south)
-    #expect(scene.here.history() == scene.there.history() && scene.here.history().count == 12_000)
+    #expect(scene.here.history().log == scene.there.history().log && scene.here.history().log.count == 12_000)
 }
 
 @Test

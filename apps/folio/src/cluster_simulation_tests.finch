@@ -17,9 +17,10 @@ func agree(_ simulation: Simulation) {
         }
         let there = simulation.machines[index].store
         #expect(other.contents() == first.contents())
-        #expect(other.history() == first.history())
-        #expect(other.revisions() == first.revisions())
-        #expect(other.rendered(at: 1_000_000) == first.rendered(at: 1_000_000))
+        #expect(other.history().log == first.history().log)
+        #expect(revisions(other.history()) == revisions(first.history()))
+        let everything = first.version()
+        #expect(Historian.of(other).compare(everything, with: nil) == Historian.of(first).compare(everything, with: nil))
         #expect(there.members(of: simulation.document) == store.members(of: simulation.document))
         for tab in simulation.tabs { #expect(listed(there, tab.person) == listed(store, tab.person)) }
         for kind in ["account", "document", "access", "session"] { #expect(there.facts(kind) == store.facts(kind)) }
@@ -51,7 +52,7 @@ func serversAgreeAndTheAccessRuleHolds(_ seed: Int) {
         return
     }
     agree(simulation)
-    let log = document.history()
+    let log = document.history().log
     #expect(log.count == simulation.expected.count)
     for saved in log { #expect(simulation.expected[editId(saved)] == .some(!saved.operation.void)) }
     for tab in simulation.tabs {
@@ -70,7 +71,7 @@ func serversThatNeverMeetAgreeThroughAnother(_ seed: Int) {
         return
     }
     agree(simulation)
-    for saved in document.history() { #expect(simulation.expected[editId(saved)] == .some(!saved.operation.void)) }
+    for saved in document.history().log { #expect(simulation.expected[editId(saved)] == .some(!saved.operation.void)) }
 }
 
 @Test(arguments: [101, 102, 103, 104, 105, 106, 107, 108])

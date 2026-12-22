@@ -22,18 +22,26 @@ export const until = async (what, check, ms = 10000) => {
 
 // Asked of the system. With a port at random, now and then a scenario talked to
 // some other program and could not sign in.
-const freePort = () => new Promise((done, fail) => {
+export const freePort = () => new Promise((done, fail) => {
   const probe = createServer().once("error", fail).listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => done(port)); });
 });
 
+// Thrown by a step that a browser gives tests no way to take.
+export class Unsupported extends Error {}
+
 export class World {
+  // How many scenarios may run at once.
+  static together = 4;
+
   static async start() {
-    const world = new World();
+    const world = new this();
     world.work = mkdtempSync(join(tmpdir(), "folio-"));
     world.port = await freePort();
     world.base = `http://127.0.0.1:${world.port}`;
     // Exceptions and console errors from any page, which no test expects.
     world.problems = [];
+    // Kinds of dialog that opened, such as "beforeunload". Each is accepted.
+    world.dialogs = [];
     world.waiting = new Map();
     world.listeners = new Map();
     world.calls = 0;
@@ -48,7 +56,7 @@ export class World {
   }
 
   async serve() {
-    this.server = spawn("target/debug/folio", ["--listen", `127.0.0.1:${this.port}`, "--database", join(this.work, "db.sqlite")], { stdio: ["ignore", "ignore", "inherit"] });
+    this.server = spawn("target/debug/folio", ["--listen", `127.0.0.1:${this.port}`, "--database", join(this.work, "db.sqlite"), ...(this.assets ? ["--assets", this.assets] : [])], { stdio: ["ignore", "ignore", "inherit"] });
     await until("the server", async () => (await fetch(`${this.base}/login`)).ok);
   }
 
@@ -72,6 +80,7 @@ export class World {
   heard({ id, method, params, sessionId, result, error }) {
     if (method === "Runtime.exceptionThrown") this.problems.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
     if (method === "Runtime.consoleAPICalled" && params.type === "error") this.problems.push(params.args.map((each) => each.value ?? each.description).join(" "));
+    if (method === "Page.javascriptDialogOpening") this.dialogs.push(params.type);
     if (method === "Page.javascriptDialogOpening") this.call("Page.handleJavaScriptDialog", { accept: true }, sessionId);
     if (!id) return;
     const { done, fail } = this.waiting.get(id);
@@ -86,24 +95,38 @@ export class World {
     });
   }
 
+  // The browser stops at once, as in a crash, and starts again. Only pages
+  // opened without a person of their own find their data again.
+  async crash() {
+    const gone = new Promise((done) => this.chrome.once("exit", done));
+    this.chrome.kill("SIGKILL");
+    await gone;
+    await this.browse();
+  }
+
   // A browser profile of its own, so its own cookies.
   async person() { return (await this.call("Target.createBrowserContext")).browserContextId; }
 
-  async open(path, browserContextId, { width = 1280, height = 860, dark = false, base = this.base } = {}) {
-    const { targetId } = await this.call("Target.createTarget", { url: "about:blank", browserContextId, width, height });
+  // `before` runs in the page ahead of its own scripts, and `base` is the
+  // address of another server than the usual one.
+  async open(path, browserContextId, { width = 1280, height = 860, dark = false, before, base = this.base } = {}) {
+    const { targetId } = await this.call("Target.createTarget", { url: "about:blank", browserContextId, newWindow: true, width, height });
     const { sessionId } = await this.call("Target.attachToTarget", { targetId, flatten: true });
     const page = new Page(this, sessionId, targetId, base);
+    page.person = browserContextId;
     await page.call("Runtime.enable");
     await page.call("Page.enable");
     await page.call("Emulation.setFocusEmulationEnabled", { enabled: true });
+    if (before) await page.call("Page.addScriptToEvaluateOnNewDocument", { source: before });
     await page.look({ width, height, dark });
     await page.go(path);
     return page;
   }
 
-  // Create an account through the form and arrive where it leads.
-  async signUp(name, display, path = "/", options) {
-    const page = await this.open(path, await this.person(), options);
+  // Create an account through the form and arrive where it leads. Without a
+  // `person` in the options they get a browser profile of their own.
+  async signUp(name, display, path = "/", options = {}) {
+    const page = await this.open(path, "person" in options ? options.person : await this.person(), options);
     await until("the sign-in form", () => page.run(`!!document.querySelector("#name")`));
     await page.click("New here");
     await page.fill("#name", name);

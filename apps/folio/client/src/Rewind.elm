@@ -8,8 +8,9 @@ it can be undone in one step.
 import Decide exposing (Verdict)
 import Dict
 import Operation exposing (Operation)
+import Past exposing (Comparison)
 import Protocol exposing (ClientMessage)
-import Restore exposing (Revision)
+import Restore
 import Screen
 import Session exposing (Session, canComment, canEdit, change, commit)
 import Suggest.Mark
@@ -17,11 +18,36 @@ import Text exposing (Text)
 import Undo exposing (Undo)
 
 
-{-| Return to an earlier revision, as one step that can be undone.
+{-| Return to an earlier version, title included. The change to the text is one
+step that can be undone. Like any other new title, the old one stays.
 -}
-restore : Revision -> Session -> ( Session, List ClientMessage )
-restore revision =
-    undoable (\site -> Restore.restore site revision)
+restore : Comparison -> Session -> ( Session, List ClientMessage )
+restore version =
+    let
+        title site doc =
+            case ( version.title, Text.entries "title" doc |> List.filter (.key >> (==) "title") ) of
+                ( Just wanted, now :: _ ) ->
+                    if now.value == wanted then
+                        ( doc, [] )
+
+                    else
+                        Text.put site "title" (Just wanted) doc
+
+                _ ->
+                    -- Never renamed, so it cannot have had another title.
+                    ( doc, [] )
+    in
+    undoable
+        (\site doc ->
+            let
+                ( retitled, renaming ) =
+                    title site doc
+
+                ( restored, edits ) =
+                    Restore.restore site (Past.plain version) retitled
+            in
+            ( restored, renaming ++ edits )
+        )
 
 
 {-| Accept, reject or withdraw a suggestion, or every one when it has no name.

@@ -14,8 +14,8 @@ import Html.Lazy exposing (lazy5)
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode exposing (Value)
 import Look exposing (Range)
+import Past exposing (Comparison, Fate(..))
 import Peers exposing (Peer)
-import Restore
 import Rich exposing (Action(..), Command(..), Pasted)
 import Session exposing (Session)
 import Text exposing (Drawing)
@@ -84,29 +84,79 @@ surface mode drawing gone revision placed =
         []
 
 
-{-| An earlier revision, to look at only.
+{-| An earlier version, to look at only. `serial` must change with the rest.
+Changes are drawn as attributes that no document can hold, since the server
+refuses names it does not know.
 -}
-preview : Int -> Restore.Revision -> Html msg
+preview : Int -> Bool -> Comparison -> Html msg
 preview =
-    Html.Lazy.lazy2
-        (\position revision ->
+    Html.Lazy.lazy3
+        (\serial changes version ->
+            let
+                passages =
+                    if changes then
+                        version.passages
+
+                    else
+                        List.filter (.fate >> (/=) Removed) version.passages
+
+                people =
+                    Dict.fromList (List.indexedMap Tuple.pair version.people)
+
+                -- The colour, then the name.
+                marked passage =
+                    case ( changes, passage.by |> Maybe.andThen (\index -> Dict.get index people), fateName passage.fate ) of
+                        ( True, Just person, Just name ) ->
+                            Dict.insert name (String.fromInt (Peers.colour person) ++ " " ++ person.display) (Claims.dressed passage.attributes)
+
+                        _ ->
+                            Claims.dressed passage.attributes
+
+                -- A paragraph that is gone must not split one that is not,
+                -- unless it is in a table, where it is a cell.
+                words passage =
+                    if passage.fate == Removed && not (Dict.member "cell" passage.attributes) then
+                        String.replace "\n" "¶" passage.text
+
+                    else
+                        passage.text
+            in
             node "folio-editor"
                 [ property "mode" (Encode.string "read")
                 , property "content"
                     (Encode.object
-                        [ ( "revision", Encode.int position )
+                        [ ( "revision", Encode.int serial )
                         , ( "pieces"
                           , Encode.list
-                                (\run -> Encode.object [ ( "text", Encode.string run.text ), ( "attributes", attributes (Claims.dressed run.attributes) ) ])
-                                revision.runs
+                                (\passage -> Encode.object [ ( "text", Encode.string (words passage) ), ( "attributes", attributes (marked passage) ) ])
+                                passages
                           )
-                        , ( "ending", attributes (Claims.dressed revision.ending) )
-                        , ( "gone", Encode.list Encode.string revision.gone )
+                        , ( "ending", attributes (Claims.dressed version.ending) )
+                        , ( "gone", Encode.list Encode.string version.gone )
                         ]
                     )
                 ]
                 []
         )
+
+
+fateName : Fate -> Maybe String
+fateName fate =
+    case fate of
+        Added ->
+            Just "change:added"
+
+        Removed ->
+            Just "change:removed"
+
+        Restyled ->
+            Just "change:restyled"
+
+        Accepted ->
+            Just "change:accepted"
+
+        Same ->
+            Nothing
 
 
 attributes : Dict String String -> Value
@@ -134,9 +184,13 @@ settled =
     Html.Lazy.lazy2
         (\gone drawing ->
             preview 0
-                { runs = List.map (\piece -> { text = piece.text, attributes = piece.attributes }) drawing.pieces
+                False
+                { title = Nothing
+                , formerTitle = Nothing
+                , passages = List.map (\piece -> { text = piece.text, attributes = piece.attributes, fate = Same, by = Nothing }) drawing.pieces
                 , ending = drawing.ending
                 , gone = gone
+                , people = []
                 }
         )
 

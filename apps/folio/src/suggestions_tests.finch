@@ -43,7 +43,15 @@ enum Craft {
 func insertion(_ text: String, after: wisp_crdt.CharId?) -> Craft { .insert(text, after) }
 
 impl Room {
-    func history() -> [wisp_crdt.Operation] { self.document.history().map { saved in saved.operation } }
+    func history() -> [wisp_crdt.Operation] { self.document.history().log.map { saved in saved.operation } }
+
+    // The document as the history panel draws it, after its first `size` edits.
+    func drawn(at size: Int = 1_000_000) -> wisp_crdt.Rendered {
+        let log = self.document.history().log
+        let shown = Chronicle.of(log)
+            .compare(versionOf(log.prefix(size)), with: nil, [:])
+        return wisp_crdt.Rendered(runs: shown.passages.map { each in wisp_crdt.Run(text: each.text, site: "", attributes: each.attributes) }, ending: shown.ending)
+    }
 
     // The next id anyone would use.
     func next() -> Int {
@@ -117,7 +125,7 @@ impl Room {
     }
 
     func shape() -> [String] {
-        self.document.rendered(at: self.history().count).runs.map { run in
+        self.drawn().runs.map { run in
             let names = run.attributes.keys().map { name in name.split(separator: ":")[0] }.sorted()
                 .join(" ")
             return if names.isEmpty { run.text } else { "\(run.text)[\(names)]" }
@@ -252,7 +260,7 @@ func acceptedTextIsOutOfReach() {
     #expect(desk.refuses([desk.over(desk.lin, first, first + 3, mine, nil)]))
     #expect(desk.refuses([.put("suggestion/\(desk.lin.identity.site)-1/decision", .some("accepted"))]))
     #expect(desk.accepts(first, first + 1))
-    #expect(desk.shape() == ["one", "ab", "cd[suggest-insert]", " two three"])
+    #expect(desk.shape() == ["oneab", "cd[suggest-insert]", " two three"])
     #expect(desk.refuses([desk.cut(desk.lin, first, 1)]))
     #expect(desk.refuses([desk.cut(desk.lin, first + 1, 2)]))
     #expect(desk.refuses([desk.cut(desk.lin, first + 2, 2), desk.cut(desk.lin, first, 4)]))
@@ -265,7 +273,7 @@ func acceptedTextIsOutOfReach() {
     #expect(desk.document.contents() == "oneab two three")
     // An old name on new text is a new proposal, not accepted already.
     let again = desk.proposes("ef")
-    #expect(desk.shape() == ["one", "ef[suggest-insert]", "ab", " two three"])
+    #expect(desk.shape() == ["one", "ef[suggest-insert]", "ab two three"])
     #expect(desk.sends(desk.lin, [desk.cut(desk.lin, again, 2)]).isOk)
 }
 
@@ -281,7 +289,7 @@ func acceptingCannotCoverWordsNobodySaw() {
     let late = desk.next()
     #expect(desk.sends(desk.lin, [insertion("b", after: .some(desk.at(desk.lin, first))), desk.over(desk.lin, late, late, desk.named(desk.lin, "insert"), .some("1"))]).isOk)
     #expect(desk.accepts(first, first + 1))
-    #expect(desk.shape() == ["one", "a", "b[suggest-insert]", "c", " two three"])
+    #expect(desk.shape() == ["onea", "b[suggest-insert]", "c two three"])
 }
 
 @Test
@@ -374,7 +382,7 @@ func exportsLeaveProposalsOut() {
     #expect(settled.runs.map { run in run.text }.join("") == "one two three")
     #expect(settled.runs.allSatisfy { run in run.attributes.isEmpty })
     // The activity list calls it a suggestion, not an edit.
-    let kinds = desk.document.activity().unwrapOr([]).map { event in event.kind }
+    let kinds = activity(desk.document.history().log, [:], []).map { event in event.kind }
     #expect(kinds == ["edited", "suggested"])
 }
 

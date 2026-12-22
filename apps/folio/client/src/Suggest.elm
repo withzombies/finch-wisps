@@ -378,7 +378,7 @@ pieces text =
 -}
 textOnly : Run -> Run
 textOnly run =
-    { text = String.replace "\u{FFFC}" "" run.text, attributes = Dict.filter (\name _ -> not (Style.isContent name)) run.attributes }
+    { text = String.replace "￼" "" run.text, attributes = Dict.filter (\name _ -> not (Style.isContent name)) run.attributes }
 
 
 {-| The first pasted line continues the paragraph it lands in.

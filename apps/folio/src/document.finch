@@ -23,6 +23,30 @@ struct Seat {
     let kept: Int = 0
 }
 
+/// Whoever edits come from: a connected page, or one that closed earlier.
+struct Sender {
+    let person: Person
+    let role: Role
+    let sites: [String]
+    /// Not told of its own edits. 0 is nobody.
+    let connection: Int
+}
+
+struct Taken {
+    /// Whether anything was added to the document.
+    let isNews: Bool
+    /// Edits that build on something this server has yet to receive.
+    let waiting: [wisp_crdt.Operation]
+}
+
+/// How far servers have come with edits handed in by site.
+pub struct Delivered: Encode, Decode, Equatable, Debug {
+    /// Saved here up to this number.
+    pub let saved: [String: Int]
+    /// Saved on every server up to this number, so the page may forget them.
+    pub let kept: [String: Int]
+}
+
 pub enum EditError: Equatable, Debug {
     case notPresent
     case forbidden
@@ -45,6 +69,9 @@ pub actor Document {
     var alone: [Saved]
     /// People connected to other servers, by server and connection.
     var visitors: [String: Visitor]
+    /// How often the verdict on edits in the log changed. What was made from an
+    /// earlier log no longer holds after that.
+    var rulings: Int
 }
 
 impl Document {
@@ -62,7 +89,8 @@ impl Document {
             hasProposals: access.hasProposals(built.log),
             isMended: built.isMended,
             alone: store.journal.unsafe(built.log),
-            visitors: [:]
+            visitors: [:],
+            rulings: 0
         )
         return .ok(document)
     }
@@ -96,18 +124,53 @@ impl Document {
     pub func edit(_ operations: [wisp_crdt.Operation], from peer: Peer) -> Result<Void, EditError> {
         guard let role = self.role(of: peer) else { return .err(.notPresent) }
         let site = peer.identity.site
-        let ownSites = self.people.keys().filter { other in self.people[other]?.id == .some(peer.person.id) }
+        let sender = Sender(person: peer.person, role: role, sites: [site], connection: peer.connection)
+        let offered = self.held(by: peer).appending(contentsOf: operations)
+        let taken = self.accept(offered, from: sender)?
+        self.hold(taken.waiting, for: peer)
+        // So that the page knows they outlive it.
+        if taken.waiting.count < offered.count { _ = peer.outbox.push(.saved(seq: self.text.version.seq(of: site))) }
+        // A page may bring what edits from other pages are waiting for.
+        if taken.isNews { self.retry() }
+        return .ok(())
+    }
+
+    /// Accept edits `person` made earlier as `sites`, in pages that closed
+    /// before they were sent. Sending the same ones again does no harm. Says how
+    /// far this server and every server have come with each site. Edits past the
+    /// first number build on text that is not here yet, so offer them again.
+    pub func deliver(_ operations: [wisp_crdt.Operation], as sites: [String], from person: Person) -> Result<Delivered, EditError> {
+        guard let role = self.store.role(of: person.id, in: self.id)
+            .unwrapOr(nil) else { return .err(.forbidden) }
+        let taken = self.accept(operations, from: Sender(person: person, role: role, sites: sites, connection: 0))?
+        var saved: [String: Int] = [:]
+        var kept: [String: Int] = [:]
+        for site in sites {
+            saved[site] = self.text.version.seq(of: site)
+            kept[site] = self.keptSeq(of: site)
+            if self.people[site].isSome || saved[site] == .some(0) { continue }
+            self.people[site] = person
+            self.tell(.known(people: [site: person]), except: 0)
+        }
+        if taken.isNews { self.retry() }
+        return .ok(Delivered(saved: saved, kept: kept))
+    }
+
+    func accept(_ operations: [wisp_crdt.Operation], from sender: Sender) -> Result<Taken, EditError> {
+        let role = sender.role
+        let ownSites = self.people.keys().filter { other in self.people[other]?.id == .some(sender.person.id) }.appending(contentsOf: sender.sites)
         var next = self.text
         var fresh: [wisp_crdt.Operation] = []
         var waiting: [wisp_crdt.Operation] = []
-        for op in self.held(by: peer).appending(contentsOf: operations) {
+        for op in operations {
+            if !sender.sites.contains(op.site) { return .err(.refused(.wrongSite(op.site))) }
             if next.version.includes(op) { continue }
             if !permits(role, op.change, ownSites: ownSites) && !(role == .commenter && maySuggest(op.change)) {
                 if !self.mayBecomeAllowed(role, op.change) { return .err(.forbidden) }
                 waiting = waiting.appending(op)
                 continue
             }
-            match next.admit(op, from: site) {
+            match next.admit(op, from: op.site) {
                 case let .ok(applied) => {
                     next = applied
                     fresh = fresh.appending(op)
@@ -117,26 +180,23 @@ impl Document {
             }
         }
         if role == .commenter {
-            let sound = self.soundPart(of: fresh, by: peer, before: waiting)?
+            let sound = self.soundPart(of: fresh, by: sender.person, before: waiting)?
             if sound < fresh.count {
                 waiting = fresh.dropFirst(sound).appending(contentsOf: waiting)
                 fresh = fresh.prefix(sound)
                 next = self.text.apply(all: fresh)
             }
         }
-        self.hold(waiting, for: peer)
-        if fresh.isEmpty { return .ok(()) }
-        let saved = self.store.append(fresh, by: peer.person.id, to: self.id).mapError { e in EditError.unsaved(e) }?
+        if fresh.isEmpty { return .ok(Taken(isNews: false, waiting: waiting)) }
+        let saved = self.store.append(fresh, by: sender.person.id, to: self.id).mapError { e in EditError.unsaved(e) }?
         self.text = next
         self.log = self.log.appending(contentsOf: saved)
         // The edit is safe by now, and lists of documents may lag behind.
         self.retitle(saved)
-        self.tell(.edit(operations: fresh), except: peer.connection)
+        self.tell(.edit(operations: fresh), except: sender.connection)
         self.accepted(saved)
         self.reconsider(saved)
-        // A page may bring what edits from other pages are waiting for.
-        self.retry()
-        return .ok(())
+        return .ok(Taken(isNews: true, waiting: waiting))
     }
 
     /// Show everyone else where this person is.
@@ -148,8 +208,8 @@ impl Document {
 
     // How many of these edits, from the first, count as suggestions. The rest may
     // build on something this server has yet to receive.
-    func soundPart(of fresh: [wisp_crdt.Operation], by peer: Peer, before waiting: [wisp_crdt.Operation]) -> Result<Int, EditError> {
-        let new = fresh.map { op in Entry.of(op, by: peer.person.id, as: .some(.commenter)) }
+    func soundPart(of fresh: [wisp_crdt.Operation], by person: Person, before waiting: [wisp_crdt.Operation]) -> Result<Int, EditError> {
+        let new = fresh.map { op in Entry.of(op, by: person.id, as: .some(.commenter)) }
         if !new.contains(where: { entry in entry.isConditional }) { return .ok(fresh.count) }
         let known = self.access.entries(self.log)
         let isClustered = self.store.journal.clustered
@@ -222,28 +282,13 @@ impl Document {
     /// Everything ever written, proposed text included.
     pub func contents() -> String { self.text.toString() }
 
-    pub func revisions() -> [Revision] { revisions(self.log, self.people) }
-
-    /// The document as it was after its first `position` operations. Text that
-    /// was only proposed carries a `suggest-insert` attribute.
-    pub func rendered(at position: Int) -> Shown {
-        let operations = self.log.map { saved in saved.operation }
-        let end = position.max(0).min(operations.count)
-        let (text, _) = wisp_crdt.Text.replay(operations.prefix(end), site: "server")
-        // A position between some text and its mark must not show the text as if
-        // accepted. Any other mark about it is newer than a number of 0.
-        let ahead = operations.dropFirst(end).filter { op in !op.void }.compactMap { op in
-            claim(op.change).map { found in found.copy(id: found.id.copy(counter: 0)) }
-        }.filter { claim in claim.value.isSome && claim.name.hasPrefix(insertPrefix) && claim.id.site == claim.site }
-        return Shown.of(text, rendered(text, claims(operations.prefix(end)).appending(contentsOf: ahead)))
-    }
-
     /// The document as it is now, for writing to a file.
     pub func shown() -> Shown { Shown.forExport(self.text, claims(self.log.map { saved in saved.operation })) }
 
-    pub func activity() -> Result<[Event], StoreError> {
-        .ok(activity(self.log, self.people, self.store.events(of: self.id)?))
-    }
+    /// The log with its verdicts, which is the same on every server that has
+    /// received the same. Read it outside this actor's turn, so that nobody
+    /// studying the past holds up people who are writing.
+    pub func history() -> History { History(log: self.log, people: self.people, rulings: self.rulings) }
 
     func role(of peer: Peer) -> Role? {
         self.seats.first(where: { seat in seat.peer.connection == peer.connection }).map { seat in seat.role }

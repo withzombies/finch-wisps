@@ -1,0 +1,104 @@
+// Makes a document with a long history and times looking back at it. Not a
+// test, since its numbers depend on the machine:
+//   finch run --release -p folio --bin bench -- --operations 100000
+// Give --database a file to keep the document and open it in a browser as
+// "ada" with the password "correct horse".
+
+import cli
+import folio
+import wisp_crdt
+
+func main() -> Result<Void, String> {
+    let options = cli.Command.new("bench")
+        .option(cli.Opt.int("operations", default: 100000, help: "how long a history to make"))
+        .option(cli.Opt.int("burst", default: 40, help: "letters typed before the caret moves"))
+        .option(cli.Opt.string("database", default: ":memory:", help: "where to keep the document"))
+        .flag(cli.Flag.bool("open", help: "also time opening it to write, which replays the log"))
+        .parseProcess()
+        .mapError { e in e.message() }?
+    let store = folio.Store.open(options.string("database")).mapError { e in f"cannot open the database: {e!r}" }?
+    let ada = store.signUp(name: "ada", display: "Ada", password: "correct horse").mapError { e in f"cannot sign up: {e!r}" }?
+    let id = store.createDocument(title: "Long", owner: ada).mapError { e in f"cannot create a document: {e!r}" }?
+    var sites: [String] = []
+    for _ in 0..<5 { sites = sites.appending((store.newIdentity(for: ada).mapError { e in f"no identity: {e!r}" }?).site) }
+    let log = typed(options.int("operations"), burst: options.int("burst"), sites: sites)
+    let loaded = store.append(log, by: ada.id, to: id).mapError { e in f"cannot save: {e!r}" }?
+    print("/d/\(id) has \(log.count) operations")
+
+    var began = folio.now()
+    _ = store.load(id).mapError { e in f"cannot load: {e!r}" }?
+    print("read from the database in \(folio.now() - began) ms")
+    began = folio.now()
+    let history = folio.History(log: loaded, people: [:])
+    print("\(folio.revisions(history).count) revisions in \(folio.now() - began) ms")
+    began = folio.now()
+    let chronicle = folio.Chronicle.of(loaded)
+    print("laid out in \(folio.now() - began) ms")
+    for part in [4, 2, 1] {
+        began = folio.now()
+        let version = versionOf(loaded.prefix(loaded.count / part))
+        let base = versionOf(loaded.prefix(loaded.count / part - loaded.count / 10))
+        let shown = chronicle.compare(version, with: .some(base), [:])
+        print("version at 1/\(part) compared in \(folio.now() - began) ms, \(shown.passages.count) passages")
+    }
+    if options.bool("open") {
+        began = folio.now()
+        let open = folio.Library.over(store).document(id).mapError { e in f"cannot open: {e!r}" }?
+        print("opened in \(folio.now() - began) ms, \(open.contents().utf8.count) bytes")
+    }
+    return .ok(())
+}
+
+func versionOf(_ log: [folio.Saved]) -> wisp_crdt.Version {
+    var seen: [String: Int] = [:]
+    for saved in log { seen[saved.operation.site] = saved.operation.seq }
+    return wisp_crdt.Version(seen: seen)
+}
+
+// Bursts of typing at random places, with corrections and some formatting.
+func typed(_ wanted: Int, burst: Int, sites: [String]) -> [wisp_crdt.Operation] {
+    var state = 42
+    let roll = { (sides: Int) -> Int in
+        state = (state * 1103515245 + 12345) % 2147483648
+        return (state / 65536) % sides
+    }
+    var log: [wisp_crdt.Operation] = []
+    var ids: [wisp_crdt.CharId] = []
+    var seqs = sites.map { _ in 0 }
+    var after: wisp_crdt.CharId? = nil
+    var who = 0
+    for n in 0..<wanted {
+        if n % burst == 0 {
+            who = roll(sites.count)
+            after = if ids.isEmpty {
+                nil
+            } else {
+                .some(ids[(roll(32768) * 32768 + roll(32768)) % ids.count])
+            }
+        }
+        let id = wisp_crdt.CharId(counter: n + 1, site: sites[who])
+        let kind = roll(60)
+        var change = wisp_crdt.Change.insert(id: id, after: after, text: if roll(6) == 0 {
+            " "
+        } else {
+            "e"
+        })
+        if n % burst > 1 {
+            // Letters typed just before, by the same person.
+            let last = ids[ids.count - 1]
+            if kind < 5 && after == .some(last) { change = .delete(spans: [wisp_crdt.Span(start: last, length: 1)]) }
+            if kind == 5 { change = .mark(id: id, from: .before(id: last), to: .after(id: last), name: "bold", value: .some("on")) }
+        }
+        match change {
+            case .insert(_, _, _) => {
+                ids = ids.appending(id)
+                after = .some(id)
+            }
+            case .delete(_) => { after = .some(ids[ids.count - 2]) }
+            case _ => {}
+        }
+        seqs[who] += 1
+        log = log.appending(wisp_crdt.Operation(site: sites[who], seq: seqs[who], change: change))
+    }
+    return log
+}
