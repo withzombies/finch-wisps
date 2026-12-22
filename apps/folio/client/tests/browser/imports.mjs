@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { deflateRawSync } from "node:zlib";
-import { until } from "./harness.mjs";
+import { sleep, until } from "./harness.mjs";
 import { changeRole, pair, writer } from "./people.mjs";
 import { give, looks, outline, png, zip } from "./files.mjs";
 
@@ -132,7 +132,7 @@ const fullDocument = (extra = "") => ({ name: "full.docx", type: "", data: zip({
     ${extra}
     <w:sectPr><w:headerReference w:type="default" r:id="h1"/><w:headerReference w:type="first" r:id="h2"/><w:footerReference w:type="default" r:id="f1"/><w:footerReference w:type="even" r:id="f2"/></w:sectPr></w:body>`),
   "word/_rels/document.xml.rels": rels({ h1: "header1.xml", h2: "header2.xml", f1: "footer1.xml", f2: "footer2.xml" }),
-  "word/header1.xml": xml("hdr", para(run("ACME secret"))),
+  "word/header1.xml": xml("hdr", para(run("ACME secret"), '<w:r><w:pict><v:shape id="PowerPlusWaterMarkObject1"><v:textpath string="DRAFT"/></v:shape></w:pict></w:r>')),
   "word/header2.xml": xml("hdr", para(run("never shown"))),
   "word/footer1.xml": xml("ftr", para(run("Page "), field("PAGE", "3"), run(" of "), field("NUMPAGES", "9")) + para(run("Copyright "), '<w:hyperlink r:id="x">' + run("us") + "</w:hyperlink>")),
   "word/footer2.xml": xml("ftr", para(run("nor this"))),
@@ -144,14 +144,14 @@ const fullDocument = (extra = "") => ({ name: "full.docx", type: "", data: zip({
   "word/commentsExtended.xml": xml("commentsEx", '<w15:commentEx w15:paraId="P0" w15:done="0"/><w15:commentEx w15:paraId="P1" w15:paraIdParent="P0" w15:done="0"/><w15:commentEx w15:paraId="P2" w15:done="1"/>'),
 }) });
 
-const fullLook = "ACME secret;One 😀 doubtful number here.;Whole;stretch;then a place and;Beside;In a box;x=(a+b)/2;a|b;Copyright us;See this and more;The end";
+const fullLook = "ACME secret;One 😀 doubtful number here.;Whole;stretch;then a place and;Beside;In a box;x=(a+b)/2;a|b;Copyright us;See thisand more;The end";
 const remarks = (page) => page.run(`[...document.querySelectorAll(".remarks .thread")].map((each) => [each.querySelector(".quote").textContent, ...[...each.querySelectorAll(".messages li")].map((one) => one.querySelector(".who").textContent + "|" + one.querySelector(".words").textContent.slice(0, 60))])`);
 
 export const nothingInAWordFileIsLost = async (world) => {
   const { ada, lin } = await pair(world, "commenter");
   await give(ada, [fullDocument()]);
   await looks(lin, fullLook);
-  await says(ada, "Its 4 comments are under your name, and each says who wrote it. Its endnotes are now footnotes. What was at the top and bottom of each page is now at the start and end of the text. Tracked changes were taken as accepted.");
+  await says(ada, "Its 4 comments are under your name, and each says who wrote it. Its watermark “DRAFT” was left out. What was at the top and bottom of each page is now at the start and end of the text. Tracked changes were taken as accepted.");
   await lin.click("Comments");
   const wanted = [
     ["doubtful number", "Ada Lovelace|Grace Hopper, 1 March 2024:\nIs it?", "Ada Lovelace|Alan, 1 March 2024:\nIt is"],
@@ -176,6 +176,10 @@ export const commentsOfAFileFindTheirWords = async (world) => {
   await until("the comments", async () => (await remarks(ada)).length === 2);
   assert.deepEqual((await remarks(ada)).map((each) => each[0]), ["doubtful number", "place"]);
   assert.match((await remarks(ada))[0][1], /^Lin[^|]*\|Grace Hopper/);
+  // Who may only suggest can take it all back as well.
+  await lin.press("Mod+Z");
+  await until("the words alone", async () => (await ada.text()) === "before after");
+  await until("no comments", async () => (await remarks(ada)).length === 0);
 };
 
 export const aFileInACellKeepsItsComments = async (world) => {
@@ -193,7 +197,38 @@ export const aFileInACellKeepsItsComments = async (world) => {
 export const notesInMarkdown = async (world) => {
   const ada = await writer(world);
   await give(ada, [file("notes.md", "A claim[^b] and[^a], not [^c].\n\n[^a]: Second *one*.\n\n    More.\n[^b]: First [link](https://x.test/)\ngoes on\n\n```\n[^d]: code\n```\n\nLast[^b]\n\n[^e]: Alone\n")]);
-  await looks(ada, "A claim and, not [^c].;[^d]: code;Last;;First link goes on;Second one. More.;First link goes on;Alone");
+  await looks(ada, "A claim and, not [^c].;[^d]: code;Last;;First link goes on;Second one.More.;First link goes on;Alone");
+};
+
+export const undoingAnImportTakesItsComments = async (world) => {
+  const { ada, lin } = await pair(world);
+  await give(ada, [fullDocument()]);
+  await ada.click("Comments");
+  await lin.click("Comments");
+  const open = async (page, count) => until(`${count} comments`, async () => (await remarks(page)).length === count).catch(async (error) => { throw new Error(`${error.message}, got ${JSON.stringify(await remarks(page))}`); });
+  await open(ada, 2);
+  await open(lin, 2);
+  await ada.select(0);
+  await ada.press("Mod+Z");
+  await until("the text gone", async () => (await ada.text()) === "");
+  await open(ada, 0);
+  await open(lin, 0);
+  assert.equal(await ada.shows("1 resolved"), false);
+  await ada.press("Mod+Shift+Z");
+  await open(lin, 2);
+  assert.deepEqual((await remarks(lin)).map((each) => each[0]), ["doubtful number", "place"]);
+  await lin.sees("1 resolved");
+  // A conversation that someone has joined stays.
+  await lin.clickOn(".remarks .thread .quote");
+  await until("a place to answer", () => lin.run(`!!document.querySelector("[id^=reply-]")`));
+  await lin.fill("[id^=reply-]", "I think so");
+  await sleep(100);
+  await lin.click("Reply");
+  await until("the answer", async () => (await remarks(ada))[0].length === 4);
+  await ada.select(0);
+  await ada.press("Mod+Z");
+  await open(ada, 1);
+  assert.equal((await remarks(ada))[0].length, 4);
 };
 
 export const commentsComeBackFromWord = async (world) => {

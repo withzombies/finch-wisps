@@ -46,6 +46,7 @@ type Msg
     | LinkSubmitted
     | OpenTable
     | OpenImage
+    | OpenNote
     | InsertSaid Insert.Msg
     | CloseMenu
     | Undo
@@ -115,6 +116,9 @@ update msg look model =
 
         OpenTable ->
             openInsertion (Insert.tableMenu look) model
+
+        OpenNote ->
+            openInsertion Insert.noteMenu model
 
         OpenImage ->
             case Insert.imageMenu look of
@@ -223,14 +227,6 @@ view { look, canUndo, canRedo, mac } model =
                     _ ->
                         text ""
                 ]
-
-        isPictureMenu open =
-            case open of
-                Insert.Picture _ ->
-                    True
-
-                _ ->
-                    False
     in
     div [ class "toolbar-row" ]
         [ div
@@ -264,9 +260,9 @@ view { look, canUndo, canRedo, mac } model =
                         _ ->
                             text ""
                     ]
-                , insertion "image" "Picture" (Dict.member "image" look.inline) OpenImage isPictureMenu
-                , insertion "table" "Table" (look.table /= Nothing) OpenTable (not << isPictureMenu)
-                , plain "note" "Footnote" "Mod+Alt+F" False (Act InsertNote)
+                , insertion "image" "Picture" (Dict.member "image" look.inline) OpenImage Insert.isPicture
+                , insertion "table" "Table" (look.table /= Nothing) OpenTable Insert.isTable
+                , insertion "note" "Footnote or endnote" False OpenNote ((==) Insert.noteMenu)
                 ]
             , group
                 [ block "bullet" "Bulleted list" "Mod+Shift+8"

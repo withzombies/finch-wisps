@@ -285,7 +285,10 @@ actionDecoder kind =
             Decode.map Drop pastedDecoder
 
         "note" ->
-            Decode.succeed InsertNote
+            Decode.succeed (InsertNote { atEnd = False })
+
+        "endnote" ->
+            Decode.succeed (InsertNote { atEnd = True })
 
         "next-row" ->
             Decode.succeed (Table NextRow)

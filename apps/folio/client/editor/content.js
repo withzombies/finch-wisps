@@ -101,10 +101,13 @@ class Content {
     // In the order of the page.
     this.visible = this.blocks.flatMap(paragraphsOf);
     this.notes = this.visible.flatMap((holder) => holder.runs.filter((run) => run.note).map((run) => ({ note: run.note, run, holder })));
-    this.notes.forEach(({ note }, index) => { note.style.number = index + 1; note.key = keyOf(note.style, note.runs); });
-    if (this.notes.length) {
-      const paragraphs = this.notes.map(({ note }) => note);
-      this.drawn.push({ list: true, notes: true, paragraphs, key: paragraphs.map((each) => `\u0004${each.key}`).join(""), element: null });
+    const kinds = [["Footnotes", false], ["Endnotes", true]].map(([title, atEnd]) => [title, this.notes.filter(({ note }) => note.style.atEnd === atEnd)]);
+    this.notes = kinds.flatMap(([, found]) => found);
+    for (const [title, found] of kinds) {
+      if (!found.length) continue;
+      const paragraphs = found.map(({ note }) => note);
+      paragraphs.forEach((note, index) => { note.style.number = note.style.atEnd ? roman(index + 1) : String(index + 1); note.key = keyOf(note.style, note.runs); });
+      this.drawn.push({ list: true, notes: title, paragraphs, key: paragraphs.map((each) => `\u0004${each.key}`).join(""), element: null });
       this.visible = [...this.visible, ...paragraphs];
     }
   }

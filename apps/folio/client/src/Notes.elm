@@ -1,15 +1,16 @@
 module Notes exposing (Note, notes, prepare, quote, words)
 
-{-| Footnotes. The words of a note stand in the text itself, where its number is
-shown, between two characters that carry the attribute `note`: "name/open" and
-"name/close". So a note goes wherever its sentence goes, and is edited, merged
+{-| Footnotes and endnotes. The words of a note stand in the text itself, where its number is
+shown, between two characters that carry the attribute `note`: "name/open", or
+"name/end" for an endnote, and "name/close". So a note goes wherever its sentence goes, and is edited, merged
 and undone like any other text. The page shows the number in its place and the
 words at the end.
 
 The rule for which marks go together is in src/layout.finch. The page follows it
 in editor/notes.js, and the three must agree.
 
-A note is one line. `prepare` keeps commands from cutting one in two.
+A note has no line breaks, since those would end the paragraph around it. U+2028
+parts its own paragraphs. `prepare` keeps commands from cutting a note in two.
 
 -}
 
@@ -31,6 +32,9 @@ mark : Dict String String -> Maybe ( String, Bool )
 mark attributes =
     case Dict.get "note" attributes |> Maybe.map (String.split "/") of
         Just [ name, "open" ] ->
+            Just ( name, True )
+
+        Just [ name, "end" ] ->
             Just ( name, True )
 
         Just [ name, "close" ] ->
@@ -79,8 +83,8 @@ notes drawing =
 
 
 {-| A command and what it is about, so that no note is cut in two. What reaches
-into a note from outside takes in all of it. What is written in a note stays on
-its one line, and whatever else would go there goes after it. `back` is how far
+into a note from outside takes in all of it. A line break in a note becomes one of
+its own, and whatever else would go there goes after it. `back` is how far
 before the end of what was put in the caret belongs.
 -}
 prepare : String -> Range -> Action -> Text -> { range : Range, action : Action, back : Int }
@@ -120,7 +124,7 @@ prepare site range action doc =
     in
     case ( inside, action ) of
         ( Just _, Insert text ) ->
-            within (Insert (oneLine text))
+            within (Insert (inNote text))
 
         ( Just _, Paste pasted ) ->
             within (Paste (flat pasted))
@@ -128,12 +132,12 @@ prepare site range action doc =
         ( Just _, Drop pasted ) ->
             within (Drop (flat pasted))
 
-        ( Just note, InsertNote ) ->
+        ( Just note, InsertNote kind ) ->
             -- There are no notes on notes. The next one follows this one.
-            { range = { from = note.to, to = note.to }, action = Paste (blank (Names.make site doc)), back = 1 }
+            { range = { from = note.to, to = note.to }, action = Paste (blank kind (Names.make site doc)), back = 1 }
 
-        ( Just note, Split ) ->
-            after note
+        ( Just _, Split ) ->
+            within (Insert (inNote "\n"))
 
         ( Just note, InsertTable _ ) ->
             after note
@@ -141,15 +145,15 @@ prepare site range action doc =
         ( Just _, _ ) ->
             within action
 
-        ( Nothing, InsertNote ) ->
-            { range = { from = widened.to, to = widened.to }, action = Paste (blank (Names.make site doc)), back = 1 }
+        ( Nothing, InsertNote kind ) ->
+            { range = { from = widened.to, to = widened.to }, action = Paste (blank kind (Names.make site doc)), back = 1 }
 
         ( Nothing, _ ) ->
             { range = widened, action = action, back = 0 }
 
 
-blank : Names.Names -> Pasted
-blank names =
+blank : { atEnd : Bool } -> Names.Names -> Pasted
+blank { atEnd } names =
     let
         name =
             names.tail 0
@@ -157,12 +161,23 @@ blank names =
         end side =
             { text = "￼", attributes = Dict.singleton "note" (name ++ side) }
     in
-    { runs = [ end "/open", end "/close" ], ending = Dict.empty }
+    { runs =
+        [ end
+            (if atEnd then
+                "/end"
+
+             else
+                "/open"
+            )
+        , end "/close"
+        ]
+    , ending = Dict.empty
+    }
 
 
-oneLine : String -> String
-oneLine =
-    String.replace "\n" " "
+inNote : String -> String
+inNote =
+    String.replace "\n" "\u{2028}"
 
 
 {-| Pasted text for the inside of a note.
@@ -174,7 +189,7 @@ flat pasted =
             |> List.map
                 (\run ->
                     if String.contains "\n" run.text then
-                        { text = oneLine run.text, attributes = Dict.empty }
+                        { text = inNote run.text, attributes = Dict.empty }
 
                     else
                         run
@@ -210,7 +225,11 @@ quote from to doc =
 {-| Text as it is quoted elsewhere, with a note in brackets.
 -}
 words : Dict String String -> String -> String
-words attributes text =
+words attributes given =
+    let
+        text =
+            String.replace "\u{2028}" " ¶ " given
+    in
     case mark attributes of
         Just ( _, True ) ->
             String.replace "￼" " [" text

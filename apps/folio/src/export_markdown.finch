@@ -18,11 +18,15 @@ func markdownFile(_ draft: Draft) -> String {
         }
     }
     parts = parts.appending(contentsOf: markdownParagraphs(together, draft.pictures))
-    for (index, words) in notesIn(draft.blocks).enumerated() {
-        parts = parts.appending("[^\(index + 1)]: " + markdownLine(Paragraph(content: words, style: [:]), draft.pictures))
+    for note in notesIn(draft.blocks) {
+        let lines = note.lines.map { words in markdownLine(Paragraph(content: words, style: [:]), draft.pictures) }.filter { line in !line.isEmpty }
+        parts = parts.appending("[^\(noteName(note.number))]: " + lines.join("\n\n    "))
     }
     return parts.filter { part in !part.isEmpty }.join("\n\n") + "\n"
 }
+
+// Markdown has only one kind, so the name keeps them apart for our own import.
+func noteName(_ number: NoteNumber) -> String { (if number.atEnd { "end-" } else { "" }) + "\(number.count)" }
 
 // Each answer is separated from the next by a blank line.
 func markdownParagraphs(_ paragraphs: [Paragraph], _ pictures: [String: Picture]) -> [String] {
@@ -109,7 +113,7 @@ func markdownLine(_ paragraph: Paragraph, _ pictures: [String: Picture]) -> Stri
     var line = ""
     for (index, inline) in paragraph.content.enumerated() {
         match inline {
-            case let .note(number, _) => { line += "[^\(number)]" }
+            case let .note(number, _) => { line += "[^\(noteName(number))]" }
             case let .image(mark, attributes) => {
                 let words = escapedMarkdown((attributes["alt"] ?? "").replacing("\n", with: " "))
                 line += if let picture = pictures[mark.hash] {
@@ -242,7 +246,7 @@ func plainInline(_ content: [Inline]) -> String {
     content.map { inline in
         match inline {
             case let .text(words, _) => printable(words)
-            case let .note(number, _) => "[\(number)]"
+            case let .note(number, _) => "[\(number.text())]"
             case let .image(_, attributes) => printable(imageWords(attributes)).replacing("\n", with: " ")
         }
     }.join("")
@@ -265,7 +269,7 @@ func textFile(_ draft: Draft) -> String {
     }
     let notes = notesIn(draft.blocks)
     if !notes.isEmpty { lines = lines.appending("") }
-    for (index, words) in notes.enumerated() { lines = lines.appending("[\(index + 1)] " + plainInline(words)) }
+    for note in notes { lines = lines.appending("[\(note.number.text())] " + note.lines.map(plainInline).join("\n    ")) }
     return lines.join("\n") + "\n"
 }
 

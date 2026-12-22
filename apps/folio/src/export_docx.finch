@@ -72,24 +72,28 @@ func docxFile(_ draft: Draft) -> Result<[UInt8], ExportError> {
     docxParagraphs(together, draft.pictures, pageWidth, false, out)
     // Comments whose words are gone, or not in this file, are still worth reading.
     let notes = docxNotes(draft, out)
+    let kinds = notes.map { each in each.kind }
     if let stray = out.remarks.strays() { out.add("<w:p>" + stray + "</w:p>") }
     let document = [docxOpening].appending(contentsOf: out.xml)
         .appending(docxClosing)
         .join("")
     var files = [
-        ("[Content_Types].xml", docxContentTypes(remarks: !draft.remarks.isEmpty, notes: notes.isSome)),
+        ("[Content_Types].xml", docxContentTypes(remarks: !draft.remarks.isEmpty, notes: kinds)),
         ("_rels/.rels", docxRelations),
         ("docProps/core.xml", docxProperties(draft.title)),
         ("word/document.xml", document),
-        ("word/_rels/document.xml.rels", docxDocumentRelations(links: out.links, pictures: out.pictures, draft.pictures, remarks: !draft.remarks.isEmpty, notes: notes.isSome)),
+        ("word/_rels/document.xml.rels", docxDocumentRelations(links: out.links, pictures: out.pictures, draft.pictures, remarks: !draft.remarks.isEmpty, notes: kinds)),
         ("word/styles.xml", docxStyles),
         ("word/numbering.xml", docxNumbering(out.numberedLists)),
     ].appending(contentsOf: docxRemarkFiles(draft.remarks))
         .appending(contentsOf: docxNoteFiles(notes, draft.pictures))
         .map { file in (file.0, file.1.utf8.toArray()) }
-    let shown = out.pictures.appending(contentsOf: (notes.map { each in each.pictures } ?? []).filter { hash in !out.pictures.contains(hash) })
-    for hash in shown {
-        if let picture = draft.pictures[hash] { files = files.appending(("word/media/" + pictureName(hash, picture), picture.data)) }
+    // One picture may be in the text and in a note.
+    var shown: [String: Bool] = [:]
+    for hash in out.pictures.appending(contentsOf: notes.flatMap { each in each.text.pictures }) {
+        guard shown[hash].isNone, let picture = draft.pictures[hash] else { continue }
+        shown[hash] = true
+        files = files.appending(("word/media/" + pictureName(hash, picture), picture.data))
     }
     return archived(files)
 }
@@ -213,7 +217,7 @@ func docxInline(_ inline: Inline, _ pictures: [String: Picture], _ room: Int, _ 
                 words: xmlText((attributes["alt"] ?? "").replacing("\n", with: " ")), width: width * 9525, height: height * 9525
             ))
         }
-        case let .note(number, _) => { out.add("<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"\(number)\"/></w:r>") }
+        case let .note(number, _) => { out.add("<w:r><w:rPr><w:rStyle w:val=\"\(NoteKind.of(number).style)Reference\"/></w:rPr><w:\(NoteKind.of(number).element)Reference w:id=\"\(number.count)\"/></w:r>") }
     }
 }
 

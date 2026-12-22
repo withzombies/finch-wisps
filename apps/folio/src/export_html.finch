@@ -35,17 +35,36 @@ func htmlFile(_ draft: Draft) -> String {
 // The roles are what screen readers and other programs know notes by.
 func htmlNotes(_ draft: Draft) -> html.Html {
     let notes = notesIn(draft.blocks)
+    return html.group([
+        noteList("Footnotes", notes.filter { note in !note.number.atEnd }, draft.pictures),
+        noteList("Endnotes", notes.filter { note in note.number.atEnd }, draft.pictures),
+    ])
+}
+
+// What a note is called in addresses. Our own import tells the kinds apart by it.
+func anchor(_ number: NoteNumber) -> String { (if number.atEnd { "endnote-" } else { "note-" }) + "\(number.count)" }
+
+func noteList(_ title: String, _ notes: [WrittenNote], _ pictures: [String: Picture]) -> html.Html {
     if notes.isEmpty { return html.nothing() }
-    let items = notes.enumerated().map { pair in
-        let back = html.a(html.text("↩")).href("#noted-\(pair.0 + 1)")
+    let items = notes.map { note in
+        let back = html.a(html.text("↩")).href("#to-" + anchor(note.number))
             .attr("role", "doc-backlink")
             .attr("aria-label", "Back to the text")
-        return html.li(html.group([htmlInline(pair.1, draft.pictures), html.text(" "), back]))
-            .attr("id", "note-\(pair.0 + 1)")
+        let lines = note.lines.enumerated().map { pair in
+            let line = htmlInline(pair.1, pictures)
+            let whole = if pair.0 == note.lines.count - 1 {
+                html.group([line, html.text(" "), back])
+            } else {
+                line
+            }
+            return if note.lines.count > 1 { html.p(whole) } else { whole }
+        }
+        return html.li(html.group(lines))
+            .attr("id", anchor(note.number))
             .attr("dir", "auto")
     }
     return html.element("section", html.ol(items)).attr("role", "doc-endnotes")
-        .attr("aria-label", "Notes")
+        .attr("aria-label", title)
 }
 
 // Line breaks between paragraphs, for whoever reads the source.
@@ -224,8 +243,8 @@ func htmlInline(_ content: [Inline], _ pictures: [String: Picture]) -> html.Html
                     .attr("height", "\(height)")
                 return wrapped(image, attributes)
             }
-            case let .note(number, _) => html.element("sup", html.a(html.text("\(number)")).href("#note-\(number)")
-                    .attr("id", "noted-\(number)")
+            case let .note(number, _) => html.element("sup", html.a(html.text(number.text())).href("#" + anchor(number))
+                    .attr("id", "to-" + anchor(number))
                     .attr("role", "doc-noteref"))
         }
     })

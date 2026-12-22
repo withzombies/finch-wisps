@@ -14,12 +14,12 @@ const copyParagraph = (paragraph, from, to) => {
       const { text: words, inside } = copyParagraph(run.note, run.note.start, run.note.start + run.note.size);
       text += ` [${words}]`;
       const note = document.createElement("span");
-      note.dataset.note = "";
+      note.dataset.note = run.note.style.atEnd ? "end" : "";
       note.innerHTML = `<span data-note-edge> [</span>${inside}<span data-note-edge>]</span>`;
       holder.append(note);
       continue;
     }
-    text += run.image ? run.attributes.alt ?? "" : part;
+    text += run.image ? run.attributes.alt ?? "" : run.isBreak ? "\n" : part;
     const attributes = Object.fromEntries(Object.entries(run.attributes).filter(([name]) => !/^(comment|suggest-\w+):/.test(name)));
     holder.append(makeRun({ ...run, text: part, attributes, key: "" }).node);
   }

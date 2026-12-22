@@ -94,8 +94,10 @@ const styleParagraph = (element, { block, align, indent, suggested, restyled, no
 const fillParagraph = (element, old, next) => {
   styleParagraph(element, next.style);
   const { runs } = next;
-  // An empty paragraph holds a <br> so that it has a height and takes a caret.
+  // An empty paragraph holds a <br> so that it has a height and takes a caret,
+  // and so does a last line that is empty.
   if (!old.length) element.replaceChildren();
+  if (element.lastChild?.localName === "br" && !element.lastChild.atom) element.lastChild.remove();
   let head = 0;
   while (head < runs.length && head < old.length && runs[head].key === old[head].key) head++;
   let tail = 0;
@@ -106,14 +108,14 @@ const fillParagraph = (element, old, next) => {
   for (const { node } of middle) element.insertBefore(node, after);
   next.nodes = [...old.slice(0, head), ...middle, ...(tail ? old.slice(-tail) : [])];
   next.nodes.forEach(({ text }, index) => { if (!isWhole(runs[index]) && text.data !== runs[index].text) text.data = runs[index].text; });
-  if (!runs.length) element.append(document.createElement("br"));
+  if (!runs.length || runs[runs.length - 1].isBreak) element.append(document.createElement("br"));
 };
 
 const drawList = (block, old, spoiled) => {
   block.element = old?.element ?? document.createElement("div");
   block.element.className = block.notes ? "list notes" : "list";
   block.element.setAttribute("role", "list");
-  if (block.notes) block.element.setAttribute("aria-label", "Notes"); else block.element.removeAttribute("aria-label");
+  if (block.notes) block.element.setAttribute("aria-label", block.notes); else block.element.removeAttribute("aria-label");
   drawBlocks(block.element, old?.paragraphs ?? [], block.paragraphs, spoiled);
 };
 
@@ -173,7 +175,7 @@ const countable = (element) => {
   while (walker.nextNode()) found.push(walker.currentNode);
   return found;
 };
-const textOf = (node) => (node.nodeType === Node.TEXT_NODE ? node.data : imageChar);
+const textOf = (node) => (node.nodeType === Node.TEXT_NODE ? node.data : node.localName === "br" ? noteBreak : imageChar);
 const sizeOf = (node) => (node.nodeType === Node.TEXT_NODE ? scalarCount(node.data) : node.atom ? node.size : 1);
 
 // The document position of a DOM place, or null when it is outside the text.
@@ -246,7 +248,9 @@ const caretBox = (content, position) => {
   const [node, offset] = pointAt(content, position);
   const box = rangeBetween(content, position, position).getClientRects()[0];
   if (box && box.height) return box;
-  const beside = [node.childNodes[offset - 1], node.childNodes[offset]].findIndex((each) => each?.localName === "img" || each?.atom);
+  // After a break the caret is on the next line.
+  const broken = node.childNodes[offset - 1]?.localName === "br" && node.childNodes[offset - 1];
+  const beside = broken ? -1 : [node.childNodes[offset - 1], node.childNodes[offset]].findIndex((each) => each?.localName === "img" || each?.atom);
   if (beside >= 0) {
     const picture = node.childNodes[offset - 1 + beside].getBoundingClientRect();
     return new DOMRect(beside ? picture.left : picture.right, picture.top, 0, picture.height);
@@ -255,6 +259,7 @@ const caretBox = (content, position) => {
   while (!element.paragraph) element = element.parentNode;
   const around = element.getBoundingClientRect();
   const style = getComputedStyle(element);
+  if (broken) { const { bottom, height } = broken.getBoundingClientRect(); return new DOMRect(around.left + parseFloat(style.paddingLeft), bottom, 0, height); }
   const height = Math.min(parseFloat(style.lineHeight) || around.height, around.height);
   return new DOMRect(around.left + parseFloat(style.paddingLeft), around.top + parseFloat(style.paddingTop), 0, height);
 };

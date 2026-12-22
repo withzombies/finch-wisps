@@ -1,4 +1,4 @@
-module Editor.Insert exposing (Menu(..), Msg(..), first, imageMenu, tableMenu, update, view)
+module Editor.Insert exposing (Menu(..), Msg(..), first, imageMenu, isPicture, isTable, noteMenu, tableMenu, update, view)
 
 {-| The toolbar's menus for pictures and tables. Each button does something
 different when the caret is already in a table or a picture is selected.
@@ -16,6 +16,7 @@ type Menu
     = Size { rows : String, columns : String }
     | Cells
     | Picture { alt : String, width : String }
+    | Note
 
 
 type Msg
@@ -51,6 +52,26 @@ imageMenu look =
         Nothing
 
 
+noteMenu : Menu
+noteMenu =
+    Note
+
+
+isPicture : Menu -> Bool
+isPicture shown =
+    case shown of
+        Picture _ ->
+            True
+
+        _ ->
+            False
+
+
+isTable : Menu -> Bool
+isTable shown =
+    not (isPicture shown) && shown /= Note
+
+
 {-| The id of what gets the focus when a menu opens.
 -}
 first : Menu -> String
@@ -64,6 +85,9 @@ first shown =
 
         Picture _ ->
             "picture-alt"
+
+        Note ->
+            "note-foot"
 
 
 {-| The menu to show next, and what to do.
@@ -157,6 +181,13 @@ view onEscape look shown =
                 , p [ class "hint" ] [ text "Leave this empty for the picture's own size." ]
                 , buttons "Apply"
                 ]
+
+        Note ->
+            div [ class "popover", onEscape ]
+                (List.map
+                    (\( name, words, atEnd ) -> button [ type_ "button", id name, class "menu-item", onClick (Chose (InsertNote { atEnd = atEnd })) ] [ text words ])
+                    [ ( "note-foot", "Footnote", False ), ( "note-end", "Endnote", True ) ]
+                )
 
 
 choice : ( String, String, Command ) -> Html Msg

@@ -20,15 +20,35 @@
 // mark goes with the next closing mark of its name in the same paragraph, unless
 // another opening mark comes first. What is between them is the note. A mark on
 // its own shows nothing, and the words beside it are ordinary text. Notes are
-// numbered in the order of the page.
+// numbered in the order of the page, footnotes and endnotes each by themselves.
+// U+2028 parts the paragraphs of a note.
 
 import wisp_crdt
 
 pub enum Inline: Equatable, Debug {
     case text(String, [String: String])
     case image(ImageMark, [String: String])
-    /// The number of a footnote, and what it says. No note is inside another.
-    case note(Int, [Inline])
+    /// A footnote or an endnote, and what it says. No note is inside another.
+    case note(NoteNumber, [Inline])
+}
+
+pub struct NoteNumber: Equatable, Debug {
+    pub let count: Int
+    pub let atEnd: Bool = false
+}
+
+impl NoteNumber {
+    /// Endnotes have small Roman numerals, as in Word.
+    func text() -> String {
+        if !self.atEnd { return "\(self.count)" }
+        var left = self.count
+        var text = ""
+        for (value, letters) in [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+            text += letters.repeating(left / value)
+            left = left % value
+        }
+        return text
+    }
 }
 
 pub struct Paragraph: Equatable, Debug {
@@ -112,18 +132,19 @@ func parts(_ line: String, _ attributes: [String: String]) -> [Fragment] {
 
 func folded(_ parts: [Fragment]) -> [Inline] {
     var found: [Inline] = []
-    var open: String? = nil
+    var open: NoteMark? = nil
     var from = 0
     for part in parts {
         match part {
             case let .shown(inline) => { found = found.appending(inline) }
             // One that opens inside another takes its place.
             case let .end(mark) if mark.opens => {
-                open = .some(mark.name)
+                open = .some(mark)
                 from = found.count
             }
-            case let .end(mark) if open == .some(mark.name) => {
-                found = found.prefix(from).appending(.note(0, found.dropFirst(from)))
+            case let .end(mark) if open?.name == .some(mark.name) => {
+                let number = NoteNumber(count: 0, atEnd: open?.atEnd ?? false)
+                found = found.prefix(from).appending(.note(number, found.dropFirst(from)))
                 open = nil
             }
             case .end(_) => {}
@@ -134,13 +155,14 @@ func folded(_ parts: [Fragment]) -> [Inline] {
 
 func numbered(_ blocks: [Block]) -> [Block] {
     if !hasNotes(blocks) { return blocks }
-    var next = 0
+    var counts = [0, 0]
     let number = { (paragraph: Paragraph) -> Paragraph in
         var content: [Inline] = []
         for inline in paragraph.content {
-            if case let .note(_, words) = inline {
-                next += 1
-                content = content.appending(.note(next, words))
+            if case let .note(given, words) = inline {
+                let kind = if given.atEnd { 1 } else { 0 }
+                counts[kind] += 1
+                content = content.appending(.note(given.copy(count: counts[kind]), words))
             } else {
                 content = content.appending(inline)
             }
@@ -171,11 +193,46 @@ func hasNotes(_ blocks: [Block]) -> Bool {
     })
 }
 
-/// What the notes say, first to last. Their numbers begin at 1.
-func notesIn(_ blocks: [Block]) -> [[Inline]] {
-    paragraphsIn(blocks).flatMap { paragraph in
-        paragraph.content.compactMap { inline in if case let .note(_, words) = inline { .some(words) } else { nil } }
+struct WrittenNote: Equatable, Debug {
+    let number: NoteNumber
+    /// What it says, by paragraph.
+    let lines: [[Inline]]
+}
+
+/// The footnotes and then the endnotes, each in the order of their numbers.
+func notesIn(_ blocks: [Block]) -> [WrittenNote] {
+    let all = paragraphsIn(blocks).flatMap { paragraph in
+        paragraph.content.compactMap { inline in
+            if case let .note(number, words) = inline {
+                .some(WrittenNote(number: number, lines: linesOf(words)))
+            } else {
+                nil
+            }
+        }
     }
+    return all.filter { note in !note.number.atEnd }.appending(contentsOf: all.filter { note in note.number.atEnd })
+}
+
+/// Parts the paragraphs of a note.
+let noteBreak = "\u{2028}"
+
+func linesOf(_ words: [Inline]) -> [[Inline]] {
+    var lines: [[Inline]] = []
+    var line: [Inline] = []
+    for inline in words {
+        guard case let .text(text, attributes) = inline else {
+            line = line.appending(inline)
+            continue
+        }
+        for (index, part) in text.split(separator: noteBreak).enumerated() {
+            if index > 0 {
+                lines = lines.appending(line)
+                line = []
+            }
+            if !part.isEmpty { line = line.appending(.text(part, attributes)) }
+        }
+    }
+    return lines.appending(line)
 }
 
 func tabulate(_ cells: [(CellMark, Paragraph)], _ removed: [String: Bool]) -> Table? {

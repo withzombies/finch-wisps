@@ -19,18 +19,14 @@ let docxClosing = """
 <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>
 """
 
-func docxContentTypes(remarks: Bool, notes: Bool) -> String {
+func docxContentTypes(remarks: Bool, notes: [NoteKind]) -> String {
     let main = "application/vnd.openxmlformats-officedocument.wordprocessingml"
     let more = if remarks {
         "<Override PartName=\"/word/comments.xml\" ContentType=\"\(main).comments+xml\"/><Override PartName=\"/word/commentsExtended.xml\" ContentType=\"\(main).commentsExtended+xml\"/>"
     } else {
         ""
     }
-    let noted = if notes {
-        "<Override PartName=\"/word/footnotes.xml\" ContentType=\"\(main).footnotes+xml\"/>"
-    } else {
-        ""
-    }
+    let noted = notes.map { kind in "<Override PartName=\"/word/\(kind.element)s.xml\" ContentType=\"\(main).\(kind.element)s+xml\"/>" }.join("")
     return docxPlainTypes.replacing("</Types>", with: more + noted + "</Types>")
 }
 
@@ -71,7 +67,9 @@ let docxStyles = """
 <w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F3F5F6"/><w:spacing w:after="0"/></w:pPr><w:rPr><w:rFonts w:ascii="Menlo" w:hAnsi="Menlo" w:cs="Menlo"/><w:sz w:val="18"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="60"/><w:ind w:left="500"/></w:pPr></w:style>
 <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="40" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="18"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="EndnoteText"><w:name w:val="endnote text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="40" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="18"/></w:rPr></w:style>
 <w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
+<w:style w:type="character" w:styleId="EndnoteReference"><w:name w:val="endnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
 <w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="14614F"/><w:u w:val="single"/></w:rPr></w:style>
 </w:styles>
 """
@@ -107,7 +105,7 @@ func docxProperties(_ title: String) -> String {
     return xmlStart + "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><dc:title>\(xmlText(title))</dc:title><dcterms:created xsi:type=\"dcterms:W3CDTF\">\(at)</dcterms:created></cp:coreProperties>"
 }
 
-func docxDocumentRelations(links: [String], pictures hashes: [String], _ pictures: [String: Picture], remarks: Bool, notes: Bool) -> String {
+func docxDocumentRelations(links: [String], pictures hashes: [String], _ pictures: [String: Picture], remarks: Bool, notes: [NoteKind]) -> String {
     var parts = [
         xmlStart, "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
         "<Relationship Id=\"rId1\" Type=\"\(officeRelations)/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId2\" Type=\"\(officeRelations)/numbering\" Target=\"numbering.xml\"/>",
@@ -115,7 +113,7 @@ func docxDocumentRelations(links: [String], pictures hashes: [String], _ picture
     if remarks {
         parts = parts.appending("<Relationship Id=\"rId3\" Type=\"\(officeRelations)/comments\" Target=\"comments.xml\"/><Relationship Id=\"rId4\" Type=\"http://schemas.microsoft.com/office/2011/relationships/commentsExtended\" Target=\"commentsExtended.xml\"/>")
     }
-    if notes { parts = parts.appending("<Relationship Id=\"rId5\" Type=\"\(officeRelations)/footnotes\" Target=\"footnotes.xml\"/>") }
+    for kind in notes { parts = parts.appending("<Relationship Id=\"\(kind.element)s\" Type=\"\(officeRelations)/\(kind.element)s\" Target=\"\(kind.element)s.xml\"/>") }
     return parts.appending(contentsOf: docxTargets(links: links, pictures: hashes, pictures))
         .appending("</Relationships>")
         .join("")

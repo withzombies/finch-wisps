@@ -1,4 +1,4 @@
-module Undo exposing (By, Reversal, Undo, canRedo, canUndo, empty, record, redo, redoAs, undo, undoAs)
+module Undo exposing (By, Reversal, Undo, canRedo, canUndo, empty, record, redo, redoAs, undo, undoAs, withComments)
 
 {-| Undo that reverses only this person's own changes. A step remembers which
 characters and marks it made, never a position or an old copy of the text, so
@@ -23,10 +23,17 @@ import Text exposing (Text)
 
 {-| To reverse a step, delete `erase`, bring back `return` and cancel `marks`,
 or revive them when redoing. `flags` are records about removed rows, which are
-set or not, so the reverse of each is the other.
+set or not, so the reverse of each is the other. `said` are the comments that
+came with an import.
 -}
 type alias Step =
-    { erase : List Span, return : List Span, marks : List CharId, flags : List ( String, Bool ), last : Last, at : Float }
+    { erase : List Span, return : List Span, marks : List CharId, flags : List Flag, said : List Flag, last : Last, at : Float }
+
+
+{-| A record that the step set, or cleared, and its value while it is set.
+-}
+type alias Flag =
+    { key : String, value : String, wasSet : Bool }
 
 
 {-| What a following keystroke may be joined to.
@@ -111,6 +118,28 @@ record at operations (Undo state) =
             }
 
 
+{-| Make the comments of an import part of the last step, so that undoing it takes
+them along.
+-}
+withComments : List Operation -> Undo -> Undo
+withComments operations (Undo state) =
+    let
+        flag op =
+            case op.change of
+                Put _ name (Just value) ->
+                    Just (Flag name value True)
+
+                _ ->
+                    Nothing
+    in
+    case state.past of
+        step :: earlier ->
+            Undo { state | past = { step | said = step.said ++ List.filterMap flag operations } :: earlier }
+
+        [] ->
+            Undo state
+
+
 isEmpty : Step -> Bool
 isEmpty step =
     List.isEmpty step.erase && List.isEmpty step.return && List.isEmpty step.marks && List.isEmpty step.flags
@@ -136,7 +165,7 @@ stepOf at operations =
 
                 Put _ name value ->
                     if String.startsWith "table/" name then
-                        { step | flags = ( name, value /= Nothing ) :: step.flags }
+                        { step | flags = Flag name "yes" (value /= Nothing) :: step.flags }
 
                     else
                         step
@@ -146,7 +175,7 @@ stepOf at operations =
                 [ op ] ->
                     case op.change of
                         Insert id _ text ->
-                            if String.contains "\n" text then
+                            if String.contains "\n" text || String.contains "\u{2028}" text then
                                 Other
 
                             else
@@ -168,7 +197,7 @@ stepOf at operations =
                 _ ->
                     Other
     in
-    List.foldl add { erase = [], return = [], marks = [], flags = [], last = last, at = at } operations
+    List.foldl add { erase = [], return = [], marks = [], flags = [], said = [], last = last, at = at } operations
 
 
 {-| A keystroke without the marks that make it a suggestion, so that suggested
@@ -202,6 +231,7 @@ joined previous step operations =
                 , return = previous.return ++ step.return
                 , marks = step.marks ++ previous.marks
                 , flags = step.flags ++ previous.flags
+                , said = step.said ++ previous.said
             }
 
         follows =
@@ -340,12 +370,21 @@ reverse by step state doc =
                     step.flags
                 )
 
+        ( silenced, silencing ) =
+            List.foldl (turn by.site) ( flagged, [] ) (unanswered flagged step.said)
+
+        current each =
+            { each
+                | wasSet = not each.wasSet
+                , value = Text.entries each.key doc |> List.filter (.key >> (==) each.key) |> List.head |> Maybe.map .value |> Maybe.withDefault each.value
+            }
+
         next =
             returned.state
     in
-    ( { erase = step.return, return = gone, marks = step.marks, flags = List.map (Tuple.mapSecond not) step.flags, last = Other, at = 0 }
-    , { doc = flagged
-      , operations = returned.operations ++ styling ++ flagging
+    ( { erase = step.return, return = gone, marks = step.marks, flags = List.map (\each -> { each | wasSet = not each.wasSet }) step.flags, said = List.map current step.said, last = Other, at = 0 }
+    , { doc = silenced
+      , operations = returned.operations ++ styling ++ flagging ++ silencing
       , state = { next | patches = Set.union next.patches (ids (List.filterMap markOf styling)) }
       , selection =
             case ( returned.selection, gone ) of
@@ -362,16 +401,42 @@ reverse by step state doc =
     )
 
 
-turn : String -> ( String, Bool ) -> ( Text, List Operation ) -> ( Text, List Operation )
-turn site ( name, wasSet ) ( doc, done ) =
-    if List.any (.key >> (==) name) (Text.entries name doc) == wasSet then
+{-| Those in conversations that nobody has added to since. The others stay, as
+what was added would make no sense alone.
+-}
+unanswered : Text -> List Flag -> List Flag
+unanswered doc said =
+    let
+        ours =
+            Set.fromList (List.map .key said)
+
+        thread name =
+            String.split "/" name |> List.drop 1 |> List.head |> Maybe.withDefault ""
+
+        answered =
+            if List.isEmpty said then
+                Set.empty
+
+            else
+                Text.entries "comment/" doc
+                    |> List.map .key
+                    |> List.filter (\name -> not (Set.member name ours))
+                    |> List.map thread
+                    |> Set.fromList
+    in
+    List.filter (\each -> not (Set.member (thread each.key) answered)) said
+
+
+turn : String -> Flag -> ( Text, List Operation ) -> ( Text, List Operation )
+turn site flag ( doc, done ) =
+    if List.any (.key >> (==) flag.key) (Text.entries flag.key doc) == flag.wasSet then
         Text.put site
-            name
-            (if wasSet then
+            flag.key
+            (if flag.wasSet then
                 Nothing
 
              else
-                Just "yes"
+                Just flag.value
             )
             doc
             |> Tuple.mapSecond (\operations -> done ++ operations)

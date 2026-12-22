@@ -63,10 +63,10 @@ const tableRows = (table) => {
 };
 
 // The runs of a note, with its marks around them.
-const noteRuns = (paragraphs, name) => {
+const noteRuns = (paragraphs, name, atEnd) => {
   const end = (side) => ({ text: imageChar, attributes: { note: `${name}/${side}` } });
   const written = paragraphs.filter((each) => each.runs.length);
-  return [end("open"), ...written.flatMap(({ runs }, index) => (index ? [{ text: " ", attributes: {} }, ...runs] : runs)), end("close")];
+  return [end(atEnd ? "end" : "open"), ...written.flatMap(({ runs }, index) => (index ? [{ text: noteBreak, attributes: {} }, ...runs] : runs)), end("close")];
 };
 
 // Other programs keep notes at the end, and link to them from their numbers.
@@ -78,10 +78,10 @@ const bringNotes = (body) => {
     const name = link.getAttribute("href").slice(1);
     if (link.getAttribute("role") !== "doc-noteref" && !/^_?(?:ftn|ftnt|edn)\d+$/.test(name)) continue;
     const found = body.querySelector(`[id="${CSS.escape(name)}"], a[name="${CSS.escape(name)}"]`);
-    const target = found?.closest("li, p, aside, div");
+    const target = found?.closest('div[id^="ftn"], div[id^="edn"]') ?? found?.closest("li, p, aside, div");
     if (!target || target.contains(link)) continue;
     const note = body.ownerDocument.createElement("span");
-    note.dataset.note = "";
+    note.dataset.note = /^_?(?:edn|endnote)/.test(name) ? "end" : "";
     const copy = target.cloneNode(true);
     for (const back of copy.querySelectorAll('a[role="doc-backlink"], a.footnote-back, a[href^="#_ftnref"], a[href^="#_ednref"], a[href^="#ftnt_ref"]')) back.remove();
     note.append(...copy.childNodes);
@@ -145,7 +145,7 @@ const fromHtml = (html) => {
     }
     if (isBlock) { finish(false); style = outer; }
   };
-  // A note is one line, so its paragraphs are joined.
+  // A note becomes runs with breaks of its own, whatever its paragraphs were.
   const takeNote = (node, attributes) => {
     if (inNote) return false;
     const outer = { paragraphs, runs, style, inCell };
@@ -154,7 +154,7 @@ const fromHtml = (html) => {
     for (const child of node.childNodes) walk(child, attributes, false, null, 0);
     finish(false);
     inNote = false;
-    const words = noteRuns(paragraphs, `p${notes++}`);
+    const words = noteRuns(paragraphs, `p${notes++}`, node.dataset.note === "end");
     ({ paragraphs, runs, style, inCell } = outer);
     runs.push(...words);
     return true;

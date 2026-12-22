@@ -263,7 +263,7 @@ onSurface now event model =
         Remarked revision given ->
             case Screen.at revision model.session.screen of
                 Just shown ->
-                    apply (Session.change (Comments.adopt now shown given) model.session) model
+                    apply (Rewind.remark (Comments.adopt now shown given) model.session) model
 
                 Nothing ->
                     ( model, Cmd.none )

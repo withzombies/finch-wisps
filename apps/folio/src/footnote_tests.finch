@@ -17,9 +17,9 @@ func notesArePairedAndNumbered() {
         cell("c", "r1", "c1"), note("z", [run("three")]), [run("\n", ["cell": "t/r1/c2"])],
     ])
     #expect(words(of: blocks) == [
-        [plain("a"), .note(1, [plain("one")]), plain("b"), .note(2, [])], [plain("c")], [.note(3, [plain("three")])], [],
+        [plain("a"), .note(NoteNumber(count: 1), [plain("one")]), plain("b"), .note(NoteNumber(count: 2), [])], [plain("c")], [.note(NoteNumber(count: 3), [plain("three")])], [],
     ])
-    #expect(notesIn(blocks) == [[plain("one")], [], [plain("three")]])
+    #expect(notesIn(blocks).map { note in note.lines } == [[[plain("one")]], [[]], [[plain("three")]]])
 }
 
 @Test
@@ -28,13 +28,13 @@ func loneMarksShowNothingAndLoseNothing() {
     let plain = { (text: String) -> Inline in .text(text, [:]) }
     // Cut by a line break, closed by another, never closed, and never opened.
     #expect(read([noteEnd("x/open"), run("a\nb"), noteEnd("x/close")]) == [[plain("a")], [plain("b")]])
-    #expect(read([noteEnd("x/open"), run("a"), noteEnd("y/close"), run("b"), noteEnd("x/close")]) == [[.note(1, [plain("a"), plain("b")])]])
-    #expect(read([noteEnd("x/open"), run("a"), noteEnd("y/open"), run("b"), noteEnd("y/close"), run("c"), noteEnd("x/close")]) == [[plain("a"), .note(1, [plain("b")]), plain("c")]])
+    #expect(read([noteEnd("x/open"), run("a"), noteEnd("y/close"), run("b"), noteEnd("x/close")]) == [[.note(NoteNumber(count: 1), [plain("a"), plain("b")])]])
+    #expect(read([noteEnd("x/open"), run("a"), noteEnd("y/open"), run("b"), noteEnd("y/close"), run("c"), noteEnd("x/close")]) == [[plain("a"), .note(NoteNumber(count: 1), [plain("b")]), plain("c")]])
     #expect(read([noteEnd("x/close"), run("a"), noteEnd("x/open")]) == [[plain("a")]])
 }
 
 @Test(arguments: [
-    ("a/open", true), ("n-1/close", true), ("a", false), ("a/shut", false), ("/open", false), ("A/open", false), ("a/open/b", false), ("a".repeating(41) + "/open", false),
+    ("a/open", true), ("n-1/close", true), ("a/end", true), ("a", false), ("a/shut", false), ("/open", false), ("A/open", false), ("a/open/b", false), ("a".repeating(41) + "/open", false),
 ])
 func onlyMarksOfNotesAreTaken(_ value: String, _ isGood: Bool) {
     #expect(isContentMark("note", .some(value)) == .some(isGood))
@@ -50,9 +50,9 @@ func noted() -> Draft {
 @Test
 func everyFormatHasNotes() {
     let page = htmlFile(noted())
-    #expect(page.contains("Claim<sup><a href=\"#note-1\" id=\"noted-1\" role=\"doc-noteref\">1</a></sup>, and<sup>"))
-    #expect(page.contains("<section role=\"doc-endnotes\" aria-label=\"Notes\"><ol><li id=\"note-1\" dir=\"auto\">See &lt;<a"))
-    #expect(page.contains("<a href=\"#noted-2\" role=\"doc-backlink\" aria-label=\"Back to the text\">↩</a></li></ol></section>"))
+    #expect(page.contains("Claim<sup><a href=\"#note-1\" id=\"to-note-1\" role=\"doc-noteref\">1</a></sup>, and<sup>"))
+    #expect(page.contains("<section role=\"doc-endnotes\" aria-label=\"Footnotes\"><ol><li id=\"note-1\" dir=\"auto\">See &lt;<a"))
+    #expect(page.contains("<a href=\"#to-note-2\" role=\"doc-backlink\" aria-label=\"Back to the text\">↩</a></li></ol></section>"))
     #expect(markdownFile(noted()) == "Claim[^1], and[^2].\n\nend\n\n[^1]: See \\<[<strong>this</strong>](<https://x.test/>)\n\n[^2]: ![a bird](images/0123456789abcdef.png)\n")
     #expect(textFile(noted()) == "Claim[1], and[2].\nend\n\n[1] See <this\n[2] [image: a bird]\n")
 }
@@ -74,4 +74,34 @@ func wordFilesHoldRealFootnotes() {
     #expect((files["word/_rels/document.xml.rels"] ?? "").contains("Target=\"footnotes.xml\"") && (files["[Content_Types].xml"] ?? "").contains("/word/footnotes.xml"))
     let plain = export(draft([[run("a")]]), as: .docx).map { file in pieces(file.data) }.unwrapOr([:])
     #expect(plain["word/footnotes.xml"].isNone && !(plain["[Content_Types].xml"] ?? "").contains("footnotes+xml"))
+}
+
+func endnoted() -> Draft {
+    draft([
+        [run("a"), noteEnd("e/end"), run("one\u{2028}"), run("two", ["bold": "on"]), noteEnd("e/close"), run("b")], note("f", [run("foot")]),
+        [run("c"), noteEnd("g/end"), run("last"), noteEnd("g/close")],
+    ])
+}
+
+@Test
+func endnotesAreCountedByThemselves() {
+    let all = notesIn(endnoted().blocks)
+    #expect(all.map { note in note.number.text() } == ["1", "i", "ii"])
+    #expect(all.map { note in note.lines.count } == [1, 2, 1])
+    #expect([4, 9, 14, 40, 1994].map { count in NoteNumber(count: count, atEnd: true).text() } == ["iv", "ix", "xiv", "xl", "mcmxciv"])
+}
+
+@Test
+func everyFormatKeepsEndnotesAndTheirParagraphs() {
+    let page = htmlFile(endnoted())
+    #expect(page.contains("a<sup><a href=\"#endnote-1\" id=\"to-endnote-1\" role=\"doc-noteref\">i</a></sup>b"))
+    #expect(page.contains("aria-label=\"Endnotes\"><ol><li id=\"endnote-1\" dir=\"auto\"><p>one</p><p><strong>two</strong> <a href=\"#to-endnote-1\""))
+    #expect(markdownFile(endnoted()) == "a[^end-1]b[^1]c[^end-2]\n\n[^1]: foot\n\n[^end-1]: one\n\n    **two**\n\n[^end-2]: last\n")
+    #expect(textFile(endnoted()) == "a[i]b[1]c[ii]\n\n[1] foot\n[i] one\n    two\n[ii] last\n")
+    let files = export(endnoted(), as: .docx).map { file in pieces(file.data) }.unwrapOr([:])
+    #expect((files["word/document.xml"] ?? "").contains("<w:endnoteReference w:id=\"2\"/>"))
+    let notes = files["word/endnotes.xml"] ?? ""
+    #expect(notes.contains("one</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"EndnoteText\"/></w:pPr>") && !notes.contains("foot<"))
+    #expect((files["word/footnotes.xml"] ?? "").contains("foot</w:t>"))
+    #expect((files["word/_rels/document.xml.rels"] ?? "").contains("Target=\"endnotes.xml\"") && (files["[Content_Types].xml"] ?? "").contains("/word/endnotes.xml"))
 }

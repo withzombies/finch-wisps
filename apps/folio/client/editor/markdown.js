@@ -12,9 +12,11 @@ let citedNotes = [];
 // A number that links to the note, as bringNotes in paste.js expects. A note
 // within a note is left as it was written.
 let inNote = false;
+// Our own exports name endnotes so, as Markdown has only one kind.
+const noteId = (name) => `${/^end-\d+$/.test(name) ? "endnote" : "note"}-markdown-${citedNotes.indexOf(name)}`;
 const noteLink = (name) => {
   if (!citedNotes.includes(name)) citedNotes.push(name);
-  return `<a role="doc-noteref" href="#markdown-note-${citedNotes.indexOf(name)}"></a>`;
+  return `<a role="doc-noteref" href="#${noteId(name)}"></a>`;
 };
 
 const markdownInline = (source) => {
@@ -171,7 +173,7 @@ const markdownWithNotes = (lines) => {
   const html = markdownBlocks(withoutNotes(lines));
   const others = [...markdownNotes.keys()].filter((name) => !citedNotes.includes(name)).map((name) => `<p>${noteLink(name)}</p>`);
   inNote = true;
-  const notes = citedNotes.map((name, index) => `<li id="markdown-note-${index}">${markdownBlocks(markdownNotes.get(name))}</li>`);
+  const notes = citedNotes.map((name) => `<li id="${noteId(name)}">${markdownBlocks(markdownNotes.get(name))}</li>`);
   inNote = false;
   return html + others.join("") + (notes.length ? `<section role="doc-endnotes"><ol>${notes.join("")}</ol></section>` : "");
 };

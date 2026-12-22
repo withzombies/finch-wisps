@@ -60,13 +60,13 @@ picture value =
             Nothing
 
 
-{-| A `note` attribute: "name/open" or "name/close".
+{-| A `note` attribute: "name/open", "name/end" or "name/close".
 -}
 isNoteEnd : String -> Bool
 isNoteEnd value =
     case String.split "/" value of
         [ name, side ] ->
-            isName name && (side == "open" || side == "close")
+            isName name && List.member side [ "open", "end", "close" ]
 
         _ ->
             False

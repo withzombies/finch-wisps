@@ -71,7 +71,7 @@ func heft(of content: [Inline]) -> Int {
         match inline {
             case let .text(words, attributes) => total + 50 + words.utf8.count + (attributes["link"] ?? "").utf8.count
             case let .image(_, attributes) => total + 500 + 2 * (attributes["alt"] ?? "").utf8.count + (attributes["link"] ?? "").utf8.count
-            case let .note(_, words) => total + 400 + heft(of: words)
+            case let .note(_, words) => total + 400 + 100 * linesOf(words).count + heft(of: words)
         }
     }
 }

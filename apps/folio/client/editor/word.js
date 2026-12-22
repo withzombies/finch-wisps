@@ -110,7 +110,6 @@ const fromWord = async (blob) => {
   const noted = { footnote: null, endnote: null };
   for (const kind of Object.keys(noted)) noted[kind] = new Map(named((await parse(`word/${kind}s.xml`))?.documentElement, kind).map((each) => [valueOf(each, "id"), each]));
   let notes = 0;
-  let endnotes = 0;
   let inNote = false;
   // The words of a note go where its number was.
   const cite = async (kind, id) => {
@@ -122,13 +121,13 @@ const fromWord = async (blob) => {
     const first = made.find((each) => each.runs.length)?.runs[0];
     if (first) first.text = first.text.trimStart();
     for (const each of made) each.runs = each.runs.filter((run) => run.text);
-    if (kind === "endnote") endnotes++;
-    for (const run of noteRuns(made, `w${notes++}`)) push(run);
+    for (const run of noteRuns(made, `w${notes++}`, kind === "endnote")) push(run);
   };
 
   let atEdge = false;
   let lostDrawings = 0;
   let lostSymbols = 0;
+  const watermarks = new Set();
   let tables = 0;
   const pictures = new Map();
   for (const name of archive.names) if (/^word\/media\//.test(name)) pictures.set(name, null);
@@ -175,8 +174,16 @@ const fromWord = async (blob) => {
     const inner = [...drawing.getElementsByTagName("*")];
     const isIn = (each, others) => others.some((other) => other !== each && other.contains(each));
     const texts = inner.filter((each) => each.localName === "txbxContent");
-    for (const each of texts.filter((one) => !isIn(one, texts))) boxes.push(each);
     const all = inner.filter((each) => !isIn(each, texts));
+    // Word puts what stands behind every page into the headers, under this name.
+    if (atEdge && all.some((each) => /watermark/i.test(`${valueOf(each, "id")} ${valueOf(each, "name")}`))) {
+      const words = [...all.map((each) => (each.localName === "textpath" ? valueOf(each, "string") : "")), ...texts.map((each) => each.textContent)].join(" ");
+      watermarks.add(cleanText(words).replace(/\s+/g, " ").trim().slice(0, 100));
+      return;
+    }
+    for (const each of texts.filter((one) => !isIn(one, texts))) boxes.push(each);
+    // Words drawn as a shape.
+    for (const each of all.filter((one) => one.localName === "textpath")) add(valueOf(each, "string") ?? "", attributes);
     const blips = all.filter((each) => each.localName === "blip" || each.localName === "imagedata");
     for (const blip of blips) await takePicture(blip, all, attributes, blips.length === 1);
     if (!blips.length && all.some((each) => each.localName === "graphicData" && /chart|diagram/.test(valueOf(each, "uri")))) lostDrawings++;
@@ -318,7 +325,7 @@ const fromWord = async (blob) => {
   const isTracked = [...body.getElementsByTagName("*")].some((each) => ["ins", "del", "moveFrom", "moveTo"].includes(each.localName));
   const told = [
     commentCount && `${commentCount === 1 ? "Its comment is" : `Its ${commentCount} comments are`} under your name, and ${commentCount === 1 ? "says" : "each says"} who wrote it.`,
-    endnotes && "Its endnotes are now footnotes.",
+    ...[...watermarks].map((words) => (words ? `Its watermark “${words}” was left out.` : "The picture behind its pages was left out.")),
     headers.length + footers.length && `What was at the ${headers.length ? footers.length ? "top and bottom" : "top" : "bottom"} of each page is now at the ${headers.length ? footers.length ? "start and end" : "start" : "end"} of the text.`,
     isTracked && "Tracked changes were taken as accepted.",
     lostDrawings && `${lostDrawings === 1 ? "A chart, diagram or linked picture was" : `${lostDrawings} charts, diagrams or linked pictures were`} left out.`,

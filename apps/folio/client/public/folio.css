@@ -196,8 +196,9 @@ folio-editor { display: block; }
 .note-mark { vertical-align: super; font: 600 0.7em/0 var(--sans); color: var(--act); padding: 0 0.1em; cursor: pointer; text-decoration: none; }
 .note-mark::before { content: attr(data-number); }
 .text .notes { display: block; margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.875em; counter-set: none; }
+.text .notes + .notes { margin-top: 1rem; }
 .text .note { position: relative; padding-left: 2em; margin: 0 0 0.35em; }
-.text .note::before { content: attr(data-number) "."; position: absolute; left: 0; width: 1.5em; text-align: right; color: var(--act); cursor: pointer; font-variant-numeric: tabular-nums; }
+.text .note::before { content: attr(data-number) "."; position: absolute; right: calc(100% - 1.5em); white-space: nowrap; color: var(--act); cursor: pointer; font-variant-numeric: tabular-nums; }
 .text h1 { font-size: 1.9em; line-height: 1.2; font-weight: 600; margin: 0.9em 0 0.4em; }
 .text h2 { font-size: 1.45em; line-height: 1.25; font-weight: 600; margin: 1.1em 0 0.4em; }
 .text h3 { font-size: 1.15em; line-height: 1.35; font-weight: 600; margin: 1.1em 0 0.3em; }

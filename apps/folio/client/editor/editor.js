@@ -324,8 +324,12 @@ class FolioEditor extends HTMLElement {
       if (clean) this.intend("insert", inputType === "insertText" && !aimed ? range : aimed ?? range, { text: clean });
     } else if (inputType === "insertParagraph" || inputType === "insertLineBreak") {
       const note = this.shown.noteAt(range.from);
-      // A note is one line, so Enter ends it and goes back to the text.
-      if (note) this.goTo(note.start + note.size + 1); else this.intend("split", range);
+      // As in a list, Enter on an empty last line leaves the note.
+      const isDone = note && range.from === range.to && range.to === note.start + note.size && (!note.size || note.runs[note.runs.length - 1].isBreak);
+      if (!isDone) return this.intend("split", range);
+      if (note.size) this.intend("remove", { from: range.to - 1, to: range.to });
+      const left = this.shown.noteAt(note.start);
+      if (left) this.goTo(left.start + left.size + 1);
     } else if (inputType.startsWith("delete")) {
       this.erase(inputType, range, aimed);
     } else if (inputType === "historyUndo" || inputType === "historyRedo") {
@@ -387,12 +391,15 @@ class FolioEditor extends HTMLElement {
       if (block === "bullet" || block === "number" || indent) done(() => this.intend("indent", this.range(), { value: event.shiftKey ? -1 : 1 }));
       return;
     }
+    if (/^Arrow(Left|Right)$/.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey) return this.stepOver(event);
     if (!mod) return;
     if (event.altKey) {
       const digit = /^Digit([0-3])$/.exec(event.code)?.[1];
       if (digit) done(() => this.intend("block", this.range(), { value: digit === "0" ? null : `h${digit}` }));
       else if (event.code === "KeyM") done(() => this.ask("comment"));
-      else if (event.code === "KeyF" && this.kind !== "read") done(() => this.addNote());
+      else if (event.code === "KeyF" && this.kind !== "read") done(() => this.addNote("note"));
+      // Word has these keys too. On a Mac the system takes the other one.
+      else if (event.code === (isMac ? "KeyE" : "KeyD") && this.kind !== "read") done(() => this.addNote("endnote"));
       return;
     }
     const inline = event.shiftKey ? { x: "strike" }[key] : { b: "bold", i: "italic", u: "underline", e: "code" }[key];
@@ -406,6 +413,33 @@ class FolioEditor extends HTMLElement {
     else if (key === "s") done(() => {});
   }
 
+  // WebKit goes past the place on the far side of a number, so step over numbers
+  // here in every browser.
+  stepOver(event) {
+    this.readSelection(true);
+    if (!this.selection) return;
+    const { anchor, head } = this.selection;
+    if (!event.shiftKey && anchor !== head) return;
+    const holder = this.shown.holderAt(head);
+    if (!holder.element) return;
+    const isForward = (event.key === "ArrowRight") === (getComputedStyle(holder.element).direction !== "rtl");
+    let at = holder.start;
+    for (const run of holder.runs) {
+      const end = at + run.size;
+      if (run.note && head === (isForward ? at : end)) {
+        event.preventDefault();
+        const next = isForward ? end : at;
+        this.selection = { anchor: event.shiftKey ? anchor : next, head: next };
+        this.placeSelection();
+        this.markPicked();
+        this.keepInView();
+        this.report();
+        return;
+      }
+      at = end;
+    }
+  }
+
   // Everything in the note that the caret is in, or else the whole text.
   selectAll() {
     const note = this.selection && this.shown.noteAt(this.selection.head);
@@ -415,8 +449,8 @@ class FolioEditor extends HTMLElement {
     this.report();
   }
 
-  addNote() {
-    this.intend("note", this.range());
+  addNote(kind) {
+    this.intend(kind, this.range());
     this.keepInView();
   }
 

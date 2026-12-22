@@ -144,7 +144,7 @@ perform author typing range action doc =
                 write (Copied pasted)
 
             -- Notes.prepare turns this into something to paste.
-            InsertNote ->
+            InsertNote _ ->
                 unchanged
 
             Drop pasted ->

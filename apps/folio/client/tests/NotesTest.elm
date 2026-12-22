@@ -67,7 +67,10 @@ view doc =
         |> String.toList
         |> List.indexedMap
             (\index char ->
-                if char /= '￼' then
+                if char == '\u{2028}' then
+                    '/'
+
+                else if char /= '￼' then
                     char
 
                 else if List.any (\note -> note.from == index) all then
@@ -89,7 +92,7 @@ run steps =
 
 noted : List ( Range, Action )
 noted =
-    [ ( at 1, InsertNote ), ( at 2, Insert "xyz" ) ]
+    [ ( at 1, InsertNote { atEnd = False } ), ( at 2, Insert "xyz" ) ]
 
 
 pasted : Action
@@ -113,7 +116,7 @@ stepFuzzer =
         (Fuzz.intRange 0 14)
         (Fuzz.oneOf [ Fuzz.constant 0, Fuzz.intRange 0 6 ])
         (Fuzz.oneOfValues
-            [ InsertNote, InsertNote, Insert "a", Insert "b\nc", Split, Remove, Backspace, RemoveForward, Toggle "bold", ToggleBlock "bullet", SetLink (Just "https://x.test/"), InsertTable { rows = 1, columns = 2 }, pasted ]
+            [ InsertNote { atEnd = False }, InsertNote { atEnd = True }, Insert "a", Insert "b\nc", Split, Remove, Backspace, RemoveForward, Toggle "bold", ToggleBlock "bullet", SetLink (Just "https://x.test/"), InsertTable { rows = 1, columns = 2 }, pasted ]
         )
 
 
@@ -138,19 +141,19 @@ suite : Test
 suite =
     describe "Notes"
         [ test "a note opens where the selection ends, with the caret inside" <|
-            \_ -> run [ ( Range 0 1, InsertNote ), ( at 2, Insert "x" ) ] |> Expect.equal "a[x]b"
+            \_ -> run [ ( Range 0 1, InsertNote { atEnd = False } ), ( at 2, Insert "x" ) ] |> Expect.equal "a[x]b"
         , test "the caret stands between the marks" <|
-            \_ -> (act ( at 1, InsertNote ) (begin Editor "ab")).screen.doc |> view |> Expect.equal "a[]b"
+            \_ -> (act ( at 1, InsertNote { atEnd = False } ) (begin Editor "ab")).screen.doc |> view |> Expect.equal "a[]b"
         , test "a selection that reaches into a note takes in all of it" <|
             \_ -> [ run (noted ++ [ ( Range 0 3, Remove ) ]), run (noted ++ [ ( Range 4 7, Remove ) ]), run (noted ++ [ ( Range 1 2, Remove ) ]) ] |> Expect.equal [ "b", "a", "ab" ]
         , test "a selection inside a note stays inside" <|
             \_ -> run (noted ++ [ ( Range 2 5, Insert "w" ) ]) |> Expect.equal "a[w]b"
-        , test "a note is one line" <|
-            \_ -> run (noted ++ [ ( at 3, Insert "1\n2" ), ( at 3, pasted ) ]) |> Expect.equal "a[xpn q1 2yz]b"
-        , test "Enter in a note breaks the text after it" <|
-            \_ -> run (noted ++ [ ( at 3, Split ) ]) |> Expect.equal "a[xyz]\nb"
+        , test "a line break in a note parts its own paragraphs" <|
+            \_ -> run (noted ++ [ ( at 3, Insert "1\n2" ), ( at 3, pasted ) ]) |> Expect.equal "a[xpn/q1/2yz]b"
+        , test "Enter in a note stays in it" <|
+            \_ -> run (noted ++ [ ( at 3, Split ) ]) |> Expect.equal "a[x/yz]b"
         , test "a note on a note follows it" <|
-            \_ -> run (noted ++ [ ( at 3, InsertNote ) ]) |> Expect.equal "a[xyz][]b"
+            \_ -> run (noted ++ [ ( at 3, InsertNote { atEnd = False } ) ]) |> Expect.equal "a[xyz][]b"
         , fuzz2 (Fuzz.constant []) (Fuzz.listOfLengthBetween 1 12 stepFuzzer) "no command of an editor cuts a note in two" (whole Editor)
         , fuzz2 (Fuzz.constant []) (Fuzz.listOfLengthBetween 1 12 stepFuzzer) "nor does a suggestion, whatever is decided" (whole Commenter)
         ]
