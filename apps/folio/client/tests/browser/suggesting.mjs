@@ -18,7 +18,7 @@ const looks = (page, wanted) => until(JSON.stringify(wanted), async () => (await
 
 const bothLook = async (a, b, wanted) => { await looks(a, wanted); await looks(b, wanted); };
 
-const cards = (page) => page.run(`[...document.querySelectorAll(".proposal")].map((card) => card.querySelector(".who").textContent + ": " + [...card.querySelectorAll(".change")].map((each) => each.querySelector("dt").textContent + " " + each.querySelector("dd").textContent).join(" "))`);
+const cards = (page) => page.run(`[...document.querySelectorAll(".proposal")].map((card) => card.querySelector(".who").textContent + ": " + [...card.querySelectorAll(".proposed")].map((each) => each.querySelector("dt").textContent + " " + each.querySelector("dd").textContent).join(" "))`);
 
 const mode = async (page, name) => {
   await until("the mode list", () => page.run(`!!document.querySelector("#mode")`));

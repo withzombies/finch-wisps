@@ -59,7 +59,7 @@ card canDecide context model suggestion =
             context.person suggestion.site
 
         change ( label, words ) =
-            div [ class ("change " ++ String.toLower label) ] [ dt [] [ text label ], dd [] [ text (shown words) ] ]
+            div [ class ("proposed " ++ String.toLower label) ] [ dt [] [ text label ], dd [] [ text (shown words) ] ]
 
         settle verdict icon label =
             button [ type_ "button", class "secondary", onClick (Settled verdict (Just suggestion.id)) ] [ Icon.view icon, text label ]

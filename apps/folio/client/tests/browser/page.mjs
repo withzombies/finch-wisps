@@ -58,21 +58,25 @@ export class Page {
     await this.run(`(() => {
       const root = document.querySelector(".text");
       root.focus();
-      const place = (position) => {
+      // A range starts before its first character, not after the one before
+      // it, which may be in another cell.
+      const place = (position, inside) => {
         for (const paragraph of root.children) {
           const size = [...paragraph.textContent].length;
           if (position > size) { position -= size + 1; continue; }
           const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+          let end = [paragraph, 0];
           while (walker.nextNode()) {
             const chars = [...walker.currentNode.data];
-            if (position <= chars.length) return [walker.currentNode, chars.slice(0, position).join("").length];
+            end = [walker.currentNode, walker.currentNode.data.length];
+            if (position < chars.length || (!inside && position === chars.length)) return [walker.currentNode, chars.slice(0, position).join("").length];
             position -= chars.length;
           }
-          return [paragraph, 0];
+          return end;
         }
         throw new Error("no such position");
       };
-      getSelection().setBaseAndExtent(...place(${from}), ...place(${to}));
+      getSelection().setBaseAndExtent(...place(${from}, ${from !== to}), ...place(${to}));
     })()`);
     // The browser reports a new selection a moment later.
     await this.run(`new Promise((done) => setTimeout(done, 30))`);

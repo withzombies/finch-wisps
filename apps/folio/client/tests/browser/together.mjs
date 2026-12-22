@@ -173,6 +173,8 @@ export const restoringARevision = async (world) => {
   await ada.sees("Lin Clark added 6 characters, removed 5 characters");
   await ada.sees("Renamed from “First title” to “Second title”");
   assert.equal(await ada.run(`document.querySelector(".preview del").textContent + document.querySelector(".preview ins").textContent`), "FirstRuined");
+  // What changed stays within its line.
+  assert.deepEqual(await ada.run(`[...document.querySelectorAll(".preview .text :is(ins, del)")].map((each) => getComputedStyle(each).display)`), ["inline", "inline"]);
   await ada.clickOn(".tick input");
   await until("the version alone", () => ada.run(`!document.querySelector(".preview del") && document.querySelector(".preview .text h1").textContent === "Ruined draft"`));
   await ada.clickOn(".tick input");
