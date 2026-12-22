@@ -9,10 +9,11 @@ operations to send with the new document.
 -}
 
 import Dict exposing (Dict)
-import Operation exposing (Change(..), CharId, Edge(..), Mark, Operation, Span, Version, advance, isNewer)
+import Operation exposing (Change(..), CharId, Edge(..), Mark, Operation, Span, Version)
 import Set
 import Text.Block as Block exposing (Block, charBefore, edgeBefore, holds, knows, offsetIn, spans)
 import Text.Draw as Draw exposing (Piece)
+import Text.Loom as Loom
 
 
 type alias Run =
@@ -330,8 +331,57 @@ voids (Text doc) =
     List.filter .void doc.log |> List.take 10000 |> List.map (\op -> ( op.site, op.seq ))
 
 
+{-| A long list goes on the loom first, as far as each operation follows what it
+builds on. What is left takes the slower way, which can wait for things.
+-}
 settle : List Operation -> Text -> Text
 settle waiting doc =
+    if List.isEmpty (List.drop 50 waiting) then
+        settleEach waiting doc
+
+    else
+        let
+            ( woven, later ) =
+                weave waiting doc
+        in
+        settleEach later woven
+
+
+weave : List Operation -> Text -> ( Text, List Operation )
+weave ops (Text doc) =
+    let
+        go left loom current =
+            case left of
+                op :: rest ->
+                    let
+                        seen =
+                            Dict.get op.site current.version |> Maybe.withDefault 0
+                    in
+                    if op.seq <= seen then
+                        go rest loom current
+
+                    else if op.seq == seen + 1 && Loom.isReady op.change loom then
+                        case Loom.weave op loom of
+                            Just next ->
+                                go rest next (Loom.note op current)
+
+                            Nothing ->
+                                done left loom current
+
+                    else
+                        done left loom current
+
+                [] ->
+                    done [] loom current
+
+        done left loom current =
+            ( Text { current | blocks = Loom.blocks loom }, left )
+    in
+    go ops (Loom.from doc.blocks) doc
+
+
+settleEach : List Operation -> Text -> Text
+settleEach waiting doc =
     let
         step op ( current, later ) =
             if op.seq <= seqOf op.site current || List.member op later then
@@ -353,7 +403,7 @@ settle waiting doc =
         Text { next | pending = later_ }
 
     else
-        settle later_ (Text next)
+        settleEach later_ (Text next)
 
 
 isReady : Operation -> Text -> Bool
@@ -381,7 +431,7 @@ integrate : Operation -> Text -> Text
 integrate op (Text doc) =
     let
         next =
-            { doc | version = Dict.insert op.site op.seq doc.version, log = op :: doc.log }
+            Loom.note op doc
     in
     case op.change of
         Delete targets ->
@@ -391,61 +441,15 @@ integrate op (Text doc) =
             else
                 Text { next | blocks = List.foldl (\span -> List.concatMap (Block.erase span)) doc.blocks targets }
 
-        SetMark new ->
-            Text
-                { next
-                    | clock = max doc.clock new.id.counter
-                    , marks =
-                        if op.void then
-                            doc.marks
-
-                        else
-                            new :: doc.marks
-                }
-
-        Put id key value ->
-            let
-                changed =
-                    case Dict.get key doc.records of
-                        Just current ->
-                            if op.void || isNewer current.id id then
-                                doc.records
-
-                            else
-                                Dict.insert key { id = id, value = value } doc.records
-
-                        Nothing ->
-                            if op.void then
-                                doc.records
-
-                            else
-                                Dict.insert key { id = id, value = value } doc.records
-            in
-            Text { next | clock = max doc.clock id.counter, records = changed }
-
         Insert id after content ->
-            let
-                chars =
-                    String.toList content
-
-                block =
-                    { start = id, chars = chars, size = List.length chars, deleted = op.void }
-            in
-            if block.size == 0 then
+            if content == "" then
                 Text next
 
             else
-                Text
-                    { next
-                        | clock = max doc.clock (id.counter + block.size - 1)
-                        , blocks =
-                            case after of
-                                Nothing ->
-                                    Block.settleBlock block Nothing doc.blocks
+                Text { next | blocks = Block.place (Block.fresh id content op.void) after doc.blocks }
 
-                                Just parent ->
-                                    Block.placeAfter parent block [] doc.blocks
-                    }
+        _ ->
+            Text next
 
 
 commonPrefix : List Char -> List Char -> Int -> Int

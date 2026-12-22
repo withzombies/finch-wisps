@@ -1,4 +1,4 @@
-module Text.Block exposing (Block, charBefore, edgeBefore, erase, holds, knows, offsetIn, placeAfter, positionOf, settleBlock, spans)
+module Text.Block exposing (Block, charBefore, edgeBefore, erase, fresh, holds, knows, offsetIn, place, positionOf, spans)
 
 {-| The characters of a document, deleted ones included, as runs typed together.
 Positions count visible Unicode scalars.
@@ -99,6 +99,25 @@ holds blocks span =
                     )
     in
     List.sum (List.map overlap blocks) == span.length
+
+
+fresh : CharId -> String -> Bool -> Block
+fresh id content deleted =
+    let
+        chars =
+            String.toList content
+    in
+    { start = id, chars = chars, size = List.length chars, deleted = deleted }
+
+
+place : Block -> Maybe CharId -> List Block -> List Block
+place block after blocks =
+    case after of
+        Nothing ->
+            settleBlock block Nothing blocks
+
+        Just parent ->
+            placeAfter parent block [] blocks
 
 
 placeAfter : CharId -> Block -> List Block -> List Block -> List Block

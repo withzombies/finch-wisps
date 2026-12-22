@@ -5,9 +5,9 @@ import Expect
 import Fuzz
 import Json.Decode as Decode
 import Json.Encode as Encode
-import Operation exposing (Operation)
+import Operation exposing (Edge(..), Operation)
 import Protocol
-import Test exposing (Test, describe, fuzz, fuzz3, test)
+import Test exposing (Test, describe, fuzz, fuzz2, fuzz3, test)
 import Text
 import Vectors
 
@@ -43,6 +43,74 @@ vectors =
             )
         )
         Vectors.source
+
+
+{-| All that can be seen of a document, and where each edge is, which tells
+deleted characters apart too.
+-}
+everything : Text.Text -> { text : String, rendered : Text.Rendered, entries : List Text.Entry, version : Operation.Version, clock : Int, voids : Int, pending : Int, places : List Int }
+everything doc =
+    { text = Text.toString doc
+    , rendered = Text.rendered doc
+    , entries = Text.entries "" doc
+    , version = Text.version doc
+    , clock = Text.clock doc
+    , voids = List.length (Text.voids doc)
+    , pending = Text.pendingCount doc
+    , places = List.concatMap (\site -> List.map (\counter -> Text.positionOf (After { counter = counter, site = site }) doc) (List.range 1 (Text.clock doc))) [ "a", "b", "c" ]
+    }
+
+
+{-| Three people who edit at random and hear from each other now and then. Some
+of what they do is void.
+-}
+history : List Int -> List Operation
+history rolls =
+    let
+        step roll ( people, log ) =
+            let
+                pick shift sides =
+                    modBy sides (abs roll // shift)
+
+                site =
+                    Maybe.withDefault "a" (List.head (List.drop (pick 1 3) [ "a", "b", "c" ]))
+
+                mine =
+                    Dict.get site people |> Maybe.withDefault Text.empty
+
+                doc =
+                    if pick 3 3 == 0 then
+                        Text.apply (List.reverse log) mine
+
+                    else
+                        mine
+
+                at =
+                    pick 9 (String.length (Text.toString doc) + 1)
+
+                ( next, made ) =
+                    case pick 11 8 of
+                        0 ->
+                            Text.format site { position = at, count = pick 7 5, name = "bold", value = Just "on", grows = pick 13 2 == 0 } doc
+
+                        1 ->
+                            Text.put site ("k" ++ String.fromInt (pick 7 3)) (Just (String.fromInt at)) doc
+
+                        2 ->
+                            Text.splice site { position = at, removed = pick 7 9, inserted = "" } doc
+
+                        3 ->
+                            Text.splice site { position = at, removed = 0, inserted = "several words" } doc
+
+                        _ ->
+                            Text.splice site { position = at, removed = pick 17 2, inserted = "x" } doc
+
+                ruled =
+                    List.map (\op -> { op | void = pick 19 9 == 0 }) made
+            in
+            ( Dict.insert site (Text.apply ruled next) people, List.reverse ruled ++ log )
+    in
+    List.foldl step ( Dict.empty, [] ) rolls |> Tuple.second |> List.reverse
 
 
 suite : Test
@@ -112,6 +180,27 @@ suite =
                 Encode.encode 0 (Encode.list Protocol.encodeOperation ops)
                     |> Decode.decodeString (Decode.list Protocol.operationDecoder)
                     |> Expect.equal (Ok (List.map (\op -> { op | void = False }) ops))
+        , fuzz2 (Fuzz.listOfLengthBetween 60 160 Fuzz.int) (Fuzz.intRange 0 60) "a long history at once gives what it gives one edit at a time" <|
+            \rolls held ->
+                let
+                    log =
+                        history rolls
+
+                    slowly =
+                        List.foldl (\op doc -> Text.apply [ op ] doc) Text.empty log
+
+                    -- Some are here already, and some come early and twice.
+                    ( some, rest ) =
+                        ( List.take held log, List.drop held log )
+
+                    atOnce =
+                        Text.apply rest (Text.apply some Text.empty)
+
+                    jumbled =
+                        Text.apply (List.drop 55 log ++ log) Text.empty
+                in
+                List.map everything [ atOnce, Text.apply log Text.empty, jumbled ]
+                    |> Expect.equal (List.repeat 3 (everything slowly))
         , fuzz (Fuzz.list Fuzz.string) "typing reaches exactly the text on screen" <|
             \screens ->
                 let
