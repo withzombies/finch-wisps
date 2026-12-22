@@ -78,13 +78,12 @@ impl Post {
         ])
     }
 
-    /// The same for an address that the account has lost. It cannot be used for a
-    /// new password any more, so what is left is the old way in.
+    /// The same for an address that the account has lost. See former_addresses.finch.
     func farewell(to address: String, _ person: Person, _ change: String) -> Result<wisp_mail.Message, wisp_mail.MailError> {
         self.write(to: address, "Your Folio account was changed", [
             .words("\(change) for the Folio account \(person.name)."),
-            .words("If this was not you, somebody else knows your password. Sign in, then change the password and the address at once:"),
-            .action("Open your account", self.origin + "/account"),
+            .words("If this was not you, somebody else knows your password. If you had this address for longer than a few days, you can still use it for a week to choose a new password, and it becomes the address of the account again:"),
+            .action("Choose a new password", self.origin + "/forgot"),
         ])
     }
 }

@@ -106,6 +106,7 @@ impl Caretaker {
         let at = self.store.now()
         _ = kept(self.store.tidyImages(at: at))?
         if let folder = self.post.folder { _ = folder.forget(before: at - keepMs).mapError { e in setback(e) }? }
+        kept(self.registrar.forgetFormer())?
         // They say whom letters were for.
         _ = chores().forget(self.store.turns(), failedBefore: at - keepMs).mapError { e in wisp_queue.Setback.again("\(e)") }?
         return .ok(())

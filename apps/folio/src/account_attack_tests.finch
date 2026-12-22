@@ -192,9 +192,10 @@ func aLetterAboutALostAddressGivesAdviceThatWorks() {
     Site.open { site in
         let ada = site.confirmed("ada", "ada@example.com")
         #expect(ada.post("/api/account/email", form(["address": "", "password": "correct horse"])).status == 200)
-        // The address cannot be used for a new password any more.
         let letter = site.letter(to: "ada@example.com", count: 2)
-        #expect(letter.contains("removed") && letter.contains("/account") && !letter.contains("/forgot"))
+        #expect(letter.contains("removed") && letter.contains("/forgot"))
+        #expect(site.stranger().post("/api/password/forgot", form(["address": "ada@example.com"])).status == 204)
+        #expect(site.letter(to: "ada@example.com", count: 3).contains("/reset#"))
     }
 }
 

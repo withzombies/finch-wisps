@@ -1,0 +1,96 @@
+// The way back for someone whose recovery address was changed by an intruder who
+// knew the password. For a week after a change the old address can still be used
+// to choose a new password. Doing so makes it the account's address again and
+// takes every power from the newer one.
+//
+// An address that was only used for a short time after another gets no such
+// week. Otherwise it would be the intruder who could come back, after the owner
+// has put things right on the account page.
+
+import json
+
+/// Kind "email-former", by account id. Oldest first.
+struct FormerAddresses: Encode, Decode {
+    let all: [FormerAddress] = []
+}
+
+struct FormerAddress: Encode, Decode, Equatable, Debug {
+    let address: String
+    let until: Int
+}
+
+let formerKind = "email-former"
+let formerMs = 604_800_000
+
+impl Registrar {
+    /// Addresses the account had that can still be used to get back in.
+    func former(of account: String) -> Result<[FormerAddress], StoreError> {
+        guard let text = self.store.fact(formerKind, account)? else { return .ok([]) }
+        let read: Result<FormerAddresses, JsonError> = json.decode(text)
+        let at = self.store.now()
+        return .ok(read.map { known in known.all }.unwrapOr([]).filter { each in each.until > at })
+    }
+
+    /// The account that had an address until lately, and the address as it was.
+    func formerOwner(of key: String) -> Result<(String, String)?, StoreError> {
+        guard let account = self.store.fact("email-owner", key)? else { return .ok(nil) }
+        let known = (self.former(of: account)?).first(where: { each in each.address.lowercased() == key })
+        return .ok(known.map { each in (account, each.address) })
+    }
+
+    /// Note that the account gives up `previous` for `next`, or for none.
+    func retire(_ previous: String, of account: String, for next: String?) -> Result<Void, StoreError> {
+        let known = self.former(of: account)?
+        // Going back to an old one is putting things right.
+        if let next, let place = known.firstIndex(where: { each in each.address.lowercased() == next }) {
+            return self.remember(known.prefix(place), of: account, dropping: known.dropFirst(place).map { each in each.address }.appending(previous), except: .some(next))
+        }
+        let lasted = self.store.now() - (self.since(account)?) >= formerMs
+        if !known.isEmpty && !lasted { return self.remember(known, of: account, dropping: [previous], except: next) }
+        return self.remember(known.appending(FormerAddress(address: previous, until: self.store.now() + formerMs)), of: account, dropping: [], except: next)
+    }
+
+    /// The account had no address and now gets one. If it is a former one, that
+    /// and all newer ones are done with.
+    func recover(_ next: String, of account: String) -> Result<Void, StoreError> {
+        let known = self.former(of: account)?
+        guard let place = known.firstIndex(where: { each in each.address.lowercased() == next }) else { return .ok(()) }
+        return self.remember(known.prefix(place), of: account, dropping: known.dropFirst(place).map { each in each.address }, except: .some(next))
+    }
+
+    // An address that is dropped is free for others at once.
+    func remember(_ known: [FormerAddress], of account: String, dropping gone: [String], except next: String?) -> Result<Void, StoreError> {
+        for address in gone {
+            let key = address.lowercased()
+            if key != (next ?? "") && self.store.fact("email-owner", key)? == .some(account) { self.store.setFact("email-owner", key, nil)? }
+        }
+        if known.isEmpty && (self.store.fact(formerKind, account)?).isNone { return .ok(()) }
+        let text = json.encode(FormerAddresses(all: known)).mapError { _ in StoreError.corrupt(formerKind) }?
+        return self.store.setFact(formerKind, account, if known.isEmpty {
+            nil
+        } else {
+            .some(text)
+        })
+    }
+
+    // Since when the account has its address. 0 if from before this was noted.
+    func since(_ account: String) -> Result<Int, StoreError> {
+        guard let text = self.store.fact("email", account)? else { return .ok(0) }
+        let fact: Result<EmailFact, JsonError> = json.decode(text)
+        return .ok(fact.map { fact in fact.since }.unwrapOr(0))
+    }
+
+    /// Forget addresses whose week is over. Part of the daily clearing up.
+    func forgetFormer() -> Result<Void, StoreError> {
+        let at = self.store.now()
+        for fact in self.store.facts(formerKind)? {
+            let read: Result<FormerAddresses, JsonError> = json.decode(fact.value ?? "")
+            guard let known = read.ok() else { continue }
+            let over = known.all.filter { each in each.until <= at }.map { each in each.address }
+            if over.isEmpty { continue }
+            let current = (self.address(of: fact.key)?).map { address in address.lowercased() }
+            self.remember(known.all.filter { each in each.until > at }, of: fact.key, dropping: over, except: current)?
+        }
+        return .ok(())
+    }
+}

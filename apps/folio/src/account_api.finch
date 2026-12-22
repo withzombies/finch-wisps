@@ -26,6 +26,8 @@ pub struct Account: Encode, Decode, Equatable, Debug {
     pub let email: String?
     /// An address that was asked for and still has to be confirmed.
     pub let pending: String?
+    /// Earlier addresses that can still be used to choose a new password.
+    pub let former: [String] = []
 }
 
 struct Names: Decode {
@@ -138,7 +140,10 @@ func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             desk.limits.links.use(req)?
             // Hashing is slow, so look at the link first. It is checked again below.
             _ = desk.registrar.resettable(form.token).orAbort()?
-            let person = desk.registrar.reset(form.token, hashed: hashed(form.password)?).orAbort()?
+            let restored = desk.registrar.reset(form.token, hashed: hashed(form.password)?)
+                .orAbort()?
+            let person = restored.person
+            if let displaced = restored.displaced { farewell(person, at: displaced, "An earlier address was used to choose a new password, and is the address of the account again", desk) }
             desk.library.disconnect(person.id)
             desk.limits.signedIn(req, person.name)
             tell(person, "The password was changed", desk)
@@ -188,7 +193,8 @@ func account(_ person: Person, _ desk: Desk) -> Result<Account, wisp.Abort> {
     .ok(Account(
         person: person,
         email: desk.registrar.email(of: person.id).orAbort()?,
-        pending: desk.registrar.pending(of: person.id).orAbort()?
+        pending: desk.registrar.pending(of: person.id).orAbort()?,
+        former: (desk.registrar.former(of: person.id).orAbort()?).map { each in each.address }
     ))
 }
 

@@ -218,6 +218,11 @@ email account model =
 
             Nothing ->
                 text ""
+        , if List.isEmpty account.former then
+            text ""
+
+          else
+            p [ class "hint" ] [ text ("For a week after a change, " ++ String.join " and " account.former ++ " can still be used to choose a new password.") ]
         , Field.view (Field.plain "address" "New address" "email" "email") model.address AddressTyped []
         , Field.view (Field.plain "address-password" "Current password" "password" "current-password") model.addressPassword AddressPasswordTyped []
         , div [ class "row" ]

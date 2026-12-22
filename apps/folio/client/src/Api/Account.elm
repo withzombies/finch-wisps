@@ -11,7 +11,7 @@ import Json.Encode as Encode exposing (Value)
 
 
 type alias Account =
-    { person : Person, email : Maybe String, pending : Maybe String }
+    { person : Person, email : Maybe String, pending : Maybe String, former : List String }
 
 
 {-| What a link offers to whoever holds it.
@@ -118,10 +118,11 @@ strings fields =
 
 accountDecoder : Decoder Account
 accountDecoder =
-    Decode.map3 Account
+    Decode.map4 Account
         (Decode.field "person" personDecoder)
         (Decode.field "email" (Decode.nullable Decode.string))
         (Decode.field "pending" (Decode.nullable Decode.string))
+        (Decode.field "former" (Decode.list Decode.string))
 
 
 offerDecoder : Decoder Offer
