@@ -6,7 +6,11 @@ import crypto
 import json
 import sql
 
+/// Kind "invite". What the owner decided, which sending letters never changes: a
+/// letter that is sent late must not bring back an invitation that was withdrawn
+/// on another server meanwhile.
 struct Invitation: Encode, Decode {
+    /// Of the link, in invitations from before these were sent by a queue.
     let hash: String
     let address: String
     let role: Role
@@ -14,6 +18,20 @@ struct Invitation: Encode, Decode {
     let by: String
     let sent: Int
     let expires: Int
+}
+
+/// Kind "invite-link", by the same key. The links in letters that were sent.
+struct InvitationLinks: Encode, Decode {
+    let hashes: [String] = []
+}
+
+/// What a letter with an invitation needs.
+struct InvitationLink {
+    let token: String
+    let address: String
+    let role: Role
+    let title: String
+    let from: Person?
 }
 
 /// An invitation as the document's owner sees it.
@@ -44,24 +62,54 @@ struct FoundInvitation {
 }
 
 impl Registrar {
-    /// Make an invitation and answer with the token for its link, or nil when the
-    /// document has too many. An earlier one to the same address is withdrawn.
-    func invite(_ address: String, to document: String, as role: Role, by person: Person) -> Result<String?, StoreError> {
+    /// Make an invitation and queue its letter. False when the document has too
+    /// many. An earlier one to the same address is withdrawn.
+    func invite(_ address: String, to document: String, as role: Role, by person: Person) -> Result<Bool, StoreError> {
         let open = self.invitations(to: document)?
         for each in open {
             if each.address.lowercased() == address.lowercased() { self.withdraw(each.id, from: document)? }
         }
         let others = open.filter { each in each.address.lowercased() != address.lowercased() }
-        if others.count >= maxInvitations { return .ok(nil) }
+        if others.count >= maxInvitations { return .ok(false) }
         let id = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
-        let secret = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
         let at = self.store.now()
         let invitation = Invitation(
-            hash: tokenHash(secret), address: address, role: role, by: person.id, sent: at, expires: at + inviteMs
+            hash: "", address: address, role: role, by: person.id, sent: at, expires: at + inviteMs
         )
         let text = json.encode(invitation).mapError { _ in StoreError.corrupt("invite") }?
-        self.store.setFact("invite", document + "/" + id, .some(text))?
-        return .ok(.some([document, id, secret].join(".")))
+        self.store.setFact("invite", document + "/" + id, .some(text), then: .invite(document: document, invitation: id))?
+        return .ok(true)
+    }
+
+    /// Make a link for the letter. Nil when the invitation is no longer open.
+    func invitationLink(_ id: String, to document: String) -> Result<InvitationLink?, StoreError> {
+        let key = document + "/" + id
+        guard let invitation = readInvitation(self.store.fact("invite", key)?, at: self.store.now()),
+        let title = self.store.title(of: document)? else { return .ok(nil) }
+        let secret = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
+        let links = InvitationLinks(hashes: (self.links(key)?).suffix(liveTickets - 1).appending(tokenHash(secret)))
+        let text = json.encode(links).mapError { _ in StoreError.corrupt("invite-link") }?
+        self.store.setFact("invite-link", key, .some(text))?
+        return .ok(.some(InvitationLink(
+            token: [document, id, secret].join("."), address: invitation.address, role: invitation.role, title: title,
+            from: self.store.person(id: invitation.by)?
+        )))
+    }
+
+    func links(_ key: String) -> Result<[String], StoreError> {
+        guard let text = self.store.fact("invite-link", key)? else { return .ok([]) }
+        let read: Result<InvitationLinks, JsonError> = json.decode(text)
+        return .ok(read.map { links in links.hashes }.unwrapOr([]))
+    }
+
+    // It cannot be accepted any more, by any link.
+    func close(_ key: String) -> Result<Void, StoreError> {
+        self.store.setFact("invite", key, nil)?
+        return if (self.store.fact("invite-link", key)?).isSome {
+            self.store.setFact("invite-link", key, nil)
+        } else {
+            .ok(())
+        }
     }
 
     /// Invitations that still wait for an answer, oldest first.
@@ -79,7 +127,7 @@ impl Registrar {
         // Only what exists, or made-up names would each leave a removal behind.
         let key = document + "/" + id
         if (self.store.fact("invite", key)?).isNone { return .ok(()) }
-        return self.store.setFact("invite", key, nil)
+        return self.close(key)
     }
 
     /// What a link offers, without accepting it.
@@ -98,7 +146,7 @@ impl Registrar {
         }
         // The owner trying their own link should not spoil it.
         if granted != .some(.owner) {
-            stored(self.store.setFact("invite", found.key, nil))?
+            stored(self.close(found.key))?
         }
         return .ok((found.offer, inviter))
     }
@@ -108,7 +156,7 @@ impl Registrar {
         if token.utf8.count > 200 || parts.count != 3 { return .err(.expired) }
         let key = parts[0] + "/" + parts[1]
         guard let invitation = readInvitation(stored(self.store.fact("invite", key))?, at: self.store.now()),
-        invitation.hash == tokenHash(parts[2]),
+        invitation.hash == tokenHash(parts[2]) || (stored(self.links(key))?).contains(tokenHash(parts[2])),
         let title = stored(self.store.title(of: parts[0]))? else {
             return .err(.expired)
         }

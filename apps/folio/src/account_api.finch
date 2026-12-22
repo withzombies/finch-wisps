@@ -11,13 +11,13 @@ struct Desk {
     let store: Store
     let registrar: Registrar
     let limits: Limits
-    let post: Post
+    let caretaker: Caretaker
     let secure: Bool
 }
 
 impl Desk {
-    static func new(_ library: Library, _ store: Store, _ post: Post, secure: Bool) -> Desk {
-        Desk(library: library, store: store, registrar: Registrar.over(store), limits: Limits.new(), post: post, secure: secure)
+    static func new(_ library: Library, _ store: Store, _ caretaker: Caretaker, secure: Bool) -> Desk {
+        Desk(library: library, store: store, registrar: caretaker.registrar, limits: Limits.new(), caretaker: caretaker, secure: secure)
     }
 }
 
@@ -126,10 +126,10 @@ func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             // Nothing from here on may depend on whether an account has it.
             desk.limits.letters.use(req)?
             desk.limits.lettersTo.use("reset " + address.key(), now: now())?
-            let letter = ResetLetter(registrar: desk.registrar, post: desk.post, typed: address.address())
-            if !desk.post.queue.add(letter, kind: "reset") {
-                return .err(wisp.Abort.unavailable("too much mail is waiting, try again later"))
-            }
+            // The account is looked up when the letter is written. The request
+            // takes as long for an address without one.
+            hasRoom(desk)?
+            desk.store.later(.reset(address: address.address())).orAbort()?
             return wisp.noContent()
         }
         .post("/password/reset") { req in
@@ -171,13 +171,10 @@ func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             if form.role == .owner { return .err(wisp.Abort.badRequest("a document has one owner")) }
             let address = mailable(form.address.trimmed())?
             desk.limits.letter(req, "invite", by: person, to: address)?
-            let title = desk.store.title(of: id).orAbort()? ?? ""
-            guard let token = desk.registrar.invite(address.address(), to: id, as: form.role, by: person).orAbort()? else {
+            hasRoom(desk)?
+            if !(desk.registrar.invite(address.address(), to: id, as: form.role, by: person).orAbort()?) {
                 return .err(wisp.Abort.conflict("too many invitations are open, withdraw one first"))
             }
-            let letter = desk.post.invitation(token, to: address.address(), from: person, title: title, as: form.role)
-                .mapError { e in unwritable(e) }?
-            desk.post.send(letter, "invitation")?
             return wisp.json(desk.registrar.invitations(to: id).orAbort()?)
         }
         .delete("/documents/{id}/invitations/{invitation}") { req in
@@ -218,10 +215,8 @@ func hashed(_ password: String) -> Result<String, wisp.Abort> {
 }
 
 func askToConfirm(_ person: Person, _ address: wisp_mail.Address, _ seal: String, _ desk: Desk) -> Result<Void, wisp.Abort> {
-    let issued = desk.registrar.askToConfirm(address.address(), for: person, proven: seal)
-        .orAbort()?
-    let letter = desk.post.confirmation(issued).mapError { e in unwritable(e) }?
-    return desk.post.send(letter, "confirmation")
+    hasRoom(desk)?
+    return desk.registrar.askToConfirm(address.address(), for: person, proven: seal).orAbort()
 }
 
 // Everything else is signed out by now. Give this browser the session that counts,
@@ -236,16 +231,14 @@ func tell(_ person: Person, _ change: String, _ desk: Desk) {
     tell(person, at: address, change, desk)
 }
 
-// The change has been made, so a full queue must not turn it into a failure.
+// The change has been made, so trouble with the letter must not turn it into a failure.
 func tell(_ person: Person, at address: String, _ change: String, _ desk: Desk) {
-    guard let letter = desk.post.notice(to: address, person, change).ok() else { return }
-    _ = desk.post.queue.add(letter, kind: "notice")
+    _ = desk.store.later(.notice(account: person.id, address: address, change: change))
 }
 
 // To an address that the account no longer has.
 func farewell(_ person: Person, at address: String, _ change: String, _ desk: Desk) {
-    guard let letter = desk.post.farewell(to: address, person, change).ok() else { return }
-    _ = desk.post.queue.add(letter, kind: "notice")
+    _ = desk.store.later(.farewell(account: person.id, address: address, change: change))
 }
 
 impl wisp.AbortError for TicketError {
@@ -263,4 +256,10 @@ func mailable(_ text: String) -> Result<wisp_mail.Address, wisp.Abort> {
     wisp_mail.Address.new(text).mapError { _ in wisp.Abort.badRequest("that is not a mail address we can send to") }
 }
 
-func unwritable(_ error: wisp_mail.MailError) -> wisp.Abort { wisp.Abort.internal(error.description()) }
+func hasRoom(_ desk: Desk) -> Result<Void, wisp.Abort> {
+    if desk.store.hasRoomForMail().orAbort()? {
+        .ok(())
+    } else {
+        .err(wisp.Abort.unavailable("too much mail is waiting, try again later"))
+    }
+}

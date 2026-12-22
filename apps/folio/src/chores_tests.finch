@@ -1,0 +1,167 @@
+// Letters that outlive the request, the mail server and the program.
+
+import tempfile
+
+// A mail server that takes each letter but breaks off before it says so, as
+// often as it is told to.
+class Flaky {
+    let inner: wisp_mail.MemoryMailer
+    let failures: Int
+}
+
+impl wisp_mail.Mailer for Flaky {
+    func send(_ message: wisp_mail.Message) -> Result<Void, wisp_mail.MailError> {
+        self.inner.send(message)?
+        return if self.inner.sent().count <= self.failures { .err(.timedOut) } else { .ok(()) }
+    }
+}
+
+struct Quiet {}
+
+impl wisp_queue.JobLog for Quiet {
+    func note(_ event: wisp_queue.JobEvent) {}
+    func trouble(_ queue: String, _ error: sql.SqlError) { print("\(error)") }
+}
+
+func postTo<M: wisp_mail.Mailer>(_ mailer: M) -> Post {
+    Post.new(mailer, from: must(wisp_mail.Address.new("folio@example.com").ok()), origin: "https://folio.example.com")
+}
+
+// Do what is due now, without the pause before another attempt.
+func work(_ caretaker: Caretaker) {
+    let db = caretaker.store.turns()
+    #expect(chores().trying(times: 8, firstPauseMs: 0).drain(db, caretaker, wisp_queue.Shift.new(log: Quiet())).isOk)
+}
+
+func rows(_ store: Store) -> String {
+    must(sql.queryAll(store.pool, "SELECT body, COALESCE(error, '') AS error FROM wisp_jobs") { row in .ok(row.text("body")? + row.text("error")?) }.ok())
+        .join("\n")
+}
+
+func letters(_ mail: wisp_mail.MemoryMailer) -> [String] { mail.sent().map { each in each.text } }
+
+struct Household {
+    let store: Store
+    let ada: Person
+    let document: String
+    let mail: wisp_mail.MemoryMailer
+}
+
+impl Household {
+    static func new(_ path: String = ":memory:") -> Household {
+        let store = must(Store.open(path).ok())
+        let ada = person(store, "ada")
+        return Household(store: store, ada: ada, document: must(store.createDocument(title: "Plans", owner: ada).ok()), mail: wisp_mail.MemoryMailer.new())
+    }
+
+    func caretaker() -> Caretaker { Caretaker.new(self.store, postTo(self.mail)) }
+    func seal() -> String { must(self.store.seal(of: self.ada.id).ok()) }
+}
+
+@Test
+func lettersSurviveARestartAndNoRowHoldsALink() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/folio.sqlite"
+        let home = Household.new(path)
+        let before = Registrar.over(home.store)
+        #expect(before.askToConfirm("ada@example.com", for: home.ada, proven: home.seal()) == .ok(()))
+        #expect(before.invite("lin@example.com", to: home.document, as: .viewer, by: home.ada) == .ok(true))
+        #expect(before.pending(of: home.ada.id) == .ok(.some("ada@example.com")))
+        home.store.pool.close()
+
+        let again = home.copy(store: must(Store.open(path).ok()))
+        #expect(rows(again.store).contains("lin@example.com") == false && rows(again.store).contains("invite"))
+        let caretaker = again.caretaker()
+        work(caretaker)
+        let sent = letters(home.mail)
+        #expect(sent.count == 2 && rows(again.store) == "")
+        #expect(caretaker.registrar.confirm(tokenIn(sent[0])).isOk && caretaker.registrar.offer(tokenIn(sent[1])).isOk)
+
+        // A copy of the database must not send what the original will.
+        #expect(again.store.later(.reset(address: "ada@example.com")).isOk)
+        again.store.pool.close()
+        let copied = must(Store.open(path, as: Part(renamed: true)).ok())
+        #expect(rows(copied) == "")
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+@Test
+func everyLetterThatMayHaveArrivedWorks() {
+    let home = Household.new()
+    let caretaker = Caretaker.new(home.store, postTo(Flaky(inner: home.mail, failures: 4)))
+    let registrar = caretaker.registrar
+    #expect(registrar.invite("lin@example.com", to: home.document, as: .viewer, by: home.ada) == .ok(true))
+    #expect(registrar.askToConfirm("ada@example.com", for: home.ada, proven: home.seal()) == .ok(()))
+    work(caretaker)
+    let tokens = letters(home.mail).map { each in tokenIn(each) }
+    #expect(tokens.count == 6 && rows(home.store) == "")
+    for token in tokens { #expect(registrar.offer(token).isOk || registrar.find("email-pending", token).isOk) }
+    // And one of them is enough.
+    let invites = tokens.filter { token in registrar.offer(token).isOk }
+    #expect(!invites.isEmpty && registrar.accept(invites[0], as: person(home.store, "lin")).isOk)
+    for token in invites { #expect(registrar.offer(token) == .err(.expired)) }
+}
+
+@Test
+func whatIsNoLongerWantedIsNotSent() {
+    let home = Household.new()
+    let caretaker = home.caretaker()
+    let registrar = caretaker.registrar
+    #expect(registrar.invite("lin@example.com", to: home.document, as: .viewer, by: home.ada) == .ok(true))
+    let open = must(registrar.invitations(to: home.document).ok())
+    #expect(registrar.withdraw(open[0].id, from: home.document) == .ok(()))
+    #expect(registrar.askToConfirm("eve@example.com", for: home.ada, proven: home.seal()) == .ok(()))
+    #expect(home.store.setPassword(of: home.ada.id, hashed: "another") == .ok(()))
+    #expect(home.store.later(.reset(address: "nobody@example.com")) == .ok(()))
+    work(caretaker)
+    #expect(letters(home.mail) == [] && rows(home.store) == "")
+}
+
+@Test
+func aLateLetterDoesNotBringBackAnInvitation() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let desk = Registrar.over(north.store)
+    #expect(desk.invite("sam@example.com", to: scene.id, as: .editor, by: scene.ada) == .ok(true))
+    let id = must(desk.invitations(to: scene.id).ok())[0].id
+    exchange(north, south)
+    #expect(Registrar.over(south.store).withdraw(id, from: scene.id) == .ok(()))
+    // North has not heard of that when it sends the letter.
+    north.clock.advance(by: 5000)
+    let link = must(must(desk.invitationLink(id, to: scene.id).ok()))
+    #expect(desk.offer(link.token).isOk)
+    exchange(north, south)
+    for server in [north, south] { #expect(Registrar.over(server.store).offer(link.token) == .err(.expired)) }
+}
+
+@Test
+func editsAreSavedWhileJobsAreWritten() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let home = Household.new(folder.path() + "/folio.sqlite")
+        let stop = tasks.Cancellation()
+        let failed = Atomic(0)
+        withScope { scope in
+            scope.spawn { home.caretaker().run(until: stop, pollMs: 1) }
+            withScope { writers in
+                for writer in 0..<4 {
+                    writers.spawn {
+                        for n in 0..<100 {
+                            if home.store.later(.reset(address: "x\(n)@example.com")).isErr { _ = failed.add(1) }
+                            if home.store.setFact("email-pending", "\(writer)", .some("\(n)")).isErr { _ = failed.add(1) }
+                        }
+                    }
+                }
+            }
+            for _ in 0..<2000 {
+                if rows(home.store) == "" { break }
+                tasks.sleep(milliseconds: 10)
+            }
+            stop.cancel()
+        }
+        #expect(failed.read() == 0 && rows(home.store) == "")
+        return .ok(())
+    }
+    #expect(used.isOk)
+}

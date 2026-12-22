@@ -11,6 +11,7 @@ import sql
 import sqlite
 import wisp_cluster
 import wisp_crdt
+import wisp_queue
 
 pub enum StoreError: Equatable, Debug {
     case database(sql.SqlError)
@@ -85,11 +86,16 @@ impl Store {
         let secret = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
         // Names this server among others, and stays the same when it restarts.
         let name = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
+        wisp_queue.install(pool).mapError { e in StoreError.database(e) }?
         let (own, node) = sql.withTransaction(pool, body: { db in
             let old = isOld(db)?
             if old { setAside(db)? }
             _ = db.execBatch(schema + projectionSchema + factSchema + journalSchema)?
-            if part.renamed { _ = sql.exec(db, "DELETE FROM settings WHERE name = 'node'")? }
+            if part.renamed {
+                _ = sql.exec(db, "DELETE FROM settings WHERE name = 'node'")?
+                // The server this was copied from sends those letters.
+                _ = sql.exec(db, "DELETE FROM wisp_jobs")?
+            }
             for (key, value) in [("secret", secret), ("node", name)] {
                 _ = sql.exec(db, "INSERT OR IGNORE INTO settings (name, value) VALUES (?, ?)", params: [.text(key), .text(value)])?
             }

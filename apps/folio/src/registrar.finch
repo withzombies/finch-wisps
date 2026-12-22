@@ -12,6 +12,7 @@
 //   email-pending  account id          links sent to confirm an address
 //   reset          account id          links sent to choose a new password
 //   invite         document/invitation see invitations.finch
+//   invite-link    document/invitation see invitations.finch
 
 import crypto
 import json
@@ -40,6 +41,7 @@ struct EmailFact: Encode, Decode {
 /// so a new password makes every older link useless. That includes a link to
 /// confirm an address: whoever knew the old password may have asked for it.
 struct Ticket: Encode, Decode {
+    /// Empty until the letter is sent, and then no link fits.
     let hash: String
     let address: String
     let seal: String
@@ -82,13 +84,26 @@ impl Registrar {
         return .ok(live.last.map { ticket in ticket.address })
     }
 
-    /// Issue a link that proves someone reads mail at `address`. It says nothing
+    /// Queue a letter that proves someone reads mail at `address`. It says nothing
     /// about whether another account has the address. Only its reader learns that.
     /// `proven` is the account's seal when its password was checked.
-    func askToConfirm(_ address: String, for person: Person, proven: String) -> Result<Issued, TicketError> {
+    func askToConfirm(_ address: String, for person: Person, proven: String) -> Result<Void, TicketError> {
         self.unchanged(person.id, since: proven)?
         let earlier = (stored(self.tickets("email-pending", person.id))?).filter { ticket in ticket.address == address }
-        return stored(self.issue("email-pending", person, address, lasting: confirmMs, earlier: earlier))
+        let waiting = Ticket(hash: "", address: address, seal: proven, expires: self.store.now() + confirmMs)
+        return stored(self.store.setFact(
+            "email-pending", person.id, .some(stored(asText(earlier, waiting))?), then: .confirm(account: person.id, address: address)
+        ))
+    }
+
+    /// The link for that letter. Nil when the address is no longer wanted, or
+    /// was asked for before a change of password.
+    func confirmationLink(for account: String, at address: String) -> Result<Issued?, StoreError> {
+        let seal = self.store.seal(of: account)?
+        let asked = (self.tickets("email-pending", account)?).filter { ticket in ticket.address == address }
+        guard asked.contains(where: { ticket in ticket.seal == seal }), let person = self.store.person(id: account)? else { return .ok(nil) }
+        let sent = asked.filter { ticket in !ticket.hash.isEmpty }
+        return .ok(.some(self.issue("email-pending", person, address, lasting: confirmMs, earlier: sent)?))
     }
 
     /// Make the address in the link the account's own.
@@ -205,9 +220,7 @@ impl Registrar {
     func issue(_ kind: String, _ person: Person, _ address: String, lasting: Int, earlier: [Ticket]) -> Result<Issued, StoreError> {
         let secret = crypto.randomHex(32).mapError { _ in StoreError.entropy }?
         let ticket = Ticket(hash: tokenHash(secret), address: address, seal: self.store.seal(of: person.id)?, expires: self.store.now() + lasting)
-        let tickets = Tickets(all: earlier.suffix(liveTickets - 1).appending(ticket))
-        let text = json.encode(tickets).mapError { _ in StoreError.corrupt(kind) }?
-        self.store.setFact(kind, person.id, .some(text))?
+        self.store.setFact(kind, person.id, .some(asText(earlier, ticket)?))?
         return .ok(Issued(person: person, address: address, token: person.id + "." + secret))
     }
 
@@ -223,4 +236,8 @@ impl Registrar {
         }
         return .ok((person, ticket))
     }
+}
+
+func asText(_ earlier: [Ticket], _ newest: Ticket) -> Result<String, StoreError> {
+    json.encode(Tickets(all: earlier.suffix(liveTickets - 1).appending(newest))).mapError { _ in StoreError.corrupt("tickets") }
 }

@@ -5,10 +5,24 @@ func proven(_ server: Machine, _ person: Person, _ password: String = "correct h
     server.store.provenPassword(of: person.id, password).unwrapOr("")
 }
 
+// Ask for a letter, and make its link as the queue would.
+func confirmation(_ server: Machine, _ person: Person, _ address: String) -> Issued {
+    let desk = Registrar.over(server.store)
+    #expect(desk.askToConfirm(address, for: person, proven: proven(server, person)).isOk)
+    return must(must(desk.confirmationLink(for: person.id, at: address).ok()))
+}
+
+func invitation(_ server: Machine, _ address: String, _ scene: Scene) -> String {
+    let desk = Registrar.over(server.store)
+    #expect(desk.invite(address, to: scene.id, as: .editor, by: scene.ada) == .ok(true))
+    let made = must(must(desk.invitations(to: scene.id).ok()).first(where: { each in each.address == address }))
+    return must(must(desk.invitationLink(made.id, to: scene.id).ok())).token
+}
+
 /// Give `person` a confirmed address.
 func addressed(_ server: Machine, _ person: Person, _ address: String) {
     let desk = Registrar.over(server.store)
-    let issued = must(desk.askToConfirm(address, for: person, proven: proven(server, person)).ok())
+    let issued = confirmation(server, person, address)
     #expect(desk.confirm(issued.token).isOk)
 }
 
@@ -17,7 +31,7 @@ func aNewPasswordEndsSessionsAndLinksEverywhere() {
     let (north, south) = twoServers()
     let scene = shared(north, south)
     let ada = scene.ada
-    let link = must(Registrar.over(south.store).askToConfirm("ada@example.com", for: ada, proven: proven(south, ada)).ok())
+    let link = confirmation(south, ada, "ada@example.com")
     #expect(Registrar.over(south.store).confirm(link.token).isOk)
     exchange(north, south)
     // The link was used on the other server, and the address is known here.
@@ -92,8 +106,8 @@ func aFreedNameGoesToWhoeverWaitedForIt() {
 func anInvitationUsedOnOneServerIsUsedOnAll() {
     let (north, south) = twoServers()
     let scene = shared(north, south)
-    let token = must(must(Registrar.over(north.store).invite("sam@example.com", to: scene.id, as: .editor, by: scene.ada).ok()))
-    let other = must(must(Registrar.over(north.store).invite("eve@example.com", to: scene.id, as: .editor, by: scene.ada).ok()))
+    let token = invitation(north, "sam@example.com", scene)
+    let other = invitation(north, "eve@example.com", scene)
     exchange(north, south)
     let sam = person(south.store, "sam")
     #expect(Registrar.over(south.store).accept(token, as: sam).isOk)

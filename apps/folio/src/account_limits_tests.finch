@@ -146,7 +146,7 @@ func aDocumentHasAFixedNumberOfOpenInvitations() {
     let ada = person(store, "ada")
     let id = store.createDocument(title: "x", owner: ada).unwrapOr("")
     let registrar = Registrar.over(store)
-    let invite = { (n: Int) in registrar.invite("guest\(n)@example.com", to: id, as: .viewer, by: ada).unwrapOr(nil).isSome }
+    let invite = { (n: Int) in registrar.invite("guest\(n)@example.com", to: id, as: .viewer, by: ada).unwrapOr(false) }
     for n in 0..<maxInvitations { #expect(invite(n)) }
     #expect(!invite(maxInvitations) && invite(3))
     #expect(registrar.invitations(to: id).map { all in all.count } == .ok(maxInvitations))

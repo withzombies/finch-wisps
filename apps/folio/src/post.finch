@@ -5,29 +5,27 @@
 import html
 import wisp_mail
 
-/// Everything needed to send mail: the queue, who it is from, and the address
+/// Everything needed to send mail: what sends it, who it is from, and the address
 /// that links point to. The address is configured and never taken from a
 /// request, whose `Host` header anybody can choose.
 pub struct Post {
-    pub let queue: wisp_mail.MailQueue
+    let mailer: any wisp_mail.Mailer & Send
     let from: wisp_mail.Address
     let origin: String
+    /// Where letters are written when there is no mail server.
+    let folder: wisp_mail.FolderMailer? = nil
 }
 
 impl Post {
     /// `origin` is where people reach folio, such as `https://folio.example.com`.
-    pub static func new(_ queue: wisp_mail.MailQueue, from: wisp_mail.Address, origin: String) -> Post {
-        Post(queue: queue, from: from, origin: origin)
+    pub static func new<M: wisp_mail.Mailer>(_ mailer: M, from: wisp_mail.Address, origin: String) -> Post {
+        let boxed: any wisp_mail.Mailer & Send = mailer
+        return Post(mailer: boxed, from: from, origin: origin)
     }
 
     /// The token follows a `#`. Browsers keep that part to themselves, so it does
     /// not appear in this server's log, a proxy's or a `Referer` header.
     func link(_ page: String, _ token: String) -> String { self.origin + "/" + page + "#" + token }
-
-    func send(_ letter: wisp_mail.Message, _ kind: String) -> Result<Void, wisp.Abort> {
-        if self.queue.add(letter, kind: kind) { return .ok(()) }
-        return .err(wisp.Abort.unavailable("too much mail is waiting, try again later"))
-    }
 
     func write(to address: String, _ subject: String, _ parts: [LetterPart]) -> Result<wisp_mail.Message, wisp_mail.MailError> {
         let to = wisp_mail.Address.new(address)?
@@ -55,17 +53,18 @@ impl Post {
         ])
     }
 
-    func invitation(_ token: String, to address: String, from person: Person, title: String, as role: Role) -> Result<wisp_mail.Message, wisp_mail.MailError> {
-        let who = quotable(person.display) ?? quotable(person.name) ?? "Someone"
-        let what = quotable(title).map { name in "the document “\(name)”" } ?? "a document"
-        let may = match role {
+    func invitation(_ found: InvitationLink) -> Result<wisp_mail.Message, wisp_mail.MailError> {
+        let names = found.from.map { person in [person.display, person.name] } ?? []
+        let who = names.compactMap { name in quotable(name) }.first ?? "Someone"
+        let what = quotable(found.title).map { name in "the document “\(name)”" } ?? "a document"
+        let may = match found.role {
             case .viewer => "read"
             case .commenter => "read and comment on"
             case _ => "edit"
         }
-        return self.write(to: address, "\(who) shared a document with you", [
+        return self.write(to: found.address, "\(who) shared a document with you", [
             .words("\(who) invites you to \(may) \(what) in Folio."),
-            .action("Open the invitation", self.link("invite", token)),
+            .action("Open the invitation", self.link("invite", found.token)),
             .words("The link is meant for you alone: whoever opens it can accept. It works once, for two weeks. You need a Folio account, which you can create on the way."),
         ])
     }
@@ -130,19 +129,3 @@ func quotable(_ text: String) -> String? {
 // An account name for a letter to somebody who may never have heard of the
 // account. Names may look like domains, which mail programs turn into links.
 func unlinked(_ name: String) -> String { name.replacing(".", with: " (dot) ") }
-
-/// Written by the queue and not by the request. The request then takes as long
-/// for an address without an account as for one with.
-struct ResetLetter {
-    let registrar: Registrar
-    let post: Post
-    let typed: String
-}
-
-impl wisp_mail.Letter for ResetLetter {
-    func compose() -> wisp_mail.Message? {
-        guard let found = self.registrar.askToReset(self.typed)
-            .ok(), let issued = found else { return nil }
-        return self.post.passwordReset(issued).ok()
-    }
-}

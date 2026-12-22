@@ -35,20 +35,25 @@ pub class Images {
     let root: fs.Root
     // Pictures that belong to a document and are not here.
     let missing: Mutex<[String]>
+    // Where they are, to delete some. Nil in memory.
+    let folder: String?
+    // Held while a picture is saved or deleted, so that one being uploaded again
+    // is not deleted at the same moment.
+    let turn: Semaphore = Semaphore(1)
 }
 
 impl Images {
     /// Keep pictures in `directory`, which is created if needed.
     pub static func open(_ directory: String) -> Result<Images, fs.FsError> {
         fs.createDirAll(directory)?
-        return .ok(Images(root: fs.openRoot(directory)?, missing: Mutex([])))
+        return .ok(Images(root: fs.openRoot(directory)?, missing: Mutex([]), folder: .some(directory)))
     }
 
     /// Pictures that last as long as this value, for tests.
     pub static func inMemory() -> Result<Images, fs.FsError> {
         let files = fs.MemFs.empty()
         files.createDirAll("/images")?
-        return .ok(Images(root: files.openRoot("/images")?, missing: Mutex([])))
+        return .ok(Images(root: files.openRoot("/images")?, missing: Mutex([]), folder: nil))
     }
 
     /// Check and keep a picture. Writing one that is already here is fine.
@@ -59,7 +64,11 @@ impl Images {
             return .err(.tooManyPixels)
         }
         let name = hash.sha256Hex(data)
-        self.root.atomicWriteBytes(name, data).mapError { e in ImageError.storage(e) }?
+        self.turn.withPermit { () -> Result<Void, ImageError> in
+            self.root.atomicWriteBytes(name, data).mapError { e in ImageError.storage(e) }?
+            // It is wanted again. See tidying.finch.
+            return self.unmark(name).mapError { e in ImageError.storage(e) }
+        }?
         self.missing.withLock { names in (names.filter { each in each != name }, ()) }
         return .ok(StoredImage(hash: name, shape: shape))
     }

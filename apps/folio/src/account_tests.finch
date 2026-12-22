@@ -8,21 +8,21 @@ struct Site {
     let store: Store
     let library: Library
     let mail: wisp_mail.MemoryMailer
-    let queue: wisp_mail.MailQueue
+    let caretaker: Caretaker
 }
 
 impl Site {
     static func new(proxies: wisp.TrustedProxies? = nil) -> Site? {
         let mail = wisp_mail.MemoryMailer.new()
-        let queue = wisp_mail.MailQueue.new(mail)
         let assets = Assets(page: "page", script: "", editor: "", style: "")
         guard let store = Store.open(":memory:").ok(),
         let from = wisp_mail.Address.new("folio@example.com").ok() else { return nil }
-        let post = Post.new(queue, from: from, origin: "https://folio.example.com")
+        let post = Post.new(mail, from: from, origin: "https://folio.example.com")
         let library = Library.over(store)
-        let kernel = app(library, store: store, assets: assets, secure: false, post: post, proxies: proxies)
+        let caretaker = Caretaker.new(store, post)
+        let kernel = app(library, store: store, assets: assets, secure: false, caretaker: caretaker, proxies: proxies)
         guard let kernel = kernel.ok() else { return nil }
-        return .some(Site(kernel: kernel, store: store, library: library, mail: mail, queue: queue))
+        return .some(Site(kernel: kernel, store: store, library: library, mail: mail, caretaker: caretaker))
     }
 
     func stranger() -> Browser { Browser(kernel: self.kernel, cookie: "") }
@@ -43,9 +43,10 @@ impl Site {
             #expect(false)
             return
         }
-        par let running = site.queue.run()
+        let stop = tasks.Cancellation()
+        par let running = site.caretaker.run(until: stop, pollMs: 2)
         body(site)
-        site.queue.close()
+        stop.cancel()
         _ = running
     }
 

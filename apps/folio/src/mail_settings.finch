@@ -77,10 +77,10 @@ impl MailSettings {
         if !self.hasServer() {
             let sender = if self.from.isEmpty { "folio@folio.invalid" } else { self.from }
             let mailer = wisp_mail.FolderMailer.new(folder).mapError { e in e.description() }?
-            return .ok(Post.new(wisp_mail.MailQueue.new(mailer), from: sentFrom(sender)?, origin: origin))
+            return .ok(Post.new(mailer, from: sentFrom(sender)?, origin: origin).copy(folder: .some(mailer)))
         }
         let mailer = wisp_mail.SmtpMailer.new(self.server(origin)?)
-        return .ok(Post.new(wisp_mail.MailQueue.new(mailer), from: sentFrom(self.from)?, origin: origin))
+        return .ok(Post.new(mailer, from: sentFrom(self.from)?, origin: origin))
     }
 
     func server(_ origin: String) -> Result<wisp_mail.SmtpServer, String> {

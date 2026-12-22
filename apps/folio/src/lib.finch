@@ -34,9 +34,9 @@ impl Assets {
 ///
 /// `proxies` says which proxies may name the visitor. Nil when there are none.
 pub func app(
-    _ library: Library, store: Store, assets: Assets, secure: Bool, post: Post, proxies: wisp.TrustedProxies?
+    _ library: Library, store: Store, assets: Assets, secure: Bool, caretaker: Caretaker, proxies: wisp.TrustedProxies?
 ) -> Result<wisp.Kernel, http.HttpError> {
-    let kernel = wisp.Kernel.new(routes(library, store: store, assets: assets, secure: secure, post: post))?
+    let kernel = wisp.Kernel.new(routes(library, store: store, assets: assets, secure: secure, caretaker: caretaker))?
     let headers = wisp.SecurityHeaders.new()
     let observed = kernel.use(wisp.RequestId.new()).use(wisp.AccessLog.new())
     return .ok((if let proxies { observed.use(proxies) } else { observed })
@@ -45,17 +45,16 @@ pub func app(
             .use(wisp.ETag.new()))
 }
 
-/// An application whose mail goes nowhere, for tests that do not look at it.
+/// An application whose mail is never sent, for tests that do not look at it.
 pub func app(_ library: Library, store: Store, assets: Assets, secure: Bool) -> Result<wisp.Kernel, http.HttpError> {
-    let queue = wisp_mail.MailQueue.new(wisp_mail.MemoryMailer.new())
     let from = wisp_mail.Address.new("folio@folio.invalid").mapError { _ in http.HttpError.protocolError("bad sender") }?
-    let post = Post.new(queue, from: from, origin: "http://localhost")
-    return app(library, store: store, assets: assets, secure: secure, post: post, proxies: nil)
+    let post = Post.new(wisp_mail.MemoryMailer.new(), from: from, origin: "http://localhost")
+    return app(library, store: store, assets: assets, secure: secure, caretaker: Caretaker.new(store, post), proxies: nil)
 }
 
 /// `secure` marks cookies for HTTPS only. Set it whenever a proxy adds TLS.
-pub func routes(_ library: Library, store: Store, assets: Assets, secure: Bool, post: Post) -> wisp.Routes {
-    let desk = Desk.new(library, store, post, secure: secure)
+pub func routes(_ library: Library, store: Store, assets: Assets, secure: Bool, caretaker: Caretaker) -> wisp.Routes {
+    let desk = Desk.new(library, store, caretaker, secure: secure)
     // New files make a new worker, which is how browsers learn of them.
     let digest = hash.sha256Hex((assets.page + assets.script + assets.editor + assets.style).utf8.toArray())
     let worker = assets.worker.replacing("VERSION", with: digest.prefix(16))

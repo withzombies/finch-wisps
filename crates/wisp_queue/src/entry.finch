@@ -53,6 +53,11 @@ impl wisp_orm.Model for Beat {
     static func key() -> String { "name" }
 }
 
+/// Make the tables, for a program that has no migrations of its own.
+pub func install<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    wisp_orm.Migrator.new([migration()]).run(db).map { _ in () }
+}
+
 /// The tables that queues need. Put it among the migrations of the program.
 pub func migration() -> wisp_orm.Migration {
     let column = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.Column in wisp_orm.Column.of(name, kind) }

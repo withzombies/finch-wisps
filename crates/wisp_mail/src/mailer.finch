@@ -3,6 +3,7 @@
 
 import fs
 import path
+import strings
 
 /// Sends messages, and returns once somebody else is responsible for each.
 /// That can take many seconds, so put a `MailQueue` between it and a request.
@@ -48,7 +49,32 @@ impl FolderMailer {
         }
         return .ok(FolderMailer(folder: folder))
     }
+
+    /// Delete letters written before `ms`, in milliseconds since 1970, and
+    /// answer with how many. Files that this mailer did not name stay.
+    pub func forget(before ms: Int) -> Result<Int, MailError> {
+        var count = 0
+        let entries = fs.readDir(self.folder).mapError { e in MailError.storage(e.description()) }?
+        for entry in entries {
+            guard entry.kind == .file, let written = writtenAt(entry.name), written < ms else { continue }
+            fs.removeFile(entry.path).mapError { e in MailError.storage(e.description()) }?
+            count += 1
+        }
+        return .ok(count)
+    }
 }
+
+// From a name such as 1797847620000-1a2b3c4d.eml. A .part was never finished.
+func writtenAt(_ name: String) -> Int? {
+    let parts = name.split(separator: ".")
+    if parts.count != 2 || (parts[1] != "eml" && parts[1] != "part") { return nil }
+    let names = parts[0].split(separator: "-")
+    if names.count != 2 || names[1].utf8.count != 8 || !names[1].utf8.toArray()
+        .allSatisfy({ byte in isHexDigit(byte) }) { return nil }
+    return strings.parseInt(names[0]).ok()
+}
+
+func isHexDigit(_ byte: UInt8) -> Bool { (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102) }
 
 impl Mailer for FolderMailer {
     func send(_ message: Message) -> Result<Void, MailError> {

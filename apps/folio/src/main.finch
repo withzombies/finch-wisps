@@ -5,6 +5,7 @@ import folio
 import fs
 import http
 import process
+import tasks
 import wisp
 
 func main() -> Result<Void, String> {
@@ -43,17 +44,19 @@ func main() -> Result<Void, String> {
     let named = options.string("mail-folder")
     let folder = if named.isEmpty { options.string("database") + "-mail" } else { named }
     let post = settings.post(folder: folder, fallback: here)?
+    let caretaker = folio.Caretaker.new(app.store, post)
     let kernel = folio.app(
         app.library, store: app.store, assets: assets, secure: options.bool("secure-cookies"),
-        post: post, proxies: proxies(options.string("trusted-proxies"))?
+        caretaker: caretaker, proxies: proxies(options.string("trusted-proxies"))?
     ).mapError { e in e.description() }?
     print("folio is at \(here)/")
     if !settings.hasServer() { print("no mail server is configured, so letters are saved in \(folder) and not sent") }
     if let address = cluster.address { print("other servers reach \(app.store.journal.node) at \(address)") }
     return withScope { scope in
-        scope.spawn { post.queue.run() }
+        let stop = tasks.Cancellation()
+        scope.spawn { caretaker.run(until: stop) }
         let result = app.serve(kernel, on: server, nodes: nodes)
-        post.queue.close()
+        stop.cancel()
         return result
     }
 }
