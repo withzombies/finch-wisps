@@ -1,0 +1,72 @@
+// Tests for the concurrency, time and body size limits.
+
+import http
+import tasks
+import wisp
+
+@Test
+func excessRequestsAreShedNotQueued() {
+    let router = routerWith(ConcurrencyLimit.new(1).retryAfter(seconds: 7)) { req in
+        if req.header("X-Slow").isSome { tasks.sleep(milliseconds: 1000) }
+        return wisp.text("ok")
+    }
+    let slow = http.Request.get("/x").withHeader("X-Slow", "1")
+    let replies = [1, 2].parMap(limit: 2) { _ in router.handle(slow) }
+    let refused = replies.filter { reply in reply.status == 503 }
+    #expect(refused.count == 1 && replies.count == 2)
+    #expect(refused.first?.headers?.get("Retry-After") == .some("7"))
+    #expect(router.handle(http.Request.get("/x")).status == 200)
+}
+
+@Test
+func permitsReturnAfterACancelledRequest() {
+    let router = wisp.Routes.new()
+        .use(Timeout.milliseconds(20))
+        .use(ConcurrencyLimit.new(1))
+        .get("/slow") { _ in
+            tasks.sleep(milliseconds: 60_000)
+            return wisp.text("late")
+        }
+        .get("/fast") { _ in wisp.text("ok") }
+        .build().ok()!
+    #expect(router.handle(http.Request.get("/slow")).status == 503)
+    #expect(router.handle(http.Request.get("/fast")).status == 200)
+}
+
+@Test
+func slowHandlersEndWithTheirCleanup() {
+    let cleaned = Counted()
+    let layer = Timeout.milliseconds(20)
+    let slow = wisp.Next.reaching { _ in
+        scoped {
+            tasks.sleep(milliseconds: 60_000)
+            return wisp.text("late")
+        } onExit: { _ = cleaned.count.add(1) }
+    }
+    let req = wisp.Request.from(http.Request.get("/x"))
+    #expect(layer.handle(req, next: slow).err()?.status == .some(503))
+    #expect(cleaned.count.read() == 1)
+}
+
+@Test
+func timeoutsPassFastRepliesAndFailuresThrough() {
+    let router = routerWith(Timeout.seconds(30)) { req in
+        #expect(tasks.remainingMilliseconds().isSome)
+        if req.method() == .post { return .err(wisp.Abort.conflict("taken")) }
+        return wisp.text("ok")
+    }
+    #expect(router.handle(http.Request.get("/x")).status == 200)
+    #expect(router.handle(http.Request.post("/x")).status == 409)
+}
+
+@Test(arguments: [(10, 200), (11, 413)])
+func largeBodiesAreRefused(_ size: Int, _ status: Int) {
+    let router = routerWith(BodyLimit.bytes(10)) { _ in wisp.text("ok") }
+    #expect(router.handle(http.Request.post("/x").withText("a".repeating(size))).status == status)
+}
+
+@Test
+func declaredLengthsCountTowardsTheBodyLimit() {
+    let router = routerWith(BodyLimit.kilobytes(1)) { _ in wisp.text("ok") }
+    #expect(router.handle(http.Request.post("/x").withHeader("Content-Length", "2000")).status == 413)
+}

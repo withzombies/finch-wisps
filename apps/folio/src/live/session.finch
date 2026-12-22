@@ -1,0 +1,117 @@
+// One browser connection. This task receives. A child task sends, fed by the
+// outbox, so an editor on a slow network delays nobody but itself.
+
+import folio.model
+import folio.storage
+import json
+import websocket
+import wisp
+import wisp_crdt
+
+/// Messages an editor may fall behind by before it is dropped. It reconnects
+/// and asks for what it missed.
+let outboxLimit = 1000
+
+pub let connections = Atomic(0)
+
+/// Run a conversation until either side ends it.
+pub func converse(
+    _ channel: websocket.Connection,
+    on document: Document,
+    store: storage.Store,
+    person: model.Person,
+    session: String
+) -> Result<Void, websocket.WebSocketError> {
+    let opening = channel.receive()?
+    guard case let .text(text) = opening, let hello = readHello(text) else {
+        return refuse(channel, "expected a hello message")
+    }
+    var identity = hello.identity
+    if let known = hello.identity {
+        if !store.owns(known, person) { return refuse(channel, "unknown identity") }
+    } else {
+        identity = store.newIdentity(for: person).ok()
+    }
+    guard let identity else { return refuse(channel, "cannot create an identity") }
+
+    let peer = Peer(identity: identity, person: person, outbox: wisp.Outbox<ServerMessage>.new(limit: outboxLimit), connection: connections.add(1))
+    let sender = channel.sender()?
+    let outbox = peer.outbox
+    if !document.join(peer, having: hello.version, void: hello.void) { return refuse(channel, "you do not have access to this document") }
+    // The session was checked when the socket opened, and it may have ended while
+    // this was waiting for a hello. From here on `disconnect` finds the peer.
+    if store.person(forSession: session).unwrapOr(nil)?.id != .some(person.id) {
+        document.leave(peer)
+        return refuse(channel, "you have been signed out")
+    }
+    par let delivered = deliver(outbox, to: sender)
+    let result = receiveEdits(channel, document, peer)
+    document.leave(peer)
+    // Let the last messages, such as a refusal, go out before the socket closes.
+    outbox.close()
+    _ = delivered
+    return result
+}
+
+func receiveEdits(_ channel: websocket.Connection, _ document: Document, _ peer: Peer) -> Result<Void, websocket.WebSocketError> {
+    while true {
+        guard case let .text(text) = channel.receive()? else { return .ok(()) }
+        if text.utf8.count > maxEditBytes {
+            _ = peer.outbox.push(.refused(reason: "that change is too large"))
+            return .ok(())
+        }
+        let message: Result<ClientMessage, JsonError> = json.decode(text)
+        if case let .ok(.point(anchor, head)) = message {
+            document.point(peer, anchor: anchor, head: head)
+            continue
+        }
+        guard case let .ok(.edit(operations)) = message else {
+            _ = peer.outbox.push(.refused(reason: "expected an edit message"))
+            return .ok(())
+        }
+        if case let .err(error) = document.edit(operations, from: peer) {
+            _ = peer.outbox.push(.refused(reason: describe(error)))
+            return .ok(())
+        }
+    }
+    return .ok(())
+}
+
+func deliver(_ outbox: wisp.Outbox<ServerMessage>, to sender: websocket.Sender) -> Int {
+    var sent = 0
+    while let batch = outbox.next() {
+        for message in batch {
+            guard let text = json.encode(message).ok() else { continue }
+            if sender.send(text).isErr { return sent }
+            sent += 1
+        }
+    }
+    // Reached when the conversation is over or the editor fell too far behind.
+    _ = sender.requestClose()
+    return sent
+}
+
+func refuse(_ channel: websocket.Connection, _ reason: String) -> Result<Void, websocket.WebSocketError> {
+    channel.send(json.encode(ServerMessage.refused(reason: reason)).unwrapOr(""))
+}
+
+struct Greeting {
+    let identity: model.Identity?
+    let version: wisp_crdt.Version
+    let void: [EditId]
+}
+
+func readHello(_ text: String) -> Greeting? {
+    let message: Result<ClientMessage, JsonError> = json.decode(text)
+    guard case let .ok(.hello(identity, version, void)) = message else { return nil }
+    return .some(Greeting(identity: identity, version: version, void: void))
+}
+
+pub func describe(_ error: EditError) -> String {
+    match error {
+        case .notPresent => "you are no longer connected to this document"
+        case .forbidden => "you may not make that change"
+        case .refused(_) => "that edit does not fit this document"
+        case .unsaved(_) => "the edit could not be saved"
+    }
+}

@@ -5,7 +5,10 @@
 // "ada" with the password "correct horse".
 
 import cli
-import folio
+import folio.live
+import folio.model
+import folio.past
+import folio.storage
 import wisp
 import wisp_crdt
 
@@ -18,7 +21,7 @@ func main() -> Result<Void, String> {
         .flag(cli.Flag.bool("open", help: "also time opening it to write, which replays the log"))
         .parseProcess()
         .mapError { e in e.message() }?
-    let store = folio.Store.open(options.string("database")).mapError { e in f"cannot open the database: {e!r}" }?
+    let store = storage.Store.open(options.string("database")).mapError { e in f"cannot open the database: {e!r}" }?
     let ada = store.signUp(name: "ada", display: "Ada", password: "correct horse").mapError { e in f"cannot sign up: {e!r}" }?
     let id = store.createDocument(title: "Long", owner: ada).mapError { e in f"cannot create a document: {e!r}" }?
     var sites: [String] = []
@@ -28,47 +31,47 @@ func main() -> Result<Void, String> {
     let loaded = store.append(log, by: ada.id, to: id).mapError { e in f"cannot save: {e!r}" }?
     print(f"/d/{id} has {log.count} operations")
 
-    var began = folio.now()
+    var began = model.now()
     _ = store.load(id).mapError { e in f"cannot load: {e!r}" }?
-    print(f"read from the database in {folio.now() - began} ms")
-    began = folio.now()
-    let history = folio.History(log: loaded, people: [:])
-    print(f"{folio.revisions(history).count} revisions in {folio.now() - began} ms")
-    began = folio.now()
-    let chronicle = folio.Chronicle.of(loaded)
-    print(f"laid out in {folio.now() - began} ms")
+    print(f"read from the database in {model.now() - began} ms")
+    began = model.now()
+    let history = past.History(log: loaded, people: [:])
+    print(f"{past.revisions(history).count} revisions in {model.now() - began} ms")
+    began = model.now()
+    let chronicle = past.Chronicle.of(loaded)
+    print(f"laid out in {model.now() - began} ms")
     for part in [4, 2, 1] {
-        began = folio.now()
+        began = model.now()
         let version = versionOf(loaded.prefix(loaded.count / part))
         let base = versionOf(loaded.prefix(loaded.count / part - loaded.count / 10))
         let shown = chronicle.compare(version, with: .some(base), [:])
-        print(f"version at 1/{part} compared in {folio.now() - began} ms, {shown.passages.count} passages")
+        print(f"version at 1/{part} compared in {model.now() - began} ms, {shown.passages.count} passages")
     }
     if options.bool("open") {
-        began = folio.now()
-        let open = folio.Library.over(store).document(id).mapError { e in f"cannot open: {e!r}" }?
-        print(f"opened in {folio.now() - began} ms, {open.contents().utf8.count} bytes")
-        began = folio.now()
+        began = model.now()
+        let open = live.Library.over(store).document(id).mapError { e in f"cannot open: {e!r}" }?
+        print(f"opened in {model.now() - began} ms, {open.contents().utf8.count} bytes")
+        began = model.now()
         let runs = open.shown().runs.count
-        print(f"made ready to export in {folio.now() - began} ms, {runs} runs")
+        print(f"made ready to export in {model.now() - began} ms, {runs} runs")
         print(f"a commenter's letters took {suggested(200, in: open, store, id, after: writing)?} ms for 200")
     }
     return .ok(())
 }
 
 // Someone who may only suggest types, each letter in a message of its own.
-func suggested(_ count: Int, in document: folio.Document, _ store: folio.Store, _ id: String, after log: [wisp_crdt.Operation]) -> Result<Int, String> {
+func suggested(_ count: Int, in document: live.Document, _ store: storage.Store, _ id: String, after log: [wisp_crdt.Operation]) -> Result<Int, String> {
     let lin = store.signUp(name: "lin", display: "Lin", password: "correct horse").mapError { e in f"cannot sign up: {e!r}" }?
     store.share(id, with: lin, as: .some(.commenter)).mapError { e in f"cannot share: {e!r}" }?
     let identity = store.newIdentity(for: lin).mapError { e in f"no identity: {e!r}" }?
-    let peer = folio.Peer(identity: identity, person: lin, outbox: wisp.Outbox<folio.ServerMessage>.new(limit: 1000), connection: 1)
+    let peer = live.Peer(identity: identity, person: lin, outbox: wisp.Outbox<live.ServerMessage>.new(limit: 1000), connection: 1)
     var seen: [String: Int] = [:]
     for op in log { seen[op.site] = op.seq }
     if !document.join(peer, having: wisp_crdt.Version(seen: seen)) { return .err("cannot join") }
     let site = identity.site
     let first = log.count * 2 + 10_000
     let name = f"suggest-insert:{site}-1"
-    let began = folio.now()
+    let began = model.now()
     for n in 0..<count {
         let place = wisp_crdt.CharId(counter: first + n * 2, site: site)
         let before: wisp_crdt.CharId? = if n == 0 {
@@ -84,10 +87,10 @@ func suggested(_ count: Int, in document: folio.Document, _ store: folio.Store, 
         ]
         document.edit(edits, from: peer).mapError { e in f"refused: {e!r}" }?
     }
-    return .ok(folio.now() - began)
+    return .ok(model.now() - began)
 }
 
-func versionOf(_ log: [folio.Saved]) -> wisp_crdt.Version {
+func versionOf(_ log: [model.Saved]) -> wisp_crdt.Version {
     var seen: [String: Int] = [:]
     for saved in log { seen[saved.operation.site] = saved.operation.seq }
     return wisp_crdt.Version(seen: seen)

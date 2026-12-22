@@ -1,0 +1,135 @@
+// Key rings, sealed cookies and signed links.
+
+import encoding
+import http
+import strings
+import wisp
+
+func signingSecret(_ fill: Int) -> [UInt8] {
+    var bytes: [UInt8] = []
+    for _ in 0..<32 { bytes = bytes.appending(UInt8(fill)) }
+    return bytes
+}
+
+func signingRing(_ fill: Int) -> KeyRing { KeyRing.new(signingSecret(fill)).ok()! }
+
+@Test
+func keyRingsRefuseWeakKeys() {
+    #expect(KeyRing.new([1, 2, 3]).err() == .some(.tooShort(3)))
+    #expect(KeyRing.parse("").err() == .some(.tooShort(0)))
+    #expect(KeyRing.parse("not base64!").err() == .some(.malformed))
+    let pair = encoding.encodeBase64(signingSecret(2)) + ", " + encoding.encodeBase64(signingSecret(1))
+    #expect(KeyRing.parse(pair).ok()?.keys?.count == .some(2))
+}
+
+@Test
+func signedCookiesRoundTripAndResistChanges() {
+    let cookies = SignedCookies.new(signingRing(1)).withClock(sessionClock(1000))
+    let reply = cookies.attach(wisp.Cookie(name: "theme", value: "dark; é", maxAgeSeconds: .some(60)), to: wisp.noContent())
+    #expect(setCookie(reply).contains("; HttpOnly; Secure;"))
+    let req = following(reply)
+    #expect(cookies.read("theme", from: req) == .some("dark; é"))
+    #expect(cookies.withClock(sessionClock(1060)).read("theme", from: req).isNone)
+
+    let raw = req.cookie("theme") ?? ""
+    for forged in [raw.replacing("1060", with: "9999"), raw.dropLast(1), "", ".", "1060.eA", raw + "A"] {
+        #expect(cookies.read("theme", from: cookieRequest("theme", forged)).isNone)
+    }
+    // A value signed for one cookie does not work in another.
+    #expect(cookies.read("role", from: cookieRequest("role", raw)).isNone)
+}
+
+func cookieRequest(_ name: String, _ value: String) -> wisp.Request {
+    wisp.Request.from(http.Request.get("/").withHeader("Cookie", name + "=" + value))
+}
+
+@Test
+func encryptedCookiesHideTheirValue() {
+    let cookies = EncryptedCookies.new(signingRing(1)).withClock(sessionClock(1000))
+    let reply = cookies.attach(wisp.Cookie(name: "draft", value: "secret", maxAgeSeconds: .some(60)), to: wisp.noContent())
+    let req = following(reply)
+    let raw = req.cookie("draft") ?? ""
+    #expect(cookies.read("draft", from: req) == .some("secret"))
+    #expect(!raw.contains(encoding.encodeBase64UrlNoPad("secret".utf8.toArray())))
+    #expect(cookies.attach(wisp.Cookie(name: "draft", value: "secret", maxAgeSeconds: .some(60)), to: wisp.noContent()) != reply)
+    #expect(cookies.withClock(sessionClock(1060)).read("draft", from: req).isNone)
+    #expect(cookies.read("other", from: cookieRequest("other", raw)).isNone)
+    let flipped = (if raw.hasPrefix("A") { "B" } else { "A" }) + raw.dropFirst(1)
+    #expect(cookies.read("draft", from: cookieRequest("draft", flipped)).isNone)
+    #expect(cookies.read("draft", from: cookieRequest("draft", "")).isNone)
+}
+
+@Test
+func oldKeysAreAcceptedButNotUsed() {
+    let old = signingRing(1)
+    let both = KeyRing.new(signingSecret(2))
+        .ok()!
+        .accepting(signingSecret(1))
+        .ok()!
+    let new = signingRing(2)
+    let cookie = wisp.Cookie(name: "c", value: "v")
+
+    let signed = following(SignedCookies.new(old).attach(cookie, to: wisp.noContent()))
+    #expect(SignedCookies.new(both).read("c", from: signed) == .some("v"))
+    #expect(SignedCookies.new(new).read("c", from: signed).isNone)
+    let resigned = following(SignedCookies.new(both).attach(cookie, to: wisp.noContent()))
+    #expect(SignedCookies.new(new).read("c", from: resigned) == .some("v"))
+
+    let sealed = following(EncryptedCookies.new(old).attach(cookie, to: wisp.noContent()))
+    #expect(EncryptedCookies.new(both).read("c", from: sealed) == .some("v"))
+    #expect(EncryptedCookies.new(new).read("c", from: sealed).isNone)
+
+    let link = SignedUrls.new(old)
+        .sign("/f", expiresInSeconds: 60)
+        .unwrapOr("")
+    #expect(SignedUrls.new(both).verify(link, method: .get))
+    #expect(!SignedUrls.new(new).verify(link, method: .get))
+}
+
+@Test
+func unusableCookiesAreRefused() {
+    let cookies = SignedCookies.new(signingRing(1))
+    let big = wisp.Cookie(name: "big", value: strings.repeatString("x", count: 4000))
+    #expect(cookies.attach(big, to: wisp.noContent()).err()?.status == .some(500))
+    #expect(cookies.attach(wisp.Cookie(name: "a;b", value: "x"), to: wisp.noContent()).isErr)
+}
+
+@Test
+func signedLinksOpenOnlyWhatTheyName() {
+    let links = SignedUrls.new(signingRing(1)).withClock(sessionClock(1000))
+    let routes = wisp.Routes.new()
+        .use(RequireSignedUrl.new(links))
+        .get("/files/{id}", whoami)
+        .delete("/files/{id}", whoami)
+    let link = links.sign("/files/7?as=pdf", expiresInSeconds: 60).unwrapOr("")
+    #expect(link.hasPrefix("/files/7?as=pdf&expires=1060&signature="))
+    #expect(authSend(routes, http.Request.get(link)).status == 200)
+    for forged in [
+        "/files/7",
+        link.replacing("/7", with: "/8"),
+        link.replacing("pdf", with: "txt"),
+        link.replacing("1060", with: "9999"),
+        link + "&as=txt",
+        link.replacing("&signature=", with: "&expires=9999&signature="),
+    ] {
+        #expect(authSend(routes, http.Request.get(forged)).status == 403)
+    }
+    #expect(authSend(routes, http.Request.delete(link)).status == 403)
+    #expect(links.verify(link, method: .head))
+    #expect(!links.withClock(sessionClock(1060)).verify(link, method: .get))
+    #expect(links.sign("https://evil.test/", expiresInSeconds: 60).isErr)
+}
+
+@Test
+func aSignedLinkKeepsItsOwnExpiry() {
+    let links = SignedUrls.new(signingRing(1)).withClock(sessionClock(1000))
+    let link = links.sign("/f?expires=9999", expiresInSeconds: 60).unwrapOr("")
+    #expect(links.verify(link, method: .get))
+    #expect(!links.withClock(sessionClock(1060)).verify(link, method: .get))
+}
+
+@Test
+func eachPurposeHasItsOwnKey() {
+    let key = signingRing(1).keys[0]
+    #expect(key.cookieMac != key.urlMac && key.cookieMac != signingSecret(1) && key.urlMac != signingSecret(1))
+}

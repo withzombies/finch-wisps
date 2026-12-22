@@ -1,0 +1,97 @@
+// What people in the simulation write: text, looks, comments, pictures, table
+// cells and suggestions, and which of it should count in the end.
+
+import folio.live
+import folio.model
+import wisp_crdt
+
+impl Simulation {
+    /// Something for a person with this role to do next.
+    func writes(_ tab: Tab, _ role: model.Role) -> (wisp_crdt.Text, [wisp_crdt.Operation]) {
+        let site = tab.text.site
+        let at = self.chance.roll(tab.text.count() + 1)
+        let letter = ["a", "b", "\n", "🐦", "xyz"][self.chance.roll(5)]
+        let kind = self.chance.roll(12)
+        if !role.includes(.editor) || kind >= 10 { return self.suggests(tab, letter, at, canAccept: role.includes(.editor)) }
+        // Their own comment, or a change to one from another of their tabs.
+        let mine = tab.text.entries(prefix: "comment/").filter { entry in self.sites[model.recordSite(entry.key, nil) ?? ""] == .some(tab.person.id) }
+        let comment = mine.first.map { entry in entry.key } ?? f"comment/t/{site}/1"
+        if kind == 9 {
+            let (with, insertion) = tab.text.insert(model.imageScalar, at: at)
+            let (text, mark) = with.format(at: at, count: 1, "image", .some("a".repeating(64) + "-4x4"), grows: false)
+            return (text, [insertion, mark])
+        }
+        let (text, op) = match kind {
+            case 8 => tab.text.put(comment, .some(f"{self.chance.roll(100)}"))
+            case 7 => tab.text.put(f"table/t/gone/r{self.chance.roll(3)}", if self.chance.roll(2) == 0 {
+                nil
+            } else {
+                .some("yes")
+            })
+            case 0 => tab.text.put("title", .some(f"Plan {self.chance.roll(100)}"))
+            case 1 => tab.text.format(at: at, count: 3, "bold", .some("on"), grows: true)
+            case 2 => tab.text.delete(at: at, count: 1 + self.chance.roll(4))
+            case _ => tab.text.insert(letter, at: at)
+        }
+        return (text, [op])
+    }
+
+    func suggests(_ tab: Tab, _ letter: String, _ at: Int, canAccept: Bool) -> (wisp_crdt.Text, [wisp_crdt.Operation]) {
+        let site = tab.text.site
+        let name = f"{site}-{tab.made + 1}"
+        let kind = self.chance.roll(6)
+        if kind == 0 {
+            let (text, op) = tab.text.format(at: at, count: 2, "suggest-delete:" + name, .some("1"), grows: false)
+            return if model.claim(op.change).isSome { (text, [op]) } else { (tab.text, []) }
+        }
+        if kind < 3 {
+            // Settle a proposal: theirs by taking it back, anyone's by accepting.
+            var place = 0
+            for run in tab.text.rendered().runs {
+                let size = run.text.scalars.toArray().count
+                for name in run.attributes.keys().sorted() {
+                    if !name.hasPrefix(model.insertPrefix) || model.suggester(name) != .some(run.site) { continue }
+                    let (text, op) = if canAccept {
+                        tab.text.format(at: place, count: size, name, nil, grows: false)
+                    } else {
+                        tab.text.delete(at: place, count: size)
+                    }
+                    if canAccept || run.site == site { return (text, [op]) }
+                }
+                place += size
+            }
+        }
+        let (with, insertion) = tab.text.insert(letter, at: at)
+        let size = letter.scalars.toArray().count
+        let (text, mark) = with.format(at: at, count: size, model.insertPrefix + name, .some("1"), grows: false)
+        for op in [insertion, mark] { self.proposals[live.EditId(site: site, seq: op.seq)] = true }
+        if letter != "\n" || self.chance.roll(2) == 0 { return (text, [insertion, mark]) }
+        // A proposed paragraph in a table.
+        let (inside, cell) = text.format(at: at, count: 1, "cell", .some(f"t/r{self.chance.roll(3)}/c1"), grows: false)
+        self.proposals[live.EditId(site: site, seq: cell.seq)] = true
+        return (inside, [insertion, mark, cell])
+    }
+
+    /// Note whether an edit should count, going by what its author could do when
+    /// the first server accepted it.
+    func judge(_ op: wisp_crdt.Operation, by person: model.Person) {
+        let id = live.EditId(site: op.site, seq: op.seq)
+        let role = self.roles[person.id]
+        let entry = model.Entry.of(op, by: person.id, as: role)
+        if !entry.isConditional {
+            self.expected[id] = role.map { role in model.allows(role, op.change) } ?? false
+            return
+        }
+        let isProposal = self.proposals[id].isSome
+        match op.change {
+            case .insert(_, _, _) => { self.expected[id] = isProposal }
+            case let .mark(_, _, _, name, _) if isProposal || model.isSuggestion(name) => { self.expected[id] = true }
+            case _ => { self.open[id] = true }
+        }
+    }
+
+    func foresaw(_ saved: model.Saved) -> Bool {
+        let id = live.editId(saved)
+        return self.open[id].isSome || self.expected[id] == .some(!saved.operation.void)
+    }
+}

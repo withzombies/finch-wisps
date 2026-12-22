@@ -1,0 +1,73 @@
+// Grouping edits into revisions and steps, and handing over unsent edits.
+
+import folio.live
+import folio.model
+import folio.past
+import folio.storage
+import wisp_crdt
+
+func at(_ site: String, _ seq: Int, _ minute: Int, _ key: String = "title", ms: Int = 0) -> model.Saved {
+    let id = wisp_crdt.CharId(counter: seq, site: site)
+    return logged(wisp_crdt.Operation(site: site, seq: seq, change: .put(id: id, key: key, value: .some("x"))), at: minute * 60_000 + ms)
+}
+
+@Test
+func revisionsEndAtPausesAndHandovers() {
+    let ada = model.Person(id: "1", name: "ada", display: "Ada")
+    let lin = model.Person(id: "2", name: "lin", display: "Lin")
+    let people = ["a": ada, "b": lin, "a2": ada]
+    let log = [
+        at("a", 1, 0), at("a", 2, 5),
+        // Ada from another tab is still Ada.
+        at("a2", 1, 7),
+        at("a2", 2, 8, "comment/t/a2/1"),
+        at("b", 1, 9),
+        at("a", 3, 9, ms: 900),
+        at("a", 4, 30)
+    ]
+    let history = past.History(log: log, people: people)
+    let found = past.revisions(history)
+    #expect(found.map { each in each.seen } == [["a": 2, "a2": 1], ["a2": 2, "b": 1, "a": 3], ["a": 4]])
+    #expect(found.map { each in each.people.count } == [1, 2, 1])
+    let (first, second) = (wisp_crdt.Version(seen: ["a": 2, "a2": 1]), wisp_crdt.Version(seen: ["a": 3, "a2": 2, "b": 1]))
+    #expect(past.steps(history, from: first, to: second).map { each in each.seen } == [["a2": 2, "b": 1], ["a": 3]])
+    #expect(past.steps(history, from: second, to: first).isEmpty)
+}
+
+@Test
+func namingAVersionIsNotAComment() {
+    let named = wisp_crdt.Change.put(
+        id: wisp_crdt.CharId(counter: 1, site: "a"),
+        key: "version/1",
+        value: .some(#"{"name":"Final","at":1,"seen":{"a":1}}"#)
+    )
+    #expect(past.summary(named, past.Proposals(made: [], accepted: [])) == ("named", "Final"))
+    #expect(model.permits(.editor, named, ownSites: []) && !model.permits(.commenter, named, ownSites: ["a"]))
+    #expect(past.versionName("{") == "")
+}
+
+@Test
+func unsentEditsAreHandedOver() {
+    guard let store = storage.Store.open(":memory:").ok() else {
+        #expect(false)
+        return
+    }
+    let owner = person(store, "ada")
+    let guest = person(store, "lin")
+    let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")
+    guard let document = live.Library.over(store).document(id).ok(), let mine = store.newIdentity(for: owner).ok() else {
+        #expect(false)
+        return
+    }
+    let watching = enter(document, store, owner)
+    _ = watching.outbox.next()
+    let (first, op) = wisp_crdt.Text.empty(site: mine.site).insert("left behind", at: 0)
+    let (_, more) = first.insert("!", at: 11)
+    #expect(document.deliver([more], as: [mine.site], from: owner).isErr)
+    #expect(document.deliver([op], as: ["another"], from: owner).isErr)
+    #expect(document.deliver([op], as: [mine.site], from: guest) == .err(.forbidden))
+    for _ in 0..<2 { #expect(document.deliver([op, more], as: [mine.site], from: owner).isOk) }
+    #expect(document.contents() == "left behind!")
+    #expect(document.history().people[mine.site] == .some(owner))
+    #expect(watching.outbox.next().map { all in all.first == .some(.edit(operations: [op, more])) } == .some(true))
+}

@@ -1,3 +1,5 @@
+import sql
+
 @Test
 func databaseErrorsDoNotLeak() {
     let taken: Result<Int, sql.SqlError> = .err(.constraint("UNIQUE constraint failed: users.email"))

@@ -1,0 +1,198 @@
+// JSON Web Tokens: statements about a caller that a service can check without
+// a lookup. A token cannot be withdrawn before it expires, so keep lifetimes
+// short and prefer `Sessions` for browsers.
+//
+// ```finch,ignore
+// let key = auth.JwtKey.hs256(secret)?
+// let issuer = auth.JwtIssuer.new(key).withIssuer("https://id.example").withAudience("birds")
+// let verifier = auth.JwtVerifier.new(key).withIssuer("https://id.example").withAudience("birds")
+// let token = issuer.issue(for: user)?
+// let routes = wisp.Routes.new().use(auth.Authenticate.using(auth.BearerAuth.new(verifier)))
+// ```
+
+import datetime
+import encoding
+import json
+import wisp
+
+struct JwtHeader: Encode {
+    let alg: String
+    let typ: String
+}
+
+struct JwtNamedHeader: Encode {
+    let alg: String
+    let typ: String
+    let kid: String
+}
+
+struct JwtReceivedHeader: Decode {
+    let alg: String
+    let kid: String? = nil
+    let crit: [String]? = nil
+}
+
+/// Issues signed tokens.
+pub struct JwtIssuer {
+    let key: JwtKey
+    let issuer: String? = nil
+    let audience: [String] = []
+    let lifetime: Int = 900
+    let clock: any datetime.Clock & Send
+}
+
+impl JwtIssuer {
+    /// Tokens last fifteen minutes unless `lasting(seconds:)` says otherwise.
+    pub static func new(_ key: JwtKey) -> JwtIssuer { JwtIssuer(key: key, clock: wisp.systemClock()) }
+
+    pub func withIssuer(_ issuer: String) -> JwtIssuer { self.copy(issuer: .some(issuer)) }
+
+    /// Name a service the tokens are for. Call it again to name another.
+    pub func withAudience(_ audience: String) -> JwtIssuer { self.copy(audience: self.audience.appending(audience)) }
+
+    pub func lasting(seconds: Int) -> JwtIssuer { self.copy(lifetime: seconds) }
+
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> JwtIssuer { self.copy(clock: clock) }
+
+    /// A token that names `principal` and its roles. The payload is signed but
+    /// not hidden: whoever holds the token can read it.
+    pub func issue(for principal: wisp.Principal) -> Result<String, JwtError> {
+        let now = wisp.epochSeconds(self.clock)
+        let audience: JwtAudience? = if self.audience.isEmpty {
+            nil
+        } else {
+            .some(JwtAudience(names: self.audience))
+        }
+        return self.sign(JwtClaims(
+            issuer: self.issuer,
+            subject: .some(principal.id),
+            audience: audience,
+            expiresAt: .some(now.saturatingAdd(self.lifetime)),
+            issuedAt: .some(now),
+            name: .some(principal.name),
+            roles: principal.roles
+        ))
+    }
+
+    /// Sign claims of your own. They are used as they are, so include `exp`,
+    /// and `iss` and `aud` if the verifier expects them.
+    pub func sign<T: Encode>(_ claims: T) -> Result<String, JwtError> {
+        let algorithm = self.key.algorithm.headerName()
+        let header = if let id = self.key.id {
+            json.encode(JwtNamedHeader(alg: algorithm, typ: "JWT", kid: id))
+        } else {
+            json.encode(JwtHeader(alg: algorithm, typ: "JWT"))
+        }
+        let head = header.mapError { _ in JwtError.cannotEncode }?
+        let payload = json.encode(claims).mapError { _ in JwtError.cannotEncode }?
+        let message = jwtPart(head) + "." + jwtPart(payload)
+        let signature = self.key.signature(over: message.utf8.toArray())?
+        return .ok(message + "." + encoding.encodeBase64UrlNoPad(signature))
+    }
+}
+
+/// Checks tokens. It is also a `TokenLookup`, so `BearerAuth` accepts it.
+pub struct JwtVerifier {
+    let keys: [JwtKey]
+    let issuer: String? = nil
+    let audience: String? = nil
+    let leeway: Int = 60
+    let expiryRequired: Bool = true
+    let clock: any datetime.Clock & Send
+}
+
+impl JwtVerifier {
+    /// Tokens must carry `exp`, and clocks may differ by a minute.
+    pub static func new(_ key: JwtKey) -> JwtVerifier { JwtVerifier(keys: [key], clock: wisp.systemClock()) }
+
+    /// Accept another key as well, for example the previous one.
+    pub func accepting(_ key: JwtKey) -> JwtVerifier { self.copy(keys: self.keys.appending(key)) }
+
+    /// Require this exact `iss`.
+    pub func withIssuer(_ issuer: String) -> JwtVerifier { self.copy(issuer: .some(issuer)) }
+
+    /// Require `aud` to include this name. Without it, a token that names any
+    /// audience is refused, since it was meant for somebody else.
+    pub func withAudience(_ audience: String) -> JwtVerifier { self.copy(audience: .some(audience)) }
+
+    /// How far the issuer's clock may be from this one. Negative means zero.
+    pub func withLeeway(seconds: Int) -> JwtVerifier { self.copy(leeway: if seconds < 0 { 0 } else { seconds }) }
+
+    /// Accept tokens that never expire. Only a new key can then stop them.
+    pub func allowingNoExpiry() -> JwtVerifier { self.copy(expiryRequired: false) }
+
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> JwtVerifier { self.copy(clock: clock) }
+
+    /// Check a token and read the usual claims.
+    pub func verify(_ token: String) -> Result<JwtClaims, JwtError> {
+        let named: NamedClaims = self.decode(token)?
+        return .ok(named.claims())
+    }
+
+    /// Check a token and read claims of your own. Claims that `T` does not
+    /// mention are ignored.
+    pub func decode<T: Decode>(_ token: String) -> Result<T, JwtError> {
+        let payload = self.openPayload(token)?
+        let registered: Result<RegisteredClaims, JsonError> = json.decode(payload, ignoringUnknownKeys: true)
+        self.judge(registered.mapError { _ in JwtError.malformed }?)?
+        let claims: Result<T, JsonError> = json.decode(payload, ignoringUnknownKeys: true)
+        return claims.mapError { _ in JwtError.malformed }
+    }
+
+    // The payload as text, once a configured key has vouched for it.
+    func openPayload(_ token: String) -> Result<String, JwtError> {
+        if token.utf8.count > maxBearerBytes { return .err(.malformed) }
+        let parts = token.split(separator: ".")
+        if parts.count != 3 { return .err(.malformed) }
+        let headerText = jwtText(parts[0])?
+        let decoded: Result<JwtReceivedHeader, JsonError> = json.decode(headerText, ignoringUnknownKeys: true)
+        let header = decoded.mapError { _ in JwtError.malformed }?
+        // `crit` lists extensions a verifier must understand, and there are none here.
+        if header.crit.isSome { return .err(.malformed) }
+        let signature = encoding.decodeBase64UrlNoPad(parts[2]).mapError { _ in JwtError.malformed }?
+        let message = (parts[0] + "." + parts[1]).utf8.toArray()
+
+        var algorithmKnown = false
+        for key in self.keys {
+            // The header can only disqualify a key. The key decides how to check.
+            if key.algorithm.headerName() != header.alg { continue }
+            algorithmKnown = true
+            if let wanted = header.kid, let id = key.id, wanted != id { continue }
+            if key.matches(message: message, signature: signature) { return jwtText(parts[1]) }
+        }
+        return .err(if algorithmKnown { .badSignature } else { .wrongAlgorithm })
+    }
+
+    func judge(_ claims: RegisteredClaims) -> Result<Void, JwtError> {
+        let now = wisp.epochSeconds(self.clock)
+        // Leeway moves `now`, because adding it to a huge claim would overflow.
+        if let limit = claims.exp?.seconds {
+            if now.saturatingSubtract(self.leeway) >= limit { return .err(.expired) }
+        } else if self.expiryRequired {
+            return .err(.missingExpiry)
+        }
+        if let start = claims.nbf?.seconds, now.saturatingAdd(self.leeway) < start { return .err(.notYetValid) }
+        if let issuer = self.issuer, claims.iss != .some(issuer) { return .err(.wrongIssuer) }
+        let named = claims.aud.map { audience in audience.names } ?? []
+        if let audience = self.audience {
+            if !named.contains(audience) { return .err(.wrongAudience) }
+        } else if claims.aud.isSome {
+            return .err(.wrongAudience)
+        }
+        return .ok(())
+    }
+}
+
+impl TokenLookup for JwtVerifier {
+    func principal(forToken token: String) -> Result<wisp.Principal?, wisp.Abort> {
+        .ok((self.verify(token).orAbort()?).principal())
+    }
+}
+
+func jwtPart(_ text: String) -> String { encoding.encodeBase64UrlNoPad(text.utf8.toArray()) }
+
+func jwtText(_ part: String) -> Result<String, JwtError> {
+    let bytes = encoding.decodeBase64UrlNoPad(part).mapError { _ in JwtError.malformed }?
+    guard let text = String.fromUtf8(bytes) else { return .err(.malformed) }
+    return .ok(text)
+}

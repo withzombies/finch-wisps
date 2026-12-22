@@ -1,0 +1,198 @@
+// Makes it safe to send a write again. The client names an operation with an
+// `Idempotency-Key` header, and a repeat with the same key gets the first reply
+// instead of doing the work twice.
+//
+// ```finch,ignore
+// routes.use(authenticate).use(traffic.Idempotency.new())
+// ```
+
+import datetime
+import hash
+import http
+import wisp
+
+/// Replays the stored reply when a POST or PATCH repeats an `Idempotency-Key`.
+///
+/// Keys belong to a caller, by default the signed-in principal, so nobody can
+/// read another's reply by guessing a key. Put it inside the authentication
+/// middleware. Requests from callers that cannot be told apart, and requests
+/// without the header, run normally and are not remembered.
+///
+/// - A repeat that arrives while the first is still running gets a 409.
+/// - The same key with a different method, target or body gets a 422.
+/// - A failure (an `Abort`, or a reply of 500 and up) is not stored, and the key
+///   can be used again. So a handler should change either everything or nothing.
+///
+/// Replies are kept in this process for a day, within 64 MiB in all; past that
+/// the oldest go first. With several servers, a repeat must reach the same one.
+pub struct Idempotency {
+    let caller: any RequestKey & Send
+    let clock: any datetime.Clock & Send
+    let memory: ReplyMemory
+    let keepSeconds: Int
+    let maxReplyBytes: Int
+    let required: Bool
+}
+
+impl Idempotency {
+    pub static func new() -> Idempotency {
+        Idempotency(
+            caller: ByPrincipal.new(),
+            clock: datetime.SystemClock.system(),
+            memory: ReplyMemory.new(bytes: 67_108_864),
+            keepSeconds: 86_400,
+            maxReplyBytes: 1_048_576,
+            required: false
+        )
+    }
+
+    /// Tell callers apart in another way than by principal.
+    pub func scoped<K: RequestKey>(by caller: K) -> Idempotency { self.copy(caller: caller) }
+
+    /// How long a key is remembered, one day by default.
+    pub func keeping(seconds: Int) -> Idempotency {
+        precondition(seconds > 0)
+        return self.copy(keepSeconds: seconds)
+    }
+
+    /// Memory for stored replies, 64 MiB by default. One reply may take up to
+    /// half of it, and never more than 1 MiB. This forgets stored replies.
+    pub func withMemory(bytes: Int) -> Idempotency {
+        self.copy(memory: ReplyMemory.new(bytes: bytes), maxReplyBytes: (bytes / 2).min(1_048_576))
+    }
+
+    /// Answer 400 to a POST or PATCH that has no key.
+    pub func requiringKey() -> Idempotency { self.copy(required: true) }
+
+    /// Read the time from `clock`, for tests.
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> Idempotency { self.copy(clock: clock) }
+
+    func run(_ req: wisp.Request, _ next: wisp.Next, _ key: String, _ claim: RunningClaim) -> wisp.Reply {
+        // Exit actions may not wait for an actor, so a cancelled request marks
+        // its claim with a counter and the memory notices later.
+        scoped {
+            let reply = next.call(req)
+            var kept: http.Response? = nil
+            if case let .ok(response) = reply, response.status < 500 { kept = .some(self.keepable(response)) }
+            self.memory.finish(key, claim, kept, expires: self.now().saturatingAdd(self.keepSeconds))
+            return reply
+        } onExit: { _ = claim.ended.add(1) }
+    }
+
+    // What a repeat will receive.
+    func keepable(_ response: http.Response) -> http.Response {
+        if replyCost(response) > self.maxReplyBytes {
+            return http.Response.text(409, "this request already succeeded, but its reply was too large to keep")
+        }
+        // The first reply set its cookies. By the time of a repeat they may be old.
+        return response.copy(headers: response.headers.removing("Set-Cookie"))
+    }
+
+    func now() -> Int { self.clock.nowInstant().epochSeconds }
+}
+
+impl wisp.Middleware for Idempotency {
+    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
+        if req.method() != .post && req.method() != .patch { return next.call(req) }
+        let named = req.raw.headers.getAll("Idempotency-Key")
+        guard let given = named.first else {
+            if self.required { return .err(wisp.Abort.badRequest("an Idempotency-Key header is required")) }
+            return next.call(req)
+        }
+        if named.count > 1 || given.trimmed().isEmpty || given.utf8.count > 255 {
+            return .err(wisp.Abort.badRequest("Idempotency-Key must be one value of 1 to 255 bytes"))
+        }
+        guard let caller = self.caller.key(req) else { return next.call(req) }
+        let key = digest([caller, given.trimmed()])
+        let print = digest([req.method().asString(), req.raw.url, req.header("Content-Type") ?? "",
+            hash.sha256Hex(req.raw.body)])
+        match self.memory.begin(key, print, now: self.now()) {
+            case let .run(claim) => { return self.run(req, next, key, claim) }
+            case let .replay(response) => { return .ok(response.withHeader("Idempotency-Replayed", "true")) }
+            case .busy => {
+                return .err(wisp.Abort.conflict("a request with this Idempotency-Key is still running")
+                        .withHeader("Retry-After", "1"))
+            }
+            case .mismatch => {
+                return .err(wisp.Abort.status(422, "this Idempotency-Key was used for a different request"))
+            }
+        }
+    }
+
+    func name() -> String { "idempotency" }
+}
+
+// Lengths keep ("ab", "c") and ("a", "bc") apart.
+func digest(_ parts: [String]) -> String {
+    hash.sha256Hex(parts.map { part in f"{part.utf8.count}:{part}" }.join("").utf8.toArray())
+}
+
+func replyCost(_ response: http.Response) -> Int {
+    let headers = response.headers.entries.reduce(0) { sum, field in
+        sum + field.name.utf8.count + field.value.utf8.count
+    }
+    // The constant stands for the key, the fingerprint and bookkeeping.
+    return response.body.count + headers + 512
+}
+
+enum Claim {
+    case run(RunningClaim)
+    case replay(http.Response)
+    case busy
+    case mismatch
+}
+
+// Held by one running request. Nonzero once it has ended in any way.
+class RunningClaim {
+    let print: String
+    let ended: Atomic<Int> = Atomic(0)
+}
+
+struct StoredReply {
+    let print: String
+    let response: http.Response
+    let expires: Int
+}
+
+// Checking for a key and claiming it happen in one turn, so of two equal
+// requests only one can run.
+actor ReplyMemory {
+    let finished: RecentMap<StoredReply>
+    // Kept apart from finished replies so that it is never evicted. Its size is
+    // bounded by the requests in progress, plus cancelled ones until a sweep.
+    var running: [String: RunningClaim]
+    var sweepAt: Int
+}
+
+impl ReplyMemory {
+    static func new(bytes: Int) -> ReplyMemory {
+        ReplyMemory(finished: RecentMap<StoredReply>.new(budget: bytes), running: [:], sweepAt: 256)
+    }
+
+    func begin(_ key: String, _ print: String, now: Int) -> Claim {
+        if let other = self.running[key], other.ended.read() == 0 {
+            return if other.print == print { .busy } else { .mismatch }
+        }
+        if let stored = self.finished.get(key), stored.expires > now {
+            return if stored.print == print { .replay(stored.response) } else { .mismatch }
+        }
+        if self.running.count >= self.sweepAt {
+            self.running = self.running.filter { _, claim in claim.ended.read() == 0 }
+            self.sweepAt = (self.running.count * 2).max(256)
+        }
+        let claim = RunningClaim(print: print)
+        self.running[key] = claim
+        return .run(claim)
+    }
+
+    func finish(_ key: String, _ claim: RunningClaim, _ response: http.Response?, expires: Int) {
+        self.running = self.running.removing(key)
+        guard let response else { return }
+        let stored = StoredReply(print: claim.print, response: response, expires: expires)
+        self.finished.set(key, stored, cost: replyCost(response))
+    }
+
+    func runningCount() -> Int { self.running.count }
+
+    func finishedCount() -> Int { self.finished.count() }
+}

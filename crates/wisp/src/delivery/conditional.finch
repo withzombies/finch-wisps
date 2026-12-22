@@ -1,0 +1,93 @@
+// Lets clients reuse what they already have. A reply carries a tag naming its
+// exact content, the client sends the tag back, and an unchanged reply costs a
+// 304 with no body.
+
+import encoding
+import hash
+import http
+import wisp
+
+/// Tags successful GET and HEAD replies with a hash of their body and answers
+/// 304 when the client already holds the same content. A handler that knows a
+/// cheaper version, such as a revision number, can set `ETag` itself.
+///
+/// This saves sending the reply, not producing it: the handler still runs.
+/// Replies marked `no-store` are left alone, since no client keeps them.
+pub struct ETag {}
+
+impl ETag {
+    pub static func new() -> ETag { ETag() }
+}
+
+impl wisp.Middleware for ETag {
+    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
+        let response = next.call(req)?
+        if !isRead(req) || response.status != 200 { return .ok(response) }
+        if headerTokens(response.headers, "Cache-Control").contains("no-store") { return .ok(response) }
+        // An empty reply to HEAD says nothing about the content, so it gets no tag.
+        let tagged = if response.headers.contains("ETag") || response.body.isEmpty {
+            response
+        } else {
+            response.withHeader("ETag", contentTag(response.body))
+        }
+        return .ok(notModifiedIfHeld(req, tagged))
+    }
+
+    func name() -> String { "etag" }
+}
+
+func isRead(_ req: wisp.Request) -> Bool { req.method() == .get || req.method() == .head }
+
+// 128 bits of SHA-256: far more than chance collisions need, and someone who can
+// choose content cannot make two versions share a tag cheaply.
+func contentTag(_ body: [UInt8]) -> String {
+    f"\"{encoding.encodeBase64UrlNoPad(hash.sha256(body).prefix(16))}\""
+}
+
+// Turn a 200 into a 304 when the request says the client already holds it.
+func notModifiedIfHeld(_ req: wisp.Request, _ response: http.Response) -> http.Response {
+    if !isRead(req) || response.status != 200 { return response }
+    let held = if req.raw.headers.contains("If-None-Match") {
+        // With this header present the date must be ignored.
+        response.headers.get("ETag").map { tag in
+            listsTag(req.raw.headers.getAll("If-None-Match").join(","), tag)
+        } ?? false
+    } else {
+        // Clients send back the date they were given, so equality is enough.
+        // A date they made up only costs a full reply.
+        response.headers.get("Last-Modified").map { date in
+            req.header("If-Modified-Since") == .some(date)
+        } ?? false
+    }
+    if !held { return response }
+    // Keep what a cache may update (Cache-Control, Vary, the tag, cookies) and
+    // drop what describes the body that is not being sent.
+    var headers = response.headers
+    for name in ["Content-Type", "Content-Length", "Content-Encoding", "Content-Language", "Content-Range",
+        "Accept-Ranges", "Transfer-Encoding"] {
+        headers = headers.removing(name)
+    }
+    return response.copy(status: 304, headers: headers, body: [])
+}
+
+// Whether an `If-None-Match` value names `tag`. The comparison is weak, as the
+// standard requires here: `W/"a"` and `"a"` match.
+func listsTag(_ list: String, _ tag: String) -> Bool {
+    if list.trimmed() == "*" { return true }
+    let wanted = opaqueTag(tag)
+    var rest = list
+    // Tags may contain commas, so walk from quote to quote.
+    while let open = rest.byteOffset(of: "\"") {
+        guard let after = rest.slice(utf8: (open + 1)..<rest.utf8.count) else { return false }
+        guard let close = after.byteOffset(of: "\"") else { return false }
+        if after.slice(utf8: 0..<close) == .some(wanted) { return true }
+        rest = after.slice(utf8: (close + 1)..<after.utf8.count) ?? ""
+    }
+    return false
+}
+
+func opaqueTag(_ tag: String) -> String {
+    let bare = if tag.hasPrefix("W/") { tag.dropFirst(2) } else { tag }
+    if bare.utf8.count < 2 || !bare.hasPrefix("\"") || !bare.hasSuffix("\"") { return bare }
+    return bare.dropFirst(1).dropLast(1)
+}

@@ -1,0 +1,7 @@
+// The time, from a clock that tests can replace.
+
+import datetime
+
+pub func epochSeconds(_ clock: any datetime.Clock & Send) -> Int { clock.nowInstant().toEpochSeconds() }
+
+pub func systemClock() -> any datetime.Clock & Send { datetime.SystemClock.system() }

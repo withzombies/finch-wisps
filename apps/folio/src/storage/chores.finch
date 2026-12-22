@@ -1,0 +1,46 @@
+// What is done later: letters, and once a day the clearing up. Each is a row in
+// this server's own database until it is done, so a restart or a mail server
+// that is away for some hours loses nothing.
+//
+// A row never holds a link that works. It says whom a letter is for, and the
+// link is made when the letter is sent. Trying again makes another link and
+// leaves the earlier ones alone, since the letter may have arrived after all.
+
+import wisp_queue
+
+pub enum Chore: Encode, Decode, Equatable, Debug {
+    case confirm(account: String, address: String)
+    /// The address is as somebody typed it, and may belong to no account.
+    case reset(address: String)
+    case invite(document: String, invitation: String)
+    case notice(account: String, address: String, change: String)
+    case farewell(account: String, address: String, change: String)
+    case tidy
+}
+
+// Tried for more than four hours.
+pub func chores() -> wisp_queue.JobQueue<Chore> { wisp_queue.JobQueue<Chore>.new("folio").trying(times: 8) }
+
+/// Letters that may wait before people are told to come back later.
+let maxLetters = 1000
+
+impl Store {
+    pub func turns() -> Turns { Turns(db: self.pool, journal: self.journal) }
+
+    pub func later(_ chore: Chore) -> Result<Void, StoreError> {
+        chores().push(self.turns(), chore).map { _ in () }.mapError { e in StoreError.database(e) }
+    }
+
+    /// Set a fact and queue what follows from it, or neither.
+    pub func setFact(_ kind: String, _ key: String, _ value: String?, then chore: Chore) -> Result<Void, StoreError> {
+        self.write { db in
+            self.put(db, kind, key, value)?
+            _ = chores().push(db, chore)?
+            return .ok(())
+        }
+    }
+
+    pub func hasRoomForMail() -> Result<Bool, StoreError> {
+        chores().tally(self.pool).map { tally in tally.waiting < maxLetters }.mapError { e in StoreError.database(e) }
+    }
+}

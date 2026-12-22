@@ -1,0 +1,116 @@
+// Who a document is shared with. What each role allows is in access.finch.
+
+import crypto
+import folio.model
+import sql
+
+pub struct Member: Encode, Decode, Equatable, Debug {
+    pub let person: model.Person
+    pub let role: model.Role
+}
+
+/// A document as it appears in someone's list.
+pub struct Listing: Encode, Decode, Equatable, Debug {
+    pub let id: String
+    pub let title: String
+    pub let owner: String
+    pub let role: model.Role
+    pub let changed: Int
+}
+
+impl Store {
+    pub func createDocument(title: String, owner: model.Person) -> Result<String, StoreError> {
+        let id = crypto.randomHex(12).mapError { _ in StoreError.entropy }?
+        let made = DocumentRecord(owner: owner.id, title: title, created: self.now())
+        self.write { db in self.put(db, "document", id, .some(encoded(made)?)) }?
+        return .ok(id)
+    }
+
+    /// What `account` may do, or nil when the document is hidden from them. The
+    /// result is the same for a document that does not exist.
+    pub func role(of account: String, in document: String) -> Result<model.Role?, StoreError> {
+        let found = sql.queryOptional(
+            self.pool,
+            "SELECT d.owner, d.link, g.role FROM documents d LEFT JOIN grants g ON g.document = d.id AND g.account = ? WHERE d.id = ?",
+            params: [.text(account), .text(document)]
+        ) { row in .ok((row.text("owner")?, row.optionalText("link")?, row.optionalText("role")?)) }
+            .mapError { e in StoreError.database(e) }?
+        guard let found else { return .ok(nil) }
+        let (owner, link, granted) = found
+        if owner == account { return .ok(.some(.owner)) }
+        return .ok(widest(model.Role.named(granted ?? ""), model.Role.named(link ?? "")))
+    }
+
+    /// Whether another server may know this document, or of access to it that
+    /// this one was never told of. Access that was taken away is known.
+    pub func isUnheard(_ document: String, by account: String) -> Result<Bool, StoreError> {
+        if !self.journal.clustered { return .ok(false) }
+        if (self.fact("document", document)?).isNone { return .ok(true) }
+        for who in [account, anyone] {
+            if !(self.facts("access", prefix: accessPrefix(document, who))?).isEmpty { return .ok(false) }
+        }
+        return .ok(true)
+    }
+
+    /// Give `person` a role, or take their access away when it is nil.
+    pub func share(_ document: String, with person: model.Person, as role: model.Role?) -> Result<Void, StoreError> {
+        self.setAccess(document, person.id, role)
+    }
+
+    /// What anyone who is signed in and has the link may do. Nil closes it.
+    pub func setLink(_ document: String, to role: model.Role?) -> Result<Void, StoreError> { self.setAccess(document, anyone, role) }
+
+    // Add to the history. What was allowed until now must stay on record.
+    func setAccess(_ document: String, _ who: String, _ role: model.Role?) -> Result<Void, StoreError> {
+        let unique = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
+        return self.setFact("access", accessPrefix(document, who) + unique, role.map { role in role.name() })
+    }
+
+    pub func link(of document: String) -> Result<model.Role?, StoreError> {
+        let found = sql.queryOptional(self.pool, "SELECT link FROM documents WHERE id = ?", params: [.text(document)]) { row in
+            row.optionalText("link")
+        }.mapError { e in StoreError.database(e) }?
+        guard let found, let name = found else { return .ok(nil) }
+        return .ok(model.Role.named(name))
+    }
+
+    pub func members(of document: String) -> Result<[Member], StoreError> {
+        sql.queryAll(
+            self.pool,
+            "SELECT a.id, a.name, a.display, 'owner' AS role FROM documents d JOIN accounts a ON a.id = d.owner WHERE d.id = ? UNION ALL SELECT a.id, a.name, a.display, g.role FROM grants g JOIN accounts a ON a.id = g.account WHERE g.document = ?",
+            params: [.text(document), .text(document)]
+        ) { row in .ok(Member(person: readPerson(row)?, role: model.Role.named(row.text("role")?) ?? .viewer)) }
+            .mapError { e in StoreError.database(e) }
+    }
+
+    /// Documents someone owns or was given, most recently changed first.
+    pub func documents(for account: String) -> Result<[Listing], StoreError> {
+        sql.queryAll(
+            self.pool,
+            "SELECT d.id, d.title, a.display AS owner, CASE WHEN d.owner = ? THEN 'owner' ELSE g.role END AS role, d.changed FROM documents d JOIN accounts a ON a.id = d.owner LEFT JOIN grants g ON g.document = d.id AND g.account = ? WHERE d.owner = ? OR g.account IS NOT NULL ORDER BY d.changed DESC",
+            params: [.text(account), .text(account), .text(account)]
+        ) { row in
+            .ok(Listing(
+                id: row.text("id")?,
+                title: row.text("title")?,
+                owner: row.text("owner")?,
+                role: model.Role.named(row.text("role")?) ?? .viewer,
+                changed: row.int("changed")?
+            ))
+        }.mapError { e in StoreError.database(e) }
+    }
+}
+
+impl Store {
+    pub func title(of document: String) -> Result<String?, StoreError> {
+        sql.queryOptional(self.pool, "SELECT title FROM documents WHERE id = ?", params: [.text(document)]) { row in
+            row.text("title")
+        }.mapError { e in StoreError.database(e) }
+    }
+
+    /// What `account` was given by name or owns, leaving out an open link.
+    pub func granted(to account: String, in document: String) -> Result<model.Role?, StoreError> {
+        .ok((self.members(of: document)?).first(where: { member in member.person.id == account })
+                .map { member in member.role })
+    }
+}

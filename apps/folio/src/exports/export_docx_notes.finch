@@ -1,0 +1,75 @@
+// Footnotes and endnotes in a Word document. Each kind is in a file of its own,
+// which also has its own list of addresses and pictures.
+
+import folio.model
+
+struct NoteKind: Equatable {
+    /// What Word calls it in names of elements and files.
+    let element: String
+    let style: String
+}
+
+impl NoteKind {
+    static func of(_ number: model.NoteNumber) -> NoteKind {
+        if number.atEnd {
+            NoteKind(element: "endnote", style: "Endnote")
+        } else {
+            NoteKind(element: "footnote", style: "Footnote")
+        }
+    }
+}
+
+struct DocxNotes {
+    let kind: NoteKind
+    let text: DocxText
+}
+
+/// The notes as they are written, for each kind that there is.
+func docxNotes(_ draft: Draft, _ body: DocxText) -> [DocxNotes] {
+    let all = model.notesIn(draft.blocks)
+    var made: [DocxNotes] = []
+    // Pictures are numbered through the whole file.
+    var drawings = body.drawings
+    for atEnd in [false, true] {
+        let notes = all.filter { note in note.number.atEnd == atEnd }
+        guard let first = notes.first else { continue }
+        let kind = NoteKind.of(first.number)
+        let out = DocxText(remarks: DocxRemarks(starts: [:], ends: [:], lost: []))
+        out.drawings = drawings
+        for note in notes { docxNote(note, kind, draft.pictures, out) }
+        drawings = out.drawings
+        made = made.appending(DocxNotes(kind: kind, text: out))
+    }
+    return made
+}
+
+func docxNote(_ note: model.WrittenNote, _ kind: NoteKind, _ pictures: [String: Picture], _ out: DocxText) {
+    out.add(f"<w:{kind.element} w:id=\"{note.number.count}\">")
+    for (index, line) in note.lines.enumerated() {
+        out.add(f"<w:p><w:pPr><w:pStyle w:val=\"{kind.style}Text\"/></w:pPr>")
+        if index == 0 {
+            out.add(f"<w:r><w:rPr><w:rStyle w:val=\"{kind.style}Reference\"/></w:rPr><w:{kind.element}Ref/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>")
+        }
+        for inline in line { docxInline(inline, pictures, pageWidth, false, out) }
+        out.add("</w:p>")
+    }
+    out.add(f"</w:{kind.element}>")
+}
+
+func docxNoteFiles(_ notes: [DocxNotes], _ pictures: [String: Picture]) -> [(String, String)] {
+    notes.flatMap { each in
+        let element = each.kind.element
+        // Word expects the two lines that part notes from the text.
+        let lines = [("separator", -1), ("continuationSeparator", 0)].map { line in
+            f"<w:{element} w:type=\"{line.0}\" w:id=\"{line.1}\"><w:p><w:r><w:{line.0}/></w:r></w:p></w:{element}>"
+        }
+        let words = [docxOpening.replacing("<w:document", with: f"<w:{element}s").replacing("<w:body>", with: "")]
+            .appending(contentsOf: lines)
+            .appending(contentsOf: each.text.xml)
+            .appending(f"</w:{element}s>")
+        let targets = [xmlStart, "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"]
+            .appending(contentsOf: docxTargets(links: each.text.links, pictures: each.text.pictures, pictures))
+            .appending("</Relationships>")
+        return [(f"word/{element}s.xml", words.join("")), (f"word/_rels/{element}s.xml.rels", targets.join(""))]
+    }
+}

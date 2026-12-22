@@ -1,0 +1,14 @@
+// What the tests here share.
+
+import http
+import wisp
+
+func routerWith<M: wisp.Middleware>(_ layer: M, _ handler: (wisp.Request) -> wisp.Reply) -> http.Router {
+    wisp.Routes.new()
+        .use(layer)
+        .get("/x", handler)
+        .post("/x", handler)
+        .on(.head, "/x", handler)
+        .build()
+        .ok()!
+}

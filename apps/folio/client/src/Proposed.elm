@@ -1,7 +1,7 @@
 module Proposed exposing (exactly, lawful, match, stillProposed)
 
 {-| What someone who may only suggest can do to a document, matching
-`permitsBatch` in src/suggestions.finch, and how undo puts suggestions back.
+`permitsBatch` in src/model/suggestions.finch, and how undo puts suggestions back.
 -}
 
 import Access exposing (Role(..))

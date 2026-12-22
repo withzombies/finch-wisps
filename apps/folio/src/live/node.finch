@@ -1,0 +1,80 @@
+// Joins the store and the open documents to the cluster. The wisp_cluster
+// package decides when to talk to whom. This says what about.
+
+import folio.storage
+import hash
+import json
+import wisp_cluster
+
+/// This server as the others see it.
+pub struct Node {
+    let store: storage.Store
+    pub let library: Library
+}
+
+impl Node {
+    pub static func new(_ store: storage.Store, _ library: Library) -> Node { Node(store: store, library: library) }
+
+    /// Tell the open documents, or update the lists for ones that are closed.
+    func deliver(_ received: storage.Received) {
+        self.store.images.expect(received.images)
+        for (id, edits) in received.edits { self.library.opened(id)?.learn(edits) }
+        for id in received.access { self.library.opened(id)?.recheck() }
+        for account in received.signedOut { self.library.disconnect(account) }
+        for account in received.renamed {
+            if let person = self.store.person(id: account)
+                .unwrapOr(nil) { self.library.rename(person) }
+        }
+        var stale = received.access
+        for (id, edits) in received.edits {
+            if self.library.opened(id).isSome || stale.contains(id) { continue }
+            if edits.contains(where: { saved in if case .put(_, "title", _) = saved.operation.change { true } else { false } }) {
+                stale = stale.appending(id)
+            } else {
+                _ = self.store.touch(id, title: nil, at: edits.map { saved in saved.at }.reduce(0) { a, b in a.max(b) })
+            }
+        }
+        // The title is whichever valid edit to it is newest, so it takes the
+        // document to know. This one is dropped again afterwards.
+        for id in stale {
+            if self.library.opened(id).isNone { _ = Document.open(id, from: self.store).map { document in document.relist() } }
+        }
+    }
+}
+
+impl wisp_cluster.Replica for Node {
+    func version() -> Result<wisp_cluster.Version, String> { self.store.seen().mapError { e in f"{e!r}" } }
+
+    func missing(from version: wisp_cluster.Version) -> Result<wisp_cluster.Batch, String> {
+        self.store.missing(from: version).mapError { e in f"{e!r}" }
+    }
+
+    func receive(_ batch: wisp_cluster.Batch) -> Result<Void, String> {
+        self.store.receive(batch).map { received in self.deliver(received) }.mapError { e in f"{e!r}" }
+    }
+
+    func missingFiles() -> [String] { self.store.images.missing.read() }
+
+    func file(_ name: String) -> [UInt8]? { self.store.images.read(name).unwrapOr(nil) }
+
+    func keepFile(_ name: String, _ data: [UInt8]) {
+        // Named after its content, so nothing else can take its place.
+        if hash.sha256Hex(data) == name { _ = self.store.images.write(data) }
+    }
+
+    func backlog(of version: wisp_cluster.Version) -> Int { self.store.backlog(of: version).unwrapOr(0) }
+
+    func confirmed(_ version: wisp_cluster.Version, by node: String) {
+        if !self.store.journal.heldBy(node, version) { return }
+        for document in self.library.everyOpen() { document.confirm() }
+    }
+
+    func noticed(_ changes: [wisp_cluster.Notice], from node: String) {
+        for change in changes {
+            let visitor: Result<Visitor, JsonError> = json.decode(change.value ?? "")
+            self.library.visit(node, change.key, visitor.ok())
+        }
+    }
+
+    func lost(_ node: String) { self.library.forget(node) }
+}

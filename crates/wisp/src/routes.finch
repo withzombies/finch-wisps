@@ -154,7 +154,7 @@ func enter(_ routed: http.RoutedRequest, _ exchange: Exchange?, _ pattern: Strin
     return req
 }
 
-func joinPath(_ prefix: String, _ path: String) -> String {
+pub func joinPath(_ prefix: String, _ path: String) -> String {
     let head = if prefix.hasSuffix("/") { prefix.dropLast(1) } else { prefix }
     if path.isEmpty || path == "/" {
         return if head.isEmpty { "/" } else { head }

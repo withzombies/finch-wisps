@@ -2,7 +2,7 @@
 // between two marks. The page shows the number there, as one thing that is as
 // long as the whole note, and the words in lists at the end. So a paragraph has
 // two measures: characters of the document, and characters on the page. The rule
-// for which marks go together is in src/layout.finch, and Notes.elm follows it.
+// for which marks go together is in src/model/layout.finch, and Notes.elm follows it.
 
 const noteEnd = (value) => {
   const found = /^([a-z0-9-]{1,40})\/(open|end|close)$/.exec(value ?? "");

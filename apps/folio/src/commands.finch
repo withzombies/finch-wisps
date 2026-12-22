@@ -3,6 +3,8 @@
 // other's work.
 
 import cli
+import folio.live
+import folio.storage
 import fs
 import sqlite
 import wisp
@@ -17,7 +19,7 @@ pub func addingCommands(to console: wisp_cli.Console) -> wisp_cli.Console {
     console
         .routes { allRoutes() }
         .jobs(
-            chores(),
+            storage.chores(),
             options: { spec in spec.option(cli.Opt.string("database", default: usualDatabase, help: "where documents are kept")) },
             open: { given in existing(given.string("database")) }
         )
@@ -25,9 +27,9 @@ pub func addingCommands(to console: wisp_cli.Console) -> wisp_cli.Console {
 
 // The table does not depend on what is in the database.
 func allRoutes() -> Result<[wisp.RouteInfo], wisp_cli.Failure> {
-    let store = Store.open(":memory:").mapError { e in wisp_cli.Failure.failed(f"{e!r}") }?
+    let store = storage.Store.open(":memory:").mapError { e in wisp_cli.Failure.failed(f"{e!r}") }?
     let assets = Assets(page: "", script: "", editor: "", style: "")
-    return app(Library.over(store), store: store, assets: assets, secure: false).map { kernel in kernel.routes() }
+    return app(live.Library.over(store), store: store, assets: assets, secure: false).map { kernel in kernel.routes() }
         .mapError { e in wisp_cli.Failure.failed(e.description()) }
 }
 

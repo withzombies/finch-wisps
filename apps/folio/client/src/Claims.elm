@@ -1,6 +1,6 @@
 module Claims exposing (Board, Change, Kind(..), Segment, Shown, annotate, changeOf, cut, dressed, encodeChange, isEmpty, isProposed, kindOf, markName, newName, plain, read, readThrough, shown, suggester, within)
 
-{-| Which text is only proposed, matching src/suggestions.finch.
+{-| Which text is only proposed, matching src/model/suggestions.finch.
 
 A suggestion is named `<site>-<number>` and is nothing but marks, called
 `suggest-insert:<name>`, `suggest-delete:<name>` and `suggest-format:<name>`.

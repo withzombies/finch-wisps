@@ -84,7 +84,20 @@ If the toolchain is missing or stale, install it from `../finch-lang`:
 
 ## Architecture of `wisp`
 
-All files in `crates/wisp/src` form one module and see each other's private declarations. Requests and responses are immutable values; layers pass on modified copies.
+The core is the module `wisp`, in `crates/wisp/src` itself: errors, requests, replies, routes, the kernel, `Outbox` and the client's address. Optional parts are modules in folders below it, imported by themselves (`import wisp.security`, then `security.Csrf`):
+
+| Module | Holds |
+| --- | --- |
+| `wisp.traffic` | Rate and load limits, `Throttle`, `SameOrigin`, `Idempotency`, `Maintenance` |
+| `wisp.security` | `SecurityHeaders`, content policy, `Csrf`, `Cors`, trusted hosts and proxies, `KeyRing`, signed cookies and addresses |
+| `wisp.delivery` | `StaticFiles`, `CacheControl`, `Compress`, `ETag` |
+| `wisp.observe` | `RequestId`, `AccessLog`, `Metrics`, `Health` |
+| `wisp.auth` | Passwords, tokens, JWT, sessions, policies |
+| `wisp.scenarios` | Only tests, of several parts together |
+
+**The core never imports a part**, since Finch refuses import cycles. The parts import the core, and `auth` also `security` and `traffic`. What a part leaves in a request for the page (`req.csrfToken()`, `req.cspNonce()`) is read by methods in the core's `page_tokens.finch`, because only a type's own module may add methods to it. `Next.reaching` lets a test run one middleware alone.
+
+Requests and responses are immutable values; layers pass on modified copies.
 
 - **Errors**: handlers and middleware return `Reply`, which is `Result<http.Response, Abort>`. A domain error implements `AbortError`, after which `result.orAbort()?` works in any handler. `optional.orNotFound("bird")?` does the same for lookups. `renderAbort` turns an `Abort` into JSON or HTML and hides 5xx reasons unless told otherwise.
 - **Pipeline**: `Middleware` is a trait. `Next` walks an array of `any Middleware & Send` and then calls the handler.
@@ -92,7 +105,7 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **Kernel**: `Kernel.new(routes)` checks the table. `use` adds global middleware, which runs around everything, including 404 and 405 answers and opening WebSocket requests. It answers HEAD through the GET route. It implements `http.HttpHandler`, renders the final `Abort` with the request id, and `run(on:)` or `serve(server)` stop cleanly on signals.
 - **Exchange**: the standard router passes route closures only the wire request. The kernel binds `Routes.slot`, a `tasks.Scoped<Exchange?>`, to carry the enriched `Request` in and an `Abort` back out. Without an exchange (a bare `routes.build()` in a test), a route closure renders its own errors.
 - **Trail**: a `Request` is a value, so outer middleware never sees what inner layers added. All copies of one request share a `Trail`. Outer middleware calls `req.facts()` after `next.call(req)` to learn the id, the route pattern and the user.
-- **Observability**: `RequestId`, `AccessLog`, `Metrics` and `ServerTiming` are middleware. `Health` adds `/livez` and `/readyz`. Label metrics by route pattern, never by path, and pass anything a client chose through `printable` before logging it.
+- **Observability**: `RequestId`, `AccessLog`, `Metrics` and `ServerTiming` (in the core, with `req.timed`) are middleware. `Health` adds `/livez` and `/readyz`. Label metrics by route pattern, never by path, and pass anything a client chose through `printable` before logging it.
 
 **Order of layers**, outermost first: `RequestId`, `AccessLog`, `TrustedProxies`, `TrustedHosts`, `HttpsRedirect`, `SecurityHeaders`, `Cors`, sign-in (`Authenticate`), `CacheControl`, `Compress`, `ETag`, `StaticFiles`. `Compress` must be outside `ETag`, and `SecurityHeaders` outside both. `MethodOverride` must be global, since it runs before routing.
 
@@ -103,6 +116,24 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 `Routes.socket` registers a WebSocket. The group's middleware runs on the opening request, so a guard covers sockets as well as pages. `runOpening` shows middleware an accepted socket as a 101 response, whose headers it may extend. `Outbox` is the bounded queue between many senders and one slow reader. News that only counts when it is the latest is pushed `over` what it replaces.
 
 ## Architecture of `folio`
+
+The folders of `apps/folio/src` are modules. Each may import only those above it in this table:
+
+| Module | Holds |
+| --- | --- |
+| `model` | What a document means and what each role may do: layout, suggestions, verdicts, `permits`. No files, database or network |
+| `past` | Revisions, versions and comparing them |
+| `storage` | The database, facts, accounts, pictures, replication, the list of chores |
+| `exports` | Files to download |
+| `mail` | Letters, the `Registrar` and the `Caretaker` |
+| `live` | Open documents, sessions, the socket's messages, `Library`, links to other nodes |
+| `web` | The HTTP API, and which status each error becomes |
+| the root | `app` and `routes` in `lib.finch`, `Folio` in `serving.finch`, commands |
+| `scenarios` | Tests of several modules together, with the simulated cluster |
+
+- A test of one module stands beside it, and any other goes in `scenarios`, which may import everything.
+- `pub` here means "used by another folder", not a promise to anyone else. Leave it out until something needs it.
+- Methods of `Store` and `Images` must be in `storage`. Work that needs a higher module belongs to a type of that module.
 
 - **The merge algorithm exists twice**: `crates/wisp_crdt/src/text.finch` and `client/src/Text.elm`. They must agree on every history. `tests/Vectors.elm` holds histories generated by the Finch version, which the Elm tests replay. Each has a second form, a `Loom`, for applying a long history at once: a linked list with an index, since searching the blocks for every edit takes minutes for 100,000 of them. A change to the rules goes in all four files.
 - **An operation is the unit of everything**: it is what is sent, saved and replayed. Each has a site name and a gap-free sequence number, so a `Version` (last number seen per site) says exactly what a replica lacks. Reconnecting uses this in both directions.
@@ -123,7 +154,7 @@ All files in `crates/wisp/src` form one module and see each other's private decl
 - **Never let a reply depend on whether an address has an account.** `/password/forgot` only queues a job, and the `Caretaker` does the lookup. Titles and names in letters go through `quotable`, because strangers choose them.
 
 - **The queue waits its turn.** It uses the database through `Turns`, because only one write at a time may run in a server (`journal.turn`). `Store.write` also takes the file's lock before it reads, so that `folio jobs:retry` can run beside the server. Do not add a command that does the jobs in another process: its `Registrar` would not know of the server's.
-- **`tidying.finch` deletes a picture only if no edit in the whole log names it**, a month after that was first noticed (`<hash>.unused` beside the file). A server that knows of others keeps every picture that has a fact, since another server may hold the edit.
+- **`unused_images.finch` deletes a picture only if no edit in the whole log names it**, a month after that was first noticed (`<hash>.unused` beside the file). A server that knows of others keeps every picture that has a fact, since another server may hold the edit.
 
 ### Several servers
 
@@ -173,13 +204,13 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 - **Undo never takes an operation back.** `Undo.elm` reverses a step with new edits. Deleted characters return as copies, and `Copies.elm` works out how a copy should look. Its fuzz tests in `RichTest.elm` find mistakes quickly, so run them with `--fuzz 2000` after a change.
 - **Treat the document as hostile when drawing.** Text is set as text, colours and styles come from fixed lists, and links pass `safeLink` each time they are drawn. The page's security policy blocks inline styles and scripts, so set styles from script, not through a `style` attribute.
 - `Suggest.elm` is what `Rich.elm` is while suggesting. `SuggestTest.elm` checks by fuzzing that nothing it or undo makes would be refused, so run it with `--fuzz 2000` too.
-- The names an attribute may have are in `access.finch`, `Style.elm` and `editor/draw.js`. Change them together.
+- The names an attribute may have are in `content_marks.finch`, `Style.elm` and `editor/draw.js`. Change them together.
 - A payload without a label in a Finch enum is encoded as `_0`, as in `welcome`.
 
 ### Pictures, tables and files
 
 - **A picture is one character, U+FFFC**, with the attributes `image` (`<sha256>-<width>x<height>`), `alt` and `width`. The bytes are in `<database>.images/`, named by hash. A fact of kind `image` says which document a picture belongs to, and that decides who may fetch it.
-- **A table is not stored.** The line break that ends each paragraph in a cell has `cell` = `<table>/<row>/<column>`, all three unique names. Column names sort into column order, and rows come in the order they first appear. The rules are listed in `src/layout.finch` and exist three times: there, in `client/src/Grid.elm` and in `client/editor/grid.js`. The `strangeTables` browser scenario compares the page with the server on random marks.
+- **A table is not stored.** The line break that ends each paragraph in a cell has `cell` = `<table>/<row>/<column>`, all three unique names. Column names sort into column order, and rows come in the order they first appear. The rules are listed in `src/model/layout.finch` and exist three times: there, in `client/src/Grid.elm` and in `client/editor/grid.js`. The `strangeTables` browser scenario compares the page with the server on random marks.
 - **New cells take ids well ahead of the clock** (`Text.leap`, used by `addBreaks`), so that what somebody else types at the same place at the same moment lands after them and not inside.
 - **A name does not say which table.** A table can still be cut in two, for example by a page that was offline for long, and both parts keep the name. Find a table by a position (`Grid.at`), and never edit from a cell's first paragraph to its last, since others may lie between.
 - **Removing a row or column** empties its cells and sets the record `table/<table>/gone/<name>`. It is shown again if someone wrote in it meanwhile, so no words vanish.
@@ -193,7 +224,7 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 ### Footnotes and endnotes
 
 - **The words of a note stand in the text where its number shows**, between two characters U+FFFC with the attribute `note` = `<name>/open` (`<name>/end` for an endnote) and `<name>/close`. So the merge rules know nothing of notes, and a note moves, is suggested and is undone with its sentence. Numbers are never stored. Endnotes are counted by themselves, in Roman numerals.
-- **Which marks go together** is said at the top of `src/layout.finch`, and `client/src/Notes.elm` and `client/editor/notes.js` follow it. A mark on its own shows nothing and its words stay in the text, so none vanish. The `strangeNotes` browser scenario compares page and server on random marks.
+- **Which marks go together** is said at the top of `src/model/layout.finch`, and `client/src/Notes.elm` and `client/editor/notes.js` follow it. A mark on its own shows nothing and its words stay in the text, so none vanish. The `strangeNotes` browser scenario compares page and server on random marks.
 - **A note has no line breaks**, since they would end the paragraph around it. U+2028 parts its paragraphs. The page draws it as a `<br>`, and `linesOf` splits at it for exports. `Notes.prepare` runs before every command, also when suggesting: a range that reaches into a note takes in all of it, and what cannot be in a note goes after it. `NotesTest.elm` fuzzes this.
 - **On the page a note is one thing as long as all its text**, so characters of the document and of the page differ. `toPage` and `toDocument` convert. Take a run's length from `run.size`, never from its text, and find the paragraph or note of a position with `holderAt`.
 - **A selection cannot begin in the text and end in a note**, though the notes are drawn below. `withinOne` in `editor.js` settles that.
@@ -209,6 +240,8 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 
 Bugs in Finch itself, each with a program that shows it, are in `finch-issues/README.md`. Add new ones there, and only with a repro that was run.
 
+- Modules cannot import each other in a circle, not even through `@Test import`. Only a type's own module may write `impl Type`, while a trait may be implemented anywhere in the package. Nothing can be exported again under another module's name, except a type through `typealias`.
+- `finch test name` drops the tests that do not match before it compiles, so it says nothing about whether they compile. `finch lint` checks them all.
 - `Semaphore` traps without at least one permit, so `Semaphore(0)` cannot be a signal. See `Outbox`.
 - A struct that stores a closure is not `Send`, so it cannot be shared with the server's tasks. The compiler exempts only the standard router's private `RouteAction`. This is why `Routes` registers handlers through `http.RouterBuilder` and why middleware is a trait instead of a stored closure.
 - An associated value of an enum cannot have a default, so a field added to a client message must be sent by every client and test.

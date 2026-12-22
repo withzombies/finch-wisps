@@ -1,0 +1,101 @@
+// Pictures that no document needs.
+//
+// Any version of a document can be shown, so a picture is needed for as long as
+// one edit in the whole log names it. What is left are uploads that never made
+// it into the text. Even those stay for a month after they were first noticed: a
+// page that was offline may still bring the edit, and a database restored from a
+// backup may not know its newest pictures.
+//
+// When a picture was first noticed is in a file beside it, `<hash>.unused`.
+
+import folio.model
+import fs
+import path
+import sql
+import strings
+
+pub let keepMs = 30 * 86_400_000
+
+impl Images {
+    // Everything here, by hash, and since when each has been unused.
+    func inventory() -> Result<[(String, Int?)], fs.FsError> {
+        let names = (self.root.readDir(".")?).map { entry in entry.name }
+        var marked: [String: Int] = [:]
+        for name in names {
+            if !name.hasSuffix(".unused") { continue }
+            if let since = strings.parseInt(self.root.readString(name)?)
+                .ok() { marked[name.dropLast(7)] = since }
+        }
+        return .ok(names.filter { name in model.isHash(name) }.map { name in (name, marked[name]) })
+    }
+
+    func mark(_ hash: String, at ms: Int) -> Result<Void, fs.FsError> { self.root.atomicWriteString(hash + ".unused", f"{ms}") }
+
+    func unmark(_ hash: String) -> Result<Void, fs.FsError> { self.remove(hash + ".unused") }
+
+    /// Delete a picture, unless it was uploaded again since it was looked at.
+    func discard(_ hash: String) -> Result<Bool, fs.FsError> {
+        self.turn.withPermit {
+            if self.root.readString(hash + ".unused").isErr { return .ok(false) }
+            self.remove(hash)?
+            self.remove(hash + ".unused")?
+            return .ok(true)
+        }
+    }
+
+    func remove(_ name: String) -> Result<Void, fs.FsError> {
+        guard let folder = self.folder else { return .ok(()) }
+        return match fs.removeFile(path.join(folder, name)) {
+            case .err(.notFound(_)) => .ok(())
+            case let other => other
+        }
+    }
+}
+
+impl Store {
+    /// Delete pictures that have been unused for a month, and answer with how
+    /// many. A server that knows of others keeps every picture that belongs to a
+    /// document, because one of them may hold an edit that names it.
+    pub func tidyImages(at ms: Int) -> Result<Int, StoreError> {
+        let here = self.images.inventory().mapError { e in StoreError.images(e) }?
+        if here.isEmpty { return .ok(0) }
+        // The facts are read after the files. A picture is attached just after it
+        // was saved, and looks unused if this comes between, but only gets a mark.
+        let facts = (self.facts(imageFact)?).filter { fact in fact.value.isSome }
+        let isAlone = !self.journal.clustered && (self.seen()?).newest.keys().allSatisfy { node in node == self.journal.node }
+        let needed = if isAlone {
+            self.namedImages(facts)?
+        } else {
+            Set.from(facts.compactMap { fact in hashIn(fact.key) })
+        }
+        var deleted = 0
+        for (hash, since) in here {
+            if needed.contains(hash) {
+                if since.isSome { self.images.unmark(hash).mapError { e in StoreError.images(e) }? }
+                continue
+            }
+            guard let since else {
+                self.images.mark(hash, at: ms).mapError { e in StoreError.images(e) }?
+                continue
+            }
+            if ms - since < keepMs { continue }
+            // The fact goes first. Without it nobody asks for the file.
+            for fact in facts { if hashIn(fact.key) == .some(hash) { self.setFact(imageFact, fact.key, nil)? } }
+            if self.images.discard(hash).mapError({ e in StoreError.images(e) })? { deleted += 1 }
+        }
+        return .ok(deleted)
+    }
+
+    // Pictures that an edit names, in a document they belong to.
+    func namedImages(_ facts: [Fact]) -> Result<Set<String>, StoreError> {
+        var named = Set.from([""])
+        for document in model.distinct(facts.flatMap { fact in fact.key.split(separator: "/").prefix(1) }) {
+            let hashes = facts.filter { fact in fact.key.hasPrefix(document + "/") }.compactMap { fact in hashIn(fact.key) }
+            let bodies = sql.queryAll(
+                self.pool, "SELECT body FROM operations WHERE document = ? AND body LIKE '%image%'", params: [.text(document)]
+            ) { row in row.text("body") }.mapError { e in StoreError.database(e) }?
+            for hash in hashes { if bodies.contains(where: { body in body.contains(hash) }) { named = named.inserting(hash) } }
+        }
+        return .ok(named)
+    }
+}

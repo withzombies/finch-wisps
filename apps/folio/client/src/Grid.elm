@@ -5,7 +5,7 @@ about itself. Nothing else is stored, so there is no history in which a table is
 damaged: whatever the marks say gives whole rows of cells.
 
 The page draws by the same rules in editor/grid.js and the server exports by
-them in src/layout.finch, where they are listed. The three must agree.
+them in src/model/layout.finch, where they are listed. The three must agree.
 
 -}
 

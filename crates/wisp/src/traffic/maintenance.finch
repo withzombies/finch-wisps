@@ -1,0 +1,120 @@
+// Takes an application out of service without stopping it.
+//
+// ```finch,ignore
+// let maintenance = traffic.Maintenance.new().allowing("/health")
+// routes.use(maintenance)
+// maintenance.begin()
+// ```
+
+import hash
+import http
+import mem
+import wisp
+
+/// While switched on, answers 503 with `Retry-After` instead of calling the
+/// handler. Copies share the switch, so keep one to turn it from a signal
+/// handler or an administration route.
+pub struct Maintenance {
+    let state: MaintenanceSwitch
+    let message: String
+    let retryAfterSeconds: Int
+    let open: [String]
+    let secret: String
+}
+
+class MaintenanceSwitch {
+    let on: Mutex<Bool>
+}
+
+impl Maintenance {
+    /// Starts switched off unless `active` is true.
+    pub static func new(active: Bool = false) -> Maintenance {
+        Maintenance(
+            state: MaintenanceSwitch(on: Mutex(active)),
+            message: "down for maintenance, please try again soon",
+            retryAfterSeconds: 60,
+            open: [],
+            secret: ""
+        )
+    }
+
+    /// What visitors are told, and when to come back.
+    pub func saying(_ message: String, retryAfterSeconds: Int = 60) -> Maintenance {
+        precondition(retryAfterSeconds >= 0)
+        return self.copy(message: message, retryAfterSeconds: retryAfterSeconds)
+    }
+
+    /// Keep serving `path` and everything below it, such as `/health`.
+    pub func allowing(_ path: String) -> Maintenance {
+        self.copy(open: self.open.appending(wisp.joinPath(wisp.joinPath("", path), "/")))
+    }
+
+    /// Let requests through whose `X-Maintenance-Bypass` header holds `secret`,
+    /// so that you can check the application before reopening it.
+    pub func withBypass(secret: String) -> Maintenance {
+        precondition(!secret.isEmpty)
+        return self.copy(secret: secret)
+    }
+
+    pub func begin() { _ = self.state.on.update { _ in true } }
+
+    pub func end() { _ = self.state.on.update { _ in false } }
+
+    pub func isActive() -> Bool { self.state.on.read() }
+
+    func admits(_ req: wisp.Request) -> Bool {
+        if self.open.contains(where: { path in path == "/" || req.path == path || req.path.hasPrefix(path + "/") }) {
+            return true
+        }
+        guard let offered = req.header("X-Maintenance-Bypass"), !self.secret.isEmpty else { return false }
+        // Comparing hashes hides the length of the secret as well.
+        return mem.constantTimeEq(hash.sha256(offered.utf8.toArray()), hash.sha256(self.secret.utf8.toArray()))
+    }
+}
+
+impl wisp.Middleware for Maintenance {
+    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
+        if !self.isActive() || self.admits(req) { return next.call(req) }
+        // Rendered here, because the message is meant for visitors and the
+        // reasons of ordinary 5xx failures are hidden from them.
+        let notice = wisp.Abort.unavailable(self.message)
+            .withHeader("Retry-After", f"{self.retryAfterSeconds}")
+            .withHeader("Cache-Control", "no-store")
+        return .ok(wisp.renderAbort(notice, requestId: req.id, asHtml: req.wantsHtml(), exposeFaults: true))
+    }
+
+    func name() -> String { "maintenance" }
+}
+
+@Test
+func maintenanceClosesAndReopens() {
+    let layer = Maintenance.new().saying("back at noon", retryAfterSeconds: 90)
+    let router = routerWith(layer) { _ in wisp.text("ok") }
+    let request = http.Request.get("/x")
+    #expect(router.handle(request).status == 200)
+    layer.begin()
+    let closed = router.handle(request.withHeader("Accept", "text/html"))
+    #expect(closed.status == 503)
+    #expect(closed.headers.get("Retry-After") == .some("90"))
+    #expect(closed.headers.get("Cache-Control") == .some("no-store"))
+    #expect(closed.text().unwrapOr("").contains("back at noon"))
+    layer.end()
+    #expect(router.handle(request).status == 200)
+}
+
+@Test
+func maintenanceLetsChosenRequestsThrough() {
+    let layer = Maintenance.new(active: true)
+        .allowing("/health")
+        .withBypass(secret: "s3cret")
+    let router = wisp.Routes.new().use(layer)
+        .get("/health") { _ in wisp.text("ok") }
+        .get("/healthy") { _ in wisp.text("ok") }
+        .build().ok()!
+    #expect(router.handle(http.Request.get("/health")).status == 200)
+    let other = http.Request.get("/healthy")
+    #expect(router.handle(other).status == 503)
+    #expect(router.handle(other.withHeader("X-Maintenance-Bypass", "s3cret")).status == 200)
+    #expect(router.handle(other.withHeader("X-Maintenance-Bypass", "guess")).status == 503)
+    #expect(router.handle(other.withHeader("X-Maintenance-Bypass", "")).status == 503)
+}

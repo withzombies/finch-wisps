@@ -1,0 +1,30 @@
+// What a file or another reader gets of a document.
+
+import wisp_crdt
+
+/// A document with what is needed to write it to a file.
+pub struct Shown: Equatable, Debug {
+    pub let runs: [wisp_crdt.Run]
+    pub let ending: [String: String]
+    /// Keys of the records about removed rows and columns. See layout.finch.
+    pub let gone: [String]
+    /// Conversations beside the text. The runs say where they are.
+    pub let remarks: [Remark] = []
+}
+
+impl Shown {
+    /// With the attributes that files can show, and those of comments only if
+    /// there are `remarks`. Open suggestions are left out: proposed text is not there, and text proposed for removal is.
+    pub static func forExport(_ text: wisp_crdt.Text, _ claims: [Claim], remarks: [Remark] = []) -> Shown {
+        let insertions = claims.filter { claim in claim.name.hasPrefix(insertPrefix) }
+        let whole = rendered(text, insertions, showing: { name in
+            isFormat(name) || isContentMark(name, nil).isSome || (!remarks.isEmpty && name.hasPrefix(commentPrefix))
+        })
+        let accepted = withoutSuggestions(whole)
+        return Shown(runs: accepted.runs, ending: accepted.ending, gone: text.entries(prefix: "table/").map { entry in entry.key }, remarks: remarks)
+    }
+
+    pub func blocks() -> [Block] {
+        layout(wisp_crdt.Rendered(runs: self.runs, ending: self.ending), gone: self.gone)
+    }
+}

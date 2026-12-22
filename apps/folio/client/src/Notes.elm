@@ -6,7 +6,7 @@ shown, between two characters that carry the attribute `note`: "name/open", or
 and undone like any other text. The page shows the number in its place and the
 words at the end.
 
-The rule for which marks go together is in src/layout.finch. The page follows it
+The rule for which marks go together is in src/model/layout.finch. The page follows it
 in editor/notes.js, and the three must agree.
 
 A note has no line breaks, since those would end the paragraph around it. U+2028

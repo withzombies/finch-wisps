@@ -19,6 +19,9 @@ pub struct Next {
 }
 
 impl Next {
+    /// A `Next` that goes straight to `handler`, to try out one middleware alone.
+    pub static func reaching(_ handler: (Request) -> Reply) -> Next { Next(chain: [], index: 0, endpoint: handler) }
+
     pub func call(_ req: Request) -> Reply {
         if self.index < self.chain.count {
             let layer = self.chain[self.index]

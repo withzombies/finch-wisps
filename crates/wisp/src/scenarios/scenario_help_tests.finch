@@ -1,0 +1,28 @@
+// What the tests here share.
+
+import http
+import wisp
+
+struct Guard {}
+
+impl wisp.Middleware for Guard {
+    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
+        if req.bearerToken().isNone { return .err(wisp.Abort.unauthorized()) }
+        return next.call(req.withLocal("seen", "yes"))
+    }
+}
+
+func refusal(_ reply: http.UpgradeReply?) -> Int {
+    match reply {
+        case let .some(.refused(response)) => response.status
+        case _ => 0
+    }
+}
+
+struct PeerStub {
+    let address: String
+}
+
+impl wisp.Middleware for PeerStub {
+    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply { next.call(req.withPeer(self.address)) }
+}

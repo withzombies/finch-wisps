@@ -1,0 +1,108 @@
+// Who may do what to a document. The server asks these questions for every
+// edit. Hiding a button in the browser is a courtesy, not a protection.
+
+import wisp_crdt
+
+pub enum Role: Encode, Decode, Equatable, Debug {
+    case viewer
+    case commenter
+    case editor
+    case owner
+}
+
+impl Role {
+    func rank() -> Int {
+        match self {
+            case .viewer => 0
+            case .commenter => 1
+            case .editor => 2
+            case .owner => 3
+        }
+    }
+
+    pub func includes(_ other: Role) -> Bool { self.rank() >= other.rank() }
+
+    pub static func named(_ name: String) -> Role? {
+        match name {
+            case "viewer" => .some(.viewer)
+            case "commenter" => .some(.commenter)
+            case "editor" => .some(.editor)
+            case "owner" => .some(.owner)
+            case _ => nil
+        }
+    }
+
+    pub func name() -> String {
+        match self {
+            case .viewer => "viewer"
+            case .commenter => "commenter"
+            case .editor => "editor"
+            case .owner => "owner"
+        }
+    }
+}
+
+/// Whether someone with `role` may make this change on its own. `ownSites` are
+/// all the sites of the same person. Suggestions are up to verdicts.finch.
+pub func permits(_ role: Role, _ change: wisp_crdt.Change, ownSites: [String]) -> Bool {
+    match change {
+        case .insert(_, _, _) => role.includes(.editor)
+        case .delete(_) => role.includes(.editor)
+        case let .mark(_, _, _, name, value) => {
+            // Anchoring a comment is commenting. Removing an anchor is editing.
+            if name.hasPrefix("comment:") { return role.includes(if value.isSome { .commenter } else { .editor }) }
+            // What a commenter may do with these is in verdicts.finch.
+            if isSuggestion(name) { return role.includes(.editor) && claim(change).isSome }
+            return role.includes(.editor) && (isContentMark(name, value) ?? isFormat(name))
+        }
+        case let .put(_, key, value) => {
+            // version/<id> names a moment, by the last edit of each site then.
+            if key.hasPrefix("version/") {
+                return role.includes(.editor) && key.split(separator: "/").count == 2 && (value ?? "").utf8.count <= maxVersionBytes
+            }
+            // Records stay in the history for good, so keep each one small.
+            if (value ?? "").utf8.count > 16_384 { return false }
+            if key == "title" { return role.includes(.editor) }
+            if key.hasPrefix("table/") { return role.includes(.editor) && isTableRecord(key, value) }
+            if key.hasPrefix("resolved/") { return role.includes(.commenter) }
+            if key.hasPrefix("suggestion/") && (value == .some("accepted") || value == .some("rejected")) {
+                return role.includes(.editor) && isDecision(key)
+            }
+            // The rest may be changed only by whoever it belongs to.
+            guard let site = recordSite(key, value) else { return false }
+            return role.includes(.commenter) && ownSites.contains(site)
+        }
+    }
+}
+
+/// Whether `role` alone allows a change. For edits whose other conditions were
+/// checked when they were accepted.
+pub func allows(_ role: Role, _ change: wisp_crdt.Change) -> Bool {
+    let claimed = if case let .put(_, key, value) = change, let site = recordSite(key, value) {
+        [site]
+    } else {
+        []
+    }
+    return permits(role, change, ownSites: claimed)
+}
+
+/// Whose record it is, for those that belong to one person:
+///
+///   comment/<thread>/<site>/<number>
+///   suggestion/<name>/reply/<site>/<number>
+///   suggestion/<name>/decision, when it says "withdrawn"
+pub func recordSite(_ key: String, _ value: String?) -> String? {
+    let parts = key.split(separator: "/")
+    if parts.count == 4 && parts[0] == "comment" { return .some(parts[2]) }
+    if parts.count == 5 && parts[0] == "suggestion" && parts[2] == "reply" && suggester(parts[1]).isSome { return .some(parts[3]) }
+    return if value == .some("withdrawn") && isDecision(key) { suggester(parts[1]) } else { nil }
+}
+
+// How a suggestion ended, for the list of activity. Nothing else reads it: marks
+// alone decide what is accepted.
+func isDecision(_ key: String) -> Bool {
+    let parts = key.split(separator: "/")
+    return parts.count == 3 && parts[0] == "suggestion" && parts[2] == "decision" && suggester(parts[1]).isSome
+}
+/// A long-lived document has been written from many sites.
+let maxVersionBytes = 60_000

@@ -1,0 +1,210 @@
+// The chronicle must agree with replaying, for every history and every version.
+
+import folio.live
+import folio.model
+import folio.past
+import folio.storage
+import json
+import wisp_crdt
+
+// Three people editing apart and exchanging what they have now and then.
+func randomHistory(_ seed: Int, _ steps: Int) -> [model.Saved] {
+    var state = seed
+    let roll = { (sides: Int) -> Int in
+        state = (state * 1103515245 + 12345) % 2147483648
+        return (state / 65536) % sides
+    }
+    let words = ["a", "é", "🐦", "\n", "Zz", "three words here"]
+    var docs = [wisp_crdt.Text.empty(site: "c"), wisp_crdt.Text.empty(site: "a"), wisp_crdt.Text.empty(site: "b")]
+    var log: [wisp_crdt.Operation] = []
+    for _ in 0..<steps {
+        let who = roll(3)
+        let kind = roll(12)
+        let at = roll(docs[who].count() + 1)
+        if kind > 9 {
+            docs[who] = docs[who].apply(all: log)
+            continue
+        }
+        let (doc, op) = if kind < 5 {
+            docs[who].insert(words[roll(words.count)], at: at)
+        } else if kind < 7 {
+            docs[who].delete(at: at, count: 1 + roll(5))
+        } else if kind < 9 {
+            docs[who].format(at: at, count: roll(6), ["bold", "link", "block"][roll(3)], if roll(3) == 0 { nil } else { .some(f"{roll(3)}") }, grows: roll(2) == 0)
+        } else {
+            docs[who].put("title", .some(f"{roll(9)}"))
+        }
+        docs[who] = doc
+        log = log.appending(op)
+    }
+    return log.map { op in logged(op) }
+}
+
+func versionOf(_ log: [model.Saved]) -> wisp_crdt.Version {
+    var seen: [String: Int] = [:]
+    for saved in log { seen[saved.operation.site] = saved.operation.seq }
+    return wisp_crdt.Version(seen: seen)
+}
+
+func words(_ comparison: past.Comparison, _ fates: [past.Fate]) -> String {
+    comparison.passages.filter { each in fates.contains(each.fate) }.map { each in each.text }.join("")
+}
+
+func logged(_ op: wisp_crdt.Operation, at: Int = 0) -> model.Saved { model.Saved(operation: op, at: at, stamp: at, node: "n", author: op.site) }
+
+// Runs without their authors, joined where they look the same.
+func looks(_ runs: [wisp_crdt.Run]) -> [past.Passage] {
+    var result: [past.Passage] = []
+    for run in runs {
+        if let last = result.last, last.attributes == run.attributes {
+            result = result.replacing(at: result.count - 1, with: last.copy(text: last.text + run.text))
+        } else {
+            result = result.appending(past.Passage(text: run.text, attributes: run.attributes, fate: .same, by: nil))
+        }
+    }
+    return result
+}
+
+@Test
+func anyVersionLooksAsItDid() {
+    for seed in 1...30 {
+        let log = randomHistory(seed, 80)
+        // Built from the log in another order, as another server would have it.
+        let chronicle = past.Chronicle.of(log.reversed())
+        for size in [0, 1, log.count / 3, log.count / 2, log.count] {
+            let part = log.prefix(size)
+            let replayed = wisp_crdt.Text.empty(site: "x")
+                .apply(all: part.map { each in each.operation })
+            let shown = chronicle.compare(versionOf(part), with: nil, [:])
+            #expect(shown.passages == looks(replayed.rendered().runs))
+            #expect(shown.ending == replayed.rendered().ending)
+            #expect(shown.title == replayed.entries(prefix: "title").first?.value)
+        }
+    }
+}
+
+@Test
+func comparingAccountsForEveryCharacter() {
+    for seed in 31...50 {
+        let log = randomHistory(seed, 80)
+        let chronicle = past.Chronicle.of(log)
+        let (old, new) = (versionOf(log.prefix(log.count / 2)), versionOf(log))
+        let both = chronicle.compare(new, with: .some(old), [:])
+        let before = chronicle.compare(old, with: nil, [:])
+        let after = chronicle.compare(new, with: nil, [:])
+        #expect(words(both, [.same, .restyled, .removed]) == words(before, [.same]))
+        #expect(words(both, [.same, .restyled, .added]) == words(after, [.same]))
+        #expect(both.passages.allSatisfy { each in each.by.isNone == (each.fate == .same) })
+        #expect(both.title == after.title && both.formerTitle == before.title)
+    }
+}
+
+@Test
+func changesNameWhoMadeThem() {
+    let ada = model.Person(id: "1", name: "ada", display: "Ada")
+    let lin = model.Person(id: "2", name: "lin", display: "Lin")
+    let (one, typed) = wisp_crdt.Text.empty(site: "a").insert("keep drop bold", at: 0)
+    let (two, dropped) = wisp_crdt.Text.empty(site: "l")
+        .apply(typed)
+        .delete(at: 5, count: 5)
+    let (three, bold) = two.format(at: 5, count: 4, "bold", .some("on"), grows: true)
+    let (_, more) = one.apply(all: [dropped, bold]).insert("!", at: 9)
+    let log = [typed, dropped, bold, more].map { op in logged(op) }
+    #expect(three.toString() == "keep bold")
+    let shown = past.Chronicle.of(log)
+        .compare(versionOf(log), with: .some(versionOf([log[0]])), ["a": ada, "l": lin])
+    let told = shown.passages.map { each in
+        f"{each.text}|{json.encode(each.fate).unwrapOr("")}|{each.by.map { by in shown.people[by].name } ?? ""}"
+    }
+    #expect(told == [
+        #"keep |{"case":"same"}|"#,
+        #"drop |{"case":"removed"}|lin"#,
+        #"bold|{"case":"restyled"}|lin"#,
+        #"!|{"case":"added"}|ada"#
+    ])
+}
+
+// Somebody proposes changes to words here and there, accepts some, and some
+// edits turn out not to count.
+func unsettled(_ log: [model.Saved], _ seed: Int) -> [model.Saved] {
+    let dice = Dice(state: seed)
+    var result: [model.Saved] = []
+    var written: [(wisp_crdt.CharId, Int)] = []
+    var seq = 0
+    for saved in log {
+        result = result.appending(saved.copy(operation: saved.operation.copy(void: dice.pick(8) == 0)))
+        if case let .insert(id, _, text) = saved.operation.change { written = written.appending((id, text.scalars.toArray().count)) }
+        if written.isEmpty || dice.pick(2) == 0 { continue }
+        let (first, length) = written[dice.pick(written.count)]
+        let last = wisp_crdt.CharId(counter: first.counter + dice.pick(length), site: first.site)
+        let kind = ["insert", "delete", "format"][dice.pick(3)]
+        let value = if kind == "format" { #"{"at":1,"set":{"bold":"on"}}"# } else { "1" }
+        seq += 1
+        let mark = wisp_crdt.Change.mark(
+            id: wisp_crdt.CharId(counter: 10_000 + seq, site: "d"), from: .before(id: first), to: .after(id: last),
+            name: f"suggest-{kind}:d-{dice.pick(3)}", value: if dice.pick(3) == 0 {
+                nil
+            } else {
+                .some(value)
+            }
+        )
+        result = result.appending(logged(wisp_crdt.Operation(site: "d", seq: seq, change: mark)))
+    }
+    return result
+}
+
+@Test
+func proposalsAndVoidEditsLookAsTheyDid() {
+    for seed in 51...80 {
+        let log = unsettled(randomHistory(seed, 60), seed)
+        let chronicle = past.Chronicle.of(log)
+        for size in [log.count / 3, log.count / 2, log.count] {
+            let part = log.prefix(size).map { each in each.operation }
+            let (text, _) = wisp_crdt.Text.replay(part, site: "x")
+            let expected = model.rendered(text, model.claims(part))
+            let shown = chronicle.compare(versionOf(log.prefix(size)), with: nil, [:])
+            #expect(shown.passages == looks(expected.runs))
+            #expect(shown.ending == expected.ending)
+        }
+    }
+}
+
+@Test
+func aHistorianStartsAgainWhenAVerdictChanges() {
+    guard let store = storage.Store.open(":memory:").ok() else {
+        #expect(false)
+        return
+    }
+    let owner = person(store, "ada")
+    let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")
+    guard let document = live.Library.over(store).document(id).ok() else {
+        #expect(false)
+        return
+    }
+    let ada = enter(document, store, owner)
+    #expect(document.edit([typed(ada, "words")], from: ada).isOk)
+    let before = document.history()
+    let gone = before.copy(log: before.log.map { saved in saved.copy(operation: saved.operation.copy(void: true)) }, rulings: before.rulings + 1)
+    let historian = live.Historian.of(document)
+    #expect(words(historian.compare(document.version(), with: nil), [.same]) == "words")
+    #expect(historian.recent(before, for: document.version(), nil).rulings == before.rulings)
+    #expect(words(historian.recent(gone, for: document.version(), nil).compare(document.version(), with: nil, [:]), [.same]) == "")
+}
+
+@Test
+func acceptedProposalsAndRemovedRowsAreTold() {
+    let site = "a"
+    let id = { (n: Int) -> wisp_crdt.CharId in wisp_crdt.CharId(counter: n, site: site) }
+    let over = { (value: String?, n: Int) -> wisp_crdt.Change in .mark(id: id(n), from: .before(id: id(1)), to: .after(id: id(3)), name: "suggest-insert:a-1", value: value) }
+    let changes: [wisp_crdt.Change] = [
+        .insert(id: id(1), after: nil, text: "new"), over(.some("1"), 4), over(nil, 5), .put(id: id(6), key: "table/t/gone/r", value: .some("yes"))
+    ]
+    let log = changes.enumerated().map { pair in logged(wisp_crdt.Operation(site: site, seq: pair.0 + 1, change: pair.1)) }
+    let chronicle = past.Chronicle.of(log)
+    let told = chronicle.compare(versionOf(log), with: .some(versionOf(log.prefix(2))), [:])
+    #expect(told.passages == [past.Passage(text: "new", attributes: [:], fate: .accepted, by: .some(0))])
+    #expect(told.gone == ["table/t/gone/r"])
+    // Between the text and its mark it is a proposal already.
+    let early = chronicle.compare(versionOf(log.prefix(1)), with: nil, [:])
+    #expect(early.passages.map { each in each.attributes } == [["suggest-insert:a-1": "1"]] && early.gone.isEmpty)
+}

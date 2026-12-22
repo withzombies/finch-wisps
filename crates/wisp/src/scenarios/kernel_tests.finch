@@ -1,0 +1,168 @@
+import http
+import tasks
+import websocket
+import wisp
+import wisp.observe
+
+// Adds a header to whatever comes back, and answers preflights as CORS would.
+struct Outer {}
+
+impl wisp.Middleware for Outer {
+    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
+        if req.method() == .options { return wisp.noContent() }
+        return match next.call(req.withLocal("outer", "yes")) {
+            case let .ok(response) => .ok(response.withHeader("X-Outer", f"{response.status}"))
+            case let .err(abort) => .err(abort.withHeader("X-Outer", f"{abort.status}"))
+        }
+    }
+}
+
+struct Teapot {}
+
+impl wisp.Middleware for Teapot {
+    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
+        if req.path == "/tea" { return .err(wisp.Abort.status(418, "teapot")) }
+        return next.call(req)
+    }
+}
+
+func echo(_ channel: websocket.Connection) -> Result<Void, websocket.WebSocketError> {
+    while case let .text(text) = channel.receive()? { channel.send("echo " + text)? }
+    return .ok(())
+}
+
+func testKernel() -> wisp.Kernel? {
+    let routes = wisp.Routes.new()
+        .get("/seen") { req in wisp.text(req.local("outer") ?? "no") }.named("seen")
+        .get("/broken") { _ in .err(wisp.Abort.internal("disk on fire")) }
+        .get("/plain404") { _ in wisp.text("mine", status: 404) }
+        .group("/private") { inner in
+            inner.use(Guard())
+                .get("/birds/{id}") { req in wisp.text(req.param("id") ?? "") }.named("bird")
+                .socket("/live/{room}") { req in
+                    if req.param("room") == .some("closed") { return .err(wisp.Abort.conflict("closed")) }
+                    return .ok(websocket.accept(req.raw) { channel in echo(channel) })
+                }
+        }
+    return (wisp.Kernel.new(routes).ok()?.use(observe.RequestId.new()))?.use(Outer())
+}
+
+func opening(_ path: String) -> http.Request {
+    http.Request.get(path)
+        .withHeader("Host", "bird.test")
+        .withHeader("Connection", "Upgrade")
+        .withHeader("Upgrade", "websocket")
+        .withHeader("Sec-WebSocket-Version", "13")
+        .withHeader("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+}
+
+@Test
+func globalMiddlewareWrapsEverything() {
+    guard let kernel = testKernel() else {
+        #expect(false)
+        return
+    }
+    #expect(kernel.handle(http.Request.get("/seen")).text() == .ok("yes"))
+    let missing = kernel.handle(http.Request.get("/nowhere"))
+    #expect(missing.status == 404 && missing.headers.get("X-Outer") == .some("404"))
+    let wrong = kernel.handle(http.Request.post("/seen"))
+    #expect(wrong.status == 405 && wrong.headers.get("Allow") == .some("GET, HEAD"))
+    #expect(wrong.headers.get("X-Outer") == .some("405"))
+    #expect(kernel.handle(http.Request.options("/seen")).status == 204)
+    #expect(kernel.handle(http.Request.get("/%zz")).status == 400)
+    // A route's own 404 is an answer, not a missing route.
+    #expect(kernel.handle(http.Request.get("/plain404")).text() == .ok("mine"))
+    let guarded = kernel.handle(http.Request.get("/private/birds/7"))
+    #expect(guarded.status == 401 && guarded.headers.get("X-Outer") == .some("401"))
+}
+
+@Test
+func failuresAreRenderedOnceWithTheRequestId() {
+    guard let kernel = testKernel() else {
+        #expect(false)
+        return
+    }
+    let request = http.Request.get("/broken").withHeader("X-Request-Id", "abc-1")
+    let body = kernel.handle(request).text().unwrapOr("")
+    #expect(body.contains("\"requestId\":\"abc-1\"") && !body.contains("disk on fire"))
+    let page = kernel.handle(request.withHeader("Accept", "text/html"))
+    #expect(page.headers.contentType() == .some("text/html; charset=utf-8"))
+    #expect(page.text().unwrapOr("").contains("abc-1"))
+    let open = kernel.exposingFaults().handle(request)
+    #expect(open.text().unwrapOr("").contains("disk on fire"))
+}
+
+@Test
+func namedRoutesHaveUrls() {
+    guard let kernel = testKernel() else {
+        #expect(false)
+        return
+    }
+    #expect(kernel.url(for: "seen") == .some("/seen"))
+    #expect(kernel.url(for: "bird", with: ["id": "a/b c"]) == .some("/private/birds/a%2Fb%20c"))
+    #expect(kernel.url(for: "bird").isNone && kernel.url(for: "nothing").isNone && kernel.url(for: "").isNone)
+}
+
+@Test
+func socketsPassThroughGlobalMiddleware() {
+    guard let kernel = testKernel() else {
+        #expect(false)
+        return
+    }
+    let request = opening("/private/live/a").withHeader("X-Request-Id", "ws-1")
+    guard case let .some(.refused(refused)) = kernel.upgrade(request) else {
+        #expect(false)
+        return
+    }
+    #expect(refused.status == 401 && refused.headers.get("X-Outer") == .some("401"))
+    #expect(refused.text().unwrapOr("").contains("ws-1"))
+
+    guard case let .some(.switching(headers, _)) = kernel.upgrade(request.withBearerToken("t")) else {
+        #expect(false)
+        return
+    }
+    #expect(headers.get("X-Outer") == .some("101") && headers.get("X-Request-Id") == .some("ws-1"))
+    #expect(headers.contains("Sec-WebSocket-Accept"))
+
+    #expect(refusal(kernel.upgrade(opening("/private/live/closed").withBearerToken("t"))) == 409)
+    // An upgrade request for an ordinary route is answered as a plain request.
+    #expect(refusal(kernel.upgrade(opening("/seen"))) == 200)
+    #expect(refusal(kernel.upgrade(opening("/nowhere"))) == 404)
+    #expect(refusal(kernel.use(Teapot()).upgrade(opening("/tea"))) == 418)
+    #expect(kernel.handle(http.Request.get("/private/live/a").withBearerToken("t")).status == 426)
+}
+
+func converseOnce(_ port: Int) -> Result<websocket.Message, websocket.WebSocketError> {
+    let options = websocket.Options(headers: .some(http.Headers.of([("Authorization", "Bearer t")])))
+    let channel = websocket.connect(f"ws://127.0.0.1:{port}/private/live/a", options: options)?
+    return channel.use { peer in
+        peer.send("wren")?
+        return peer.receive()
+    }
+}
+
+@Test
+func servesPagesAndSocketsOverANetwork() {
+    guard let kernel = testKernel(), let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4).ok() else {
+        #expect(false)
+        return
+    }
+    let port = server.localPort()
+    let stop = tasks.Cancellation()
+    let result = tasks.withTimeout(milliseconds: 10000) { () -> Result<Void, String> in
+        par let serving = server.serve(kernel, until: stop)
+        let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+        let page = client.get(f"http://127.0.0.1:{port}/seen")
+        let answer = converseOnce(port)
+        stop.cancel()
+        #expect(page.ok()?.status == .some(200))
+        if case let .ok(.text(heard)) = answer {
+            #expect(heard == "echo wren")
+        } else {
+            #expect(false)
+        }
+        #expect(serving.isOk)
+        return .ok(())
+    }
+    #expect(result.isOk)
+}

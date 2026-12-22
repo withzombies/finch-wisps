@@ -1,6 +1,6 @@
 module Protocol exposing (ClientMessage(..), Identity, ServerMessage(..), Welcome, encodeClientMessage, encodeIdentity, encodeOperation, identityDecoder, operationDecoder, serverMessageDecoder)
 
-{-| The JSON messages of src/protocol.finch. The server rejects unknown and
+{-| The JSON messages of src/live/protocol.finch. The server rejects unknown and
 missing keys, so these must match it exactly.
 -}
 

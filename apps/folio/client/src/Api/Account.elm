@@ -1,7 +1,7 @@
 module Api.Account exposing (Account, Invitation, Offer, accept, account, changePassword, confirm, forgot, invitations, invite, look, rename, reset, setEmail, signOutOthers, withdraw)
 
 {-| Requests about one's own account and about links that came by mail, as in
-src/account\_api.finch. A token travels in the body and never in an address.
+src/web/account\_api.finch. A token travels in the body and never in an address.
 -}
 
 import Access exposing (Person, Role, encodeRole, personDecoder, roleDecoder)

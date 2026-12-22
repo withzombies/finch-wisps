@@ -1,6 +1,6 @@
 // Tables. A table is not stored anywhere: it is what neighbouring paragraphs
 // say about themselves in their `cell` attribute. Grid.elm makes the edits by
-// the same rules and src/layout.finch, which lists them, exports by them. The
+// the same rules and src/model/layout.finch, which lists them, exports by them. The
 // three must agree.
 
 const maxColumns = 50;

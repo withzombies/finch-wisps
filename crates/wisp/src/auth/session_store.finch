@@ -1,0 +1,127 @@
+// Where sessions live on the server. The bundled store keeps them in memory:
+// they vanish on restart and are not shared between processes. Implement
+// `SessionStore` over a database to change that.
+
+import wisp
+
+/// What the server remembers about one browser. Times are seconds since 1970.
+pub struct Session: Encode, Decode, Equatable, Debug {
+    /// The signed-in user's id, or `nil` for a visitor.
+    pub let userId: String?
+    pub let data: [String: String]
+    pub let createdAt: Int
+    pub let expiresAt: Int
+}
+
+/// Storage for sessions. `key` is a hash of the browser's id, so reading the
+/// store does not let anyone take over a session.
+///
+/// `save` and `touch` must leave a missing session missing. Otherwise a slow
+/// request could bring back a session that was signed out meanwhile.
+pub trait SessionStore: Send {
+    func create(_ key: String, _ session: Session, now: Int) -> Result<Void, wisp.Abort>
+
+    /// The session, or `nil` when it is missing or expired.
+    func load(_ key: String, now: Int) -> Result<Session?, wisp.Abort>
+
+    /// Replace the data of an existing session. Answers whether it existed.
+    func save(_ key: String, data: [String: String]) -> Result<Bool, wisp.Abort>
+
+    /// Move the expiry of an existing session. Answers whether it existed.
+    func touch(_ key: String, expiresAt: Int) -> Result<Bool, wisp.Abort>
+
+    func delete(_ key: String) -> Result<Void, wisp.Abort>
+
+    /// Delete every session of a user, apart from the one stored at `kept`.
+    func deleteAll(userId: String, except kept: String?) -> Result<Void, wisp.Abort>
+}
+
+/// Sessions in this process's memory.
+pub actor MemorySessionStore {
+    let limit: Int
+    var sessions: [String: Session]
+}
+
+impl MemorySessionStore {
+    /// Room for ten thousand sessions.
+    pub static func new() -> MemorySessionStore { MemorySessionStore.new(limit: 10_000) }
+
+    /// Keep at most `limit` sessions, and at least one. A full store drops
+    /// visitors before signed-in users, and those closest to expiry first.
+    pub static func new(limit: Int) -> MemorySessionStore {
+        MemorySessionStore(limit: if limit < 1 { 1 } else { limit }, sessions: [:])
+    }
+
+    /// Sessions held now, including expired ones not yet dropped.
+    pub func count() -> Int { self.sessions.count }
+
+    // Writing through the field copies the whole dictionary. Taking it out first
+    // leaves one owner, and the write happens in place.
+    func put(_ key: String, _ session: Session) {
+        var held = self.sessions
+        self.sessions = [:]
+        held[key] = session
+        self.sessions = held
+    }
+
+    func drop(_ key: String) {
+        let held = self.sessions
+        self.sessions = [:]
+        self.sessions = held.removing(key)
+    }
+
+    func makeRoom(_ now: Int) {
+        self.sessions = self.sessions.filter { _, session in session.expiresAt > now }
+        if self.sessions.count < self.limit { return }
+        var ranked: [(Int, Int, String)] = []
+        for (key, session) in self.sessions {
+            ranked = ranked.appending((if session.userId.isSome { 1 } else { 0 }, session.expiresAt, key))
+        }
+        ranked = ranked.sorted { a, b in if a.0 != b.0 { a.0 < b.0 } else { a.1 < b.1 } }
+        // Dropping a batch spreads the cost of sorting over many new sessions.
+        for (_, _, key) in ranked.prefix(self.limit / 16 + 1) {
+            self.drop(key)
+        }
+    }
+}
+
+impl SessionStore for MemorySessionStore {
+    func create(_ key: String, _ session: Session, now: Int) -> Result<Void, wisp.Abort> {
+        if self.sessions.count >= self.limit { self.makeRoom(now) }
+        self.put(key, session)
+        return .ok(())
+    }
+
+    func load(_ key: String, now: Int) -> Result<Session?, wisp.Abort> {
+        guard let session = self.sessions[key] else { return .ok(nil) }
+        if session.expiresAt <= now {
+            self.drop(key)
+            return .ok(nil)
+        }
+        return .ok(.some(session))
+    }
+
+    func save(_ key: String, data: [String: String]) -> Result<Bool, wisp.Abort> {
+        guard let session = self.sessions[key] else { return .ok(false) }
+        self.put(key, session.copy(data: data))
+        return .ok(true)
+    }
+
+    func touch(_ key: String, expiresAt: Int) -> Result<Bool, wisp.Abort> {
+        guard let session = self.sessions[key] else { return .ok(false) }
+        self.put(key, session.copy(expiresAt: expiresAt))
+        return .ok(true)
+    }
+
+    func delete(_ key: String) -> Result<Void, wisp.Abort> {
+        self.drop(key)
+        return .ok(())
+    }
+
+    func deleteAll(userId: String, except kept: String?) -> Result<Void, wisp.Abort> {
+        self.sessions = self.sessions.filter { key, session in
+            session.userId != .some(userId) || kept == .some(key)
+        }
+        return .ok(())
+    }
+}

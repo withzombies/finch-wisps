@@ -1,11 +1,19 @@
 // The routes: a page per document, its assets and its socket.
 
+import folio.live
+import folio.mail
+import folio.storage
+import folio.web
 import fs
 import hash
 import http
 import path
 import websocket
 import wisp
+import wisp.delivery
+import wisp.observe
+import wisp.security
+import wisp.traffic
 import wisp_mail
 
 /// Files built from client/, read once at startup.
@@ -34,27 +42,27 @@ impl Assets {
 ///
 /// `proxies` says which proxies may name the visitor. Nil when there are none.
 pub func app(
-    _ library: Library, store: Store, assets: Assets, secure: Bool, caretaker: Caretaker, proxies: wisp.TrustedProxies?
+    _ library: live.Library, store: storage.Store, assets: Assets, secure: Bool, caretaker: mail.Caretaker, proxies: security.TrustedProxies?
 ) -> Result<wisp.Kernel, http.HttpError> {
     let kernel = wisp.Kernel.new(routes(library, store: store, assets: assets, secure: secure, caretaker: caretaker))?
-    let headers = wisp.SecurityHeaders.new()
-    let observed = kernel.use(wisp.RequestId.new()).use(wisp.AccessLog.new())
+    let headers = security.SecurityHeaders.new()
+    let observed = kernel.use(observe.RequestId.new()).use(observe.AccessLog.new())
     return .ok((if let proxies { observed.use(proxies) } else { observed })
             .use(if secure { headers.servedOverHttps() } else { headers })
-            .use(wisp.Compress.new())
-            .use(wisp.ETag.new()))
+            .use(delivery.Compress.new())
+            .use(delivery.ETag.new()))
 }
 
 /// An application whose mail is never sent, for tests that do not look at it.
-pub func app(_ library: Library, store: Store, assets: Assets, secure: Bool) -> Result<wisp.Kernel, http.HttpError> {
+pub func app(_ library: live.Library, store: storage.Store, assets: Assets, secure: Bool) -> Result<wisp.Kernel, http.HttpError> {
     let from = wisp_mail.Address.new("folio@folio.invalid").mapError { _ in http.HttpError.protocolError("bad sender") }?
-    let post = Post.new(wisp_mail.MemoryMailer.new(), from: from, origin: "http://localhost")
-    return app(library, store: store, assets: assets, secure: secure, caretaker: Caretaker.new(store, post), proxies: nil)
+    let post = mail.Post.new(wisp_mail.MemoryMailer.new(), from: from, origin: "http://localhost")
+    return app(library, store: store, assets: assets, secure: secure, caretaker: mail.Caretaker.new(store, post), proxies: nil)
 }
 
 /// `secure` marks cookies for HTTPS only. Set it whenever a proxy adds TLS.
-pub func routes(_ library: Library, store: Store, assets: Assets, secure: Bool, caretaker: Caretaker) -> wisp.Routes {
-    let desk = Desk.new(library, store, caretaker, secure: secure)
+pub func routes(_ library: live.Library, store: storage.Store, assets: Assets, secure: Bool, caretaker: mail.Caretaker) -> wisp.Routes {
+    let desk = web.Desk.new(library, store, caretaker, secure: secure)
     // New files make a new worker, which is how browsers learn of them.
     let digest = hash.sha256Hex((assets.page + assets.script + assets.editor + assets.style).utf8.toArray())
     let worker = assets.worker.replacing("VERSION", with: digest.prefix(16))
@@ -74,24 +82,24 @@ pub func routes(_ library: Library, store: Store, assets: Assets, secure: Bool, 
             .ok(http.Response.bytes(200, assets.style.utf8.toArray(), contentType: "text/css; charset=utf-8"))
         }
         .group("/api") { inner in
-            let known = inner.use(wisp.CacheControl.noStore())
-                .use(wisp.SameOrigin.new())
-                .use(SignedIn(store: store))
-            return contentApi(api(known, library, store, desk), library, store)
+            let known = inner.use(delivery.CacheControl.noStore())
+                .use(traffic.SameOrigin.new())
+                .use(web.SignedIn(store: store))
+            return web.contentApi(web.api(known, library, store, desk), library, store)
         }
         .group("/api") { inner in
-            let guarded = inner.use(wisp.CacheControl.noStore())
-                .use(wisp.SameOrigin.new())
-                .use(wisp.BodyLimit.kilobytes(16))
-            return accountApi(guarded.use(SignedIn(store: store)), desk)
+            let guarded = inner.use(delivery.CacheControl.noStore())
+                .use(traffic.SameOrigin.new())
+                .use(traffic.BodyLimit.kilobytes(16))
+            return web.accountApi(guarded.use(web.SignedIn(store: store)), desk)
         }
         .group("/d/{id}") { inner in
-            inner.use(SignedIn(store: store)).socket("/socket") { req in
-                let person = caller(req)?
-                let (id, _) = allowed(req, store, .viewer)?
+            inner.use(web.SignedIn(store: store)).socket("/socket") { req in
+                let person = web.caller(req)?
+                let (id, _) = web.allowed(req, store, .viewer)?
                 let document = library.document(id).orAbort()?
                 return .ok(websocket.accept(req.raw) { channel in
-                    converse(channel, on: document, store: store, person: person, session: req.cookie(sessionCookie) ?? "")
+                    live.converse(channel, on: document, store: store, person: person, session: req.cookie(web.sessionCookie) ?? "")
                 })
             }
         }

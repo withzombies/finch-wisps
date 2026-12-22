@@ -1,0 +1,19 @@
+// Text from strangers, made safe to print.
+
+/// Escape characters that could end a line, drive a terminal or reorder what a
+/// reader sees, and shorten very long text.
+pub func printable(_ text: String) -> String {
+    let limit = 512
+    var safe = ""
+    var count = 0
+    for scalar in text.scalars.toArray() {
+        if count == limit { return safe + "..." }
+        count += 1
+        let code = scalar.value()
+        let control = code < 0x20 || (code >= 0x7f && code <= 0x9f)
+        let reorders = (code >= 0x200b && code <= 0x200f) || (code >= 0x2028 && code <= 0x202e) ||
+            (code >= 0x2060 && code <= 0x2069) || code == 0xfeff || code == 0x061c
+        safe = safe + if control || reorders { f"<U+{code:04X}>" } else { String.fromScalars([scalar]) }
+    }
+    return safe
+}

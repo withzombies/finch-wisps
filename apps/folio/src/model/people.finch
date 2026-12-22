@@ -1,0 +1,23 @@
+// The people whose names stand beside their words.
+
+pub struct Person: Encode, Decode, Equatable, Debug {
+    pub let id: String
+    /// The unique name used to sign in and to share with.
+    pub let name: String
+    pub let display: String
+}
+
+let nobody = "unknown"
+
+pub func someone() -> Person { Person(id: nobody, name: nobody, display: "Someone") }
+
+pub func author(_ site: String, _ people: [String: Person]) -> Person {
+    people[site] ?? someone()
+}
+
+/// Proof that a returning client owns its site name. Site names are visible
+/// to other editors, so the name alone is not enough.
+pub struct Identity: Encode, Decode, Equatable, Debug {
+    pub let site: String
+    pub let key: String
+}

@@ -1,0 +1,122 @@
+// What a JSON Web Token says. The field names here are spelled out, while the
+// encoded form uses the short names from RFC 7519.
+
+import math
+import wisp
+
+/// One or more services a token is meant for. The standard allows a single
+/// string or a list.
+pub struct JwtAudience: Equatable, Debug {
+    pub let names: [String]
+}
+
+impl JwtAudience {
+    pub static func of(_ names: [String]) -> JwtAudience { JwtAudience(names: names) }
+}
+
+impl Encode for JwtAudience {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        if self.names.count == 1 { return self.names[0].encode(to: encoder) }
+        return self.names.encode(to: encoder)
+    }
+}
+
+impl Decode for JwtAudience {
+    static func decode<D: Decoder>(from decoder: D) -> Result<JwtAudience, DecodeError> {
+        if let one = decoder.string().ok() { return .ok(JwtAudience(names: [one])) }
+        let many: [String] = Array<String>.decode(from: decoder)?
+        return .ok(JwtAudience(names: many))
+    }
+}
+
+/// The registered claims, plus a name and roles for building a `Principal`.
+/// Times are seconds since 1970.
+pub struct JwtClaims: Equatable, Debug {
+    pub let issuer: String? = nil
+    pub let subject: String? = nil
+    pub let audience: JwtAudience? = nil
+    pub let expiresAt: Int? = nil
+    pub let notBefore: Int? = nil
+    pub let issuedAt: Int? = nil
+    pub let id: String? = nil
+    pub let name: String? = nil
+    pub let roles: [String] = []
+}
+
+impl JwtClaims {
+    /// The caller these claims describe, or `nil` without a subject.
+    pub func principal() -> wisp.Principal? {
+        guard let id = self.subject, !id.isEmpty else { return nil }
+        return .some(wisp.Principal(id: id, name: self.name ?? id, roles: self.roles))
+    }
+}
+
+// Absent claims are left out, since other libraries may refuse a null.
+impl Encode for JwtClaims {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("JwtClaims")?
+        if let value = self.issuer { encoder.field("iss", value: value)? }
+        if let value = self.subject { encoder.field("sub", value: value)? }
+        if let value = self.audience { encoder.field("aud", value: value)? }
+        if let value = self.expiresAt { encoder.field("exp", value: value)? }
+        if let value = self.notBefore { encoder.field("nbf", value: value)? }
+        if let value = self.issuedAt { encoder.field("iat", value: value)? }
+        if let value = self.id { encoder.field("jti", value: value)? }
+        if let value = self.name { encoder.field("name", value: value)? }
+        if !self.roles.isEmpty { encoder.field("roles", value: self.roles)? }
+        return encoder.endRecord()
+    }
+}
+
+// RFC 7519 lets a date have a fraction. Rounding up to whole seconds agrees with
+// comparing the exact value to a clock that counts whole seconds.
+struct NumericDate {
+    let seconds: Int
+}
+
+impl Decode for NumericDate {
+    static func decode<D: Decoder>(from decoder: D) -> Result<NumericDate, DecodeError> {
+        if let whole = decoder.integer().ok() { return .ok(NumericDate(seconds: whole)) }
+        let exact = Float64.decode(from: decoder)?
+        if !exact.isFinite() { return .err(.invalidValue("NumericDate")) }
+        // Converting a number that does not fit in `Int` would trap.
+        let bounded = math.clampFloat(exact, min: -9.0e18, max: 9.0e18)
+        return .ok(NumericDate(seconds: Int(math.ceil(bounded))))
+    }
+}
+
+// The claims every token is judged by, whatever else its payload holds.
+struct RegisteredClaims: Decode {
+    let iss: String? = nil
+    let aud: JwtAudience? = nil
+    let exp: NumericDate? = nil
+    let nbf: NumericDate? = nil
+}
+
+struct NamedClaims: Decode {
+    let iss: String? = nil
+    let sub: String? = nil
+    let aud: JwtAudience? = nil
+    let exp: NumericDate? = nil
+    let nbf: NumericDate? = nil
+    let iat: NumericDate? = nil
+    let jti: String? = nil
+    let name: String? = nil
+    let roles: [String] = []
+}
+
+impl NamedClaims {
+    func claims() -> JwtClaims {
+        JwtClaims(
+            issuer: self.iss,
+            subject: self.sub,
+            audience: self.aud,
+            expiresAt: self.exp?.seconds,
+            notBefore: self.nbf?.seconds,
+            issuedAt: self.iat?.seconds,
+            id: self.jti,
+            name: self.name,
+            roles: self.roles
+        )
+    }
+}

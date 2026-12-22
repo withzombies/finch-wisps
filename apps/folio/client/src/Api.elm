@@ -1,6 +1,6 @@
 module Api exposing (Event, Listing, Member, Problem, Reply, Sharing, activity, compare, createDocument, documents, get, isSignedOut, me, moments, send, setLink, share, sharing, signIn, signOut, signUp, steps)
 
-{-| Requests to the server for everything but live editing, as in src/api.finch.
+{-| Requests to the server for everything but live editing, as in src/web/api.finch.
 -}
 
 import Access exposing (Person, Role, encodeRole, personDecoder, roleDecoder)

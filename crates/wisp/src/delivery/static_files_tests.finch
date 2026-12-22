@@ -1,0 +1,150 @@
+// Tests for static files, mostly attempts to reach what should not be served.
+
+import fs
+import http
+import wisp
+
+@Test import tempfile
+
+func assets() -> StaticFiles {
+    let files = fs.MemFs.empty()
+    _ = files.createDirAll("/site/public/css")
+    _ = files.writeString("/site/secret.txt", "secret")
+    _ = files.writeString("/site/public/index.html", "<h1>home</h1>")
+    _ = files.writeString("/site/public/css/app.css", "0123456789")
+    _ = files.writeString("/site/public/a b.txt", "spaced")
+    _ = files.writeString("/site/public/.env", "secret")
+    return StaticFiles.from(files.openRoot("/site/public").ok()!, at: "/assets/")
+}
+
+// Run the middleware alone, as it would run in front of the router. The status
+// 299 means the request went on to the next layer.
+func fetch(_ request: http.Request, _ layer: StaticFiles) -> http.Response {
+    let last = wisp.Next.reaching { _ in wisp.text("next", status: 299) }
+    match layer.handle(wisp.Request.from(request), next: last) {
+        case let .ok(response) => response
+        case let .err(abort) => wisp.renderAbort(abort, requestId: "", asHtml: false, exposeFaults: false)
+    }
+}
+
+@Test
+func servesFilesWithTypeAndTag() {
+    let reply = fetch(http.Request.get("/assets/css/app.css?v=3"), assets())
+    #expect(reply.status == 200 && reply.text() == .ok("0123456789"))
+    #expect(reply.headers.contentType() == .some("text/css; charset=utf-8"))
+    #expect(reply.headers.get("X-Content-Type-Options") == .some("nosniff"))
+    #expect(reply.headers.get("Accept-Ranges") == .some("bytes"))
+    let tag = reply.headers.get("ETag") ?? ""
+    let again = fetch(http.Request.get("/assets/css/app.css").withHeader("If-None-Match", tag), assets())
+    #expect(again.status == 304 && again.body.isEmpty)
+    #expect(fetch(http.Request.get("/assets/"), assets()).text() == .ok("<h1>home</h1>"))
+    #expect(fetch(http.Request.get("/assets/a%20b.txt"), assets()).text() == .ok("spaced"))
+}
+
+@Test(arguments: [
+    ("/assets/missing.css", 299),
+    ("/assets/css", 299),
+    ("/assets/css/", 299),
+    ("/assets/index.html/x", 299),
+    ("/assets", 299),
+    ("/assetsx/index.html", 299),
+    ("/other", 299),
+    ("/assets/../secret.txt", 404),
+    ("/assets/%2e%2e/secret.txt", 404),
+    ("/assets/.%2E/secret.txt", 404),
+    ("/assets/..%2fsecret.txt", 404),
+    ("/assets/css%2fapp.css", 404),
+    ("/assets/css/..%5c..%5csecret.txt", 404),
+    ("/assets/css/../../../secret.txt", 404),
+    ("/assets//etc/passwd", 404),
+    ("/assets/%2fetc%2fpasswd", 404),
+    ("/assets/.env", 404),
+    ("/assets/%2eenv", 404),
+    ("/assets/./index.html", 404),
+    ("/assets/index.html%00.png", 404),
+    ("/assets/index.html%0a", 404),
+    ("/assets/%ff", 404),
+    ("/assets/css%2f%cc%81app.css", 404),
+    ("/assets/%c0%ae%c0%ae/secret.txt", 404),
+    ("/assets/%zz", 404),
+    ("/assets/%252e%252e/secret.txt", 299),
+])
+func refusesPathsThatLeaveTheDirectory(_ target: String, _ status: Int) {
+    let reply = fetch(http.Request.get(target), assets())
+    #expect(reply.status == status)
+    #expect(!reply.text().unwrapOr("").contains("secret"))
+}
+
+@Test
+func symbolicLinksAreNotFollowed() {
+    let ran = tempfile.withTempDir { dir in
+        let disk = fs.OsFs()
+        let site = dir.childPath("site")
+        disk.createDir(site)?
+        disk.writeString(dir.childPath("secret.txt"), "secret")?
+        disk.writeString(site + "/page.txt", "page")?
+        disk.symlink(target: dir.childPath("secret.txt"), link: site + "/leaf.txt")?
+        disk.symlink(target: dir.path(), link: site + "/up")?
+        disk.symlink(target: site + "/page.txt", link: site + "/inner.txt")?
+        let layer = StaticFiles.open(site, at: "/")?
+        #expect(fetch(http.Request.get("/page.txt"), layer).text() == .ok("page"))
+        #expect(fetch(http.Request.get("/leaf.txt"), layer).status == 404)
+        #expect(fetch(http.Request.get("/up/secret.txt"), layer).status != 200)
+        #expect(fetch(http.Request.get("/up/secret.txt"), layer).text() != .ok("secret"))
+        #expect(fetch(http.Request.get("/inner.txt"), layer).status == 404)
+        #expect(fetch(http.Request.get("/none.txt"), layer).status == 299)
+        return .ok(())
+    }
+    #expect(ran.isOk)
+}
+
+@Test
+func servesOneByteRange() {
+    let request = http.Request.get("/assets/css/app.css")
+    let part = fetch(request.withHeader("Range", "bytes=2-4"), assets())
+    #expect(part.status == 206 && part.text() == .ok("234"))
+    #expect(part.headers.get("Content-Range") == .some("bytes 2-4/10"))
+    let outside = fetch(request.withHeader("Range", "bytes=10-"), assets())
+    #expect(outside.status == 416)
+    #expect(outside.headers.get("Content-Range") == .some("bytes */10"))
+    #expect(fetch(request.withHeader("Range", "bytes=0-1,3-4"), assets()).status == 200)
+}
+
+@Test
+func resumesOnlyTheSameVersion() {
+    let request = http.Request.get("/assets/css/app.css").withHeader("Range", "bytes=2-")
+    let tag = fetch(request, assets()).headers.get("ETag") ?? ""
+    #expect(fetch(request.withHeader("If-Range", tag), assets()).status == 206)
+    #expect(fetch(request.withHeader("If-Range", "W/" + tag), assets()).status == 200)
+    #expect(fetch(request.withHeader("If-Range", "\"old\""), assets()).status == 200)
+}
+
+@Test
+func headIgnoresRangesAndDescribesTheWholeFile() {
+    let reply = fetch(http.Request.head("/assets/css/app.css").withHeader("Range", "bytes=0-1"), assets())
+    // The server drops the body and writes its length. See `traffic_wire_tests`.
+    #expect(reply == fetch(http.Request.get("/assets/css/app.css"), assets()))
+}
+
+@Test
+func otherMethodsAndLargeFilesAreNotServed() {
+    #expect(fetch(http.Request.post("/assets/index.html"), assets()).status == 299)
+    #expect(fetch(http.Request.get("/assets/css/app.css"), assets().withMaxBytes(10)).status == 200)
+    #expect(fetch(http.Request.get("/assets/css/app.css"), assets().withMaxBytes(9)).status == 500)
+}
+
+@Test
+func servesFilesInsideAGroupAndComposes() {
+    let router = wisp.Routes.new()
+        .group("/assets") { inner in
+            inner.use(CacheControl.immutable())
+                .use(assets())
+                .get("/{file}") { _ in .err(wisp.Abort.notFound("file")) }
+        }
+        .build().ok()!
+    let found = router.handle(http.Request.get("/assets/index.html"))
+    #expect(found.status == 200)
+    #expect(found.headers.get("Cache-Control") == .some("public, max-age=31536000, immutable"))
+    let missing = router.handle(http.Request.get("/assets/nope.html"))
+    #expect(missing.status == 404 && missing.headers.get("Cache-Control") == .some("no-store"))
+}

@@ -1,6 +1,7 @@
 // Who is at the other end: the address that connected, and the visitor's, which
 // differ when a proxy stands in between. See trusted_proxies.finch.
 
+import http
 import ip
 
 let peerKey = "wisp.peer"
@@ -8,7 +9,7 @@ let peerKey = "wisp.peer"
 // Set by `TrustedProxies`. Empty means it could not tell, and then the address
 // of the connection must not be used either, since that is the proxy's.
 let clientKey = "wisp.client-ip"
-let schemeKey = "wisp.scheme"
+pub let schemeKey = "wisp.scheme"
 
 impl Request {
     /// Say who opened the connection, as `192.0.2.7` or `192.0.2.7:4711`, for a
@@ -32,13 +33,15 @@ impl Request {
     /// standard server itself speaks only plain HTTP.
     pub func isSecure() -> Bool { self.local(schemeKey) == .some("https") }
 
-    func peerAddress() -> ip.IpAddress? {
+    /// Who opened the connection, which is the nearest proxy if there is one.
+    pub func peerAddress() -> ip.IpAddress? {
         if let text = self.local(peerKey) { return parseAddress(text) }
         return connectedAddress(self.raw)
     }
 
-    // Also tells outer layers, such as the access log.
-    func withClient(_ address: ip.IpAddress?, _ scheme: String) -> Request {
+    /// Say who the visitor is, as `TrustedProxies` does once it believes a proxy.
+    /// Also tells outer layers, such as the access log.
+    pub func withClient(_ address: ip.IpAddress?, _ scheme: String) -> Request {
         let known = address.map { found in f"{found}" }
         self.trail?.note { facts in facts.copy(clientIp: known) }
         return self.withLocal(clientKey, known ?? "").withLocal(schemeKey, scheme)
@@ -51,7 +54,7 @@ func connectedAddress(_ raw: http.Request) -> ip.IpAddress? {
 }
 
 // Some proxies add the port.
-func parseAddress(_ text: String) -> ip.IpAddress? {
+pub func parseAddress(_ text: String) -> ip.IpAddress? {
     if let address = ip.IpAddress.parse(text).ok() { return .some(address.unmapped()) }
     return ip.SocketAddress.parse(text).ok().map { endpoint in endpoint.address().unmapped() }
 }

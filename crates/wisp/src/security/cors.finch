@@ -1,0 +1,186 @@
+// Lets chosen other websites read this site's replies from a visitor's browser.
+// CORS only loosens the browser's own rule: it does not keep requests out.
+// `SameOrigin` and `Csrf` do that.
+//
+// ```finch,ignore
+// let policy = security.CorsPolicy.origins(["https://app.example.com", "https://*.partner.example"])
+//     .allowMethods([.get, .post, .delete])
+//     .allowCredentials()
+// let cors = security.Cors.new(policy)?
+// ```
+
+import http
+import strings
+import uri
+import wisp
+
+/// Who may read replies from another origin, and what they may send.
+pub struct CorsPolicy {
+    let origins: [String]
+    let methods: [http.Method]
+    let headers: [String]
+    let exposed: [String] = []
+    let credentials: Bool = false
+    let maxAgeSeconds: Int = 600
+}
+
+impl CorsPolicy {
+    /// List origins such as `https://app.example.com`, or `https://*.example.com`
+    /// for every subdomain but not `example.com` itself. `["*"]` means any site.
+    /// Scripts there may use GET, HEAD and POST and set `Content-Type`.
+    pub static func origins(_ origins: [String]) -> CorsPolicy {
+        CorsPolicy(origins: origins, methods: [.get, .head, .post], headers: ["Content-Type"])
+    }
+
+    pub func allowMethods(_ methods: [http.Method]) -> CorsPolicy { self.copy(methods: methods) }
+
+    /// Request headers a script may set. `*` allows whatever it asks for.
+    pub func allowHeaders(_ names: [String]) -> CorsPolicy { self.copy(headers: names) }
+
+    /// Reply headers a script may read beyond the few that are always readable.
+    pub func exposeHeaders(_ names: [String]) -> CorsPolicy { self.copy(exposed: names) }
+
+    /// Allow cookies and other ambient credentials. `Cors.new` refuses this for any origin.
+    pub func allowCredentials() -> CorsPolicy { self.copy(credentials: true) }
+
+    /// How long a browser may remember the answer to a preflight. The default is 600.
+    pub func maxAge(seconds: Int) -> CorsPolicy { self.copy(maxAgeSeconds: seconds) }
+}
+
+enum OriginRule {
+    case exact(String)
+    // Scheme with "://", then the dot, domain and optional port.
+    case subdomains(String, String)
+}
+
+/// Answers preflights and marks replies that other origins may read.
+///
+/// Install it as an outer layer, so that errors from inner layers carry the
+/// headers too. A route table runs middleware only for a method that has a
+/// route, so inside a group a preflight also needs an `OPTIONS` route.
+pub struct Cors {
+    let policy: CorsPolicy
+    let anyOrigin: Bool
+    let rules: [OriginRule]
+}
+
+impl Cors {
+    /// Check the policy. A policy that would let every website act with the
+    /// visitor's cookies is refused.
+    pub static func new(_ policy: CorsPolicy) -> Result<Cors, SecurityConfigError> {
+        let anyOrigin = policy.origins.contains("*")
+        if anyOrigin && policy.credentials {
+            return .err(SecurityConfigError(setting: "credentials", problem: "cannot be allowed for any origin"))
+        }
+        if policy.origins.isEmpty || (anyOrigin && policy.origins.count > 1) {
+            return .err(SecurityConfigError(setting: "origins", problem: "list the origins, or only '*'"))
+        }
+        if policy.maxAgeSeconds < 0 {
+            return .err(SecurityConfigError(setting: "maxAgeSeconds", problem: "cannot be negative"))
+        }
+        for name in policy.headers.appending(contentsOf: policy.exposed) {
+            if !http.isToken(name) {
+                return .err(SecurityConfigError(setting: "headers", problem: f"'{name}' is not a header name"))
+            }
+        }
+        if policy.credentials && policy.exposed.contains("*") {
+            // Browsers read the star literally on requests with credentials.
+            return .err(SecurityConfigError(setting: "exposedHeaders", problem: "name them when credentials are allowed"))
+        }
+        var rules: [OriginRule] = []
+        if !anyOrigin {
+            for text in policy.origins {
+                guard let rule = parseOriginRule(text) else {
+                    return .err(SecurityConfigError(setting: "origins", problem: f"'{text}' is not an origin"))
+                }
+                rules = rules.appending(rule)
+            }
+        }
+        return .ok(Cors(policy: policy, anyOrigin: anyOrigin, rules: rules))
+    }
+
+    // The value for Access-Control-Allow-Origin, or nil for an origin not on the list.
+    func allowed(_ req: wisp.Request) -> String? {
+        if self.anyOrigin { return .some("*") }
+        let given = req.raw.headers.getAll("Origin")
+        // Browsers write other alphabets as Punycode, so an origin is always ASCII.
+        guard given.count == 1, let origin = given.first, strings.isAscii(origin) else { return nil }
+        for rule in self.rules {
+            if originMatches(rule, origin) { return .some(origin) }
+        }
+        return nil
+    }
+
+    func marked(_ reply: wisp.Reply, _ origin: String?) -> wisp.Reply {
+        // Also when the origin is refused: a cache must not hand that reply to an allowed one.
+        let varied = if self.anyOrigin { reply } else { varyingOn(reply, "Origin") }
+        guard let origin else { return varied }
+        let named = settingHeader(varied, "Access-Control-Allow-Origin", origin)
+        if !self.policy.credentials { return named }
+        return settingHeader(named, "Access-Control-Allow-Credentials", "true")
+    }
+
+    func preflight(_ req: wisp.Request) -> wisp.Reply {
+        let origin = self.allowed(req)
+        let reply = self.marked(wisp.noContent(), origin)
+        if origin == nil { return reply }
+        let methods = self.policy.methods.map { method in method.asString() }.join(", ")
+        let aged = settingHeader(
+            settingHeader(reply, "Access-Control-Allow-Methods", methods),
+            "Access-Control-Max-Age", f"{self.policy.maxAgeSeconds}"
+        )
+        if !self.policy.headers.contains("*") {
+            if self.policy.headers.isEmpty { return aged }
+            return settingHeader(aged, "Access-Control-Allow-Headers", self.policy.headers.join(", "))
+        }
+        // Echo the names, since a star does not cover Authorization or requests with credentials.
+        let varied = varyingOn(aged, "Access-Control-Request-Headers")
+        let asked = (req.header("Access-Control-Request-Headers") ?? "").split(separator: ",")
+            .map { name in name.trimmed() }
+            .filter { name in http.isToken(name) }
+        if asked.isEmpty { return varied }
+        return settingHeader(varied, "Access-Control-Allow-Headers", asked.join(", "))
+    }
+}
+
+impl wisp.Middleware for Cors {
+    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
+        // Any other OPTIONS request is an ordinary one and reaches its handler.
+        let asksFirst = req.method() == .options && req.header("Origin") != nil &&
+            req.header("Access-Control-Request-Method") != nil
+        if asksFirst { return self.preflight(req) }
+        let origin = self.allowed(req)
+        let reply = self.marked(next.call(req), origin)
+        if origin == nil || self.policy.exposed.isEmpty { return reply }
+        return settingHeader(reply, "Access-Control-Expose-Headers", self.policy.exposed.join(", "))
+    }
+
+    func name() -> String { "cors" }
+}
+
+func parseOriginRule(_ text: String) -> OriginRule? {
+    if !strings.isAscii(text) { return nil }
+    guard let parts = strings.splitOnce(text.lowercased(), separator: "://") else { return nil }
+    let (scheme, authority) = parts
+    guard let pattern = HostPattern.parse(authority) else { return nil }
+    // Parsing drops a default port, which browsers leave out of `Origin`.
+    let host = HostPort(host: pattern.host, port: pattern.port).text()
+    guard let parsed = uri.parse(scheme + "://" + host).ok() else { return nil }
+    let origin = parsed.origin()
+    if origin.isEmpty { return nil }
+    if !pattern.subdomains { return .some(.exact(origin)) }
+    return .some(.subdomains(scheme + "://", "." + origin.dropFirst(scheme.count + 3)))
+}
+
+func originMatches(_ rule: OriginRule, _ origin: String) -> Bool {
+    match rule {
+        case let .exact(expected) => origin == expected
+        case let .subdomains(scheme, suffix) => {
+            if !origin.hasPrefix(scheme) || !origin.hasSuffix(suffix) { return false }
+            if origin.utf8.count <= scheme.utf8.count + suffix.utf8.count { return false }
+            // The part under the star must be labels only, never a slash or an at sign.
+            let label = origin.dropFirst(scheme.count).dropLast(suffix.count)
+            return isHostName(label) && !label.hasPrefix(".")
+        }
+    }
+}

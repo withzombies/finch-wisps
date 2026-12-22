@@ -1,6 +1,6 @@
 module Access exposing (Person, Role(..), ability, canComment, canEdit, encodeRole, permits, personDecoder, roleDecoder, roleName, unknownPerson)
 
-{-| Who may do what, matching src/access.finch. The server decides. This side
+{-| Who may do what, matching src/model/access.finch. The server decides. This side
 only avoids offering what would be refused.
 -}
 

@@ -1,0 +1,374 @@
+// The live copy of one document. As an actor it handles one edit at a time:
+// check it, save it, then tell everyone else. Slow readers never hold it up,
+// because sending only drops a message into each peer's outbox.
+
+import folio.model
+import folio.past
+import folio.storage
+import wisp
+import wisp_crdt
+
+/// One connected browser tab.
+pub struct Peer {
+    pub let identity: model.Identity
+    pub let person: model.Person
+    pub let outbox: wisp.Outbox<ServerMessage>
+    /// Tells two connections from the same tab apart.
+    pub let connection: Int = 0
+}
+
+impl Peer {
+    /// Answer an edit. An answer holds for every edit up to its number, so it
+    /// replaces the one before, and a burst of edits does not fill the outbox.
+    func tell(_ answer: ServerMessage) -> Bool {
+        self.outbox.push(answer, over: { each in
+            match (each, answer) {
+                case (.saved(_), .saved(_)) | (.kept(_), .kept(_)) => true
+                case _ => false
+            }
+        })
+    }
+}
+
+struct Seat {
+    let peer: Peer
+    let role: model.Role
+    /// Edits that build on something this server has yet to receive.
+    let waiting: [wisp_crdt.Operation] = []
+    /// The last of their edits the editor was told is safe.
+    let kept: Int = 0
+    /// Edits of its own whose mark had not arrived when it joined, and the number
+    /// of the last edit it had then. See `Document.settle`.
+    let incomplete: [EditId]
+    let offers: Int
+}
+
+/// Whoever edits come from: a connected page, or one that closed earlier.
+struct Sender {
+    let person: model.Person
+    let role: model.Role
+    let sites: [String]
+    /// Not told of its own edits. 0 is nobody.
+    let connection: Int
+}
+
+struct Taken {
+    /// Whether anything was added to the document.
+    let isNews: Bool
+    /// Edits that build on something this server has yet to receive.
+    let waiting: [wisp_crdt.Operation]
+}
+
+/// How far servers have come with edits handed in by site.
+pub struct Delivered: Encode, Decode, Equatable, Debug {
+    /// Saved here up to this number.
+    pub let saved: [String: Int]
+    /// Saved on every server up to this number, so the page may forget them.
+    pub let kept: [String: Int]
+}
+
+pub enum EditError: Equatable, Debug {
+    case notPresent
+    case forbidden
+    case refused(wisp_crdt.OperationError)
+    case unsaved(storage.StoreError)
+}
+
+pub actor Document {
+    let id: String
+    let store: storage.Store
+    var text: wisp_crdt.Text
+    var log: [model.Saved]
+    var people: [String: model.Person]
+    var seats: [Seat]
+    var access: storage.AccessHistory
+    /// Whether the verdict on some edit depends on others. See verdicts.finch.
+    var hasProposals: Bool
+    /// The log sorted for judging new edits. Nil until needed, and again after
+    /// anything but adding to the end of the log.
+    var docket: model.Docket?
+    var isMended: Bool
+    /// Edits that some server is not known to hold, oldest first.
+    var alone: [model.Saved]
+    /// People connected to other servers, by server and connection.
+    var visitors: [String: Visitor]
+    /// How often the verdict on edits in the log changed. What was made from an
+    /// earlier log no longer holds after that.
+    var rulings: Int
+}
+
+impl Document {
+    pub static func open(_ id: String, from store: storage.Store) -> Result<Document, storage.StoreError> {
+        let access = store.accessHistory(of: id)?
+        let built = rebuilt(access.judged(store.load(id)?))
+        let document = Document(
+            id: id,
+            store: store,
+            text: built.text,
+            log: built.log,
+            people: store.authors(of: id)?,
+            seats: [],
+            access: access,
+            hasProposals: access.hasProposals(built.log),
+            docket: nil,
+            isMended: built.isMended,
+            alone: store.journal.unsafe(built.log),
+            visitors: [:],
+            rulings: 0
+        )
+        return .ok(document)
+    }
+
+    /// Add an editor and queue the edits it lacks. False when the person may
+    /// not open the document. All in one turn, so no edit or change of
+    /// permission can slip in between.
+    pub func join(_ peer: Peer, having version: wisp_crdt.Version, void: [EditId] = []) -> Bool {
+        guard let role = self.store.role(of: peer.person.id, in: self.id)
+            .unwrapOr(nil) else { return false }
+        let site = peer.identity.site
+        self.seats = self.seats.filter { seat in seat.peer.identity.site != site }
+        self.people[site] = peer.person
+        let kept = self.keptSeq(of: site)
+        let offers = version.seq(of: site)
+        let (mayFollow, access) = (offers > self.text.version.seq(of: site), self.access)
+        let isIncomplete = { (saved: model.Saved) -> Bool in
+            mayFollow && saved.operation.void && saved.operation.site == site && access.hasProposals([saved])
+        }
+        let disputed = self.disputed(version, void)
+        self.rule(disputed.filter { saved in !isIncomplete(saved) }, for: peer)
+        self.send(to: peer, as: role, kept: kept, having: version)
+        self.tell(.arrived(site: site, person: peer.person), except: peer.connection)
+        self.seats = self.seats.appending(Seat(peer: peer, role: role, kept: kept, incomplete: disputed.filter { saved in isIncomplete(saved) }.map { saved in editId(saved) }, offers: offers))
+        self.announce(peer, at: nil)
+        return true
+    }
+
+    /// Remove a connection. A newer one from the same tab stays.
+    pub func leave(_ leaving: Peer) {
+        self.seats = self.seats.filter { seat in seat.peer.connection != leaving.connection }
+        self.farewell(leaving)
+    }
+
+    /// Accept edits from one editor. Either all are saved and shared or none
+    /// are, except that ones building on text this server lacks may wait for it.
+    pub func edit(_ operations: [wisp_crdt.Operation], from peer: Peer) -> Result<Void, EditError> {
+        guard let role = self.role(of: peer) else { return .err(.notPresent) }
+        let site = peer.identity.site
+        let sender = Sender(person: peer.person, role: role, sites: [site], connection: peer.connection)
+        let offered = self.held(by: peer).appending(contentsOf: operations)
+        let taken = self.accept(offered, from: sender)?
+        self.hold(taken.waiting, for: peer)
+        self.settle(peer)
+        // So that the page knows they outlive it.
+        if taken.waiting.count < offered.count { _ = peer.tell(.saved(seq: self.text.version.seq(of: site))) }
+        // A page may bring what edits from other pages are waiting for.
+        if taken.isNews { self.retry() }
+        return .ok(())
+    }
+
+    /// Accept edits `person` made earlier as `sites`, in pages that closed
+    /// before they were sent. Sending the same ones again does no harm. Says how
+    /// far this server and every server have come with each site. Edits past the
+    /// first number build on text that is not here yet, so offer them again.
+    pub func deliver(_ operations: [wisp_crdt.Operation], as sites: [String], from person: model.Person) -> Result<Delivered, EditError> {
+        guard let role = self.store.role(of: person.id, in: self.id)
+            .unwrapOr(nil) else { return .err(.forbidden) }
+        let taken = self.accept(operations, from: Sender(person: person, role: role, sites: sites, connection: 0))?
+        var saved: [String: Int] = [:]
+        var kept: [String: Int] = [:]
+        for site in sites {
+            saved[site] = self.text.version.seq(of: site)
+            kept[site] = self.keptSeq(of: site)
+            if self.people[site].isSome || saved[site] == .some(0) { continue }
+            self.people[site] = person
+            self.tell(.known(people: [site: person]), except: 0)
+        }
+        if taken.isNews { self.retry() }
+        return .ok(Delivered(saved: saved, kept: kept))
+    }
+
+    func accept(_ operations: [wisp_crdt.Operation], from sender: Sender) -> Result<Taken, EditError> {
+        let role = sender.role
+        let ownSites = self.people.keys().filter { other in self.people[other]?.id == .some(sender.person.id) }.appending(contentsOf: sender.sites)
+        var next = self.text
+        var fresh: [wisp_crdt.Operation] = []
+        var waiting: [wisp_crdt.Operation] = []
+        for op in operations {
+            if !sender.sites.contains(op.site) { return .err(.refused(.wrongSite(op.site))) }
+            if next.version.includes(op) { continue }
+            if !model.permits(role, op.change, ownSites: ownSites) && !(role == .commenter && model.maySuggest(op.change)) {
+                if !self.mayBecomeAllowed(role, op.change) { return .err(.forbidden) }
+                waiting = waiting.appending(op)
+                continue
+            }
+            match next.admit(op, from: op.site) {
+                case let .ok(applied) => {
+                    next = applied
+                    fresh = fresh.appending(op)
+                }
+                case .err(.outOfOrder) if self.store.journal.clustered => { waiting = waiting.appending(op) }
+                case let .err(error) => { return .err(.refused(error)) }
+            }
+        }
+        if role == .commenter {
+            let sound = self.soundPart(of: fresh, by: sender.person, before: waiting)?
+            if sound < fresh.count {
+                waiting = fresh.dropFirst(sound).appending(contentsOf: waiting)
+                fresh = fresh.prefix(sound)
+                next = self.text.apply(all: fresh)
+            }
+        }
+        if fresh.isEmpty { return .ok(Taken(isNews: false, waiting: waiting)) }
+        let saved = self.store.append(fresh, by: sender.person.id, to: self.id).mapError { e in EditError.unsaved(e) }?
+        self.text = next
+        self.hasProposals = self.hasProposals || self.access.hasProposals(saved)
+        let revives = self.revives(self.access.entries(saved))
+        self.log = self.log.appending(contentsOf: saved)
+        self.file(saved)
+        // The edit is safe by now, and lists of documents may lag behind.
+        self.retitle(saved)
+        self.tell(.edit(operations: fresh), except: sender.connection)
+        self.accepted(saved)
+        if revives { self.reload() }
+        return .ok(Taken(isNews: true, waiting: waiting))
+    }
+
+    /// Show everyone else where this person is.
+    pub func point(_ peer: Peer, anchor: wisp_crdt.Edge, head: wisp_crdt.Edge) {
+        if self.role(of: peer).isNone || !isPlace(anchor) || !isPlace(head) { return }
+        self.tell(.pointed(site: peer.identity.site, anchor: anchor, head: head), except: peer.connection)
+        self.announce(peer, at: .some((anchor, head)))
+    }
+
+    // How many of these edits, from the first, count as suggestions. The rest may
+    // build on something this server has yet to receive.
+    func soundPart(of fresh: [wisp_crdt.Operation], by person: model.Person, before waiting: [wisp_crdt.Operation]) -> Result<Int, EditError> {
+        let new = fresh.map { op in model.Entry.of(op, by: person.id, as: .some(.commenter)) }
+        if !new.contains(where: { entry in entry.isConditional }) { return .ok(fresh.count) }
+        let isClustered = self.store.journal.clustered
+        // Only a page whose edits got here in part has reason to style older text.
+        if !isClustered && !model.stylesOwn(fresh) { return .err(.forbidden) }
+        var sound = fresh.count
+        while true {
+            let counts = self.judge(new.prefix(sound))
+            guard let bad = counts.firstIndex(where: { each in !each }) else { return .ok(sound) }
+            let rest = fresh.dropFirst(bad)
+            if !isClustered || (waiting.isEmpty && !self.namesStranger(rest)) { return .err(.forbidden) }
+            sound = bad
+        }
+    }
+
+    // Whether a suggestion is named after a page this server has not heard from.
+    func namesStranger(_ operations: [wisp_crdt.Operation]) -> Bool {
+        operations.contains(where: { op in
+            guard let claim = model.claim(op.change), let site = model.suggester(claim.name) else { return false }
+            return site != op.site && self.text.version.seq(of: site) == 0
+        })
+    }
+
+    /// Close every connection of one person. Those that still have a valid
+    /// session connect again by themselves.
+    pub func disconnect(_ account: String) {
+        let gone = self.seats.filter { seat in seat.peer.person.id == account }
+        self.seats = self.seats.filter { seat in seat.peer.person.id != account }
+        for seat in gone {
+            seat.peer.outbox.close()
+            self.farewell(seat.peer)
+        }
+    }
+
+    /// Tell everyone the name that someone has now.
+    pub func rename(_ person: model.Person) {
+        var sites: [String: model.Person] = [:]
+        for (site, known) in self.people {
+            if known.id == person.id && known != person { sites[site] = person }
+        }
+        if sites.isEmpty { return }
+        for (site, _) in sites { self.people[site] = person }
+        self.tell(.known(people: sites), except: 0)
+    }
+
+    /// Apply changed permissions to everyone connected, at once.
+    pub func recheck() {
+        let changed = self.judgeAgain()
+        var stayed: [Seat] = []
+        for seat in self.seats {
+            guard let role = self.store.role(of: seat.peer.person.id, in: self.id).unwrapOr(nil) else {
+                let lost = if self.lost(changed, by: seat.peer.person) {
+                    ". What you wrote after losing it was not kept"
+                } else {
+                    ""
+                }
+                _ = seat.peer.outbox.push(.refused(reason: "you no longer have access to this document" + lost))
+                seat.peer.outbox.close()
+                continue
+            }
+            if role != seat.role { _ = seat.peer.outbox.push(.access(role: role)) }
+            stayed = stayed.appending(seat.copy(role: role))
+        }
+        let gone = self.seats.filter { seat in !stayed.contains(where: { s in s.peer.connection == seat.peer.connection }) }
+        self.seats = stayed
+        for seat in gone { self.farewell(seat.peer) }
+        if !changed.isEmpty { self.rule(changed) }
+    }
+
+    /// Everything ever written, proposed text included.
+    pub func contents() -> String { self.text.toString() }
+
+    /// The document as it is now, for writing to a file.
+    pub func shown(remarks: Bool = false) -> model.Shown {
+        let said = if remarks { model.remarksIn(self.text, self.people) } else { [] }
+        return model.Shown.forExport(self.text, model.claims(self.log.map { saved in saved.operation }), remarks: said)
+    }
+
+    /// The log with its verdicts, which is the same on every server that has
+    /// received the same. Read it outside this actor's turn, so that nobody
+    /// studying the past holds up people who are writing.
+    pub func history() -> past.History { past.History(log: self.log, people: self.people, rulings: self.rulings) }
+
+    pub func role(of peer: Peer) -> model.Role? {
+        self.seats.first(where: { seat in seat.peer.connection == peer.connection }).map { seat in seat.role }
+    }
+
+    // An editor too far behind is dropped here and catches up on its return.
+    func tell(_ message: ServerMessage, except connection: Int) {
+        self.seats = self.seats.filter { seat in
+            seat.peer.connection == connection || seat.peer.outbox.push(message)
+        }
+    }
+}
+
+/// Largest message an editor may send. Whatever is accepted must fit in one
+/// message on its way out, where JSON escaping can double it.
+pub let maxEditBytes = 2_097_152
+
+pub func inParts(_ operations: [wisp_crdt.Operation], limit: Int = 2_097_152) -> [[wisp_crdt.Operation]] {
+    var parts: [[wisp_crdt.Operation]] = []
+    var start = 0
+    var size = 0
+    let bonds = model.bonds(operations)
+    for (index, op) in operations.enumerated() {
+        let bytes = weight(op.change)
+        if index > start && size + bytes > limit && bonds[index] < index {
+            parts = parts.appending(operations.prefix(index).dropFirst(start))
+            start = index
+            size = 0
+        }
+        size += bytes
+    }
+    return if start < operations.count {
+        parts.appending(operations.dropFirst(start))
+    } else {
+        parts
+    }
+}
+
+// A generous guess at an operation's size as JSON, without encoding it.
+pub func weight(_ change: wisp_crdt.Change) -> Int {
+    match change {
+        case let .insert(_, _, text) => 400 + text.utf8.count * 2
+        case let .delete(spans) => 200 + spans.count * 100
+        case let .mark(_, _, _, name, value) => 500 + name.utf8.count * 2 + (value ?? "").utf8.count * 2
+        case let .put(_, key, value) => 300 + key.utf8.count * 2 + (value ?? "").utf8.count * 2
+    }
+}

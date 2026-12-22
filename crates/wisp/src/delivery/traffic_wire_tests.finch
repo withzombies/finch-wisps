@@ -1,0 +1,60 @@
+// One pass over a real socket, for what only the wire format can show.
+
+import fs
+import http
+import tasks
+import wisp
+import wisp.traffic
+
+func longFile() -> StaticFiles {
+    let files = fs.MemFs.empty()
+    _ = files.createDir("/big")
+    _ = files.writeString("/big/long.txt", longText())
+    return StaticFiles.from(files.openRoot("/big").ok()!, at: "/big")
+}
+
+@Test
+func middlewareSurvivesTheWire() {
+    let router = wisp.Routes.new()
+        .use(traffic.RateLimit.new(limit: 100, perSeconds: 60, by: traffic.Everyone.new()))
+        .use(traffic.Timeout.seconds(30))
+        .use(Compress.new())
+        .use(ETag.new())
+        .get("/text") { _ in wisp.text(longText()) }
+        .group("/assets") { inner in inner.use(assets()).get("/{file}") { _ in wisp.noContent() } }
+        .group("/big") { inner in
+            inner.use(longFile())
+                .get("/{file}") { _ in wisp.noContent() }
+                .on(.head, "/{file}") { _ in wisp.noContent() }
+        }
+        .build().ok()!
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4).ok()!
+    let stop = tasks.Cancellation()
+    par let serving = server.serve(router, until: stop)
+    let base = f"http://127.0.0.1:{server.localPort()}"
+    let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+    let request = http.Request.get(base + "/text").withTimeoutMs(10_000)
+    let first = client.send(request.withHeader("Accept-Encoding", "gzip"))
+    let tag = first.ok()?.headers?.get("ETag") ?? ""
+    let second = client.send(request.withHeader("Accept-Encoding", "gzip").withHeader("If-None-Match", tag))
+    let file = client.send(http.Request.get(base + "/assets/index.html").withHeader("Range", "bytes=0-3").withTimeoutMs(10_000))
+    let big = http.Request.get(base + "/big/long.txt")
+        .withHeader("Accept-Encoding", "gzip")
+        .withTimeoutMs(10_000)
+    let whole = client.send(big)
+    let head = client.send(big.copy(method: .head))
+    stop.cancel()
+    #expect(serving.isOk)
+    // The client unpacks gzip but leaves the header.
+    #expect(first.ok()?.headers?.get("Content-Encoding") == .some("gzip"))
+    #expect(first.ok()?.text() == .some(.ok(longText())))
+    #expect(second.ok()?.status == .some(304))
+    #expect(second.ok()?.headers?.contains("RateLimit") == .some(true))
+    #expect(file.ok()?.status == .some(206) && file.ok()?.text() == .some(.ok("<h1>")))
+    // HEAD must promise exactly the length and coding that GET delivers.
+    #expect(head.ok()?.status == .some(200) && head.ok()?.body?.isEmpty == .some(true))
+    #expect(whole.ok()?.headers?.get("Content-Encoding") == .some("gzip"))
+    #expect(head.ok()?.headers?.get("Content-Encoding") == .some("gzip"))
+    #expect(head.ok()?.headers?.contentLength() == whole.ok()?.headers?.contentLength())
+    #expect(head.ok()?.headers?.contentLength().isSome)
+}

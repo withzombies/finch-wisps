@@ -1,0 +1,267 @@
+// Mail addresses and the links that are mailed out. Every link holds a random
+// secret that works once and for a while, and only its hash is kept. As an actor
+// it finishes one check-and-change before the next begins, so a link cannot be
+// used twice and an address cannot go to two accounts at once. Whatever else ends
+// sessions or needs the password goes through it too, so that a request which
+// began before a reset cannot finish after it.
+//
+// What it knows is kept as facts:
+//
+//   email          account id          the confirmed address
+//   email-owner    address, lower case the account that confirmed it last
+//   email-former   account id          see former_addresses.finch
+//   email-pending  account id          links sent to confirm an address
+//   reset          account id          links sent to choose a new password
+//   invite         document/invitation see invitations.finch
+//   invite-link    document/invitation see invitations.finch
+
+import crypto
+import folio.model
+import folio.storage
+import json
+import strings
+
+func stored<T>(_ result: Result<T, storage.StoreError>) -> Result<T, TicketError> { result.mapError { e in .store(e) } }
+
+pub actor Registrar {
+    let store: storage.Store
+}
+
+pub enum TicketError: Equatable, Debug {
+    /// Never issued, used, withdrawn or too old. Which one is not revealed.
+    case expired
+    case addressTaken
+    /// The password or the session that was checked is no longer the current one.
+    case outdated
+    case store(storage.StoreError)
+}
+
+struct EmailFact: Encode, Decode {
+    let address: String
+    let since: Int = 0
+}
+
+/// One link that was mailed. `seal` is what the account's sessions carried then,
+/// so a new password makes every older link useless. That includes a link to
+/// confirm an address: whoever knew the old password may have asked for it.
+pub struct Ticket: Encode, Decode {
+    /// Empty until the letter is sent, and then no link fits.
+    pub let hash: String
+    pub let address: String
+    pub let seal: String
+    pub let expires: Int
+}
+
+struct Tickets: Encode, Decode {
+    let all: [Ticket] = []
+}
+
+/// What a mailed link needs: whom it is for and the token to put in it.
+pub struct Issued {
+    pub let person: model.Person
+    pub let address: String
+    pub let token: String
+}
+
+pub struct Restored: Equatable, Debug {
+    pub let person: model.Person
+    /// The address that an older one took the place of.
+    pub let displaced: String?
+}
+
+pub struct Confirmed {
+    pub let person: model.Person
+    pub let address: String
+    pub let previous: String?
+}
+
+let confirmMs = 86_400_000
+let resetMs = 3_600_000
+// Asking again does not spoil the links sent before. Otherwise a stranger could
+// keep somebody from ever using theirs. The limit on mail to one address is the same.
+let liveTickets = 5
+
+impl Registrar {
+    pub static func over(_ store: storage.Store) -> Registrar { Registrar(store: store) }
+
+    /// The confirmed address of an account.
+    pub func email(of account: String) -> Result<String?, storage.StoreError> { self.address(of: account) }
+
+    /// The address that waits to be confirmed.
+    pub func pending(of account: String) -> Result<String?, storage.StoreError> {
+        let seal = self.store.seal(of: account)?
+        let live = (self.tickets("email-pending", account)?).filter { ticket in ticket.seal == seal }
+        return .ok(live.last.map { ticket in ticket.address })
+    }
+
+    /// Queue a letter that proves someone reads mail at `address`. It says nothing
+    /// about whether another account has the address. Only its reader learns that.
+    /// `proven` is the account's seal when its password was checked.
+    pub func askToConfirm(_ address: String, for person: model.Person, proven: String) -> Result<Void, TicketError> {
+        self.unchanged(person.id, since: proven)?
+        let earlier = (stored(self.tickets("email-pending", person.id))?).filter { ticket in ticket.address == address }
+        let waiting = Ticket(hash: "", address: address, seal: proven, expires: self.store.now() + confirmMs)
+        return stored(self.store.setFact(
+            "email-pending", person.id, .some(stored(asText(earlier, waiting))?), then: .confirm(account: person.id, address: address)
+        ))
+    }
+
+    /// The link for that letter. Nil when the address is no longer wanted, or
+    /// was asked for before a change of password.
+    pub func confirmationLink(for account: String, at address: String) -> Result<Issued?, storage.StoreError> {
+        let seal = self.store.seal(of: account)?
+        let asked = (self.tickets("email-pending", account)?).filter { ticket in ticket.address == address }
+        guard asked.contains(where: { ticket in ticket.seal == seal }), let person = self.store.person(id: account)? else { return .ok(nil) }
+        let sent = asked.filter { ticket in !ticket.hash.isEmpty }
+        return .ok(.some(self.issue("email-pending", person, address, lasting: confirmMs, earlier: sent)?))
+    }
+
+    /// Make the address in the link the account's own.
+    pub func confirm(_ token: String) -> Result<Confirmed, TicketError> {
+        let (person, ticket) = self.find("email-pending", token)?
+        if ticket.seal != stored(self.store.seal(of: person.id))? { return .err(.expired) }
+        let key = ticket.address.lowercased()
+        if let owner = stored(self.account(at: key))?, owner != person.id {
+            return .err(.addressTaken)
+        }
+        let previous = stored(self.address(of: person.id))?
+        stored(self.take(key, for: person.id, address: ticket.address, previous: previous))?
+        return .ok(Confirmed(person: person, address: ticket.address, previous: previous))
+    }
+
+    /// Issue a link for a new password. Nil when no account has the address. It
+    /// is for the address as its owner confirmed it, not as a stranger typed it.
+    pub func askToReset(_ typed: String) -> Result<Issued?, storage.StoreError> {
+        let key = typed.lowercased()
+        var found = self.formerOwner(of: key)?
+        if let account = self.account(at: key)?, let address = self.address(of: account)? { found = .some((account, address)) }
+        guard let found, let person = self.store.person(id: found.0)? else { return .ok(nil) }
+        let (account, address) = found
+        return .ok(.some(self.issue("reset", person, address, lasting: resetMs, earlier: self.tickets("reset", account)?)?))
+    }
+
+    /// Whose password a link would change, without using it up.
+    pub func resettable(_ token: String) -> Result<model.Person, TicketError> { .ok((self.findReset(token)?).0) }
+
+    /// Use the link up and set the password, which ends every session. When it
+    /// was sent to a former address, that one is the account's again.
+    pub func reset(_ token: String, hashed: String) -> Result<Restored, TicketError> {
+        let (person, ticket) = self.findReset(token)?
+        stored(self.store.setPassword(of: person.id, hashed: hashed))?
+        let current = stored(self.address(of: person.id))?
+        if current == .some(ticket.address) {
+            stored(self.store.setFact("reset", person.id, nil))?
+            return .ok(Restored(person: person, displaced: nil))
+        }
+        stored(self.take(ticket.address.lowercased(), for: person.id, address: ticket.address, previous: current))?
+        return .ok(Restored(person: person, displaced: current))
+    }
+
+    /// Forget the account's address, and answer with what it was.
+    pub func removeEmail(of account: String, proven: String) -> Result<String?, TicketError> {
+        self.unchanged(account, since: proven)?
+        let previous = stored(self.address(of: account))?
+        if let previous { stored(self.retire(previous, of: account, for: nil))? }
+        for kind in ["email", "email-pending", "reset"] { stored(self.store.setFact(kind, account, nil))? }
+        return .ok(previous)
+    }
+
+    /// Set a new password, which ends every session. Answers with the token of a
+    /// new one, for the browser that asked.
+    pub func changePassword(of person: model.Person, hashed: String, proven: String) -> Result<String, TicketError> {
+        self.unchanged(person.id, since: proven)?
+        stored(self.store.setPassword(of: person.id, hashed: hashed))?
+        return stored(self.store.startSession(for: person))
+    }
+
+    /// End every session of the account, and answer with the token of a new one
+    /// for whoever holds `session`.
+    pub func signOutOthers(_ person: model.Person, session: String) -> Result<String, TicketError> {
+        // Somebody else may have ended this one since the request came in.
+        let holder = stored(self.store.person(forSession: session))?
+        if holder?.id != .some(person.id) { return .err(.outdated) }
+        stored(self.store.endSessions(of: person.id))?
+        return stored(self.store.startSession(for: person))
+    }
+
+    // --- Inside
+
+    func unchanged(_ account: String, since proven: String) -> Result<Void, TicketError> {
+        if stored(self.store.seal(of: account))? == proven {
+            .ok(())
+        } else {
+            .err(.outdated)
+        }
+    }
+
+    func findReset(_ token: String) -> Result<(model.Person, Ticket), TicketError> {
+        let (person, ticket) = self.find("reset", token)?
+        let seal = stored(self.store.seal(of: person.id))?
+        let address = stored(self.address(of: person.id))?
+        // The account may have a new password or address since.
+        let known = [address].compactMap { each in each }.appending(contentsOf: (stored(self.former(of: person.id))?).map { each in each.address })
+        if ticket.seal != seal || !known.contains(ticket.address) { return .err(.expired) }
+        return .ok((person, ticket))
+    }
+
+    func take(_ key: String, for account: String, address: String, previous: String?) -> Result<Void, storage.StoreError> {
+        if let previous, previous.lowercased() != key {
+            self.retire(previous, of: account, for: .some(key))?
+        } else if previous.isNone {
+            self.recover(key, of: account)?
+        }
+        self.store.setFact("email-owner", key, .some(account))?
+        let fact = json.encode(EmailFact(address: address, since: self.store.now())).mapError { _ in storage.StoreError.corrupt("email") }?
+        self.store.setFact("email", account, .some(fact))?
+        self.store.setFact("reset", account, nil)?
+        return self.store.setFact("email-pending", account, nil)
+    }
+
+    func address(of account: String) -> Result<String?, storage.StoreError> {
+        guard let text = self.store.fact("email", account)? else { return .ok(nil) }
+        let fact: Result<EmailFact, JsonError> = json.decode(text)
+        guard let fact = fact.ok() else { return .ok(nil) }
+        // Two servers may each have given the address to somebody. Once they have
+        // compared notes, one owner is left and the other account has none.
+        if self.store.fact("email-owner", fact.address.lowercased())? != .some(account) { return .ok(nil) }
+        return .ok(.some(fact.address))
+    }
+
+    func account(at key: String) -> Result<String?, storage.StoreError> {
+        guard let account = self.store.fact("email-owner", key)? else { return .ok(nil) }
+        // Left behind if a change was cut off half way.
+        let current = (self.address(of: account)?).map { address in address.lowercased() }
+        return .ok(if current == .some(key) { .some(account) } else { nil })
+    }
+
+    func tickets(_ kind: String, _ account: String) -> Result<[Ticket], storage.StoreError> {
+        guard let text = self.store.fact(kind, account)? else { return .ok([]) }
+        let read: Result<Tickets, JsonError> = json.decode(text)
+        let at = self.store.now()
+        return .ok(read.map { tickets in tickets.all }.unwrapOr([]).filter { ticket in ticket.expires > at })
+    }
+
+    func issue(_ kind: String, _ person: model.Person, _ address: String, lasting: Int, earlier: [Ticket]) -> Result<Issued, storage.StoreError> {
+        let secret = crypto.randomHex(32).mapError { _ in storage.StoreError.entropy }?
+        let ticket = Ticket(hash: storage.tokenHash(secret), address: address, seal: self.store.seal(of: person.id)?, expires: self.store.now() + lasting)
+        self.store.setFact(kind, person.id, .some(asText(earlier, ticket)?))?
+        return .ok(Issued(person: person, address: address, token: person.id + "." + secret))
+    }
+
+    pub func find(_ kind: String, _ token: String) -> Result<(model.Person, Ticket), TicketError> {
+        if token.utf8.count > 200 { return .err(.expired) }
+        guard let parts = strings.splitOnce(token, separator: ".") else { return .err(.expired) }
+        let (account, secret) = parts
+        let hashed = storage.tokenHash(secret)
+        let live = stored(self.tickets(kind, account))?
+        guard let ticket = live.first(where: { ticket in ticket.hash == hashed }),
+        let person = stored(self.store.person(id: account))? else {
+            return .err(.expired)
+        }
+        return .ok((person, ticket))
+    }
+}
+
+func asText(_ earlier: [Ticket], _ newest: Ticket) -> Result<String, storage.StoreError> {
+    json.encode(Tickets(all: earlier.suffix(liveTickets - 1).appending(newest))).mapError { _ in storage.StoreError.corrupt("tickets") }
+}

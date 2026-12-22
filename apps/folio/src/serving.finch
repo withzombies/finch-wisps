@@ -2,11 +2,14 @@
 // an address of their own, which has the cluster's link, health checks and
 // metrics on it and nothing that a user's browser should reach.
 
+import folio.live
+import folio.storage
 import http
 import process
 import tasks
 import tls
 import wisp
+import wisp.observe
 import wisp_cluster
 
 /// Where a server's part in a cluster comes from. Alone, `address` is nil.
@@ -37,22 +40,22 @@ impl ClusterOptions {
 
 /// Everything one server consists of.
 pub struct Folio {
-    pub let store: Store
-    pub let library: Library
+    pub let store: storage.Store
+    pub let library: live.Library
     let cluster: wisp_cluster.Cluster?
 }
 
 impl Folio {
     pub static func open(_ database: String, _ options: ClusterOptions, renamed: Bool) -> Result<Folio, String> {
-        let store = Store.open(database, as: Part(secret: options.secret, others: options.peers.count, renamed: renamed)).mapError { e in f"cannot open the database: {e!r}" }?
-        let library = Library.over(store)
+        let store = storage.Store.open(database, as: storage.Part(secret: options.secret, others: options.peers.count, renamed: renamed)).mapError { e in f"cannot open the database: {e!r}" }?
+        let library = live.Library.over(store)
         guard let secret = options.secret else { return .ok(Folio(store: store, library: library, cluster: nil)) }
         let member = wisp_cluster.Membership.new(node: store.journal.node, secret: secret).mapError { e in f"{e!r}" }?
         store.expectImages().mapError { e in f"cannot list the pictures: {e!r}" }?
         let trust = options.authority.map { pem in tls.TlsClientConfig.defaultWebpki().withRootCaPem(pem) }
         let cluster = wisp_cluster.Cluster.new(
             member,
-            Node.new(store, library),
+            live.Node.new(store, library),
             clock: store.journal.clock,
             roster: store.journal.roster,
             settings: wisp_cluster.Settings(peers: options.peers, tlsConfig: trust)
@@ -86,15 +89,15 @@ impl Folio {
     }
 }
 
-struct DatabaseCheck { let store: Store }
+struct DatabaseCheck { let store: storage.Store }
 
-impl wisp.ReadinessCheck for DatabaseCheck {
+impl observe.ReadinessCheck for DatabaseCheck {
     func check() -> Result<Void, String> { self.store.seen().map { _ in () }.mapError { e in f"{e!r}" } }
 }
 
 struct CaughtUp { let cluster: wisp_cluster.Cluster }
 
-impl wisp.ReadinessCheck for CaughtUp {
+impl observe.ReadinessCheck for CaughtUp {
     func check() -> Result<Void, String> {
         if self.cluster.isReady() {
             .ok(())
@@ -105,8 +108,8 @@ impl wisp.ReadinessCheck for CaughtUp {
 }
 
 /// What other servers, load balancers and monitoring may ask.
-func nodeKernel(_ cluster: wisp_cluster.Cluster, _ store: Store) -> Result<wisp.Kernel, http.HttpError> {
-    let health = wisp.Health.new()
+func nodeKernel(_ cluster: wisp_cluster.Cluster, _ store: storage.Store) -> Result<wisp.Kernel, http.HttpError> {
+    let health = observe.Health.new()
         .checking("database", DatabaseCheck(store: store))
         .checking("cluster", CaughtUp(cluster: cluster))
         .exposingReasons()

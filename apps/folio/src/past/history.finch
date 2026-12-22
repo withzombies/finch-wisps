@@ -1,0 +1,179 @@
+// Revisions and activity. Both are read from the log of edits, so there is
+// nothing extra to save and nothing that can disagree with the text.
+
+import folio.model
+import json
+import wisp_crdt
+
+/// Everything written in a document so far.
+pub struct History {
+    pub let log: [model.Saved]
+    pub let people: [String: model.Person]
+    /// Two histories of a document with the same number here agree on which
+    /// edits count, as far as both have them.
+    pub let rulings: Int = 0
+}
+
+/// Edits made close together. The version of the document after them is the
+/// one before with `seen` laid over it. Edits can reach a server late, so a
+/// version is never named by a place in the log.
+pub struct Revision: Encode, Decode, Equatable, Debug {
+    pub let seen: [String: Int]
+    pub let began: Int
+    pub let ended: Int
+    pub let people: [model.Person]
+}
+
+/// One line of the activity panel. `kind` is edited, suggested, accepted,
+/// rejected, withdrawn, commented, resolved, reopened, renamed, named, created,
+/// shared, unshared, link or undone. The last stands for edits that did not
+/// count, because whoever made them could no longer do that.
+pub struct Event: Encode, Decode, Equatable, Debug {
+    pub let person: model.Person
+    pub let kind: String
+    pub let detail: String
+    pub let at: Int
+}
+
+// A pause this long starts a new revision.
+let pauseMs = 600_000
+// So does a shorter one when someone else carries on.
+let handoverMs = 60_000
+
+// The same two for the steps inside a revision.
+let stepPauseMs = 3_000
+let stepHandoverMs = 500
+let maxSteps = 500
+
+/// Group a history at its pauses, and where someone else takes over.
+pub func revisions(_ history: History) -> [Revision] { grouped(history.log, history.people, pauseMs, handoverMs) }
+
+/// What a revision is made of: the edits in `version` that are not in `base`.
+pub func steps(_ history: History, from base: wisp_crdt.Version, to version: wisp_crdt.Version) -> [Revision] {
+    let part = history.log.filter { saved in version.includes(saved.operation) && !base.includes(saved.operation) }
+    var pause = stepPauseMs
+    var handover = stepHandoverMs
+    var result = grouped(part, history.people, pause, handover)
+    // Somebody who typed for hours gets coarser steps instead of thousands.
+    for _ in 0..<20 {
+        if result.count <= maxSteps { return result }
+        pause *= 2
+        handover *= 2
+        result = grouped(part, history.people, pause, handover)
+    }
+    return result.suffix(maxSteps)
+}
+
+func grouped(_ log: [model.Saved], _ people: [String: model.Person], _ pause: Int, _ handover: Int) -> [Revision] {
+    var result: [Revision] = []
+    var open: Revision? = nil
+    var last = ""
+    // Edits that do not show, such as comments and those that did not count,
+    // belong to whatever comes next.
+    var seen: [String: Int] = [:]
+    for saved in log {
+        let op = saved.operation
+        seen[op.site] = (seen[op.site] ?? 0).max(op.seq)
+        if op.void || !shows(op.change) { continue }
+        let person = model.author(op.site, people)
+        let quiet = if let now = open { saved.at - now.ended } else { 0 }
+        if let now = open {
+            if quiet >= pause || (quiet >= handover && person.id != last) {
+                result = result.appending(now)
+                open = nil
+            }
+        }
+        if let now = open {
+            var all = now.seen
+            for site in seen.keys() { all[site] = seen[site] ?? 0 }
+            let names = if now.people.contains(person) {
+                now.people
+            } else {
+                now.people.appending(person)
+            }
+            // Clocks of different servers may disagree a little.
+            open = .some(Revision(seen: all, began: now.began, ended: saved.at.max(now.ended), people: names))
+        } else {
+            open = .some(Revision(seen: seen, began: saved.at, ended: saved.at, people: [person]))
+        }
+        seen = [:]
+        last = person.id
+    }
+    return if let now = open { result.appending(now) } else { result }
+}
+
+func shows(_ change: wisp_crdt.Change) -> Bool {
+    match change {
+        case let .mark(_, _, _, name, _) => !name.hasPrefix("comment:")
+        case let .put(_, key, _) => key == "title" || key.hasPrefix("table/")
+        case _ => true
+    }
+}
+
+pub func activity(_ log: [model.Saved], _ people: [String: model.Person], _ others: [Event]) -> [Event] {
+    var result: [Event] = []
+    let proposals = suggestedText(log)
+    for saved in log {
+        let (kind, detail) = if saved.operation.void {
+            ("undone", "")
+        } else {
+            summary(saved.operation.change, proposals)
+        }
+        let event = Event(person: model.author(saved.operation.site, people), kind: kind, detail: detail, at: saved.at)
+        if let last = result.last, last.kind == kind, last.person == event.person, event.at - last.at < pauseMs, ["edited", "suggested", "undone"].contains(kind) {
+            result = result.replacing(at: result.count - 1, with: event)
+        } else if !kind.isEmpty {
+            result = result.appending(event)
+        }
+    }
+    return result.appending(contentsOf: others).sorted(by: { a, b in a.at < b.at })
+}
+
+// Text that began as a proposal, and the part of it that was ever accepted.
+pub struct Proposals {
+    pub let made: [model.Stretch]
+    pub let accepted: [model.Stretch]
+}
+
+func suggestedText(_ log: [model.Saved]) -> Proposals {
+    let insertions = model.claims(log.map { saved in saved.operation }).filter { claim in claim.name.hasPrefix(model.insertPrefix) }
+    let stretches = { (all: [model.Claim]) -> [model.Stretch] in model.joined(all.map { claim in claim.stretch() }) }
+    return Proposals(
+        made: stretches(insertions.filter { claim in claim.value.isSome }),
+        accepted: stretches(insertions.filter { claim in claim.value.isNone })
+    )
+}
+
+pub func summary(_ change: wisp_crdt.Change, _ proposals: Proposals) -> (String, String) {
+    match change {
+        case let .insert(id, _, _) if model.isWithin(model.Stretch(site: id.site, low: id.counter, high: id.counter), proposals.made) => ("suggested", "")
+        // Taking back what was never accepted leaves the text as it was.
+        case let .delete(spans) if spans.allSatisfy({ span in
+            let stretch = model.Stretch(site: span.start.site, low: span.start.counter, high: span.start.counter + span.length - 1)
+            return model.isWithin(stretch, proposals.made) && !proposals.accepted.contains(where: { each in each.touches(stretch) })
+        }) => ("", "")
+        case let .mark(_, _, _, name, value) if model.isSuggestion(name) => (if value.isSome { "suggested" } else { "" }, "")
+        case let .mark(_, _, _, name, _) if name.hasPrefix("comment:") => ("", "")
+        case let .put(_, key, value) => {
+            if key.hasPrefix("table/") { return ("edited", "") }
+            if key == "title" { return ("renamed", value ?? "") }
+            if key.hasPrefix("resolved/") { return (if value.isSome { "resolved" } else { "reopened" }, "") }
+            if key.hasSuffix("/decision") { return (value ?? "", "") }
+            if key.hasPrefix("version/") { return ("named", value.map { text in versionName(text) } ?? "") }
+            // Deleting a comment is not news.
+            return (if value.isSome { "commented" } else { "" }, value ?? "")
+        }
+        case _ => ("edited", "")
+    }
+}
+
+struct NamedVersion: Decode {
+    let name: String
+    let at: Int
+    let seen: [String: Int]
+}
+
+pub func versionName(_ record: String) -> String {
+    let read: Result<NamedVersion, JsonError> = json.decode(record)
+    return read.map { found in found.name.prefix(100) }.unwrapOr("")
+}

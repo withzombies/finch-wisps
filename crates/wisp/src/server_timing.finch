@@ -1,10 +1,6 @@
 // Reports where the time went, in a header that browser developer tools chart.
 
-import http
 import log
-
-// Enough to be useful without letting a loop grow the header past what proxies accept.
-let spanLimit = 20
 
 /// Adds a `Server-Timing` header with the total time and every part measured
 /// with `req.timed`. Timings can hint at what a server did, such as whether an
@@ -13,26 +9,6 @@ pub struct ServerTiming {}
 
 impl ServerTiming {
     pub static func new() -> ServerTiming { ServerTiming() }
-}
-
-impl Request {
-    /// Run `body` and report its duration as `name` when `ServerTiming` is in
-    /// use. The name must be an HTTP token such as `db`, or it is left out.
-    pub func timed<T>(_ name: String, _ body: () -> T) -> T {
-        let began = log.Instant.now()
-        let result = body()
-        let micros = log.Instant.now().elapsedMicros(since: began)
-        if let trail = self.trail, http.isToken(name) {
-            _ = trail.spans.update { spans in
-                if spans.count >= spanLimit {
-                    spans
-                } else {
-                    spans.appending(Span(name: name, micros: micros))
-                }
-            }
-        }
-        return result
-    }
 }
 
 impl Middleware for ServerTiming {

@@ -1,0 +1,100 @@
+// Application secrets for signed cookies, encrypted cookies and signed links.
+//
+// ```finch,ignore
+// // WISP_KEYS holds base64 keys, newest first: "new,old". Make one with
+// // `openssl rand -base64 32`.
+// let keys = security.KeyRing.parse(env)?
+// let cookies = security.SignedCookies.new(keys)
+// ```
+
+import crypto
+import encoding
+import hash
+import wisp
+
+pub enum KeyError: Equatable, Debug {
+    /// Fewer bytes than the 32 that a 256-bit algorithm needs.
+    case tooShort(Int)
+    /// The text is not base64.
+    case malformed
+    case crypto(crypto.CryptoError)
+}
+
+impl Display for KeyError {
+    func description() -> String {
+        match self {
+            case let .tooShort(count) => f"a key needs at least 32 bytes, but this one has {count}"
+            case .malformed => "a key must be written in base64"
+            case let .crypto(error) => error.description()
+        }
+    }
+}
+
+pub let minKeyBytes = 32
+
+/// Secrets, newest first. The newest signs, and all of them are accepted. To
+/// rotate, put a new key in front and drop the old one once nothing it signed
+/// still matters. It has no `Debug`, so keys cannot be logged by accident.
+pub struct KeyRing {
+    let keys: [RingKey]
+}
+
+// Each purpose has its own key, so a signed link never passes for a cookie.
+struct RingKey {
+    let cookieMac: [UInt8]
+    let cookieSeal: crypto.SymmetricKey
+    let urlMac: [UInt8]
+}
+
+impl KeyRing {
+    /// A ring with one key of at least 32 random bytes.
+    pub static func new(_ secret: [UInt8]) -> Result<KeyRing, KeyError> {
+        .ok(KeyRing(keys: [deriveRingKey(secret)?]))
+    }
+
+    /// A random key. Whatever it signs becomes invalid when the process ends.
+    pub static func generate() -> Result<KeyRing, KeyError> {
+        KeyRing.new(crypto.randomBytes(32).mapError { e in KeyError.crypto(e) }?)
+    }
+
+    /// Read base64 keys separated by commas, newest first.
+    pub static func parse(_ text: String) -> Result<KeyRing, KeyError> {
+        var keys: [RingKey] = []
+        for part in text.split(separator: ",") {
+            let secret = encoding.decodeBase64(part.trimmed()).mapError { _ in KeyError.malformed }?
+            keys = keys.appending(deriveRingKey(secret)?)
+        }
+        return .ok(KeyRing(keys: keys))
+    }
+
+    /// Still accept what an older key signed.
+    pub func accepting(_ older: [UInt8]) -> Result<KeyRing, KeyError> {
+        .ok(KeyRing(keys: self.keys.appending(deriveRingKey(older)?)))
+    }
+}
+
+func deriveRingKey(_ secret: [UInt8]) -> Result<RingKey, KeyError> {
+    if secret.count < minKeyBytes { return .err(.tooShort(secret.count)) }
+    let seal = deriveSecret(secret, "wisp cookie encryption v1")?
+    return .ok(RingKey(
+        cookieMac: deriveSecret(secret, "wisp cookie signature v1")?,
+        cookieSeal: crypto.SymmetricKey.fromBytes(seal).mapError { e in KeyError.crypto(e) }?,
+        urlMac: deriveSecret(secret, "wisp url signature v1")?
+    ))
+}
+
+func deriveSecret(_ secret: [UInt8], _ purpose: String) -> Result<[UInt8], KeyError> {
+    crypto.hkdfSha256(ikm: secret, info: purpose.utf8.toArray(), outputLength: 32).mapError { e in KeyError.crypto(e) }
+}
+
+// `hash.hmacSha256` reports a failure as an empty tag, which must not be sent.
+func macText(_ key: [UInt8], _ message: String) -> Result<String, wisp.Abort> {
+    let tag = hash.hmacSha256(key: key, data: message.utf8.toArray())
+    if tag.count != 32 { return .err(wisp.Abort.internal("cannot compute a signature")) }
+    return .ok(encoding.encodeBase64UrlNoPad(tag))
+}
+
+func macMatches(_ key: [UInt8], _ message: String, _ tag: String) -> Bool {
+    guard let expected = encoding.decodeBase64UrlNoPad(tag).ok() else { return false }
+    return hash.verifyHmacSha256(key: key, data: message.utf8.toArray(), expectedTag: expected)
+}

@@ -1,0 +1,295 @@
+// Histories that the random simulation seldom or never produces: pages that
+// move in awkward moments, restored backups, equal stamps and dishonest editors.
+
+import folio.live
+import folio.model
+import folio.storage
+import fs
+import json
+import sql
+import sqlite
+import tempfile
+import wisp
+import wisp_crdt
+
+func joined(_ document: live.Document, _ identity: model.Identity, _ who: model.Person) -> live.Peer {
+    let peer = live.Peer(identity: identity, person: who, outbox: wisp.Outbox<live.ServerMessage>.new(limit: 1000), connection: live.connections.add(1))
+    #expect(document.join(peer, having: wisp_crdt.Version.empty()))
+    return peer
+}
+
+@Test
+func aDeletionThatReachesIntoMissingTextWaits() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let writer = enter(scene.here, north.store, scene.ada)
+    let (one, first) = wisp_crdt.Text.empty(site: writer.identity.site).insert("hello ", at: 0)
+    let (both, second) = one.insert("world", at: 6)
+    #expect(scene.here.edit([first], from: writer).isOk)
+    exchange(north, south)
+    #expect(scene.here.edit([second], from: writer).isOk)
+    // Lin saw all of it as one run, selected it and moved to the other server.
+    let guest = enter(scene.there, south.store, scene.lin)
+    let (_, all) = wisp_crdt.Text.empty(site: guest.identity.site)
+        .apply(all: [first, second])
+        .delete(at: 0, count: both.count())
+    #expect(scene.there.edit([all], from: guest).isOk)
+    exchange(north, south)
+    #expect(scene.there.contents() == "" && scene.here.contents() == "")
+}
+
+@Test
+func anEditFarAheadOfThisServerWaits() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let writer = enter(scene.here, north.store, scene.ada)
+    let paste = typed(writer, "x".repeating(1_200_000))
+    #expect(scene.here.edit([paste], from: writer).isOk)
+    let guest = enter(scene.there, south.store, scene.lin)
+    let (_, more) = wisp_crdt.Text.empty(site: guest.identity.site)
+        .apply(paste)
+        .insert("!", at: 3)
+    #expect(scene.there.edit([more], from: guest).isOk)
+    exchange(north, south)
+    #expect(scene.there.contents() == scene.here.contents() && scene.here.contents().utf8.count == 1_200_001)
+}
+
+@Test
+func changingACommentWaitsForTheComment() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let first = enter(scene.here, north.store, scene.lin)
+    let key = f"comment/t1/{first.identity.site}/1"
+    let (_, comment) = wisp_crdt.Text.empty(site: first.identity.site).put(key, .some("typo"))
+    #expect(scene.here.edit([comment], from: first).isOk)
+    // From a second tab, which has moved to a server without the comment.
+    let second = enter(scene.there, south.store, scene.lin)
+    let (_, better) = wisp_crdt.Text.empty(site: second.identity.site)
+        .apply(comment)
+        .put(key, .some("better"))
+    #expect(scene.there.edit([better], from: second).isOk)
+    // Nobody else may use that to change it.
+    let stranger = enter(scene.there, south.store, scene.ada)
+    let (_, forged) = wisp_crdt.Text.empty(site: stranger.identity.site)
+        .apply(comment)
+        .put(key, .some("forged"))
+    _ = scene.there.edit([forged], from: stranger)
+    exchange(north, south)
+    for document in [scene.here, scene.there] {
+        #expect(document.history().log.filter { saved in saved.operation == forged }.isEmpty)
+        #expect(document.history().log.contains(where: { saved in saved.operation == better }))
+    }
+}
+
+@Test
+func signingOutWhereTheSessionIsUnknownStillEndsIt() {
+    let (north, south) = twoServers()
+    let ada = person(north.store, "ada")
+    let token = north.store.startSession(for: ada).unwrapOr("")
+    south.clock.advance(by: 1000)
+    #expect(south.store.endSession(token).isOk)
+    // Made-up tokens must not fill the table.
+    #expect(south.store.endSession("0123").isOk && south.store.endSession("a".repeating(64)).isOk)
+    #expect(south.store.facts("session").map { all in all.count } == .ok(1))
+    exchange(north, south)
+    #expect(north.store.person(forSession: token) == .ok(nil) && south.store.person(forSession: token) == .ok(nil))
+}
+
+func countFailures(_ times: Int, _ attempt: (Int) -> Bool) -> Int {
+    var failures = 0
+    for n in 0..<times { failures += if attempt(n) { 0 } else { 1 } }
+    return failures
+}
+
+func signsInAndOut(_ store: storage.Store, _ who: model.Person) -> Bool {
+    store.startSession(for: who).andThen { token in store.endSession(token) }.isOk
+}
+
+@Test
+func listsAndSignInsCanBeWrittenAtOnce() {
+    let done: Result<Void, fs.FsError> = tempfile.withTempDir { dir in
+        let store = must(storage.Store.open(f"{dir.path()}/a.sqlite").ok())
+        let ada = person(store, "ada")
+        let id = store.createDocument(title: "x", owner: ada).unwrapOr("")
+        let failures = Atomic(0)
+        withScope { scope in
+            scope.spawn { _ = failures.add(countFailures(6000) { n in store.touch(id, title: nil, at: n).isOk }) }
+            scope.spawn { _ = failures.add(countFailures(2000) { _ in signsInAndOut(store, ada) }) }
+        }
+        #expect(failures.read() == 0)
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+@Test
+func aLieThatOnlyOneServerSawCannotSplitThem() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let bad = enter(scene.here, north.store, scene.lin)
+    let also = joined(scene.there, bad.identity, scene.lin)
+    let (short, one) = wisp_crdt.Text.empty(site: bad.identity.site).insert("abcde", at: 0)
+    #expect(scene.here.edit([one], from: bad).isOk)
+    south.clock.advance(by: 10)
+    let other = typed(also, "abcdefgh")
+    #expect(scene.there.edit([other], from: also).isOk)
+    // Someone honest builds on the lie, at a character the first server lacks.
+    south.clock.advance(by: 10)
+    let good = enter(scene.there, south.store, scene.ada)
+    let (_, honest) = wisp_crdt.Text.empty(site: good.identity.site)
+        .apply(other)
+        .insert("ok", at: 8)
+    #expect(scene.there.edit([honest], from: good).isOk)
+    // Later the first server is sent text that takes up the same id.
+    north.clock.advance(by: 100)
+    let (_, two) = short.insert("vwxyz", at: 5)
+    #expect(scene.here.edit([two], from: bad).isOk)
+    exchange(north, south)
+    #expect(scene.here.contents() == scene.there.contents())
+    #expect(scene.here.history().log == scene.there.history().log)
+}
+
+@Test
+func anEditAndARemovalAtTheSameStampAreJudgedAlike() {
+    for flip in [false, true] {
+        let (north, south) = twoServers()
+        let scene = shared(north, south)
+        let (removing, writing) = if flip { (south, north) } else { (north, south) }
+        let document = if flip { scene.here } else { scene.there }
+        let guest = enter(document, writing.store, scene.lin)
+        // Both clocks jump to the same instant, so the stamps are equal.
+        north.clock.advance(by: 5000)
+        south.clock.advance(by: 5000)
+        #expect(removing.store.share(scene.id, with: scene.lin, as: nil).isOk)
+        (if flip { scene.there } else { scene.here }).recheck()
+        #expect(document.edit([typed(guest, "x")], from: guest).isOk)
+        exchange(north, south)
+        #expect(scene.here.history().log == scene.there.history().log)
+        let edit = scene.here.history().log[0]
+        let removal = (north.store.facts("access").unwrapOr([])).filter { fact in fact.value.isNone } [0]
+        #expect(edit.stamp == removal.stamp && edit.operation.void == (removal.node < edit.node))
+    }
+}
+
+@Test
+func accessRemovedRestoredAndRemovedAgain() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let guest = enter(scene.there, south.store, scene.lin)
+    var text = wisp_crdt.Text.empty(site: guest.identity.site)
+    let both = { (millis: Int) -> Void in
+        north.clock.advance(by: millis)
+        south.clock.advance(by: millis)
+    }
+    // Lin types a digit in each period. Only 0 and 2 were allowed.
+    let roles: [model.Role?] = [nil, .some(.editor), nil, .some(.commenter), nil]
+    for (index, role) in roles.enumerated() {
+        both(100)
+        let (next, op) = text.insert(f"{index}", at: index)
+        text = next
+        #expect(scene.there.edit([op], from: guest).isOk)
+        both(100)
+        #expect(north.store.share(scene.id, with: scene.lin, as: role).isOk)
+        scene.here.recheck()
+    }
+    exchange(north, south)
+    #expect(scene.here.contents() == "02" && scene.there.contents() == "02")
+    #expect(scene.here.history().log == scene.there.history().log && scene.here.history().log.count == 5)
+}
+
+/// A copy of a server's database, as a backup makes it.
+func copied(_ from: Machine, to path: String) -> sqlite.SqlitePool {
+    #expect(sql.exec(from.pool, "VACUUM INTO ?", params: [.text(path)]).isOk)
+    return must(sqlite.openPool(path, maxConnections: 1).ok())
+}
+
+@Test
+func aRestoredServerFindsWhatItLost() {
+    let done: Result<Void, fs.FsError> = tempfile.withTempDir { dir in
+        for renamed in [false, true] {
+            let (north, south) = twoServers()
+            let scene = shared(north, south)
+            let backup = copied(north, to: f"{dir.path()}/{renamed}.sqlite")
+            #expect(north.store.setFact("note", "after the backup", .some("x")).isOk)
+            let writer = enter(scene.here, north.store, scene.ada)
+            let op = typed(writer, "lost ")
+            #expect(scene.here.edit([op], from: writer).isOk)
+            exchange(north, south)
+            let store = must(storage.Store.over(backup, as: storage.Part(secret: .some(simulatedSecret), others: 2, renamed: renamed), clock: north.clock, images: must(storage.Images.inMemory().ok())).ok())
+            let back = Machine(pool: backup, clock: north.clock, store: store, node: live.Node.new(store, live.Library.over(store)))
+            // Safe before hearing from anyone, since each start saves under a new name.
+            #expect(store.setFact("note", "early", .some("y")).isOk)
+            exchange(back, south)
+            #expect(store.setFact("note", "later", .some("z")).isOk)
+            exchange(back, south)
+            #expect(store.facts("note") == south.store.facts("note"))
+            #expect(store.facts("note").map { all in all.count } == .ok(3))
+            #expect(must(back.node.library.document(scene.id).ok()).history().log == scene.there.history().log)
+        }
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+@Test
+func hostileTextFitsInOneMessage() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let writer = enter(scene.here, north.store, scene.ada)
+    // As large as a page may send, in characters that grow when escaped again.
+    for filler in ["\"", "\\", "\u{7f}", "\u{2028}", "\u{1}", "\n"] {
+        let room = live.maxEditBytes - 400
+        let each = (json.encode(filler).unwrapOr("").utf8.count - 2).min(filler.utf8.count.max(2))
+        let op = typed(writer, filler.repeating(room / each))
+        let body = must(storage.encoded(storage.Shared.edit(document: scene.id, author: scene.ada.id, operation: must(storage.encoded(op).ok()))).ok())
+        let sent = must(json.encode(body).ok()).utf8.count
+        #expect(sent < 30_000_000)
+    }
+}
+
+@Test
+func aLongCatchUpInterleavesTheLogs() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let mine = enter(scene.here, north.store, scene.ada)
+    let theirs = enter(scene.there, south.store, scene.lin)
+    // Both sides wrote a great deal while they were apart, so the logs interleave.
+    var a = wisp_crdt.Text.empty(site: mine.identity.site)
+    var b = wisp_crdt.Text.empty(site: theirs.identity.site)
+    for _ in 0..<60 {
+        var left: [wisp_crdt.Operation] = []
+        var right: [wisp_crdt.Operation] = []
+        for _ in 0..<100 {
+            let (x, one) = a.insert("a", at: a.count())
+            let (y, two) = b.insert("b", at: b.count())
+            a = x
+            b = y
+            left = left.appending(one)
+            right = right.appending(two)
+        }
+        north.clock.advance(by: 10)
+        south.clock.advance(by: 10)
+        #expect(scene.here.edit(left, from: mine).isOk && scene.there.edit(right, from: theirs).isOk)
+    }
+    exchange(north, south)
+    #expect(scene.here.history().log == scene.there.history().log && scene.here.history().log.count == 12_000)
+}
+
+@Test
+func waitingEditsGoOnWhenAPageBringsWhatTheyNeed() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let writer = enter(scene.here, north.store, scene.ada)
+    let first = typed(writer, "one")
+    #expect(scene.here.edit([first], from: writer).isOk)
+    let guest = enter(scene.there, south.store, scene.lin)
+    let (_, reply) = wisp_crdt.Text.empty(site: guest.identity.site)
+        .apply(first)
+        .insert(" two", at: 3)
+    #expect(scene.there.edit([reply], from: guest).isOk && scene.there.contents() == "")
+    // The first server is gone for good. Ada's page moves and offers her edit.
+    let moved = joined(scene.there, writer.identity, scene.ada)
+    #expect(scene.there.edit([first], from: moved).isOk)
+    #expect(scene.there.contents() == "one two")
+    #expect(heard(guest).contains(.waiting(false)))
+}

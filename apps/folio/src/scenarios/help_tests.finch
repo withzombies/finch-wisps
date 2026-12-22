@@ -1,0 +1,9 @@
+// What the tests here share.
+
+import folio.model
+import folio.storage
+
+func person(_ store: storage.Store, _ name: String) -> model.Person {
+    store.signUp(name: name, display: "", password: "correct horse")
+        .unwrapOr(model.Person(id: "", name: "", display: ""))
+}

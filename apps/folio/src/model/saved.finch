@@ -1,0 +1,29 @@
+// An edit as it stands in the log of a document.
+
+import datetime
+import wisp_crdt
+
+/// An operation, and who made it, and which server accepted it when. An edit
+/// that several servers accepted counts from the first time.
+pub struct Saved: Encode, Decode, Equatable, Debug {
+    pub let operation: wisp_crdt.Operation
+    /// Milliseconds since 1970, for people to read.
+    pub let at: Int
+    /// The exact moment, on the cluster's clock.
+    pub let stamp: Int
+    pub let node: String
+    /// The id of an account.
+    pub let author: String
+}
+
+impl Saved {
+    /// The order of the log on every server. Whatever an edit builds on had
+    /// been accepted before it, so this also puts dependencies first.
+    pub func isBefore(_ other: Saved) -> Bool {
+        if self.stamp != other.stamp { return self.stamp < other.stamp }
+        return self.node < other.node
+    }
+}
+
+/// Milliseconds since 1970.
+pub func now() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }

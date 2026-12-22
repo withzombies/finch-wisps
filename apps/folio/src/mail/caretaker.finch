@@ -1,0 +1,123 @@
+// Does the chores: sends letters, and once a day clears up letters in a folder,
+// chores that were given up, and pictures that no document needs.
+
+import folio.storage
+import log
+import sql
+import tasks
+import wisp_mail
+import wisp_queue
+
+/// Does the chores of one server.
+pub struct Caretaker {
+    pub let store: storage.Store
+    let post: Post
+    /// The only one of this server, since it is what keeps changes in order.
+    pub let registrar: Registrar
+}
+
+impl Caretaker {
+    pub static func new(_ store: storage.Store, _ post: Post) -> Caretaker { Caretaker(store: store, post: post, registrar: Registrar.over(store)) }
+
+    /// Work until `stop` is cancelled. Letters being sent then get five seconds.
+    pub func run(until stop: tasks.Cancellation) { self.run(until: stop, pollMs: 500) }
+
+    pub func run(until stop: tasks.Cancellation, pollMs: Int) {
+        let shift = wisp_queue.Shift.new(log: ChoreLog(logger: log.consoleLogger(target: "chores")))
+            .workers(2)
+            .polling(everyMs: pollMs)
+            .grace(ms: 5000)
+        let daily = wisp_queue.Timetable<storage.Chore>.new(storage.chores())
+            .add("tidy", .daily(hour: 3, minute: 30), .tidy)
+        withScope { scope in
+            scope.spawn { daily.run(self.store.turns(), shift, until: stop) }
+            storage.chores().run(self.store.turns(), self, shift, until: stop)
+        }
+    }
+
+    // The letter, or nil when there is no reason for it any more.
+    func letter(_ chore: storage.Chore) -> Result<wisp_mail.Message?, wisp_queue.Setback> {
+        match chore {
+            case let .confirm(account, address) => {
+                guard let issued = kept(self.registrar.confirmationLink(for: account, at: address))? else { return .ok(nil) }
+                return written(self.post.confirmation(issued))
+            }
+            case let .reset(address) => {
+                guard let issued = kept(self.registrar.askToReset(address))? else { return .ok(nil) }
+                return written(self.post.passwordReset(issued))
+            }
+            case let .invite(document, invitation) => {
+                guard let found = kept(self.registrar.invitationLink(invitation, to: document))? else { return .ok(nil) }
+                return written(self.post.invitation(found))
+            }
+            case let .notice(account, address, change) => {
+                guard let person = kept(self.store.person(id: account))? else { return .ok(nil) }
+                return written(self.post.notice(to: address, person, change))
+            }
+            case let .farewell(account, address, change) => {
+                guard let person = kept(self.store.person(id: account))? else { return .ok(nil) }
+                return written(self.post.farewell(to: address, person, change))
+            }
+            case .tidy => { return .ok(nil) }
+        }
+    }
+}
+
+func kept<T>(_ result: Result<T, storage.StoreError>) -> Result<T, wisp_queue.Setback> { result.mapError { e in .again(f"{e!r}") } }
+
+func written(_ letter: Result<wisp_mail.Message, wisp_mail.MailError>) -> Result<wisp_mail.Message?, wisp_queue.Setback> {
+    match letter {
+        case let .ok(message) => .ok(.some(message))
+        case let .err(error) => .err(setback(error))
+    }
+}
+
+func setback(_ error: wisp_mail.MailError) -> wisp_queue.Setback {
+    if error.isPermanent() {
+        .never(error.description())
+    } else {
+        .again(error.description())
+    }
+}
+
+impl wisp_queue.Performer for Caretaker {
+    func perform(_ chore: storage.Chore, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
+        if chore == .tidy { return self.tidy() }
+        guard let letter = self.letter(chore)? else { return .ok(()) }
+        return self.post.mailer.send(letter).mapError { e in setback(e) }
+    }
+}
+
+// Says nothing about whom a letter was for.
+struct ChoreLog { let logger: log.TextLogger }
+
+impl wisp_queue.JobLog for ChoreLog {
+    func note(_ event: wisp_queue.JobEvent) {
+        let about = [log.Attr.int("number", event.id), log.Attr.int("attempt", event.attempt)]
+        match event.outcome {
+            case .done => self.logger.info("done", attrs: about)
+            case let .willRetry(reason, afterMs) => self.logger.warn(
+                "not done, trying again later", attrs: about.appending(log.Attr.str("reason", reason))
+                    .appending(log.Attr.int("after_ms", afterMs))
+            )
+            case let .failed(reason) => self.logger.error("not done, giving up", attrs: about.appending(log.Attr.str("reason", reason)))
+            case .interrupted => self.logger.info("put back, the program is stopping", attrs: about)
+            case .lost => self.logger.warn("took too long, and will be done again", attrs: about)
+        }
+    }
+
+    func trouble(_ queue: String, _ error: sql.SqlError) { self.logger.error("the queue cannot use the database", attrs: [log.Attr.str("reason", f"{error}")]) }
+}
+
+impl Caretaker {
+    func tidy() -> Result<Void, wisp_queue.Setback> {
+        let at = self.store.now()
+        _ = kept(self.store.tidyImages(at: at))?
+        if let folder = self.post.folder { _ = folder.forget(before: at - storage.keepMs).mapError { e in setback(e) }? }
+        kept(self.registrar.forgetFormer())?
+        // They say whom letters were for.
+        _ = storage.chores()
+            .forget(self.store.turns(), failedBefore: at - storage.keepMs).mapError { e in wisp_queue.Setback.again(f"{e}") }?
+        return .ok(())
+    }
+}

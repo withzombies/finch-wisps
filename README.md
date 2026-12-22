@@ -3,13 +3,17 @@
 A web framework for the Finch language, and a shared word processor made with it.
 
 ```finch,ignore
+import html
+import wisp
+import wisp.observe
+
 let routes = wisp.Routes.new()
     .get("/birds/{id}") { req in
         let bird = (Bird.find(db, req.intParam("id")?).orAbort()?).orNotFound("bird")?
         return wisp.html(html.page(title: bird.name, body: html.h1(bird.name)).render())
     }
 let kernel = wisp.Kernel.new(routes)?
-kernel.use(wisp.RequestId.new()).use(wisp.AccessLog.new()).run(on: "127.0.0.1:8080")
+kernel.use(observe.RequestId.new()).use(observe.AccessLog.new()).run(on: "127.0.0.1:8080")
 ```
 
 To start a project of your own, install Finch, then:

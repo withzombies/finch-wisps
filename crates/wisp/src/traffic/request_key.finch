@@ -1,0 +1,84 @@
+// Who a request counts against. Rate limits and idempotency keys are kept per
+// caller, and these values say how to recognize one.
+
+import hash
+import http
+import ip
+import wisp
+
+/// Names the party a request belongs to. Implement it on a struct to choose
+/// your own, such as a tenant taken from `req.local("tenant")`.
+pub trait RequestKey: Send {
+    /// Nil means the caller cannot be told apart from others. Rate limits put
+    /// all such requests in one shared allowance, so leaving out a header does
+    /// not lift the limit. `Idempotency` does not replay replies for them.
+    func key(_ req: wisp.Request) -> String?
+}
+
+/// One key for everybody.
+pub struct Everyone {}
+
+impl Everyone {
+    pub static func new() -> Everyone { Everyone() }
+}
+
+impl RequestKey for Everyone {
+    func key(_ req: wisp.Request) -> String? { .some("everyone") }
+}
+
+/// The signed-in caller. Register the authentication middleware first.
+pub struct ByPrincipal {}
+
+impl ByPrincipal {
+    pub static func new() -> ByPrincipal { ByPrincipal() }
+}
+
+impl RequestKey for ByPrincipal {
+    func key(_ req: wisp.Request) -> String? { req.principal.map { who in who.id } }
+}
+
+/// The value of a request header, such as an API key. Use it only for a header
+/// that something has already checked: a client free to invent values gets a
+/// fresh allowance with each one.
+pub struct ByHeader {
+    let header: String
+}
+
+impl ByHeader {
+    pub static func new(_ header: String) -> ByHeader { ByHeader(header: header) }
+}
+
+impl RequestKey for ByHeader {
+    // Hashed so that credentials do not sit in memory as dictionary keys.
+    func key(_ req: wisp.Request) -> String? {
+        req.header(self.header).map { value in hash.sha256Hex(value.utf8.toArray()) }
+    }
+}
+
+/// The client's network address, as `Request.clientIp()` reports it: the
+/// address of the connection, or what `TrustedProxies` learned. Behind a proxy
+/// that layer is needed, or everybody shares the proxy's address.
+///
+/// IPv6 clients are grouped by /64, since one customer usually holds a whole
+/// /64 and could take a new address for every request.
+pub struct ByClientAddress {}
+
+impl ByClientAddress {
+    pub static func new() -> ByClientAddress { ByClientAddress() }
+}
+
+impl RequestKey for ByClientAddress {
+    func key(_ req: wisp.Request) -> String? {
+        guard let text = req.clientIp(), let address = wisp.parseAddress(text) else { return nil }
+        if address.family() == .ipv4 { return .some(f"{address}") }
+        return ip.IpPrefix.containing(address, length: 64).ok().map { block in f"{block}" }
+    }
+}
+
+@Test
+func headerKeysDoNotExposeTheirValue() {
+    let req = wisp.Request.from(http.Request.get("/").withHeader("X-Api-Key", "secret"))
+    #expect(ByHeader.new("X-Api-Key").key(req).isSome)
+    #expect(ByHeader.new("X-Api-Key").key(req) != .some("secret"))
+    #expect(ByHeader.new("X-Other").key(req).isNone)
+}

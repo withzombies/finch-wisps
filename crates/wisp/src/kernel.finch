@@ -5,8 +5,8 @@
 // ```finch,ignore
 // let kernel = wisp.Kernel.new(routes)?
 // return kernel
-//     .use(wisp.RequestId.new())
-//     .use(wisp.AccessLog.new())
+//     .use(observe.RequestId.new())
+//     .use(observe.AccessLog.new())
 //     .run(on: "127.0.0.1:8080")
 // ```
 

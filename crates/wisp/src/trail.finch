@@ -2,6 +2,9 @@
 // A `Request` is a value, so a logger that wraps everything never sees the copy
 // that authentication changed. Every copy of one request shares one `Trail`.
 
+import http
+import log
+
 /// Facts about a request that may be discovered after a middleware passed it on.
 pub struct RequestFacts: Equatable, Debug {
     /// The correlation id, or empty when `RequestId` is not in use.
@@ -42,13 +45,37 @@ impl Request {
         return RequestFacts(id: self.id, userId: self.principal.map { person in person.id }, clientIp: self.clientIp())
     }
 
-    /// The request with a trail, keeping the one it has.
-    func tracked() -> Request {
+    /// The request with a trail, keeping the one it has. A layer that reads
+    /// `facts` after `next.call` passes this on.
+    pub func tracked() -> Request {
         if self.trail.isSome { return self }
         return self.copy(trail: .some(Trail.new(clientIp: self.clientIp())))
     }
 
     func noteRoute(_ pattern: String) {
         self.trail?.note { facts in facts.copy(route: .some(pattern)) }
+    }
+}
+
+// Enough to be useful without letting a loop grow the header past what proxies accept.
+let spanLimit = 20
+
+impl Request {
+    /// Run `body` and report its duration as `name` when `ServerTiming` is in
+    /// use. The name must be an HTTP token such as `db`, or it is left out.
+    pub func timed<T>(_ name: String, _ body: () -> T) -> T {
+        let began = log.Instant.now()
+        let result = body()
+        let micros = log.Instant.now().elapsedMicros(since: began)
+        if let trail = self.trail, http.isToken(name) {
+            _ = trail.spans.update { spans in
+                if spans.count >= spanLimit {
+                    spans
+                } else {
+                    spans.appending(Span(name: name, micros: micros))
+                }
+            }
+        }
+        return result
     }
 }

@@ -1,0 +1,97 @@
+// How often things may be tried that cost work, send mail or guess a secret.
+// Each server counts for itself.
+
+import folio.model
+import wisp
+import wisp.traffic
+import wisp_mail
+
+/// Counts by the visitor's address, a whole /64 for IPv6. Visitors whose address
+/// is unknown share one allowance, so it is larger.
+struct PerClient {
+    let known: traffic.Throttle
+    let unknown: traffic.Throttle
+}
+
+impl PerClient {
+    static func new(limit: Int, windowMs: Int) -> PerClient {
+        PerClient(
+            known: traffic.Throttle.new(limit: limit, windowMs: windowMs),
+            unknown: traffic.Throttle.new(limit: limit * 20, windowMs: windowMs)
+        )
+    }
+
+    func use(_ req: wisp.Request) -> Result<Void, wisp.Abort> {
+        guard let client = traffic.ByClientAddress.new()
+            .key(req) else { return self.unknown.use("", now: model.now()) }
+        return self.known.use(client, now: model.now())
+    }
+}
+
+struct Limits {
+    /// Passwords tried for one account name, by one visitor and by all of them.
+    /// The second is higher than what one visitor may try, or anybody could keep
+    /// the owner out by guessing.
+    let passwords: traffic.Throttle
+    let passwordsInAll: traffic.Throttle
+    /// Passwords tried by someone who is signed in already, for one account.
+    let proofs: traffic.Throttle
+    let signIns: PerClient
+    let signUps: PerClient
+    /// Letters asked for by one visitor and by one account.
+    let letters: PerClient
+    let lettersBy: traffic.Throttle
+    /// Letters to one address, from one account and from all of them. One
+    /// account must not be able to use up what others may send there.
+    let lettersTo: traffic.Throttle
+    let lettersToInAll: traffic.Throttle
+    /// Links opened, and changes to an account.
+    let links: PerClient
+    let changes: traffic.Throttle
+}
+
+let minutes = 60_000
+let hours = 3_600_000
+
+impl Limits {
+    static func new() -> Limits {
+        Limits(
+            passwords: traffic.Throttle.new(limit: 10, windowMs: 5 * minutes),
+            passwordsInAll: traffic.Throttle.new(limit: 100, windowMs: 5 * minutes),
+            proofs: traffic.Throttle.new(limit: 10, windowMs: 5 * minutes),
+            signIns: PerClient.new(limit: 60, windowMs: 5 * minutes),
+            signUps: PerClient.new(limit: 20, windowMs: hours),
+            letters: PerClient.new(limit: 40, windowMs: hours),
+            lettersBy: traffic.Throttle.new(limit: 30, windowMs: hours),
+            lettersTo: traffic.Throttle.new(limit: 5, windowMs: hours),
+            lettersToInAll: traffic.Throttle.new(limit: 20, windowMs: hours),
+            links: PerClient.new(limit: 60, windowMs: 5 * minutes),
+            changes: traffic.Throttle.new(limit: 30, windowMs: hours)
+        )
+    }
+
+    /// Before a password is checked for `name`.
+    func signIn(_ req: wisp.Request, _ name: String) -> Result<Void, wisp.Abort> {
+        self.signIns.use(req)?
+        self.passwords.use(guesser(req, name), now: model.now())?
+        return self.passwordsInAll.use(name, now: model.now())
+    }
+
+    /// The right password was given for `name`, or a new one was set.
+    func signedIn(_ req: wisp.Request, _ name: String) {
+        self.passwords.reset(guesser(req, name))
+        self.passwordsInAll.reset(name)
+    }
+
+    /// Before a letter that a signed-in person asked for. Every kind of letter is
+    /// counted apart, so nobody can use up the allowance for password resets.
+    func letter(_ req: wisp.Request, _ kind: String, by person: model.Person, to address: wisp_mail.Address) -> Result<Void, wisp.Abort> {
+        self.letters.use(req)?
+        self.lettersBy.use(person.id, now: model.now())?
+        self.lettersTo.use(kind + " " + person.id + " " + address.key(), now: model.now())?
+        return self.lettersToInAll.use(kind + " " + address.key(), now: model.now())
+    }
+}
+
+// Visitors without a known address count as one.
+func guesser(_ req: wisp.Request, _ name: String) -> String { (traffic.ByClientAddress.new().key(req) ?? "") + " " + name }

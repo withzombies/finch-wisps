@@ -1,0 +1,131 @@
+// Builds the `Content-Security-Policy` header, which tells a browser where a
+// page may load scripts, styles and other content from.
+
+struct CspDirective {
+    let name: String
+    let sources: [String]
+}
+
+/// An allowlist per kind of content. Keywords need their quotes, as in `'self'`.
+///
+/// ```finch,ignore
+/// let policy = security.ContentSecurityPolicy.strict()
+///     .allow("img-src", ["'self'", "https://images.example.com"])
+/// let layer = security.SecurityHeaders.new().withPolicy(policy)?
+/// ```
+pub struct ContentSecurityPolicy {
+    let directives: [CspDirective]
+    let nonceIn: [String]
+    let onlyReports: Bool
+}
+
+impl ContentSecurityPolicy {
+    /// An empty policy, to be filled in with `allow`.
+    pub static func new() -> ContentSecurityPolicy {
+        ContentSecurityPolicy(directives: [], nonceIn: [], onlyReports: false)
+    }
+
+    /// Rules that hardly any page notices: no plugins and no foreign `<base>`.
+    pub static func baseline() -> ContentSecurityPolicy {
+        ContentSecurityPolicy.new()
+            .allow("object-src", ["'none'"])
+            .allow("base-uri", ["'self'"])
+    }
+
+    /// Everything from this site only. Inline scripts and styles need the
+    /// nonce: `<script nonce="...">` with the value of `req.cspNonce()`.
+    pub static func strict() -> ContentSecurityPolicy {
+        ContentSecurityPolicy.baseline()
+            .allow("default-src", ["'self'"])
+            .allow("form-action", ["'self'"])
+            .allow("script-src", ["'self'"])
+            .allow("style-src", ["'self'"])
+            .withNonce(["script-src", "style-src"])
+    }
+
+    /// Set the sources for one directive, replacing earlier ones. A directive
+    /// such as `upgrade-insecure-requests` takes an empty list.
+    pub func allow(_ directive: String, _ sources: [String]) -> ContentSecurityPolicy {
+        let others = self.directives.filter { old in old.name != directive }
+        return self.copy(directives: others.appending(CspDirective(name: directive, sources: sources)))
+    }
+
+    /// Add a fresh random nonce to these directives on every request.
+    pub func withNonce(_ directives: [String]) -> ContentSecurityPolicy { self.copy(nonceIn: directives) }
+
+    /// Have browsers report violations without blocking anything.
+    pub func reportOnly() -> ContentSecurityPolicy { self.copy(onlyReports: true) }
+
+    func headerName() -> String {
+        if self.onlyReports {
+            "Content-Security-Policy-Report-Only"
+        } else {
+            "Content-Security-Policy"
+        }
+    }
+
+    func has(_ directive: String) -> Bool { self.directives.contains(where: { found in found.name == directive }) }
+
+    // A semicolon or comma inside a source would start a directive or policy of its own.
+    func check() -> Result<Void, SecurityConfigError> {
+        for directive in self.directives {
+            if !onlyBytes(directive.name, "abcdefghijklmnopqrstuvwxyz-") {
+                return .err(SecurityConfigError(setting: "policy", problem: f"'{directive.name}' is not a directive"))
+            }
+            for source in directive.sources {
+                if !isCspSource(source) {
+                    return .err(SecurityConfigError(setting: directive.name, problem: f"'{source}' is not one source"))
+                }
+            }
+            if directive.sources.contains("'none'") && (directive.sources.count > 1 || self.nonceIn.contains(directive.name)) {
+                return .err(SecurityConfigError(setting: directive.name, problem: "'none' must stand alone"))
+            }
+        }
+        for name in self.nonceIn {
+            // On its own a nonce would switch off the fallback to default-src.
+            if !self.has(name) { return .err(SecurityConfigError(setting: name, problem: "takes a nonce but has no sources")) }
+        }
+        return .ok(())
+    }
+
+    func render(nonce: String) -> String {
+        self.directives.map { directive in
+            let sources = if self.nonceIn.contains(directive.name) {
+                directive.sources.appending("'nonce-" + nonce + "'")
+            } else {
+                directive.sources
+            }
+            return [directive.name].appending(contentsOf: sources).join(" ")
+        }.join("; ")
+    }
+}
+
+func isCspSource(_ text: String) -> Bool {
+    for byte in text.utf8 {
+        if byte <= 32 || byte >= 127 || byte == 59 || byte == 44 { return false }
+    }
+    return !text.isEmpty
+}
+
+@Test
+func policiesRenderInOrder() {
+    let policy = ContentSecurityPolicy.new()
+        .allow("default-src", ["'none'"])
+        .allow("script-src", ["'self'", "https://cdn.test"])
+        .allow("upgrade-insecure-requests", [])
+        .withNonce(["script-src"])
+    #expect(policy.check().isOk)
+    #expect(policy.render(nonce: "abc") ==
+        "default-src 'none'; script-src 'self' https://cdn.test 'nonce-abc'; upgrade-insecure-requests")
+    #expect(ContentSecurityPolicy.strict().check().isOk)
+}
+
+@Test
+func brokenPoliciesAreRefused() {
+    let empty = ContentSecurityPolicy.new()
+    #expect(empty.allow("script-src", ["'self'; img-src *"]).check().isErr)
+    #expect(empty.allow("script-src", ["'self' https://a.test"]).check().isErr)
+    #expect(empty.allow("script-src *", []).check().isErr)
+    #expect(empty.allow("script-src", ["'none'"]).withNonce(["script-src"]).check().isErr)
+    #expect(empty.withNonce(["script-src"]).check().isErr)
+}

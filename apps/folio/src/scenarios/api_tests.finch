@@ -1,0 +1,113 @@
+// The API as a browser uses it, through the real routes and without a socket.
+
+import folio
+import folio.live
+import folio.storage
+import folio.web
+import http
+import json
+import wisp
+
+struct Browser {
+    let kernel: wisp.Kernel
+    let cookie: String
+}
+
+impl Browser {
+    func send(_ request: http.Request) -> http.Response {
+        self.kernel.handle(request.withHeader("Cookie", self.cookie))
+    }
+
+    func get(_ path: String) -> http.Response { self.send(http.Request.get(path)) }
+
+    func post(_ path: String, _ body: String) -> http.Response { self.send(http.Request.post(path).withText(body)) }
+
+    func put(_ path: String, _ body: String) -> http.Response { self.send(http.Request.new(.put, path).withText(body)) }
+}
+
+func site() -> wisp.Kernel? {
+    guard let store = storage.Store.open(":memory:").ok() else { return nil }
+    let assets = folio.Assets(page: "page", script: "", editor: "", style: "")
+    return folio.app(live.Library.over(store), store: store, assets: assets, secure: false).ok()
+}
+
+func visitor(_ kernel: wisp.Kernel, _ name: String) -> Browser {
+    let body = #"{"name":"NAME","display":"","password":"correct horse"}"#.replacing("NAME", with: name)
+    let reply = kernel.handle(http.Request.post("/api/signup").withText(body))
+    #expect(reply.status == 200)
+    let header = reply.headers.get("Set-Cookie") ?? ""
+    #expect(header.contains("HttpOnly"))
+    return Browser(kernel: kernel, cookie: header.split(separator: ";").first ?? "")
+}
+
+@Test
+func strangersSeeNothing() {
+    guard let kernel = site() else {
+        #expect(false)
+        return
+    }
+    let ada = visitor(kernel, "ada")
+    let lin = visitor(kernel, "lin")
+    let made: Result<web.Created, JsonError> = json.decode(ada.post("/api/documents", #"{"title":"Plan"}"#).text().unwrapOr(""))
+    let id = made.map { m in m.id }.unwrapOr("")
+    #expect(!id.isEmpty)
+    let stranger = Browser(kernel: kernel, cookie: "")
+    for path in ["", "/sharing", "/versions", "/activity"] {
+        if path.isEmpty { continue }
+        #expect(stranger.get(f"/api/documents/{id}{path}").status == 401)
+        #expect(lin.get(f"/api/documents/{id}{path}").status == 404)
+        #expect(ada.get(f"/api/documents/{id}{path}").status == 200)
+    }
+    let whole = #"{"version":{"seen":{}},"base":null}"#
+    for path in ["/versions/view", "/versions/steps", "/identity", "/unsent"] {
+        let body = if path == "/unsent" { #"{"identities":[],"operations":[]}"# } else { whole }
+        #expect(stranger.post(f"/api/documents/{id}{path}", body).status == 401)
+        #expect(lin.post(f"/api/documents/{id}{path}", body).status == 404)
+        #expect(ada.post(f"/api/documents/{id}{path}", body).status == 200)
+    }
+    #expect(lin.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"editor"}}"#).status == 404)
+    #expect(ada.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"owner"}}"#).status == 400)
+    #expect(ada.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"editor"}}"#).status == 200)
+    #expect(lin.get(f"/api/documents/{id}/activity").status == 200)
+    #expect(lin.put(f"/api/documents/{id}/sharing", #"{"name":"ada","role":null}"#).status == 403)
+    #expect(lin.put(f"/api/documents/{id}/link", #"{"role":{"case":"editor"}}"#).status == 403)
+}
+
+@Test
+func signingInIsLimitedAndEnds() {
+    guard let kernel = site() else {
+        #expect(false)
+        return
+    }
+    let ada = visitor(kernel, "ada")
+    #expect(ada.get("/api/me").status == 200)
+    #expect(ada.post("/api/logout", "").status == 204)
+    #expect(ada.get("/api/me").status == 401)
+    let wrong = http.Request.post("/api/login")
+        .withText(#"{"name":"bob","password":"not the one"}"#)
+    for _ in 0..<10 { #expect(kernel.handle(wrong).status == 401) }
+    #expect(kernel.handle(wrong).status == 429)
+    let foreign = http.Request.post("/api/logout")
+        .withHeader("Host", "folio.test")
+        .withHeader("Origin", "https://evil.test")
+    #expect(kernel.handle(foreign).status == 403)
+}
+
+@Test
+func everyReplyIsProtected() {
+    guard let store = storage.Store.open(":memory:").ok() else {
+        #expect(false)
+        return
+    }
+    let assets = folio.Assets(page: "page", script: "x".repeating(5000), editor: "", style: "")
+    guard let kernel = folio.app(live.Library.over(store), store: store, assets: assets, secure: true).ok() else {
+        #expect(false)
+        return
+    }
+    for path in ["/", "/missing", "/api/me"] {
+        #expect(kernel.handle(http.Request.get(path)).headers.get("X-Content-Type-Options") == .some("nosniff"))
+    }
+    #expect((kernel.handle(http.Request.get("/api/me")).headers.get("Cache-Control") ?? "").contains("no-store"))
+    let asked = http.Request.get("/assets/elm.js").withHeader("Accept-Encoding", "gzip")
+    #expect(kernel.handle(asked).headers.get("Content-Encoding") == .some("gzip"))
+}

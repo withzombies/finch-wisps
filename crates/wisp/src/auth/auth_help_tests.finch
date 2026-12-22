@@ -1,0 +1,28 @@
+// What the tests here share.
+
+import datetime
+import http
+import strings
+import wisp
+import wisp.security
+
+func sessionClock(_ seconds: Int) -> datetime.FixedClock {
+    datetime.FixedClock.utc(datetime.Instant.fromEpochSeconds(seconds))
+}
+
+func setCookie(_ reply: wisp.Reply) -> String { reply.ok()?.headers?.get("Set-Cookie") ?? "" }
+
+func following(_ reply: wisp.Reply) -> wisp.Request {
+    let pair = strings.splitOnce(setCookie(reply), separator: ";") ?? ("", "")
+    return wisp.Request.from(http.Request.get("/").withHeader("Cookie", pair.0))
+}
+
+func authSend(_ routes: wisp.Routes, _ req: http.Request) -> http.Response { routes.build().ok()!.handle(req) }
+
+func signingSecret(_ fill: Int) -> [UInt8] {
+    var bytes: [UInt8] = []
+    for _ in 0..<32 { bytes = bytes.appending(UInt8(fill)) }
+    return bytes
+}
+
+func signingRing(_ fill: Int) -> security.KeyRing { security.KeyRing.new(signingSecret(fill)).ok()! }

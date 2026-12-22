@@ -1,0 +1,73 @@
+import folio.model
+
+func header(_ parts: [[UInt8]]) -> [UInt8] { parts.flatMap { part in part } }
+
+pub func words(_ text: String) -> [UInt8] { text.utf8.toArray() }
+
+pub func png(_ width: Int, _ height: Int, _ rest: String = "") -> [UInt8] {
+    let sides = [width, height].flatMap { side in
+        [UInt8(side / 16_777_216 % 256), UInt8(side / 65_536 % 256), UInt8(side / 256 % 256), UInt8(side % 256)]
+    }
+    return header([[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13], words("IHDR"), sides, words(rest)])
+}
+
+@Test
+func readsTheSizeOfEachFormat() {
+    #expect(model.imageShape(png(640, 480)) == .some(model.ImageShape(format: .png, width: 640, height: 480)))
+    #expect(model.imageShape(header([words("GIF89a"), [0x40, 0x01, 0xC8, 0x00]])) == .some(model.ImageShape(format: .gif, width: 320, height: 200)))
+    // A comment segment, padding, then the frame.
+    let jpeg: [UInt8] = [0xFF, 0xD8, 0xFF, 0xFE, 0, 4, 1, 2, 0xFF, 0xFF, 0xC2, 0, 17, 8, 0, 100, 0, 200, 3]
+    #expect(model.imageShape(jpeg) == .some(model.ImageShape(format: .jpeg, width: 200, height: 100)))
+    let extended = header([words("RIFF"), [0, 0, 0, 0], words("WEBPVP8X"), [10, 0, 0, 0, 0, 0, 0, 0, 0x1F, 0x03, 0, 0x57, 0x02, 0]])
+    #expect(model.imageShape(extended) == .some(model.ImageShape(format: .webp, width: 800, height: 600)))
+    let lossy = header([words("RIFF"), [0, 0, 0, 0], words("WEBPVP8 "), [0, 0, 0, 0, 0, 0, 0, 0x9D, 0x01, 0x2A, 0x20, 0x03, 0x58, 0x02]])
+    #expect(model.imageShape(lossy) == .some(model.ImageShape(format: .webp, width: 800, height: 600)))
+}
+
+@Test
+func refusesEverythingElse() {
+    for text in ["", "<svg xmlns='http://www.w3.org/2000/svg'/>", "<!doctype html><script>", "GIF89a", "RIFF1234WEBP", "RIFF1234WEBPVP8 ", "BM123456"] {
+        #expect(model.imageShape(words(text)).isNone)
+    }
+    #expect(model.imageShape(png(0, 5)).isNone)
+    // Cut short, or with segments that lead nowhere.
+    #expect(model.imageShape([0xFF, 0xD8, 0xFF]).isNone)
+    #expect(model.imageShape([0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0xFF, 0xC0]).isNone)
+    #expect(model.imageShape([0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF, 1]).isNone)
+    #expect(model.imageShape([0xFF, 0xD8, 0xFF, 0xDA, 0, 2, 0xFF, 0xC0, 0, 17, 8, 0, 100, 0, 200, 3]).isNone)
+    for length in 0..<30 { _ = model.imageShape(png(9, 9).prefix(length)) }
+}
+
+@Test
+func picturesAreKeptByContent() {
+    guard let images = Images.inMemory().ok() else {
+        #expect(false)
+        return
+    }
+    let first = images.write(png(4, 4))
+    #expect(first.isOk && first == images.write(png(4, 4)))
+    let hash = first.map { image in image.hash }.unwrapOr("")
+    #expect(images.read(hash) == .ok(.some(png(4, 4))))
+    for name in ["", "../secret", "a".repeating(64), hash.uppercased(), hash + "/"] { #expect(images.read(name) == .ok(nil)) }
+    #expect(images.write(words("<html>")) == .err(.unknownFormat))
+    #expect(images.write(png(4_000_000_000, 4_000_000_000)) == .err(.tooManyPixels))
+    #expect(images.write(png(10_000, 10_000)) == .err(.tooManyPixels))
+    #expect(images.write(png(4, 4).appending(contentsOf: words("x".repeating(maxImageBytes)))) == .err(.tooLarge))
+}
+
+func gif(_ screen: Int, _ frame: Int) -> [UInt8] {
+    let low = { (side: Int) -> [UInt8] in [UInt8(side % 256), UInt8(side / 256)] }
+    return header([
+        words("GIF89a"), low(screen), low(screen), [0x80, 0, 0], [0, 0, 0, 255, 255, 255],
+        // How long a frame shows, then a frame with one block of data.
+        [0x21, 0xF9, 4, 0, 0, 0, 0, 0], [0x2C, 0, 0, 0, 0], low(frame), low(frame), [0, 2, 2, 0x44, 1, 0, 0x3B],
+    ])
+}
+
+@Test
+func aFrameMayNotOutgrowItsPicture() {
+    // Browsers draw a GIF as large as its first frame, whatever it says first.
+    #expect(model.imageShape(gif(20, 10)) == .some(model.ImageShape(format: .gif, width: 20, height: 20)))
+    #expect(model.imageShape(gif(1, 60_000)) == .some(model.ImageShape(format: .gif, width: 60_000, height: 60_000)))
+    for length in 0..<40 { _ = model.imageShape(gif(9, 9).prefix(length)) }
+}

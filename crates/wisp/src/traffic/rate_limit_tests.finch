@@ -1,0 +1,133 @@
+// Tests for the token bucket and its headers, with a clock the test moves.
+
+import datetime
+import http
+import wisp
+
+class TestClock {
+    let millis: Atomic<Int> = Atomic(1_800_000_000_000)
+}
+
+impl TestClock {
+    func advance(milliseconds: Int) { _ = self.millis.add(milliseconds) }
+}
+
+impl datetime.Clock for TestClock {
+    func nowInstant() -> datetime.Instant { datetime.Instant.fromEpochMillis(self.millis.read()) }
+    func timeZone() -> datetime.TimeZone { datetime.TimeZone.utc() }
+}
+
+// A counter handlers can capture.
+class Counted {
+    let count: Atomic<Int> = Atomic(0)
+}
+
+// Build a one-route table, since every middleware test starts with one.
+func routerWith<M: wisp.Middleware>(_ layer: M, _ handler: (wisp.Request) -> wisp.Reply) -> http.Router {
+    wisp.Routes.new()
+        .use(layer)
+        .get("/x", handler)
+        .post("/x", handler)
+        .on(.head, "/x", handler)
+        .build()
+        .ok()!
+}
+
+@Test
+func bucketsAllowABurstThenRefillEvenly() {
+    let quota = Quota.new(limit: 3, seconds: 3)
+    var fullAt: Int? = nil
+    for left in [2, 1, 0] {
+        let spent = quota.spend(fullAt, now: 0)
+        #expect(spent.allowed && spent.remaining == left)
+        fullAt = .some(spent.fullAt)
+    }
+    let refused = quota.spend(fullAt, now: 0)
+    #expect(!refused.allowed && refused.waitMicros == 1_000_000)
+    #expect(!quota.spend(fullAt, now: 999_999).allowed)
+    let later = quota.spend(fullAt, now: 1_000_000)
+    #expect(later.allowed && later.remaining == 0)
+    #expect(quota.spend(fullAt, now: 9_000_000).remaining == 2)
+}
+
+@Test
+func aClockSetBackDoesNotLockCallersOut() {
+    let quota = Quota.new(limit: 2, seconds: 2)
+    let spent = quota.spend(.some(1_000_000_000), now: 0)
+    #expect(!spent.allowed && spent.waitMicros <= 2_000_000)
+}
+
+@Test
+func rateLimitsEachCallerAndReportsWhatIsLeft() {
+    let clock = TestClock()
+    let limit = RateLimit.new(limit: 2, perSeconds: 10, by: ByHeader.new("X-Key"))
+        .named("api")
+        .withClock(clock)
+    let router = routerWith(limit) { _ in wisp.text("ok") }
+    let ada = http.Request.get("/x").withHeader("X-Key", "ada")
+    let first = router.handle(ada)
+    #expect(first.status == 200)
+    #expect(first.headers.get("RateLimit") == .some("\"api\";r=1;t=5"))
+    #expect(first.headers.get("RateLimit-Policy") == .some("\"api\";q=2;w=10"))
+    #expect(router.handle(ada).status == 200)
+    let refused = router.handle(ada)
+    #expect(refused.status == 429)
+    #expect(refused.headers.get("Retry-After") == .some("5"))
+    #expect(refused.headers.get("RateLimit") == .some("\"api\";r=0;t=10"))
+    #expect(router.handle(ada.withHeader("X-Key", "bob")).status == 200)
+    clock.advance(milliseconds: 5000)
+    #expect(router.handle(ada).status == 200)
+    #expect(router.handle(ada).status == 429)
+}
+
+@Test
+func callersWithoutAKeyShareOneAllowance() {
+    let router = routerWith(RateLimit.new(limit: 1, perSeconds: 60, by: ByPrincipal.new())) { _ in wisp.text("ok") }
+    #expect(router.handle(http.Request.get("/x")).status == 200)
+    #expect(router.handle(http.Request.get("/x")).status == 429)
+}
+
+@Test
+func failuresCarryRateLimitHeadersToo() {
+    let router = routerWith(RateLimit.new(limit: 5, perSeconds: 5, by: Everyone.new())) { _ in .err(wisp.Abort.notFound()) }
+    let reply = router.handle(http.Request.get("/x"))
+    #expect(reply.status == 404)
+    #expect(reply.headers.get("RateLimit") == .some("\"default\";r=4;t=1"))
+}
+
+@Test
+func rememberedCallersAreBounded() {
+    let buckets = Buckets(recent: RecentMap<Int>.new(budget: 100))
+    let quota = Quota.new(limit: 1, seconds: 60)
+    for n in 0..<1000 { #expect(buckets.spend(f"k{n}", quota, now: 0).allowed) }
+    #expect(buckets.count() <= 100)
+}
+
+@Test
+func concurrentRequestsNeverExceedTheLimit() {
+    let router = routerWith(RateLimit.new(limit: 10, perSeconds: 3600, by: Everyone.new())) { _ in wisp.text("ok") }
+    let allowed = Counted()
+    withScope { scope in
+        for _ in 0..<50 {
+            scope.spawn {
+                if router.handle(http.Request.get("/x")).status == 200 { _ = allowed.count.add(1) }
+            }
+        }
+    }
+    #expect(allowed.count.read() == 10)
+}
+
+@Test
+func nestedLimitsBothReportOnFailures() {
+    let router = wisp.Routes.new()
+        .use(RateLimit.new(limit: 5, perSeconds: 5, by: Everyone.new()).named("outer"))
+        .use(RateLimit.new(limit: 1, perSeconds: 60, by: Everyone.new()).named("inner"))
+        .get("/x") { _ in wisp.text("ok") }
+        .build().ok()!
+    #expect(router.handle(http.Request.get("/x")).status == 200)
+    let refused = router.handle(http.Request.get("/x"))
+    #expect(refused.status == 429 && refused.headers.contains("Retry-After"))
+    let state = refused.headers.getAll("RateLimit").join(", ")
+    #expect(state.contains("\"inner\";r=0") && state.contains("\"outer\";r=3"))
+    #expect(refused.headers.getAll("RateLimit-Policy").join(", ").contains("\"inner\";q=1;w=60"))
+}

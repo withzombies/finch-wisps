@@ -1,0 +1,160 @@
+// Links that are too old or were overtaken, limits for each client, and open
+// documents when somebody's sessions or rights change.
+
+import folio.live
+import folio.mail
+import folio.model
+import folio.storage
+import http
+import strings
+
+// Rewrite what was stored about links, as if they had been sent long ago.
+func age(_ site: Site, _ kind: String) {
+    for fact in site.store.facts(kind).unwrapOr([]) {
+        guard let value = fact.value, let parts = strings.splitOnce(value, separator: "\"expires\":") else { continue }
+        let digits = parts.1.prefix(13)
+        #expect(strings.parseInt(digits).unwrapOr(0) > model.now())
+        let old = parts.0 + f"\"expires\":{model.now() - 1}" + parts.1.dropFirst(13)
+        #expect(site.store.setFact(kind, fact.key, .some(old)).isOk)
+    }
+}
+
+@Test
+func oldLinksDoNotWork() {
+    Site.open { site in
+        let ada = site.confirmed("ada", "ada@example.com")
+        let id = newDocument(ada, "x")
+        #expect(ada.post("/api/account/email", form(["address": "new@example.com", "password": "correct horse"])).status == 200)
+        #expect(ada.post(f"/api/documents/{id}/invitations", inviteForm("lin@example.com", "viewer")).status == 200)
+        let confirm = form(["token": tokenIn(site.letter(to: "new@example.com", count: 1))])
+        let invite = form(["token": tokenIn(site.letter(to: "lin@example.com", count: 1))])
+        let reset = form(["token": resetToken(site, "ada@example.com", letters: 2), "password": "a new password"])
+        for kind in ["email-pending", "invite", "reset"] { age(site, kind) }
+        let lin = visitor(site.kernel, "lin")
+        #expect(lin.post("/api/email/confirm", confirm).status == 410)
+        #expect(lin.post("/api/invitations/accept", invite).status == 410)
+        #expect(lin.post("/api/password/reset", reset).status == 410)
+        #expect(ada.get("/api/me").status == 200)
+    }
+}
+
+@Test
+func aNewPasswordOrAddressEndsResetLinks() {
+    Site.open { site in
+        let ada = site.confirmed("ada", "ada@example.com")
+        let first = resetToken(site, "ada@example.com", letters: 2)
+        let changed = ada.post("/api/account/password", form(["current": "correct horse", "password": "a new password"]))
+        let renewed = Browser(kernel: site.kernel, cookie: cookieOf(changed))
+        let use = { (token: String) in
+            site.stranger()
+                .post("/api/password/reset", form(["token": token, "password": "eves password"])).status
+        }
+        #expect(use(first) == 410)
+        let second = resetToken(site, "ada@example.com", letters: 4)
+        #expect(renewed.post("/api/account/email", form(["address": "", "password": "a new password"])).status == 200)
+        #expect(use(second) == 410)
+        #expect(signInWith(site, "ada", "a new password") == 200)
+    }
+}
+
+@Test
+func otherSitesCannotChangeAnAccount() {
+    Site.open { site in
+        let ada = visitor(site.kernel, "ada")
+        for path in ["/api/account/password", "/api/account/email", "/api/account/sign-out-others", "/api/email/confirm", "/api/password/forgot", "/api/invitations/accept"] {
+            let request = http.Request.post(path).withText("{}")
+                .withHeader("Host", "folio.example.com")
+                .withHeader("Origin", "https://evil.example")
+            #expect(ada.send(request).status == 403)
+        }
+    }
+}
+
+// Open a document as somebody's browser would.
+func seat(_ site: Site, _ name: String, in document: live.Document) -> live.Peer? {
+    site.store.person(named: name).unwrapOr(nil).map { who in enter(document, site.store, who) }
+}
+
+@Test
+func openDocumentsCloseWithTheSessions() {
+    Site.open { site in
+        let ada = site.confirmed("ada", "ada@example.com")
+        let id = newDocument(ada, "x")
+        guard let document = site.library.document(id).ok() else {
+            #expect(false)
+            return
+        }
+        let token = resetToken(site, "ada@example.com", letters: 2)
+        var browser = ada
+        let steps = [
+            { (b: Browser) in b.post("/api/account/sign-out-others", "") },
+            { (b: Browser) in b.post("/api/account/password", form(["current": "correct horse", "password": "a new password"])) },
+        ]
+        for step in steps {
+            guard let peer = seat(site, "ada", in: document) else {
+                #expect(false)
+                return
+            }
+            let reply = step(browser)
+            #expect(reply.status == 200 && document.role(of: peer).isNone)
+            browser = Browser(kernel: site.kernel, cookie: cookieOf(reply))
+        }
+        // Both changes have spoiled the first link.
+        #expect(site.stranger().post("/api/password/reset", form(["token": token, "password": "adas password"])).status == 410)
+        let next = resetToken(site, "ada@example.com", letters: 4)
+        let peer = seat(site, "ada", in: document)
+        #expect(peer.isSome)
+        #expect(site.stranger().post("/api/password/reset", form(["token": next, "password": "adas password"])).status == 200)
+        #expect(peer.andThen { found in document.role(of: found) }.isNone)
+    }
+}
+
+@Test
+func anAcceptedInvitationCountsInAnOpenDocument() {
+    Site.open { site in
+        let ada = visitor(site.kernel, "ada")
+        let lin = visitor(site.kernel, "lin")
+        let id = newDocument(ada, "x")
+        #expect(ada.put(f"/api/documents/{id}/link", #"{"role":{"case":"viewer"}}"#).status == 200)
+        #expect(ada.post(f"/api/documents/{id}/invitations", inviteForm("lin@example.com", "editor")).status == 200)
+        let token = form(["token": tokenIn(site.letter(to: "lin@example.com", count: 1))])
+        guard let document = site.library.document(id).ok(), let peer = seat(site, "lin", in: document) else {
+            #expect(false)
+            return
+        }
+        #expect(document.role(of: peer) == .some(.viewer))
+        #expect(lin.post("/api/invitations/accept", token).status == 200)
+        #expect(document.role(of: peer) == .some(.editor))
+    }
+}
+
+@Test
+func lettersAndLinksAreLimitedForEachClient() {
+    behindProxy { site in
+        let ask = { (address: String, n: Int) in
+            from(address, site, "/api/password/forgot", ["address": f"nobody{n}@example.com"])
+        }
+        for n in 0..<40 { #expect(ask("203.0.113.9", n) == 204) }
+        #expect(ask("203.0.113.9", 41) == 429 && ask("198.51.100.7", 41) == 204)
+        let paths = ["/api/email/confirm", "/api/invitations/look"]
+        for n in 0..<60 { #expect(from("203.0.113.9", site, paths[n % 2], ["token": "a.b.c"]) == 410) }
+        for path in paths { #expect(from("203.0.113.9", site, path, ["token": "a.b.c"]) == 429) }
+        #expect(from("203.0.113.9", site, "/api/password/reset", ["token": "a.b", "password": "a new password"]) == 429)
+        #expect(from("198.51.100.7", site, paths[0], ["token": "a.b.c"]) == 410)
+    }
+}
+
+@Test
+func aDocumentHasAFixedNumberOfOpenInvitations() {
+    guard let store = storage.Store.open(":memory:").ok() else {
+        #expect(false)
+        return
+    }
+    let ada = person(store, "ada")
+    let id = store.createDocument(title: "x", owner: ada).unwrapOr("")
+    let registrar = mail.Registrar.over(store)
+    let invite = { (n: Int) in registrar.invite(f"guest{n}@example.com", to: id, as: .viewer, by: ada).unwrapOr(false) }
+    for n in 0..<mail.maxInvitations { #expect(invite(n)) }
+    #expect(!invite(mail.maxInvitations) && invite(3))
+    #expect(registrar.invitations(to: id).map { all in all.count } == .ok(mail.maxInvitations))
+}

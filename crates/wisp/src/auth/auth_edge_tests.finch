@@ -1,0 +1,246 @@
+// Awkward cases of sign-in, sessions, signing and tokens: extreme numbers, nested
+// calls, over-long input and stores that change underneath a request.
+
+import crypto
+import http
+import json
+import strings
+import wisp
+import wisp.security
+
+func cookiesSet(_ reply: wisp.Reply) -> [String] { reply.ok()?.headers?.getAll("Set-Cookie") ?? [] }
+
+@Test
+func writingAfterSignInKeepsTheSignIn() {
+    let sessions = Sessions.new(MemorySessionStore.new())
+    let visitor = following(sessions.put(freshRequest(), ["basket": "seed"], on: wisp.noContent()))
+    for start in [freshRequest(), visitor] {
+        let reply = sessions.put(start, ["flash": "welcome"], on: sessions.signIn(start, authWren(), on: wisp.noContent()))
+        #expect(cookiesSet(reply).count == 1)
+        // A browser keeps the last cookie of a name.
+        let last = (strings.splitOnce(cookiesSet(reply).last ?? "", separator: ";") ?? ("", "")).0
+        let session = sessions.current(wisp.Request.from(http.Request.get("/").withHeader("Cookie", last)))
+            .unwrapOr(nil)
+        #expect(session?.userId == .some("7"))
+        #expect((session?.data ?? [:])["flash"] == .some("welcome"))
+    }
+}
+
+@Test
+func signOutEndsASessionTheReplyJustStarted() {
+    let store = MemorySessionStore.new()
+    let sessions = Sessions.new(store)
+    let reply = sessions.signOut(freshRequest(), on: sessions.signIn(freshRequest(), authWren(), on: wisp.noContent()))
+    #expect(store.count() == 0)
+    #expect(cookiesSet(reply).count == 1)
+}
+
+@Test
+func endlessSessionsDoNotOverflow() {
+    let sessions = Sessions.new(MemorySessionStore.new())
+        .lasting(idleSeconds: Int.max, lifetimeSeconds: Int.max)
+    let req = following(sessions.signIn(freshRequest(), authWren(), on: wisp.noContent()))
+    #expect(sessions.current(req).unwrapOr(nil).isSome)
+}
+
+@Test
+func endlessCookiesDoNotOverflow() {
+    let cookies = security.SignedCookies.new(signingRing(1))
+    let reply = cookies.attach(wisp.Cookie(name: "a", value: "b", maxAgeSeconds: .some(Int.max)), to: wisp.noContent())
+    #expect(cookies.read("a", from: following(reply)) == .some("b"))
+}
+
+@Test
+func endlessLinksDoNotOverflow() {
+    let links = security.SignedUrls.new(signingRing(1))
+    #expect(links.verify(links.sign("/f", expiresInSeconds: Int.max).unwrapOr(""), method: .get))
+}
+
+@Test
+func endlessTokensDoNotOverflow() {
+    let key = jwtShared(1)
+    let token = JwtIssuer.new(key)
+        .lasting(seconds: Int.max)
+        .issue(for: authWren())
+        .unwrapOr("")
+    #expect(JwtVerifier.new(key).verify(token).isOk)
+}
+
+@Test
+func endlessLeewayDoesNotOverflow() {
+    let key = jwtShared(1)
+    let verifier = JwtVerifier.new(key).withLeeway(seconds: Int.max)
+    #expect(verifier.verify(jwtRaw(jwtHeaderText, #"{"sub":"7","nbf":5,"exp":6}"#, key)).isOk)
+}
+
+@Test
+func signedLinksCannotNameAnotherHost() {
+    #expect(security.SignedUrls.new(signingRing(1)).sign("//evil.test/f", expiresInSeconds: 60).isErr)
+}
+
+@Test
+func headLinksDoNotOpenGet() {
+    let links = security.SignedUrls.new(signingRing(1))
+    let link = links.sign("/f", method: .head, expiresInSeconds: 60).unwrapOr("")
+    #expect(links.verify(link, method: .head))
+    #expect(!links.verify(link, method: .get))
+}
+
+@Test
+func tokenDatesMayHaveFractions() {
+    let key = jwtShared(1)
+    let verifier = JwtVerifier.new(key).withLeeway(seconds: 0)
+    let token = jwtRaw(jwtHeaderText, #"{"sub":"7","iat":999.25,"nbf":1000.5,"exp":2e3}"#, key)
+    #expect(verifier.withClock(sessionClock(1000)).verify(token).err() == .some(.notYetValid))
+    #expect(verifier.withClock(sessionClock(1001)).verify(token).isOk)
+    #expect(verifier.withClock(sessionClock(1999)).verify(token).isOk)
+    #expect(verifier.withClock(sessionClock(2000)).verify(token).err() == .some(.expired))
+}
+
+@Test
+func deeplyNestedHeadersAreRefused() {
+    let deep = strings.repeatString("[", count: 5900)
+    for head in ["{\"alg\":\"HS256\",\"x\":" + deep, deep, "{\"alg\":\"HS256\",\"crit\":" + deep, "{\"alg\":\"HS256\",\"kid\":" + deep] {
+        #expect(JwtVerifier.new(jwtShared(1)).verify(jwtPart(head) + ".e30.").isErr)
+    }
+}
+
+@Test
+func realmsCannotBreakTheChallenge() {
+    let basic = BasicAuth.new(authPasswords(crypto.Argon2Params.fastForTesting()), realm: "a\"\u{301}b\u{0}")
+    #expect(http.Headers.of([("a", basic.challenge())]).validate().isOk)
+    var quotes = 0
+    for byte in basic.challenge().utf8 { if byte == 34 { quotes += 1 } }
+    #expect(quotes == 4)
+}
+
+@Test
+func extremeTokenDatesDoNotTrap() {
+    let verifier = JwtVerifier.new(jwtShared(1)).withClock(sessionClock(1000))
+    for date in ["1e300", "9223372036854775808", "99999999999999999999999"] {
+        let token = jwtRaw(jwtHeaderText, "{\"sub\":\"7\",\"exp\":" + date + "}", jwtShared(1))
+        #expect(verifier.verify(token).isOk)
+    }
+    for date in ["-1e300", "1e999", "\"2000\"", "true", "[2000]"] {
+        let token = jwtRaw(jwtHeaderText, "{\"sub\":\"7\",\"exp\":" + date + "}", jwtShared(1))
+        #expect(verifier.verify(token).isErr)
+    }
+}
+
+@Test
+func nestedCallsShareOneSession() {
+    let store = MemorySessionStore.new()
+    let sessions = Sessions.new(store)
+    // Two writes share one session.
+    let both = sessions.put(freshRequest(), ["b": "2"], on: sessions.put(freshRequest(), ["a": "1"], on: wisp.noContent()))
+    #expect(sessions.current(following(both)).unwrapOr(nil)?.data == .some(["a": "1", "b": "2"]))
+    #expect(store.count() == 1)
+    // Signing in keeps what the same reply just stored, under a new id.
+    let signedIn = sessions.signIn(freshRequest(), authWren(), on: both)
+    #expect(cookiesSet(signedIn).count == 1 && cookiesSet(signedIn) != cookiesSet(both))
+    #expect(sessions.current(following(signedIn)).unwrapOr(nil)?.data == .some(["a": "1", "b": "2"]))
+    #expect(sessions.current(following(both)) == .ok(nil))
+    // A write after signing out starts a visitor's session.
+    let req = following(signedIn)
+    let after = sessions.put(req, ["flash": "bye"], on: sessions.signOut(req, on: wisp.noContent()))
+    let left = sessions.current(following(after)).unwrapOr(nil)
+    #expect(left.isSome && (left?.userId).isNone && left?.data == .some(["flash": "bye"]))
+    // Other cookies stay.
+    let themed = wisp.withCookie(wisp.noContent(), wisp.Cookie(name: "theme", value: "dark"))
+    #expect(cookiesSet(sessions.signIn(freshRequest(), authWren(), on: themed)).count == 2)
+}
+
+// Answers as if every session ended between `load` and `touch`.
+struct VanishingStore {
+    let inner: MemorySessionStore
+}
+
+impl SessionStore for VanishingStore {
+    func create(_ key: String, _ session: Session, now: Int) -> Result<Void, wisp.Abort> { self.inner.create(key, session, now: now) }
+    // Ignores expiry, as a careless store might.
+    func load(_ key: String, now: Int) -> Result<Session?, wisp.Abort> { self.inner.load(key, now: 0) }
+    func save(_ key: String, data: [String: String]) -> Result<Bool, wisp.Abort> { .ok(false) }
+    func touch(_ key: String, expiresAt: Int) -> Result<Bool, wisp.Abort> { .ok(false) }
+    func delete(_ key: String) -> Result<Void, wisp.Abort> { self.inner.delete(key) }
+    func deleteAll(userId: String, except kept: String?) -> Result<Void, wisp.Abort> { .ok(()) }
+}
+
+@Test
+func sessionsDoNotTrustTheStoreAboutTime() {
+    let sessions = Sessions.new(VanishingStore(inner: MemorySessionStore.new()))
+        .lasting(idleSeconds: 100, lifetimeSeconds: 250)
+    let at = { (second: Int) in sessions.withClock(sessionClock(second)) }
+    let req = following(at(0).signIn(freshRequest(), authWren(), on: wisp.noContent()))
+    #expect(at(5).current(req).unwrapOr(nil).isSome)
+    #expect(at(100).current(req) == .ok(nil))
+    // Signed out while this request was postponing the expiry.
+    #expect(at(50).current(req) == .ok(nil))
+    // A shorter lifetime applies to sessions that already exist.
+    #expect(at(5).lasting(idleSeconds: 5, lifetimeSeconds: 5).current(req) == .ok(nil))
+}
+
+@Test
+func memoryStoresForgetExpiredSessions() {
+    let store = MemorySessionStore.new()
+    stock(store, "a", nil, 20)
+    #expect(store.load("a", now: 19).unwrapOr(nil).isSome)
+    #expect(store.load("a", now: 20) == .ok(nil) && store.count() == 0)
+}
+
+@Test
+func failedRepliesStoreNothing() {
+    let store = MemorySessionStore.new()
+    let sessions = Sessions.new(store).strictSameSite()
+    #expect(sessions.put(freshRequest(), ["a": "1"], on: .err(wisp.Abort.conflict("no"))).isErr && store.count() == 0)
+    #expect(setCookie(sessions.put(freshRequest(), ["a": "1"], on: wisp.noContent())).hasSuffix("SameSite=Strict"))
+}
+
+struct AnyToken {}
+impl TokenLookup for AnyToken {
+    func principal(forToken token: String) -> Result<wisp.Principal?, wisp.Abort> { .ok(.some(authWren())) }
+}
+
+@Test
+func overlongCredentialsAreRefusedUnread() {
+    let bearer = { (count: Int) in
+        let token = strings.repeatString("a", count: count)
+        return BearerAuth.new(AnyToken())
+            .authenticate(wisp.Request.from(http.Request.get("/").withBearerToken(token)))
+    }
+    #expect(bearer(8192).isOk && bearer(8193).isErr)
+
+    let params = crypto.Argon2Params.fastForTesting()
+    let long = strings.repeatString("p", count: 1025)
+    let hashed = crypto.hashPassword(long, params: params).unwrapOr("")
+    let passwords = PasswordLogin.new(AuthPeople(wrenHash: hashed), params: params).ok()!
+    #expect(passwords.check(username: "wren", password: long) == .ok(nil))
+}
+
+@Test
+func basicSchemeIgnoresCase() {
+    let basic = BasicAuth.new(authPasswords(crypto.Argon2Params.fastForTesting()), realm: "nest")
+    let sent = http.Request.get("/").withBasicAuth(username: "wren", password: "correct horse")
+    let value = (sent.headers.get("Authorization") ?? "").replacing("Basic ", with: "bASIC  ")
+    #expect(basic.authenticate(wisp.Request.from(http.Request.get("/").withHeader("Authorization", value))).unwrapOr(nil).isSome)
+}
+
+@Test
+func tokenOptionsChangeOnlyWhatTheySay() {
+    let key = jwtShared(1)
+    let verifier = JwtVerifier.new(key).withClock(sessionClock(1000))
+    let endless = jwtRaw(jwtHeaderText, #"{"sub":"7"}"#, key)
+    #expect(verifier.allowingNoExpiry().verify(endless).isOk)
+    let old = jwtRaw(jwtHeaderText, #"{"sub":"7","exp":1}"#, key)
+    #expect(verifier.allowingNoExpiry().verify(old).err() == .some(.expired))
+    let ending = jwtRaw(jwtHeaderText, #"{"sub":"7","exp":1001}"#, key)
+    #expect(verifier.withLeeway(seconds: -5).verify(ending).isOk)
+    let nobody = jwtRaw(jwtHeaderText, #"{"sub":"","exp":5000}"#, key)
+    #expect(verifier.principal(forToken: nobody) == .ok(nil))
+    // A key with another name is passed over, even when it is the same secret.
+    let named = jwtRaw(#"{"alg":"HS256","kid":"b"}"#, #"{"sub":"7","exp":5000}"#, key)
+    #expect(verifier.verify(named).isOk)
+    #expect(JwtVerifier.new(key.named("a")).withClock(sessionClock(1000)).verify(named).err() == .some(.badSignature))
+    // Some verifiers accept only a plain string for a single audience.
+    #expect(json.encode(JwtAudience.of(["birds"])).ok() == .some("\"birds\""))
+    #expect(json.encode(JwtAudience.of(["birds", "eggs"])).ok() == .some("[\"birds\",\"eggs\"]"))
+}

@@ -1,0 +1,253 @@
+// Suggested edits: which text is only proposed. What someone who may suggest
+// but not edit is allowed to do is in verdicts.finch.
+//
+// A suggestion is named `<site>-<number>` after the site that made it, and is
+// nothing but marks:
+//
+//   suggest-insert:<name>   this text is proposed. Clearing it accepts the text.
+//   suggest-delete:<name>   this text is proposed for removal.
+//   suggest-format:<name>   a change of look is proposed, as in `FormatProposal`.
+//
+// Such a mark speaks about characters by id, never by place: one from character
+// 5 to character 9 of a site covers exactly characters 5 to 9 of that site,
+// wherever they are now. Text that someone else types between them is not
+// covered. So accepting a suggestion cannot accept words that its author was
+// adding at that moment, which nobody has read yet. For each character and
+// name the newest mark wins. `client/src/Claims.elm` applies the same rule.
+
+import json
+import wisp_crdt
+
+/// What a `suggest-format` mark holds. Nil clears an attribute.
+struct FormatProposal: Encode, Decode, Equatable, Debug {
+    /// When it was made, in milliseconds since 1970.
+    let at: Int
+    let set: [String: String?]
+}
+
+/// A suggestion mark, read as a statement about characters `low` to `high` of
+/// `site`. A mark on the end of the document has no characters.
+pub struct Claim {
+    pub let name: String
+    let id: wisp_crdt.CharId
+    pub let value: String?
+    pub let site: String
+    pub let low: Int
+    pub let high: Int
+    pub let isEnding: Bool = false
+}
+
+impl Claim {
+    pub func stretch() -> Stretch { Stretch(site: self.site, low: self.low, high: self.high) }
+
+    func layer() -> wisp_crdt.Layer { wisp_crdt.Layer.of(self.id, self.name, self.value) }
+}
+
+/// Characters `low` to `high` of one site, both included.
+pub struct Stretch: Equatable, Debug {
+    pub let site: String
+    pub let low: Int
+    pub let high: Int
+}
+
+impl Stretch {
+    func holds(_ other: Stretch) -> Bool {
+        self.site == other.site && self.low <= other.low && self.high >= other.high
+    }
+
+    pub func touches(_ other: Stretch) -> Bool {
+        self.site == other.site && self.low <= other.high && self.high >= other.low
+    }
+
+    func shared(with other: Stretch) -> Stretch? {
+        if !self.touches(other) { return nil }
+        return .some(self.copy(low: self.low.max(other.low), high: self.high.min(other.high)))
+    }
+}
+
+pub let insertPrefix = "suggest-insert:"
+
+pub func isSuggestion(_ name: String) -> Bool { name.hasPrefix("suggest-") }
+
+/// The site that made a suggestion, from its name or the name of its mark.
+pub func suggester(_ name: String) -> String? {
+    let suggestion = name.split(separator: ":").last ?? ""
+    let parts = suggestion.split(separator: "-")
+    guard let number = parts.last, parts.count > 1 else { return nil }
+    if !isNumber(number) { return nil }
+    let site = parts.dropLast(1).join("-")
+    return if site.isEmpty { nil } else { .some(site) }
+}
+
+// Few enough digits for any language to hold exactly.
+func isNumber(_ text: String) -> Bool {
+    let digits = text.utf8.toArray()
+    return !digits.isEmpty && digits.count <= 15 && digits.allSatisfy { byte in byte >= 48 && byte <= 57 }
+}
+
+/// Reads a suggestion mark, or nil when it is not a well-formed one.
+pub func claim(_ change: wisp_crdt.Change) -> Claim? {
+    guard case let .mark(id, from, to, name, value) = change, isSuggestion(name) else { return nil }
+    let parts = name.split(separator: ":")
+    if parts.count != 2 || suggester(name).isNone { return nil }
+    if !["suggest-insert", "suggest-delete", "suggest-format"].contains(parts[0]) { return nil }
+    if let value {
+        if !isProposal(parts[0], value) { return nil }
+    }
+    match (from, to) {
+        case let (.before(low), .after(high)) => {
+            if low.site != high.site || low.counter > high.counter { return nil }
+            return .some(Claim(name: name, id: id, value: value, site: low.site, low: low.counter, high: high.counter))
+        }
+        // The last paragraph has no line break to carry its style.
+        case (.end, .end) if parts[0] == "suggest-format" =>
+            .some(Claim(name: name, id: id, value: value, site: "", low: 0, high: 0, isEnding: true))
+        case _ => nil
+    }
+}
+
+// Insertions and removals hold only the time they were made.
+pub func isProposal(_ kind: String, _ value: String) -> Bool {
+    if kind != "suggest-format" {
+        return isNumber(value)
+    }
+    let proposal: Result<FormatProposal, JsonError> = json.decode(value)
+    guard let proposal = proposal.ok() else { return false }
+    return !proposal.set.isEmpty && proposal.set.keys().allSatisfy { name in
+        let wanted = proposal.set[name] ?? nil
+        return isFormat(name) || isSuggestedContent(name, wanted)
+    }
+}
+
+// How a picture is described and sized, which row is the header, and which rows
+// and columns should go. The last is said by the line breaks of their cells as
+// `gone`, and accepting it sets the usual record. What a picture shows and which
+// cell a line break ends can only be said of new text.
+func isSuggestedContent(_ name: String, _ value: String?) -> Bool {
+    if name == "gone" { return ["row", "column", "table"].contains(value ?? "") }
+    return ["alt", "width", "head"].contains(name) && isContentMark(name, value) == .some(true)
+}
+
+/// The suggestion marks among the edits that count.
+pub func claims(_ operations: [wisp_crdt.Operation]) -> [Claim] {
+    operations.compactMap { op in if op.void { nil } else { claim(op.change) } }
+}
+
+/// Text that these claims still call proposed.
+func proposed(_ claims: [Claim]) -> [Stretch] {
+    segments(claims).filter { segment in !segment.values.isEmpty }.map { segment in segment.stretch }
+}
+
+/// Characters that the same marks cover, and the marks in force there by name.
+pub struct Segment {
+    let stretch: Stretch
+    let values: [String: String]
+}
+
+/// Cuts everything the claims cover wherever the answer may change. In order of
+/// site and character.
+func segments(_ claims: [Claim]) -> [Segment] {
+    var turns: [(Claim, Int, Bool)] = []
+    for claim in claims {
+        if claim.isEnding { continue }
+        turns = turns.appending((claim, claim.low, true))
+        turns = turns.appending((claim, claim.high + 1, false))
+    }
+    turns = turns.sorted(by: { a, b in if a.0.site == b.0.site { a.1 < b.1 } else { a.0.site < b.0.site } })
+    var result: [Segment] = []
+    let layers = wisp_crdt.Layers.empty()
+    var open = 0
+    var from = 0
+    for (claim, at, opens) in turns {
+        if open > 0 && at > from {
+            result = result.appending(Segment(stretch: Stretch(site: claim.site, low: from, high: at - 1), values: layers.values()))
+        }
+        if opens {
+            layers.open(claim.layer())
+        } else {
+            layers.close(claim.layer())
+        }
+        open += if opens { 1 } else { -1 }
+        from = at
+    }
+    return result
+}
+
+/// What these claims come to at a place that all of them cover.
+func newest(_ claims: [Claim]) -> [String: String] {
+    let layers = wisp_crdt.Layers.empty()
+    for claim in claims { layers.open(claim.layer()) }
+    return layers.values()
+}
+
+func inOrder(_ stretches: [Stretch]) -> [Stretch] {
+    stretches.sorted(by: { a, b in if a.site == b.site { a.low < b.low } else { a.site < b.site } })
+}
+
+/// In order, with neighbours and overlaps made one.
+pub func joined(_ stretches: [Stretch]) -> [Stretch] {
+    var result: [Stretch] = []
+    for next in inOrder(stretches) {
+        if let last = result.last, last.site == next.site, next.low <= last.high + 1 {
+            result = result.replacing(at: result.count - 1, with: last.copy(high: last.high.max(next.high)))
+        } else {
+            result = result.appending(next)
+        }
+    }
+    return result
+}
+
+/// Whether one of `stretches`, which `joined` has put in order, holds all of it.
+pub func isWithin(_ stretch: Stretch, _ stretches: [Stretch]) -> Bool {
+    let index = firstAtOrAfter(stretch, stretches.count) { index in stretches[index] }
+    return index < stretches.count && stretches[index].holds(stretch)
+}
+
+/// The first of `count` stretches in order that does not end before `stretch`.
+func firstAtOrAfter(_ stretch: Stretch, _ count: Int, _ each: (Int) -> Stretch) -> Int {
+    var low = 0
+    var high = count
+    while low < high {
+        let middle = (low + high) / 2
+        let other = each(middle)
+        if other.site < stretch.site || (other.site == stretch.site && other.high < stretch.low) {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    return low
+}
+
+/// For each operation, how far the ones before it reach: all of them have to
+/// travel in one message with everything up to that index. Text goes together
+/// with the mark that says it is only proposed, or whoever gets the first
+/// without the second would show it as accepted.
+pub func bonds(_ operations: [wisp_crdt.Operation]) -> [Int] {
+    var texts: [(Stretch, Int)] = []
+    for (index, op) in operations.enumerated() {
+        guard case let .insert(id, _, text) = op.change else { continue }
+        texts = texts.appending((Stretch(site: id.site, low: id.counter, high: id.counter + text.scalars.toArray().count - 1), index))
+    }
+    texts = texts.sorted(by: { a, b in if a.0.site == b.0.site { a.0.low < b.0.low } else { a.0.site < b.0.site } })
+    var ends = operations.enumerated().map { pair in pair.0 }
+    for (index, op) in operations.enumerated() {
+        guard let claim = claim(op.change), claim.value.isSome, claim.name.hasPrefix(insertPrefix), claim.site == op.site else { continue }
+        var found = firstAtOrAfter(claim.stretch(), texts.count) { at in texts[at].0 }
+        while found < texts.count && texts[found].0.touches(claim.stretch()) {
+            ends[texts[found].1] = ends[texts[found].1].max(index)
+            found += 1
+        }
+    }
+    var last = 0
+    return ends.enumerated().map { pair in
+        let reached = last
+        last = last.max(pair.1)
+        return reached
+    }
+}
+
+func stretch(_ from: wisp_crdt.Edge, _ to: wisp_crdt.Edge) -> Stretch? {
+    guard case let (.before(low), .after(high)) = (from, to), low.site == high.site, low.counter <= high.counter else { return nil }
+    return .some(Stretch(site: low.site, low: low.counter, high: high.counter))
+}

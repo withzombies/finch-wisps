@@ -1,0 +1,45 @@
+// The part of the JSON API that looks back at a document. A version is named by
+// the last edit of each site it includes, which is too long for an address, so
+// these questions are POST requests though they change nothing.
+
+import folio.live
+import folio.past
+import folio.storage
+import wisp
+import wisp_crdt
+
+struct Asked: Decode {
+    let version: wisp_crdt.Version
+    /// The version to compare with. Nil draws the version plainly.
+    let base: wisp_crdt.Version?
+}
+
+func historyApi(_ routes: wisp.Routes, _ library: live.Library, _ store: storage.Store) -> wisp.Routes {
+    let historians = live.Historians.over(library)
+    return routes
+        .get("/versions") { req in wisp.json(past.revisions((document(req, library, store)?).history())) }
+        .post("/versions/steps") { req in
+            let open = document(req, library, store)?
+            let asked: Asked = req.json()?
+            return wisp.json(past.steps(open.history(), from: asked.base ?? wisp_crdt.Version.empty(), to: asked.version))
+        }
+        .post("/versions/view") { req in
+            let (id, _) = allowed(req, store, .viewer)?
+            let asked: Asked = req.json()?
+            let historian = historians.historian(of: id).orAbort()?
+            let shown = historian.compare(asked.version, with: asked.base)
+            // Until someone renames it, a document has the title it was given
+            // when it was made, which is not among its edits.
+            let given = (store.events(of: id).orAbort()?).first(where: { event in event.kind == "created" && !event.detail.isEmpty })
+                .map { event in event.detail }
+            return wisp.json(shown.copy(
+                title: if shown.title.isNone { given } else { shown.title },
+                formerTitle: if shown.formerTitle.isNone { given } else { shown.formerTitle }
+            ))
+        }
+        .get("/activity") { req in
+            let (id, _) = allowed(req, store, .viewer)?
+            let history = (library.document(id).orAbort()?).history()
+            return wisp.json(past.activity(history.log, history.people, store.events(of: id).orAbort()?))
+        }
+}
