@@ -91,7 +91,7 @@ func theServerKnowsWhoConnected(_ proxied: Bool) {
     par let serving = server.serve(app, until: stop)
     let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
     let ask = { (claimed: String) -> (Int, String) in
-        let request = http.Request.get("http://127.0.0.1:\(server.localPort())/")
+        let request = http.Request.get(f"http://127.0.0.1:{server.localPort()}/")
             .withHeader("X-Forwarded-For", claimed)
             .withTimeoutMs(10_000)
         guard let reply = client.send(request).ok() else { return (0, "") }

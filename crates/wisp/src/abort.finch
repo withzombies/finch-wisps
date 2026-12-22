@@ -46,7 +46,7 @@ impl Abort {
     pub static func conflict(_ reason: String) -> Abort { Abort(status: 409, reason: reason) }
 
     pub static func payloadTooLarge(limit: Int) -> Abort {
-        Abort(status: 413, reason: "request body exceeds \(limit) bytes")
+        Abort(status: 413, reason: f"request body exceeds {limit} bytes")
     }
 
     pub static func unprocessable(_ fields: [FieldError]) -> Abort {
@@ -57,7 +57,7 @@ impl Abort {
         Abort(
             status: 429,
             reason: "rate limit exceeded",
-            headers: [http.HeaderField(name: "Retry-After", value: "\(retryAfterSeconds)")]
+            headers: [http.HeaderField(name: "Retry-After", value: f"{retryAfterSeconds}")]
         )
     }
 
@@ -103,7 +103,7 @@ impl AbortError for JsonError {
 }
 
 impl AbortError for http.HttpError {
-    func abort() -> Abort { Abort.badRequest("malformed request: \(self)") }
+    func abort() -> Abort { Abort.badRequest(f"malformed request: {self}") }
 }
 
 /// So that `Bird.query().fetch(db).orAbort()?` works. What the database said is
@@ -114,7 +114,7 @@ impl AbortError for sql.SqlError {
             case .constraint(_) => Abort.conflict("that conflicts with something already saved")
             case .connection(_) => Abort.unavailable("the database cannot be reached")
             case .closed => Abort.unavailable("the database is closed")
-            case _ => Abort.internal("database: \(self)")
+            case _ => Abort.internal(f"database: {self}")
         }
     }
 }
@@ -182,11 +182,11 @@ func errorPage(_ status: Int, _ reason: String, _ requestId: String) -> String {
     let reference = if requestId.isEmpty {
         ""
     } else {
-        "<p><small>Request \(escapeHtml(requestId))</small></p>"
+        f"<p><small>Request {escapeHtml(requestId)}</small></p>"
     }
-    return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>\(status)</title></head>" +
+    return f"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{status}</title></head>" +
         "<body style=\"font-family:system-ui;margin:4rem auto;max-width:32rem\">" +
-        "<main><h1>\(status)</h1><p>\(safe)</p>\(reference)</main></body></html>"
+        f"<main><h1>{status}</h1><p>{safe}</p>{reference}</main></body></html>"
 }
 
 /// Escape text for an HTML body or a double-quoted attribute.

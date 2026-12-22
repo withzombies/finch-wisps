@@ -57,7 +57,7 @@ func serve(_ options: cli.Matches) -> Result<Void, String> {
     let server = http.Server.bind(options.string("listen"), maxInFlight: 1024).mapError { e in e.description() }?
     var nodes: http.Server? = nil
     if let address = cluster.address { nodes = .some(http.Server.bind(address, maxInFlight: 128).mapError { e in e.description() }?) }
-    let here = "http://127.0.0.1:\(server.localPort())"
+    let here = f"http://127.0.0.1:{server.localPort()}"
     let named = options.string("mail-folder")
     let folder = if named.isEmpty { options.string("database") + "-mail" } else { named }
     let post = settings.post(folder: folder, fallback: here)?
@@ -66,9 +66,9 @@ func serve(_ options: cli.Matches) -> Result<Void, String> {
         app.library, store: app.store, assets: assets, secure: options.bool("secure-cookies"),
         caretaker: caretaker, proxies: proxies(options.string("trusted-proxies"))?
     ).mapError { e in e.description() }?
-    print("folio is at \(here)/")
-    if !settings.hasServer() { print("no mail server is configured, so letters are saved in \(folder) and not sent") }
-    if let address = cluster.address { print("other servers reach \(app.store.journal.node) at \(address)") }
+    print(f"folio is at {here}/")
+    if !settings.hasServer() { print(f"no mail server is configured, so letters are saved in {folder} and not sent") }
+    if let address = cluster.address { print(f"other servers reach {app.store.journal.node} at {address}") }
     return withScope { scope in
         let stop = tasks.Cancellation()
         scope.spawn { caretaker.run(until: stop) }

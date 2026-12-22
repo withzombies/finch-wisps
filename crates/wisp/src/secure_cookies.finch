@@ -33,7 +33,7 @@ impl SignedCookies {
     pub func attach(_ cookie: Cookie, to reply: Reply) -> Reply {
         guard let key = self.keys.keys.first else { return .err(Abort.internal("no signing key")) }
         let expires = cookieExpiry(cookie, now: epochSeconds(self.clock))
-        let body = "\(expires).\(encoding.encodeBase64UrlNoPad(cookie.value.utf8.toArray()))"
+        let body = f"{expires}.{encoding.encodeBase64UrlNoPad(cookie.value.utf8.toArray())}"
         let tag = macText(key.cookieMac, cookie.name + "=" + body)?
         return attachSealed(cookie, value: body + "." + tag, secure: self.secure, to: reply)
     }
@@ -80,7 +80,7 @@ impl EncryptedCookies {
         let expires = cookieExpiry(cookie, now: epochSeconds(self.clock))
         let sealed = crypto.encrypt(
             key: key.cookieSeal,
-            plaintext: "\(expires).\(cookie.value)".utf8.toArray(),
+            plaintext: f"{expires}.{cookie.value}".utf8.toArray(),
             aad: cookie.name.utf8.toArray()
         ).mapError { _ in Abort.internal("cannot encrypt a cookie") }?
         return attachSealed(cookie, value: encoding.encodeBase64UrlNoPad(sealed), secure: self.secure, to: reply)
@@ -118,9 +118,9 @@ func stillFresh(_ expires: String, now: Int) -> Bool {
 }
 
 func attachSealed(_ cookie: Cookie, value: String, secure: Bool, to reply: Reply) -> Reply {
-    if !http.isToken(cookie.name) { return .err(Abort.internal("'\(cookie.name)' is not a cookie name")) }
+    if !http.isToken(cookie.name) { return .err(Abort.internal(f"'{cookie.name}' is not a cookie name")) }
     if cookie.name.utf8.count + value.utf8.count > maxCookieBytes {
-        return .err(Abort.internal("cookie '\(cookie.name)' is too large for browsers"))
+        return .err(Abort.internal(f"cookie '{cookie.name}' is too large for browsers"))
     }
     return withCookie(reply, cookie.copy(value: value, secure: secure || cookie.secure))
 }

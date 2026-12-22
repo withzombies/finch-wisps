@@ -39,7 +39,7 @@ impl Post {
 
     func confirmation(_ issued: Issued) -> Result<wisp_mail.Message, wisp_mail.MailError> {
         self.write(to: issued.address, "Confirm your address for Folio", [
-            .words("Someone, probably you, wants to use this address for the Folio account \(unlinked(issued.person.name))."),
+            .words(f"Someone, probably you, wants to use this address for the Folio account {unlinked(issued.person.name)}."),
             .action("Confirm this address", self.link("confirm", issued.token)),
             .words("The link works for a day. If this was not you, ignore this message and nothing will happen."),
         ])
@@ -47,7 +47,7 @@ impl Post {
 
     func passwordReset(_ issued: Issued) -> Result<wisp_mail.Message, wisp_mail.MailError> {
         self.write(to: issued.address, "Choose a new password for Folio", [
-            .words("Someone, probably you, asked for a new password for the Folio account \(issued.person.name)."),
+            .words(f"Someone, probably you, asked for a new password for the Folio account {issued.person.name}."),
             .action("Choose a new password", self.link("reset", issued.token)),
             .words("The link works once, for an hour. If this was not you, ignore this message. Your password stays as it is."),
         ])
@@ -56,14 +56,14 @@ impl Post {
     func invitation(_ found: InvitationLink) -> Result<wisp_mail.Message, wisp_mail.MailError> {
         let names = found.from.map { person in [person.display, person.name] } ?? []
         let who = names.compactMap { name in quotable(name) }.first ?? "Someone"
-        let what = quotable(found.title).map { name in "the document “\(name)”" } ?? "a document"
+        let what = quotable(found.title).map { name in f"the document “{name}”" } ?? "a document"
         let may = match found.role {
             case .viewer => "read"
             case .commenter => "read and comment on"
             case _ => "edit"
         }
-        return self.write(to: found.address, "\(who) shared a document with you", [
-            .words("\(who) invites you to \(may) \(what) in Folio."),
+        return self.write(to: found.address, f"{who} shared a document with you", [
+            .words(f"{who} invites you to {may} {what} in Folio."),
             .action("Open the invitation", self.link("invite", found.token)),
             .words("The link is meant for you alone: whoever opens it can accept. It works once, for two weeks. You need a Folio account, which you can create on the way."),
         ])
@@ -72,7 +72,7 @@ impl Post {
     /// Tell someone about a change to their account, in case it was not theirs.
     func notice(to address: String, _ person: Person, _ change: String) -> Result<wisp_mail.Message, wisp_mail.MailError> {
         self.write(to: address, "Your Folio account was changed", [
-            .words("\(change) for the Folio account \(person.name)."),
+            .words(f"{change} for the Folio account {person.name}."),
             .words("If this was not you, choose a new password at once:"),
             .action("Choose a new password", self.origin + "/forgot"),
         ])
@@ -81,7 +81,7 @@ impl Post {
     /// The same for an address that the account has lost. See former_addresses.finch.
     func farewell(to address: String, _ person: Person, _ change: String) -> Result<wisp_mail.Message, wisp_mail.MailError> {
         self.write(to: address, "Your Folio account was changed", [
-            .words("\(change) for the Folio account \(person.name)."),
+            .words(f"{change} for the Folio account {person.name}."),
             .words("If this was not you, somebody else knows your password. If you had this address for longer than a few days, you can still use it for a week to choose a new password, and it becomes the address of the account again:"),
             .action("Choose a new password", self.origin + "/forgot"),
         ])

@@ -20,7 +20,7 @@ pub func open() -> Result<sqlite.SqlitePool, sql.SqlError> { sqlite.openPool("st
 /// `secret` signs the tokens in forms. It needs 32 bytes and must be the same on
 /// every server. `folder` holds the files that anyone may fetch.
 pub func kernel<DB: sql.SqlExecutor & Send>(_ db: DB, secret: [UInt8], folder: String) -> Result<wisp.Kernel, StartError> {
-    let csrf = wisp.Csrf.new(secret: secret, sessionCookie: "session").mapError { e in StartError.settings("\(e)") }?
+    let csrf = wisp.Csrf.new(secret: secret, sessionCookie: "session").mapError { e in StartError.settings(f"{e}") }?
     let files = wisp.StaticFiles.open(folder, at: "/public").mapError { e in StartError.files(e) }?
     let routes = wisp.Routes.new()
         .group("/") { site in

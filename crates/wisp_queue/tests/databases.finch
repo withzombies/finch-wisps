@@ -41,7 +41,7 @@ impl wisp_queue.JobLog for Notes {
     func note(_ event: wisp_queue.JobEvent) {}
     func trouble(_ queue: String, _ error: sql.SqlError) {
         _ = self.troubles.add(1)
-        print("\(queue): \(error)")
+        print(f"{queue}: {error}")
     }
 }
 

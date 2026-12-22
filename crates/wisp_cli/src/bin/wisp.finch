@@ -17,7 +17,7 @@ func main() -> Result<Void, wisp_cli.Failure> {
                 let folder = given.arg("folder")
                 let name = given.optString("name") ?? path.split(path.normalize(folder)).last ?? ""
                 for file in wisp_cli.start(name, in: folder, framework: given.string("framework"))? { print("  " + file) }
-                print("\nNow try:\n  cd \(folder)\n  finch test\n  finch run -- migrate\n  finch run -- serve")
+                print(f"\nNow try:\n  cd {folder}\n  finch test\n  finch run -- migrate\n  finch run -- serve")
                 return .ok(())
             }
         )

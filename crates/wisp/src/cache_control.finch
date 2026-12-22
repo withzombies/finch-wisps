@@ -38,7 +38,7 @@ impl CacheControl {
     /// Allow a stale reply for this much longer while a fresh one is fetched.
     pub func staleWhileRevalidate(seconds: Int) -> CacheControl {
         precondition(seconds >= 0)
-        return self.copy(directives: self.directives + ", stale-while-revalidate=\(seconds)")
+        return self.copy(directives: self.directives + f", stale-while-revalidate={seconds}")
     }
 
     func value(personal: Bool) -> String {
@@ -49,7 +49,7 @@ impl CacheControl {
 
 func limited(_ seconds: Int, shared: Bool) -> CacheControl {
     precondition(seconds >= 0)
-    return CacheControl(shared: shared, directives: "max-age=\(seconds)")
+    return CacheControl(shared: shared, directives: f"max-age={seconds}")
 }
 
 impl Middleware for CacheControl {

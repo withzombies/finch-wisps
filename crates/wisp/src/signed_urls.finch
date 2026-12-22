@@ -40,7 +40,7 @@ impl SignedUrls {
         }
         guard let key = self.keys.keys.first else { return .err(Abort.internal("no signing key")) }
         let joint = if target.contains("?") { "&" } else { "?" }
-        let url = "\(target)\(joint)expires=\(epochSeconds(self.clock).saturatingAdd(expiresInSeconds))"
+        let url = f"{target}{joint}expires={epochSeconds(self.clock).saturatingAdd(expiresInSeconds)}"
         let tag = macText(key.urlMac, signedMessage(method, url))?
         return .ok(url + "&signature=" + tag)
     }

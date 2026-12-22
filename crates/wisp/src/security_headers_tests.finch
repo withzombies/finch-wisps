@@ -52,7 +52,7 @@ func noncesAreFreshAndReachTheHandler() {
     let first = secured(layer)
     let nonce = first.text().unwrapOr("")
     #expect(nonce.utf8.count == 32)
-    #expect((first.headers.get("Content-Security-Policy") ?? "").contains("script-src 'self' 'nonce-\(nonce)'"))
+    #expect((first.headers.get("Content-Security-Policy") ?? "").contains(f"script-src 'self' 'nonce-{nonce}'"))
     #expect(secured(layer).text() != .ok(nonce))
 }
 

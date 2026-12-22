@@ -120,14 +120,14 @@ impl Store {
     /// Note that `document` contains a picture, which lets its readers see it.
     pub func attach(_ image: StoredImage, to document: String, by person: Person) -> Result<Void, StoreError> {
         let shape = image.shape
-        let about = "\(shape.format.contentType()) \(shape.width)x\(shape.height) \(person.id)"
-        return self.setFact(imageFact, "\(document)/\(image.hash)", .some(about))
+        let about = f"{shape.format.contentType()} {shape.width}x{shape.height} {person.id}"
+        return self.setFact(imageFact, f"{document}/{image.hash}", .some(about))
     }
 
     /// Pictures that belong to a document, by hash. A server that lacks the
     /// file of one can ask the others for it.
     pub func images(of document: String) -> Result<[String], StoreError> {
-        let known = self.facts(imageFact, prefix: "\(document)/")?
+        let known = self.facts(imageFact, prefix: f"{document}/")?
         return .ok(known.filter { fact in fact.value.isSome }.compactMap { fact in
             hashIn(fact.key)
         })
@@ -140,6 +140,6 @@ impl Store {
     }
 
     pub func isAttached(_ hash: String, to document: String) -> Result<Bool, StoreError> {
-        .ok((self.fact(imageFact, "\(document)/\(hash)")?).isSome)
+        .ok((self.fact(imageFact, f"{document}/{hash}")?).isSome)
     }
 }

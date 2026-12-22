@@ -103,7 +103,7 @@ impl SecurityHeaders {
     /// Left out when `TrustedProxies` found that a request came over plain HTTP.
     pub func servedOverHttps(maxAgeSeconds: Int = 15552000, includeSubdomains: Bool = false) -> SecurityHeaders {
         let age = if maxAgeSeconds < 0 { 0 } else { maxAgeSeconds }
-        return self.copy(transport: "max-age=\(age)" + if includeSubdomains { "; includeSubDomains" } else { "" })
+        return self.copy(transport: f"max-age={age}" + if includeSubdomains { "; includeSubDomains" } else { "" })
     }
 
     func fullPolicy() -> ContentSecurityPolicy {

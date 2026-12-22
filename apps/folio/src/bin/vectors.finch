@@ -36,15 +36,15 @@ func main() -> Result<Void, String> {
                 docs[who] = doc
                 log = log.appending(op)
             } else if kind < 9 {
-                let value: String? = if roll(4) == 0 { nil } else { .some("\(roll(3))") }
+                let value: String? = if roll(4) == 0 { nil } else { .some(f"{roll(3)}") }
                 let (doc, op) = docs[who].format(at: at, count: roll(5), ["bold", "link", "heading"][roll(3)], value, grows: roll(2) == 0)
                 docs[who] = doc
                 log = log.appending(op)
             } else if kind == 9 {
-                let (doc, op) = docs[who].put("note/\(roll(4))", if roll(4) == 0 {
+                let (doc, op) = docs[who].put(f"note/{roll(4)}", if roll(4) == 0 {
                     nil
                 } else {
-                    .some("\(roll(9))")
+                    .some(f"{roll(9)}")
                 })
                 docs[who] = doc
                 log = log.appending(op)

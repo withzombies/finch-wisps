@@ -100,7 +100,7 @@ impl Metrics {
         let (requests, durations) = self.store.snapshot()
         var counts: [String] = []
         for (key, count) in requests {
-            counts = counts.appending("http_requests_total{\(labels(key.series)),status=\"\(key.status)\"} \(count)")
+            counts = counts.appending(f"http_requests_total{{{labels(key.series)},status=\"{key.status}\"}} {count}")
         }
         // Sorted by route, so the order is steady, while each histogram's
         // buckets stay in increasing order as the format requires.
@@ -118,7 +118,7 @@ impl Metrics {
         }
         lines = lines.appending("# HELP http_requests_in_flight Requests being answered now.")
         lines = lines.appending("# TYPE http_requests_in_flight gauge")
-        lines = lines.appending("http_requests_in_flight \(self.inFlight.level.read())")
+        lines = lines.appending(f"http_requests_in_flight {self.inFlight.level.read()}")
         return lines.join("\n") + "\n"
     }
 
@@ -133,11 +133,11 @@ impl Metrics {
             } else {
                 "+Inf"
             }
-            lines = lines.appending("\(name)_bucket{\(label),le=\"\(bound)\"} \(total)")
+            lines = lines.appending(f"{name}_bucket{{{label},le=\"{bound}\"}} {total}")
         }
         return lines
-            .appending("\(name)_sum{\(label)} " + f"{Float64(histogram.sumMicros) / 1000000.0:.6f}")
-            .appending("\(name)_count{\(label)} \(total)")
+            .appending(f"{name}_sum{{{label}}} " + f"{Float64(histogram.sumMicros) / 1000000.0:.6f}")
+            .appending(f"{name}_count{{{label}}} {total}")
     }
 }
 
@@ -156,7 +156,7 @@ impl Middleware for Metrics {
 }
 
 func labels(_ series: SeriesKey) -> String {
-    "method=\"\(series.method)\",route=\"\(labelValue(series.route))\""
+    f"method=\"{series.method}\",route=\"{labelValue(series.route)}\""
 }
 
 func labelValue(_ text: String) -> String {

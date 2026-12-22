@@ -11,19 +11,19 @@ func oldDatabase() -> sqlite.SqlitePool {
     let at = 1_700_000_000_000
     let bodies = [first, second].map { op in json.encode(op).unwrapOr("") }
     let statements = oldSchema.split(separator: "; ").appending(contentsOf: [
-        "INSERT INTO accounts VALUES ('a1', 'ada', 'Ada', 'x', \(at)), ('b2', 'lin', 'Lin', 'y', \(at + 1)), ('c3', 'bob', 'Bob', 'z', \(at + 2))",
-        "INSERT INTO documents VALUES ('d1', 'Plan', 'a1', 'viewer', \(at))",
+        f"INSERT INTO accounts VALUES ('a1', 'ada', 'Ada', 'x', {at}), ('b2', 'lin', 'Lin', 'y', {at + 1}), ('c3', 'bob', 'Bob', 'z', {at + 2})",
+        f"INSERT INTO documents VALUES ('d1', 'Plan', 'a1', 'viewer', {at})",
         // Lin wrote here once and has no access now. Bob may comment.
         "INSERT INTO grants VALUES ('d1', 'c3', 'commenter')",
         "INSERT INTO sites VALUES ('s1', 'a1'), ('s2', 'b2')",
-        "INSERT INTO sessions VALUES ('\(tokenHash("cookie"))', 'a1', \(at * 2))",
+        f"INSERT INTO sessions VALUES ('{tokenHash("cookie")}', 'a1', {at * 2})",
         "INSERT INTO settings VALUES ('node', 'north'), ('secret', 'an old secret')",
-        "INSERT INTO facts VALUES ('theme', 'a1', 'dark', \(at + 5), 'north')",
-        "INSERT INTO events VALUES ('d1', 'a1', 'shared', 'bob', \(at + 9))"
+        f"INSERT INTO facts VALUES ('theme', 'a1', 'dark', {at + 5}, 'north')",
+        f"INSERT INTO events VALUES ('d1', 'a1', 'shared', 'bob', {at + 9})"
     ])
     for statement in statements { #expect(sql.exec(db, statement).isOk) }
     for (n, body) in bodies.enumerated() {
-        let params: [sql.SqlValue] = [.text("s\(n + 1)"), .text(body), .int(at + n * 10)]
+        let params: [sql.SqlValue] = [.text(f"s{n + 1}"), .text(body), .int(at + n * 10)]
         #expect(sql.exec(db, "INSERT INTO operations (document, site, seq, body, at) VALUES ('d1', ?, 1, ?, ?)", params: params).isOk)
     }
     return db

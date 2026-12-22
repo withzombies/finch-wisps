@@ -223,7 +223,7 @@ func visitorsShowOnOtherServersUntilTheirServerIsLost() {
 @Test
 func aLongBacklogComesInSeveralBatches() {
     let (north, south) = twoServers()
-    for n in 0..<(wisp_cluster.maxBatchEntries * 2 + 5) { #expect(north.store.setFact("note", "\(n)", .some("x")).isOk) }
+    for n in 0..<(wisp_cluster.maxBatchEntries * 2 + 5) { #expect(north.store.setFact("note", f"{n}", .some("x")).isOk) }
     #expect(north.store.backlog(of: south.node.version().unwrapOr(wisp_cluster.Version.empty())) == .ok(wisp_cluster.maxBatchEntries * 2 + 5))
     #expect(carry(from: north, to: south) == 3)
     #expect(south.store.facts("note") == north.store.facts("note"))

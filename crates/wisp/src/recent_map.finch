@@ -50,7 +50,7 @@ func recentMapForgetsTheLeastRecentlyWritten() {
     let map = RecentMap<Int>.new(budget: 4)
     for n in 0..<100 {
         map.touch("kept", n)
-        map.touch("k\(n)", n)
+        map.touch(f"k{n}", n)
         #expect(map.count() <= 4)
     }
     #expect(map.get("kept") == .some(99))

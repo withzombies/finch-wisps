@@ -68,8 +68,8 @@ impl ByClientAddress {
 impl RequestKey for ByClientAddress {
     func key(_ req: Request) -> String? {
         guard let text = req.clientIp(), let address = parseAddress(text) else { return nil }
-        if address.family() == .ipv4 { return .some("\(address)") }
-        return ip.IpPrefix.containing(address, length: 64).ok().map { block in "\(block)" }
+        if address.family() == .ipv4 { return .some(f"{address}") }
+        return ip.IpPrefix.containing(address, length: 64).ok().map { block in f"{block}" }
     }
 }
 

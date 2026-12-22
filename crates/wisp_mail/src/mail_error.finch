@@ -50,7 +50,7 @@ impl Display for MailError {
             case .login => "the mail server refused the login"
             case let .refused(code, status, during) => {
                 let detail = if status.isEmpty { "" } else { " " + status }
-                return "the mail server refused \(during) with \(code)\(detail)"
+                return f"the mail server refused {during} with {code}{detail}"
             }
             case .badReply => "the mail server sent a reply that is not SMTP"
             case let .storage(problem) => "cannot save the message: " + problem

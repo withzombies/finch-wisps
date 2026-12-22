@@ -150,9 +150,9 @@ func longDocumentsAreWrittenInGoodTime() {
     var mixed: [wisp_crdt.Run] = []
     var cells: [wisp_crdt.Run] = []
     for index in 0..<many {
-        mixed = mixed.appending(run("word", ["link": "https://x.test/\(index)"]))
+        mixed = mixed.appending(run("word", ["link": f"https://x.test/{index}"]))
             .appending(run("\n", ["block": if index % 2 == 0 { "number" } else { "quote" }]))
-        cells = cells.appending(contentsOf: cell("w", "r\(index / 5)", "c\(index % 5)"))
+        cells = cells.appending(contentsOf: cell("w", f"r{index / 5}", f"c{index % 5}"))
     }
     let began = now()
     for runs in [mixed, cells] {
@@ -187,7 +187,7 @@ func markdownNeighboursDoNotChangeEachOther() {
 
 @Test
 func wordFilesHoldComments() {
-    let on = { (thread: String) -> [String: String] in ["comment:\(thread)": "on"] }
+    let on = { (thread: String) -> [String: String] in [f"comment:{thread}": "on"] }
     let said = { (by: String, at: Int, text: String) -> Said in Said(by: by, at: at, text: text) }
     let whole = Draft(
         title: "Plan", blocks: shown([
@@ -201,9 +201,9 @@ func wordFilesHoldComments() {
     )
     let files = export(whole, as: .docx).map { file in pieces(file.data) }.unwrapOr([:])
     let body = files["word/document.xml"] ?? ""
-    let start = { (id: Int) -> String in "<w:commentRangeStart w:id=\"\(id)\"/>" }
-    let end = { (id: Int) -> String in "<w:commentRangeEnd w:id=\"\(id)\"/>" }
-    let text = { (words: String) -> String in "<w:r><w:t xml:space=\"preserve\">\(words)</w:t></w:r>" }
+    let start = { (id: Int) -> String in f"<w:commentRangeStart w:id=\"{id}\"/>" }
+    let end = { (id: Int) -> String in f"<w:commentRangeEnd w:id=\"{id}\"/>" }
+    let text = { (words: String) -> String in f"<w:r><w:t xml:space=\"preserve\">{words}</w:t></w:r>" }
     #expect(body.contains(text("a ") + start(0) + start(1) + text("b") + "</w:p><w:p>" + text("c") + end(0) + end(1)))
     #expect(body.contains(start(2) + text("y") + end(2) + "<w:r><w:commentReference w:id=\"2\"/></w:r></w:p></w:tc>"))
     #expect(body.contains("not here:</w:t></w:r><w:r><w:commentReference w:id=\"3\"/>") && !body.contains(start(3)))

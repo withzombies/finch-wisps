@@ -12,8 +12,8 @@
 // impl wisp_queue.Performer for Crew {
 //     func perform(_ work: Work, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
 //         match work {
-//             case let .welcome(email) => self.mailer.greet(email).mapError { e in .again("\(e)") }
-//             case let .resize(image) => resize(image).mapError { e in .never("\(e)") }
+//             case let .welcome(email) => self.mailer.greet(email).mapError { e in .again(f"{e}") }
+//             case let .resize(image) => resize(image).mapError { e in .never(f"{e}") }
 //         }
 //     }
 // }

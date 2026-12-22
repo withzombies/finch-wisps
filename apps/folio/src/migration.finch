@@ -25,9 +25,9 @@ func isOld(_ db: sqlite.SqlitePool) -> Result<Bool, sql.SqlError> {
 
 /// Move the old tables aside, before the new ones are created.
 func setAside(_ db: sqlite.SqlitePool) -> Result<Void, sql.SqlError> {
-    for table in oldTables() { _ = sql.exec(db, "ALTER TABLE \(table) RENAME TO old_\(table)")? }
+    for table in oldTables() { _ = sql.exec(db, f"ALTER TABLE {table} RENAME TO old_{table}")? }
     for column in ["stamp INTEGER NOT NULL DEFAULT 0", "node TEXT NOT NULL DEFAULT ''", "author TEXT NOT NULL DEFAULT ''"] {
-        _ = sql.exec(db, "ALTER TABLE operations ADD COLUMN \(column)")?
+        _ = sql.exec(db, f"ALTER TABLE operations ADD COLUMN {column}")?
     }
     return .ok(())
 }
@@ -62,7 +62,7 @@ func importOld(_ db: sqlite.SqlitePool, _ clock: wisp_cluster.Clock, _ node: Str
         .ok(OldEdit(position: row.int("position")?, document: row.text("document")?, at: row.int("at")?, author: row.text("author")?))
     }?
     var writers: [String: Bool] = [:]
-    for edit in edits { writers["\(edit.document)/\(edit.author)"] = true }
+    for edit in edits { writers[f"{edit.document}/{edit.author}"] = true }
     for writer in writers.keys().sorted() {
         early += 1
         note("access", writer + "/0", .some("editor"), early)?
@@ -101,7 +101,7 @@ func importPresent(
         .ok((row.text("document")?, EventRecord(account: row.text("account")?, kind: row.text("kind")?, detail: row.text("detail")?, at: row.int("at")?)))
     }?
     for (index, event) in events.enumerated() {
-        note("event", "\(event.0)/\(index)", .some(encoded(event.1)?), clock.tick())?
+        note("event", f"{event.0}/{index}", .some(encoded(event.1)?), clock.tick())?
     }
     // Facts were stamped in plain milliseconds.
     let facts = sql.queryAll(db, "SELECT kind, key, value, stamp, node FROM facts WHERE stamp > 1000000000000 AND stamp < 10000000000000 ORDER BY stamp") { row in
@@ -110,7 +110,7 @@ func importPresent(
     for fact in facts { note(fact.kind, fact.key, fact.value, clock.tick())? }
     for table in oldTables().appending("sites").appending("events") {
         // Set aside or empty of purpose. Every row was copied above.
-        _ = sql.exec(db, "DROP TABLE \(if oldTables().contains(table) { "old_" + table } else { table })")?
+        _ = sql.exec(db, f"DROP TABLE {if oldTables().contains(table) { "old_" + table } else { table }}")?
     }
     return .ok(())
 }

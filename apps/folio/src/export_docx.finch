@@ -127,12 +127,12 @@ func xmlText(_ text: String) -> String {
 func docxTable(_ table: Table, _ pictures: [String: Picture], _ out: DocxText) {
     let columns = (table.rows.first?.count ?? 1).max(1)
     let width = 9360 / columns
-    out.add("<w:tbl><w:tblPr><w:tblW w:w=\"\(width * columns)\" w:type=\"dxa\"/><w:tblBorders>")
+    out.add(f"<w:tbl><w:tblPr><w:tblW w:w=\"{width * columns}\" w:type=\"dxa\"/><w:tblBorders>")
     for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
-        out.add("<w:\(side) w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"A9B2B6\"/>")
+        out.add(f"<w:{side} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"A9B2B6\"/>")
     }
     out.add("</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>")
-    for _ in 0..<columns { out.add("<w:gridCol w:w=\"\(width)\"/>") }
+    for _ in 0..<columns { out.add(f"<w:gridCol w:w=\"{width}\"/>") }
     out.add("</w:tblGrid>")
     for (index, row) in table.rows.enumerated() {
         let isHeader = table.hasHeader && index == 0
@@ -143,7 +143,7 @@ func docxTable(_ table: Table, _ pictures: [String: Picture], _ out: DocxText) {
             } else {
                 ""
             }
-            out.add("<w:tc><w:tcPr><w:tcW w:w=\"\(width)\" w:type=\"dxa\"/>\(shade)</w:tcPr>")
+            out.add(f"<w:tc><w:tcPr><w:tcW w:w=\"{width}\" w:type=\"dxa\"/>{shade}</w:tcPr>")
             docxParagraphs(cell, pictures, (pageWidth / columns - 16).max(16), isHeader, out)
             out.add("</w:tc>")
         }
@@ -186,12 +186,12 @@ func docxParagraphStyle(_ paragraph: Paragraph, _ list: Int) -> String {
         case "number" => "ListParagraph"
         case _ => ""
     }
-    if !named.isEmpty { parts = parts.appending("<w:pStyle w:val=\"\(named)\"/>") }
+    if !named.isEmpty { parts = parts.appending(f"<w:pStyle w:val=\"{named}\"/>") }
     if let kind = listKind(paragraph) {
         let id = if kind == "number" { list + 1 } else { 1 }
-        parts = parts.appending("<w:numPr><w:ilvl w:val=\"\(level)\"/><w:numId w:val=\"\(id)\"/></w:numPr>")
+        parts = parts.appending(f"<w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{id}\"/></w:numPr>")
     } else if level > 0 {
-        parts = parts.appending("<w:ind w:left=\"\(level * 500)\"/>")
+        parts = parts.appending(f"<w:ind w:left=\"{level * 500}\"/>")
     }
     match paragraph.style["align"] ?? "" {
         case "center" => { parts = parts.appending("<w:jc w:val=\"center\"/>") }
@@ -213,11 +213,11 @@ func docxInline(_ inline: Inline, _ pictures: [String: Picture], _ room: Int, _ 
             out.drawings += 1
             let (width, height) = drawnSize(picture.shape, attributes, limit: room)
             out.add(docxDrawing(
-                id: out.drawings, relation: "picture\(out.picture(mark.hash))",
+                id: out.drawings, relation: f"picture{out.picture(mark.hash)}",
                 words: xmlText((attributes["alt"] ?? "").replacing("\n", with: " ")), width: width * 9525, height: height * 9525
             ))
         }
-        case let .note(number, _) => { out.add("<w:r><w:rPr><w:rStyle w:val=\"\(NoteKind.of(number).style)Reference\"/></w:rPr><w:\(NoteKind.of(number).element)Reference w:id=\"\(number.count)\"/></w:r>") }
+        case let .note(number, _) => { out.add(f"<w:r><w:rPr><w:rStyle w:val=\"{NoteKind.of(number).style}Reference\"/></w:rPr><w:{NoteKind.of(number).element}Reference w:id=\"{number.count}\"/></w:r>") }
     }
 }
 
@@ -230,17 +230,17 @@ func docxRun(_ words: String, _ attributes: [String: String], _ bold: Bool, _ ou
     if attributes["italic"].isSome { look = look.appending("<w:i/><w:iCs/>") }
     if attributes["strike"].isSome { look = look.appending("<w:strike/>") }
     if let colour = colourCode(attributes["color"], ["B3261E", "A14F00", "1F6D38", "1D5FB0", "6A47B8", "626D72"]) {
-        look = look.appending("<w:color w:val=\"\(colour)\"/>")
+        look = look.appending(f"<w:color w:val=\"{colour}\"/>")
     }
     if attributes["underline"].isSome { look = look.appending("<w:u w:val=\"single\"/>") }
     if let wash = colourCode(attributes["highlight"], ["FBD9D5", "FDE0BF", "D3EFD8", "D5E6FB", "E6DCFA", "E2E6E8"]) {
-        look = look.appending("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"\(wash)\"/>")
+        look = look.appending(f"<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{wash}\"/>")
     }
     let style = if look.isEmpty { "" } else { "<w:rPr>" + look.join("") + "</w:rPr>" }
     let pieces = words.split(separator: "\t").map { piece in "<w:t xml:space=\"preserve\">" + xmlText(piece) + "</w:t>" }
     let run = "<w:r>" + style + pieces.join("<w:tab/>") + "</w:r>"
     if let link {
-        out.add("<w:hyperlink r:id=\"link\(out.link(link))\">" + run + "</w:hyperlink>")
+        out.add(f"<w:hyperlink r:id=\"link{out.link(link)}\">" + run + "</w:hyperlink>")
     } else {
         out.add(run)
     }

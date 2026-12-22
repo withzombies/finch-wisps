@@ -46,23 +46,23 @@ func strangersSeeNothing() {
     let stranger = Browser(kernel: kernel, cookie: "")
     for path in ["", "/sharing", "/versions", "/activity"] {
         if path.isEmpty { continue }
-        #expect(stranger.get("/api/documents/\(id)\(path)").status == 401)
-        #expect(lin.get("/api/documents/\(id)\(path)").status == 404)
-        #expect(ada.get("/api/documents/\(id)\(path)").status == 200)
+        #expect(stranger.get(f"/api/documents/{id}{path}").status == 401)
+        #expect(lin.get(f"/api/documents/{id}{path}").status == 404)
+        #expect(ada.get(f"/api/documents/{id}{path}").status == 200)
     }
     let whole = #"{"version":{"seen":{}},"base":null}"#
     for path in ["/versions/view", "/versions/steps", "/identity", "/unsent"] {
         let body = if path == "/unsent" { #"{"identities":[],"operations":[]}"# } else { whole }
-        #expect(stranger.post("/api/documents/\(id)\(path)", body).status == 401)
-        #expect(lin.post("/api/documents/\(id)\(path)", body).status == 404)
-        #expect(ada.post("/api/documents/\(id)\(path)", body).status == 200)
+        #expect(stranger.post(f"/api/documents/{id}{path}", body).status == 401)
+        #expect(lin.post(f"/api/documents/{id}{path}", body).status == 404)
+        #expect(ada.post(f"/api/documents/{id}{path}", body).status == 200)
     }
-    #expect(lin.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"editor"}}"#).status == 404)
-    #expect(ada.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"owner"}}"#).status == 400)
-    #expect(ada.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"editor"}}"#).status == 200)
-    #expect(lin.get("/api/documents/\(id)/activity").status == 200)
-    #expect(lin.put("/api/documents/\(id)/sharing", #"{"name":"ada","role":null}"#).status == 403)
-    #expect(lin.put("/api/documents/\(id)/link", #"{"role":{"case":"editor"}}"#).status == 403)
+    #expect(lin.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"editor"}}"#).status == 404)
+    #expect(ada.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"owner"}}"#).status == 400)
+    #expect(ada.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"editor"}}"#).status == 200)
+    #expect(lin.get(f"/api/documents/{id}/activity").status == 200)
+    #expect(lin.put(f"/api/documents/{id}/sharing", #"{"name":"ada","role":null}"#).status == 403)
+    #expect(lin.put(f"/api/documents/{id}/link", #"{"role":{"case":"editor"}}"#).status == 403)
 }
 
 @Test

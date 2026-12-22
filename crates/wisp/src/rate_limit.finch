@@ -115,8 +115,8 @@ impl Middleware for RateLimit {
         // The prefix keeps a caller from choosing the key of the shared bucket.
         let caller = self.key.key(req).map { found in "=" + boundedKey(found) } ?? "unknown"
         let spent = self.buckets.spend(caller, self.quota, now: microsNow(self.clock))
-        let state = "\"\(self.policy)\";r=\(spent.remaining);t=\(ceilSeconds(spent.resetMicros))"
-        let policy = "\"\(self.policy)\";q=\(self.quota.limit);w=\(ceilSeconds(self.quota.window()))"
+        let state = f"\"{self.policy}\";r={spent.remaining};t={ceilSeconds(spent.resetMicros)}"
+        let policy = f"\"{self.policy}\";q={self.quota.limit};w={ceilSeconds(self.quota.window())}"
         if !spent.allowed {
             return .err(Abort.tooManyRequests(retryAfterSeconds: ceilSeconds(spent.waitMicros))
                     .withHeader("RateLimit", state)

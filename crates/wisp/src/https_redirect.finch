@@ -19,7 +19,7 @@ impl HttpsRedirect {
     /// Always redirect to `host`, which may include a port.
     pub func toHost(_ host: String) -> Result<HttpsRedirect, SecurityConfigError> {
         guard let parsed = HostPort.parse(host) else {
-            return .err(SecurityConfigError(setting: "host", problem: "'\(host)' is not a host"))
+            return .err(SecurityConfigError(setting: "host", problem: f"'{host}' is not a host"))
         }
         return .ok(self.copy(host: parsed.text()))
     }

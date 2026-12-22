@@ -18,8 +18,8 @@ pub func cells<T: Encode>(_ record: T) -> Result<[Cell], sql.SqlError> {
     let writer = RowWriter()
     match record.encode(to: writer) {
         case .ok(_) => {}
-        case let .err(.failed(why)) => { return .err(.decode("cannot write a row: \(why)")) }
-        case let .err(.unsupportedName(name)) => { return .err(.decode("cannot write a row with a field \(name)")) }
+        case let .err(.failed(why)) => { return .err(.decode(f"cannot write a row: {why}")) }
+        case let .err(.unsupportedName(name)) => { return .err(.decode(f"cannot write a row with a field {name}")) }
         case .err(.ambiguousNull) => { return .err(.decode("cannot write an optional inside another")) }
     }
     if writer.single.isSome { return .err(.decode("only a struct can be a row")) }
@@ -31,9 +31,9 @@ pub func read<T: Decode>(_ row: sql.SqlRow) -> Result<T, sql.SqlError> {
     T.decode(from: RowReader(row: row)).mapError { e in
         match e {
             case let .missingKey(name) => sql.SqlError.columnNotFound(columnName(name))
-            case let .invalidValue(name) => sql.SqlError.decode("cannot read \(name)")
-            case let .unknownKey(name) => sql.SqlError.decode("nothing takes \(name)")
-            case let .duplicateKey(name) => sql.SqlError.decode("\(name) appears twice")
+            case let .invalidValue(name) => sql.SqlError.decode(f"cannot read {name}")
+            case let .unknownKey(name) => sql.SqlError.decode(f"nothing takes {name}")
+            case let .duplicateKey(name) => sql.SqlError.decode(f"{name} appears twice")
         }
     }
 }
@@ -84,7 +84,7 @@ func cell<T: Encode>(_ value: T) -> Result<sql.SqlValue, EncodeError> {
         if let single = inner.single { return .ok(single) }
         if inner.cells.count == 1 && inner.cells[0].column == "case" { return .ok(inner.cells[0].value) }
     }
-    return json.encode(value).map { text in sql.SqlValue.text(text) }.mapError { e in EncodeError.failed("\(e)") }
+    return json.encode(value).map { text in sql.SqlValue.text(text) }.mapError { e in EncodeError.failed(f"{e}") }
 }
 
 struct RowReader {
@@ -110,7 +110,7 @@ impl RecordDecoder for RowReader {
             let nested: Result<T, JsonError> = json.decode(text)
             if let found = nested.ok() { return .ok(.present(found)) }
         }
-        return .err(.invalidValue("column \(column) from \(value.typeName())"))
+        return .err(.invalidValue(f"column {column} from {value.typeName()}"))
     }
 }
 
@@ -188,7 +188,7 @@ func columnsOf<T: Decode>() -> Result<[String], sql.SqlError> {
     let names = FieldNames()
     let made: Result<T, DecodeError> = T.decode(from: FieldLister(names: names))
     if made.isErr, let stuck = names.stuck {
-        return .err(.decode("write columns() by hand for this model, because nothing can stand in for its field \(stuck)"))
+        return .err(.decode(f"write columns() by hand for this model, because nothing can stand in for its field {stuck}"))
     }
     return .ok(names.columns)
 }

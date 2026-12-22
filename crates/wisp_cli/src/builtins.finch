@@ -18,7 +18,7 @@ impl Console {
                 action: { given in
                     let ready = kernel()?
                     let address = given.string("address")
-                    print("listening on http://\(address)/")
+                    print(f"listening on http://{address}/")
                     return ready.run(on: address).mapError { e in Failure.failed(e.description()) }
                 }
             )
@@ -91,7 +91,7 @@ impl Console {
             .command("jobs", about: "Count the jobs, and list those given up", options: options, action: { given in
                 let db = open(given)?
                 let tally = queue.tally(db).orFail()?
-                print("\(tally.waiting) waiting, \(tally.failed) given up")
+                print(f"{tally.waiting} waiting, {tally.failed} given up")
                 let failures = queue.failures(db, limit: 20).orFail()?
                 if !failures.isEmpty { print(failureTable(failures)) }
                 return .ok(())
@@ -103,10 +103,10 @@ impl Console {
                     var ids: [Int] = []
                     for text in [given.arg("id")].appending(contentsOf: given.rest) {
                         guard let id = strings.parseInt(text)
-                            .ok() else { return .err(.usage("'\(text)' is not the number of a job")) }
+                            .ok() else { return .err(.usage(f"'{text}' is not the number of a job")) }
                         ids = ids.appending(id)
                     }
-                    print("\(queue.revive(open(given)?, ids).orFail()?) queued again")
+                    print(f"{queue.revive(open(given)?, ids).orFail()?} queued again")
                     return .ok(())
                 }
             )
@@ -118,7 +118,7 @@ impl Console {
                     let before = datetime.Instant.now()
                         .toEpochMillis()
                         .unwrapOr(0) - days * 86_400_000
-                    print("\(queue.forget(open(given)?, failedBefore: before).orFail()?) deleted")
+                    print(f"{queue.forget(open(given)?, failedBefore: before).orFail()?} deleted")
                     return .ok(())
                 }
             )
@@ -141,11 +141,11 @@ impl Console {
                 let crew = performer()?
                 if given.bool("once") {
                     _ = timetable.tick(db).orFail()?
-                    print("\(queue.drain(db, crew, shift).orFail()?) attempts")
+                    print(f"{queue.drain(db, crew, shift).orFail()?} attempts")
                     return .ok(())
                 }
                 let ended: Result<Void, process.SignalError<Never>> = process.withSignalCancel([.interrupt, .terminate]) { stop in
-                    print("working on \(queue.name)")
+                    print(f"working on {queue.name}")
                     withScope { scope in
                         scope.spawn { timetable.run(db, shift, until: stop) }
                         queue.run(db, crew, shift, until: stop)
@@ -164,7 +164,7 @@ trait OrFail {
 }
 
 impl<T> OrFail for Result<T, sql.SqlError> {
-    func orFail() -> Result<T, Failure> { self.mapError { e in Failure.failed("the database: \(e)") } }
+    func orFail() -> Result<T, Failure> { self.mapError { e in Failure.failed(f"the database: {e}") } }
 }
 
 func routeTable(_ routes: [wisp.RouteInfo]) -> String {
@@ -177,8 +177,8 @@ func migrationTable(_ states: [(String, wisp_orm.MigrationState)]) -> String {
     return columns(states.map { each in
         let state = match each.1 {
             case .waiting => "waiting"
-            case let .made(run) => "made in run \(run)"
-            case let .unknown(run) => "made in run \(run), but unknown to this program"
+            case let .made(run) => f"made in run {run}"
+            case let .unknown(run) => f"made in run {run}, but unknown to this program"
         }
         return [each.0, state]
     })
@@ -204,6 +204,6 @@ func latest(_ states: [(String, wisp_orm.MigrationState)]) -> [String] {
 func failureTable(_ failures: [wisp_queue.Failure]) -> String {
     columns(failures.map { each in
         let at = datetime.Instant.fromEpochMillis(each.at)
-        return ["\(each.id)", "\(at)", "\(each.attempts) attempts", wisp.printable(each.error)]
+        return [f"{each.id}", f"{at}", f"{each.attempts} attempts", wisp.printable(each.error)]
     })
 }

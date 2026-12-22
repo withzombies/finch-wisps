@@ -25,7 +25,7 @@ func middlewareSurvivesTheWire() {
     let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4).ok()!
     let stop = tasks.Cancellation()
     par let serving = server.serve(router, until: stop)
-    let base = "http://127.0.0.1:\(server.localPort())"
+    let base = f"http://127.0.0.1:{server.localPort()}"
     let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
     let request = http.Request.get(base + "/text").withTimeoutMs(10_000)
     let first = client.send(request.withHeader("Accept-Encoding", "gzip"))

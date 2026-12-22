@@ -41,7 +41,7 @@ impl TrustedProxies {
         var prefixes: [ip.IpPrefix] = []
         for text in networks {
             guard let prefix = parseNetwork(text) else {
-                return .err(SecurityConfigError(setting: "networks", problem: "'\(text)' is not a network"))
+                return .err(SecurityConfigError(setting: "networks", problem: f"'{text}' is not a network"))
             }
             prefixes = prefixes.appending(prefix)
         }

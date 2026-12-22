@@ -41,7 +41,7 @@ impl Shown {
 
 func uploaded(_ image: StoredImage) -> wisp.Reply {
     let shape = image.shape
-    let mark = "\(image.hash)-\(shape.width)x\(shape.height)"
+    let mark = f"{image.hash}-{shape.width}x{shape.height}"
     return wisp.json(Uploaded(image: mark, width: shape.width, height: shape.height), status: 201)
 }
 
@@ -68,7 +68,7 @@ func contentApi(_ routes: wisp.Routes, _ library: Library, _ store: Store) -> wi
             }
             uploads.use(person.id, now: now())?
             if (store.images(of: id).orAbort()?).count >= most {
-                return .err(wisp.Abort.conflict("this document already has \(most) pictures"))
+                return .err(wisp.Abort.conflict(f"this document already has {most} pictures"))
             }
             let image = store.images.write(req.raw.body).orAbort()?
             store.attach(image, to: id, by: person).orAbort()?
@@ -89,7 +89,7 @@ func contentApi(_ routes: wisp.Routes, _ library: Library, _ store: Store) -> wi
                     .withHeader("Content-Security-Policy", "default-src 'none'; sandbox")
                     .withHeader("Cross-Origin-Resource-Policy", "same-origin")
                     .withHeader("Cache-Control", "private, max-age=31536000, immutable")
-                    .withHeader("ETag", "\"\(hash)\""))
+                    .withHeader("ETag", f"\"{hash}\""))
         }
         .get("/documents/{id}/export/{format}") { req in
             let person = caller(req)?
@@ -114,7 +114,7 @@ impl wisp.AbortError for ImageError {
         let cause = self
         return match self {
             case .unknownFormat => wisp.Abort.status(415, "that file is not a PNG, JPEG, GIF or WebP picture")
-            case .tooLarge => wisp.Abort.status(413, "pictures can be up to \(maxImageBytes / 1_048_576) MB")
+            case .tooLarge => wisp.Abort.status(413, f"pictures can be up to {maxImageBytes / 1_048_576} MB")
             case .tooManyPixels => wisp.Abort.status(413, "that picture has too many pixels, make it smaller first")
             case .storage(_) => wisp.Abort.internal(f"picture storage failed: {cause!r}")
         }

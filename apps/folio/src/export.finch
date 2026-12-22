@@ -133,12 +133,12 @@ func drawnSize(_ shape: ImageShape, _ attributes: [String: String], limit: Int) 
 /// What to say in place of a picture.
 func imageWords(_ attributes: [String: String]) -> String {
     let words = (attributes["alt"] ?? "").trimmed()
-    return if words.isEmpty { "[image]" } else { "[image: \(words)]" }
+    return if words.isEmpty { "[image]" } else { f"[image: {words}]" }
 }
 
 func pictureName(_ hash: String, _ picture: Picture) -> String {
     let kind = if picture.shape.format == .jpeg { "jpg" } else { picture.shape.format.name() }
-    return "\(hash.prefix(16)).\(kind)"
+    return f"{hash.prefix(16)}.{kind}"
 }
 
 /// The address if it is safe to follow, as in client/src/Link.elm.
@@ -201,5 +201,5 @@ func trimmingDots(_ name: String) -> String {
 /// A download header that keeps names in any script intact.
 func attachment(_ name: String) -> String {
     let plain = String.fromScalars(name.scalars.toArray().filter { scalar in scalar.value() < 127 && scalar.value() >= 32 })
-    return "attachment; filename=\"\(plain)\"; filename*=UTF-8''\(encoding.percentEncode(name))"
+    return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{encoding.percentEncode(name)}"
 }

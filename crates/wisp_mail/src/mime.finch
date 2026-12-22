@@ -75,7 +75,7 @@ func bodyPart(_ text: String, type: String) -> String {
     let plain = lines.allSatisfy { line in line.utf8.count <= 900 && isPlainAscii(line) }
     let body = if plain { lines } else { lines.map { line in quotedPrintable(line) } }
     let name = if plain { "7bit" } else { "quoted-printable" }
-    return "Content-Type: \(type); charset=utf-8\r\nContent-Transfer-Encoding: \(name)\r\n\r\n" + body.join("\r\n") + "\r\n"
+    return f"Content-Type: {type}; charset=utf-8\r\nContent-Transfer-Encoding: {name}\r\n\r\n" + body.join("\r\n") + "\r\n"
 }
 
 // RFC 2045, for one line of text.

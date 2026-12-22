@@ -16,7 +16,7 @@ func show(_ path: String, whileLocked: Bool) -> Result<Void, sql.SqlError> {
     let other = sqlite.open(path)?
     if whileLocked { _ = other.execBatch("BEGIN EXCLUSIVE")? }
     let pool = sqlite.openPool(path, maxConnections: 1)?
-    print("locked while opening: \(whileLocked)")
+    print(f"locked while opening: {whileLocked}")
     // `pinned` opens the connection, and only then runs the block.
     return pool.pinned { connection in
         if whileLocked { _ = other.execBatch("COMMIT")? }
@@ -32,7 +32,7 @@ func show(_ path: String, whileLocked: Bool) -> Result<Void, sql.SqlError> {
 func main() {
     for whileLocked in [false, true] {
         let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
-            if let error = show(folder.path() + "/db.sqlite", whileLocked: whileLocked).err() { print("failed: \(error)") }
+            if let error = show(folder.path() + "/db.sqlite", whileLocked: whileLocked).err() { print(f"failed: {error}") }
             return .ok(())
         }
         precondition(done.isOk)

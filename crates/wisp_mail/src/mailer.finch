@@ -83,7 +83,7 @@ impl Mailer for FolderMailer {
         let text = message.render()?
         let millis = stamp.at.toEpochMillis().unwrapOr(0)
         // Sorted by name, the newest is last. The rename makes a file appear whole.
-        let name = path.join(self.folder, "\(millis)-\(stamp.id.prefix(8))")
+        let name = path.join(self.folder, f"{millis}-{stamp.id.prefix(8)}")
         fs.createNewBytes(name + ".part", []).mapError { e in MailError.storage(e.description()) }?
         fs.setPermissions(name + ".part", mode: 0o600).mapError { e in MailError.storage(e.description()) }?
         fs.write(name + ".part", text).mapError { e in MailError.storage(e.description()) }?

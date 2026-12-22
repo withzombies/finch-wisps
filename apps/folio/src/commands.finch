@@ -33,6 +33,6 @@ func allRoutes() -> Result<[wisp.RouteInfo], wisp_cli.Failure> {
 
 // Opening a file that is not there would create it.
 func existing(_ path: String) -> Result<sqlite.SqlitePool, wisp_cli.Failure> {
-    if !fs.exists(path) { return .err(.failed("there is no database at '\(path)'. Name it with --database")) }
-    return sqlite.openPool(path, maxConnections: 1).mapError { e in wisp_cli.Failure.failed("cannot open '\(path)': \(e)") }
+    if !fs.exists(path) { return .err(.failed(f"there is no database at '{path}'. Name it with --database")) }
+    return sqlite.openPool(path, maxConnections: 1).mapError { e in wisp_cli.Failure.failed(f"cannot open '{path}': {e}") }
 }

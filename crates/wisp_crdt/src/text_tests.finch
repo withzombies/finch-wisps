@@ -90,22 +90,22 @@ func replicasConverge(_ seed: Int) {
         dice = d4
         let before = docs[who].toString()
         if kind < 4 {
-            let piece = "\(step % 10)xyz".prefix(size + 1)
+            let piece = f"{step % 10}xyz".prefix(size + 1)
             let (doc, op) = docs[who].insert(piece, at: where_)
             #expect(doc.toString() == naiveInsert(before, piece, where_))
             docs[who] = doc
             log = log.appending(op)
         } else if kind == 6 {
-            let value: String? = if size == 0 { nil } else { .some("\(step)") }
-            let (doc, op) = docs[who].format(at: where_, count: size, "m\(step % 3)", value, grows: step % 2 == 0)
+            let value: String? = if size == 0 { nil } else { .some(f"{step}") }
+            let (doc, op) = docs[who].format(at: where_, count: size, f"m{step % 3}", value, grows: step % 2 == 0)
             #expect(doc.toString() == before)
             docs[who] = doc
             log = log.appending(op)
         } else if kind == 7 {
-            let (doc, op) = docs[who].put("k\(step % 4)", if size == 0 {
+            let (doc, op) = docs[who].put(f"k{step % 4}", if size == 0 {
                 nil
             } else {
-                .some("\(step)")
+                .some(f"{step}")
             })
             docs[who] = doc
             log = log.appending(op)

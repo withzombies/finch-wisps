@@ -7,8 +7,8 @@ impl Middleware for Outer {
     func handle(_ req: Request, next: Next) -> Reply {
         if req.method() == .options { return noContent() }
         return match next.call(req.withLocal("outer", "yes")) {
-            case let .ok(response) => .ok(response.withHeader("X-Outer", "\(response.status)"))
-            case let .err(abort) => .err(abort.withHeader("X-Outer", "\(abort.status)"))
+            case let .ok(response) => .ok(response.withHeader("X-Outer", f"{response.status}"))
+            case let .err(abort) => .err(abort.withHeader("X-Outer", f"{abort.status}"))
         }
     }
 }
@@ -130,7 +130,7 @@ func socketsPassThroughGlobalMiddleware() {
 
 func converseOnce(_ port: Int) -> Result<websocket.Message, websocket.WebSocketError> {
     let options = websocket.Options(headers: .some(http.Headers.of([("Authorization", "Bearer t")])))
-    let channel = websocket.connect("ws://127.0.0.1:\(port)/private/live/a", options: options)?
+    let channel = websocket.connect(f"ws://127.0.0.1:{port}/private/live/a", options: options)?
     return channel.use { peer in
         peer.send("wren")?
         return peer.receive()
@@ -148,7 +148,7 @@ func servesPagesAndSocketsOverANetwork() {
     let result = tasks.withTimeout(milliseconds: 10000) { () -> Result<Void, String> in
         par let serving = server.serve(kernel, until: stop)
         let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
-        let page = client.get("http://127.0.0.1:\(port)/seen")
+        let page = client.get(f"http://127.0.0.1:{port}/seen")
         let answer = converseOnce(port)
         stop.cancel()
         #expect(page.ok()?.status == .some(200))

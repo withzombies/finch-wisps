@@ -25,7 +25,7 @@ impl Request {
     /// connection. A request built in a test has none.
     pub func clientIp() -> String? {
         if let known = self.local(clientKey) { return if known.isEmpty { nil } else { .some(known) } }
-        return self.peerAddress().map { address in "\(address)" }
+        return self.peerAddress().map { address in f"{address}" }
     }
 
     /// True when `TrustedProxies` learned that the visitor used HTTPS. The
@@ -39,7 +39,7 @@ impl Request {
 
     // Also tells outer layers, such as the access log.
     func withClient(_ address: ip.IpAddress?, _ scheme: String) -> Request {
-        let known = address.map { found in "\(found)" }
+        let known = address.map { found in f"{found}" }
         self.trail?.note { facts in facts.copy(clientIp: known) }
         return self.withLocal(clientKey, known ?? "").withLocal(schemeKey, scheme)
     }

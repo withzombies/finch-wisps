@@ -20,7 +20,7 @@ struct Quiet {}
 
 impl wisp_queue.JobLog for Quiet {
     func note(_ event: wisp_queue.JobEvent) {}
-    func trouble(_ queue: String, _ error: sql.SqlError) { print("\(error)") }
+    func trouble(_ queue: String, _ error: sql.SqlError) { print(f"{error}") }
 }
 
 func postTo<M: wisp_mail.Mailer>(_ mailer: M) -> Post {
@@ -139,8 +139,8 @@ func aLateLetterDoesNotBringBackAnInvitation() {
 func failures(_ store: Store, _ writer: Int) -> Int {
     var count = 0
     for n in 0..<100 {
-        if store.later(.reset(address: "x\(n)@example.com")).isErr { count += 1 }
-        if store.setFact("email-pending", "\(writer)", .some("\(n)")).isErr { count += 1 }
+        if store.later(.reset(address: f"x{n}@example.com")).isErr { count += 1 }
+        if store.setFact("email-pending", f"{writer}", .some(f"{n}")).isErr { count += 1 }
     }
     return count
 }
@@ -176,7 +176,7 @@ func editsAreSavedWhileJobsAreWritten() {
 
 func refusals(_ db: sqlite.SqlitePool) -> Int {
     var count = 0
-    for n in 0..<400 { if sql.exec(db, "UPDATE wisp_jobs SET due_at = \(n)").isErr { count += 1 } }
+    for n in 0..<400 { if sql.exec(db, f"UPDATE wisp_jobs SET due_at = {n}").isErr { count += 1 } }
     return count
 }
 
@@ -196,7 +196,7 @@ func anotherProgramMayWriteToTheDatabase() {
                 // It reads before it writes, as accepting a fact often does.
                 let saved = home.store.write { db in
                     _ = seenBy(db)?
-                    return home.store.put(db, "email-pending", "x", .some("\(n)"))
+                    return home.store.put(db, "email-pending", "x", .some(f"{n}"))
                 }
                 if saved.isErr { _ = failed.add(1) }
             }

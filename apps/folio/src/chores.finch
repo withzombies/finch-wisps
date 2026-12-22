@@ -147,5 +147,5 @@ impl wisp_queue.JobLog for ChoreLog {
         }
     }
 
-    func trouble(_ queue: String, _ error: sql.SqlError) { self.logger.error("the queue cannot use the database", attrs: [log.Attr.str("reason", "\(error)")]) }
+    func trouble(_ queue: String, _ error: sql.SqlError) { self.logger.error("the queue cannot use the database", attrs: [log.Attr.str("reason", f"{error}")]) }
 }

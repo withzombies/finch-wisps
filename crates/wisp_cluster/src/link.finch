@@ -114,7 +114,7 @@ impl Cluster {
         let off = theirs - ours
         if off.abs() <= self.settings.maxSkewMs { return .ok(()) }
         let direction = if off > 0 { "ahead of" } else { "behind" }
-        return .err(.refused("its clock is \(off.abs() / 1000) seconds \(direction) this one. Set both by the same time server"))
+        return .err(.refused(f"its clock is {off.abs() / 1000} seconds {direction} this one. Set both by the same time server"))
     }
 
     /// Read everything `node` has to say until the link breaks.
@@ -159,7 +159,7 @@ impl Cluster {
 
     func checkStamp(_ stamp: Int, _ origin: String) -> Result<Void, LinkError> {
         if stamp < 0 || self.clock.lead(of: stamp) > self.settings.maxSkewMs {
-            return .err(.refused("it passed on an entry that \(printable(origin)) accepted in the future, so that node's clock is wrong or was"))
+            return .err(.refused(f"it passed on an entry that {printable(origin)} accepted in the future, so that node's clock is wrong or was"))
         }
         self.clock.observe(stamp)
         return .ok(())

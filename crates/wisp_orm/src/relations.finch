@@ -4,7 +4,7 @@
 // ```finch,ignore
 // let nests = HasMany<Bird, Nest>.by("bird_id")
 // let found = nests.load(db, for: birds)?
-// for bird in birds { print("\(bird.name): \(found.of(bird).count) nests") }
+// for bird in birds { print(f"{bird.name}: {found.of(bird).count} nests") }
 // ```
 
 import sql

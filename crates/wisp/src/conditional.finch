@@ -40,7 +40,7 @@ func isRead(_ req: Request) -> Bool { req.method() == .get || req.method() == .h
 // 128 bits of SHA-256: far more than chance collisions need, and someone who can
 // choose content cannot make two versions share a tag cheaply.
 func contentTag(_ body: [UInt8]) -> String {
-    "\"\(encoding.encodeBase64UrlNoPad(hash.sha256(body).prefix(16)))\""
+    f"\"{encoding.encodeBase64UrlNoPad(hash.sha256(body).prefix(16))}\""
 }
 
 // Turn a 200 into a 304 when the request says the client already holds it.

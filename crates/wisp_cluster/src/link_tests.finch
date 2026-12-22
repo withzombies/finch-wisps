@@ -55,7 +55,7 @@ func withPair(_ first: Station, _ second: Station, _ ports: (http.Server, http.S
     }
 }
 
-func addressOf(_ server: http.Server) -> String { "127.0.0.1:\(server.localPort())" }
+func addressOf(_ server: http.Server) -> String { f"127.0.0.1:{server.localPort()}" }
 
 @Test
 func linkedNodesShareEntriesAndNotices() {
@@ -169,7 +169,7 @@ func answerTo(_ greeting: String?, _ station: Station) -> String {
     let stop = tasks.Cancellation()
     return withScope { scope in
         scope.spawn { serve(server, station, stop) }
-        let outcome = websocket.connect("ws://\(addressOf(server))\(path)").map { socket in
+        let outcome = websocket.connect(f"ws://{addressOf(server)}{path}").map { socket in
             socket.use { channel in
                 if let greeting { _ = channel.send(greeting) }
                 let reply = tasks.withTimeout(milliseconds: 5000) { channel.receive() }
@@ -220,7 +220,7 @@ func aRecordedProofOpensNothing() {
     let hello = must(south.open().ok()).hello
     // Says the same hello each time, and proves it as `prove` says.
     let attempt = { (prove: (Exchange) -> Answer) -> Result<Answer, LinkError> in
-        websocket.connect("ws://\(addressOf(server))\(path)").mapError { e in LinkError.connection(e.description()) }.andThen { socket in
+        websocket.connect(f"ws://{addressOf(server)}{path}").mapError { e in LinkError.connection(e.description()) }.andThen { socket in
             socket.use { channel in
                 say(channel, hello, timeoutMs: 3000)?
                 let theirs: Hello = hear(channel, timeoutMs: 3000)?
@@ -268,7 +268,7 @@ func withTunnels(_ body: (Tunnel, Tunnel) -> Void) {
             }.build()
             if let router = router.ok() { _ = server.serve(router, until: stop) }
         }
-        _ = websocket.connect("ws://\(addressOf(server))\(path)").map { socket in
+        _ = websocket.connect(f"ws://{addressOf(server)}{path}").map { socket in
             socket.use { channel in body(ours.tunnel(channel, as: .dialer), theirs.tunnel(channel, as: .acceptor)) }
         }
         stop.cancel()
@@ -286,7 +286,7 @@ func whatIsSaidOnALinkCannotBeReadOrChanged() {
         // Nothing readable is on the wire.
         #expect(north.say("the plans", timeoutMs: 3000).isOk)
         guard case let .ok(.binary(sealed)) = south.channel.receive() else { return }
-        #expect(!sealed.map { byte in "\(byte)" }.join(",").contains("the plans".utf8.toArray().map { byte in "\(byte)" }.join(",")))
+        #expect(!sealed.map { byte in f"{byte}" }.join(",").contains("the plans".utf8.toArray().map { byte in f"{byte}" }.join(",")))
         let refused = { () -> Bool in heard(south) == .err(.refused("a message was changed on its way")) }
         // One bit changed, one message left out, one sent back to its sender.
         _ = north.channel.send(bytes: sealed.enumerated().map { pair in if pair.0 == 20 { pair.1 ^ 1 } else { pair.1 } })

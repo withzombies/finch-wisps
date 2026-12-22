@@ -455,7 +455,7 @@ func isPlace(_ edge: wisp_crdt.Edge) -> Bool {
     }
 }
 
-func noticeKey(_ peer: Peer) -> String { "\(peer.identity.site)/\(peer.connection)" }
+func noticeKey(_ peer: Peer) -> String { f"{peer.identity.site}/{peer.connection}" }
 
 func editId(_ saved: Saved) -> EditId { EditId(site: saved.operation.site, seq: saved.operation.seq) }
 

@@ -9,10 +9,10 @@ pub func start(_ name: String, in folder: String, framework: String) -> Result<[
     checkName(name)?
     let source = framework + "/crates/wisp_cli/starter"
     if !fs.exists(source + "/finch.toml") {
-        return .err(.usage("'\(framework)' is not a checkout of wisp. Name one with --framework"))
+        return .err(.usage(f"'{framework}' is not a checkout of wisp. Name one with --framework"))
     }
     let root = fs.canonicalize(framework).mapError { e in problem(framework, e) }?
-    if fs.exists(folder) { return .err(.failed("'\(folder)' exists already")) }
+    if fs.exists(folder) { return .err(.failed(f"'{folder}' exists already")) }
     fs.createDirAll(folder).mapError { e in problem(folder, e) }?
     var written: [String] = []
     for part in ["src", "public"] {
@@ -33,12 +33,12 @@ func write(_ folder: String, _ file: String, _ text: String) -> Result<String, F
     fs.writeString(folder + "/" + file, text).mapError { e in problem(file, e) }.map { _ in file }
 }
 
-func problem(_ what: String, _ error: fs.FsError) -> Failure { .failed("\(what): " + error.description()) }
+func problem(_ what: String, _ error: fs.FsError) -> Failure { .failed(f"{what}: " + error.description()) }
 
 func manifest(_ name: String, _ root: String) -> String {
     let safe = root.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")
-    let lines = ["html", "wisp", "wisp_cli", "wisp_orm", "wisp_queue"].map { each in "\(each) = { path = \"\(safe)/crates/\(each)\" }" }
-    return "[package]\nname = \"\(name)\"\nversion = \"0.1.0\"\n\n[dependencies]\n" + lines.join("\n") + "\n"
+    let lines = ["html", "wisp", "wisp_cli", "wisp_orm", "wisp_queue"].map { each in f"{each} = {{ path = \"{safe}/crates/{each}\" }}" }
+    return f"[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n" + lines.join("\n") + "\n"
 }
 
 // The name becomes that of a module, so it must not be a word of the language or
@@ -56,7 +56,7 @@ func checkName(_ name: String) -> Result<Void, Failure> {
         "where", "while"
     ]
     return if taken.contains(name) {
-        .err(.usage("'\(name)' means something else already"))
+        .err(.usage(f"'{name}' means something else already"))
     } else {
         .ok(())
     }

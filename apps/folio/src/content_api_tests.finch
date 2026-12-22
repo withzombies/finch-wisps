@@ -10,7 +10,7 @@ func picturesAreForReadersOfTheirDocument() {
     let lin = visitor(kernel, "lin")
     let id = made(ada)
     let other = made(ada)
-    let place = "/api/documents/\(id)/images"
+    let place = f"/api/documents/{id}/images"
     let sent = ada.send(http.Request.post(place).withBytes(png(30, 20)))
     #expect(sent.status == 201)
     let answer: Result<Uploaded, JsonError> = json.decode(sent.text().unwrapOr(""))
@@ -19,22 +19,22 @@ func picturesAreForReadersOfTheirDocument() {
         return
     }
     #expect(mark.width == 30 && mark.height == 20)
-    let shown = ada.get("\(place)/\(mark.hash)")
+    let shown = ada.get(f"{place}/{mark.hash}")
     #expect(shown.status == 200 && shown.body == png(30, 20))
     #expect(shown.headers.contentType() == .some("image/png") && shown.headers.get("X-Content-Type-Options") == .some("nosniff"))
     #expect((shown.headers.get("Content-Security-Policy") ?? "").contains("sandbox"))
     // Not in another document of the same person, nor for anyone else.
-    #expect(ada.get("/api/documents/\(other)/images/\(mark.hash)").status == 404)
-    #expect(lin.get("\(place)/\(mark.hash)").status == 404)
-    #expect(Browser(kernel: kernel, cookie: "").get("\(place)/\(mark.hash)").status == 401)
-    #expect(ada.get("\(place)/..%2f..%2fdb").status == 404)
+    #expect(ada.get(f"/api/documents/{other}/images/{mark.hash}").status == 404)
+    #expect(lin.get(f"{place}/{mark.hash}").status == 404)
+    #expect(Browser(kernel: kernel, cookie: "").get(f"{place}/{mark.hash}").status == 401)
+    #expect(ada.get(f"{place}/..%2f..%2fdb").status == 404)
     #expect(lin.send(http.Request.post(place).withBytes(png(30, 20))).status == 404)
 
-    #expect(ada.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"commenter"}}"#).status == 200)
-    #expect(lin.get("\(place)/\(mark.hash)").status == 200)
+    #expect(ada.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"commenter"}}"#).status == 200)
+    #expect(lin.get(f"{place}/{mark.hash}").status == 200)
     // Whoever may suggest may add a picture to do it with. A reader may not.
     #expect(lin.send(http.Request.post(place).withBytes(png(31, 20))).status == 201)
-    #expect(ada.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"viewer"}}"#).status == 200)
+    #expect(ada.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"viewer"}}"#).status == 200)
     #expect(lin.send(http.Request.post(place).withBytes(png(32, 20))).status == 403)
 
     for hostile in ["<svg onload='alert(1)'/>", "<html>", ""] {
@@ -57,12 +57,12 @@ func downloadsNeedPermission() {
     let lin = visitor(kernel, "lin")
     let id = made(ada)
     for (format, ending) in [("html", "html"), ("markdown", "md"), ("text", "txt"), ("docx", "docx")] {
-        let file = ada.get("/api/documents/\(id)/export/\(format)")
+        let file = ada.get(f"/api/documents/{id}/export/{format}")
         #expect(file.status == 200 && !file.body.isEmpty)
-        #expect((file.headers.get("Content-Disposition") ?? "").hasPrefix("attachment; filename=\"Plan.\(ending)\""))
-        #expect(lin.get("/api/documents/\(id)/export/\(format)").status == 404)
+        #expect((file.headers.get("Content-Disposition") ?? "").hasPrefix(f"attachment; filename=\"Plan.{ending}\""))
+        #expect(lin.get(f"/api/documents/{id}/export/{format}").status == 404)
     }
-    #expect(ada.get("/api/documents/\(id)/export/exe").status == 404)
+    #expect(ada.get(f"/api/documents/{id}/export/exe").status == 404)
 }
 
 func made(_ who: Browser) -> String {
@@ -80,7 +80,7 @@ func marksThatNoFileShowsCostNothing() {
     for index in 0..<many {
         let mark = wisp_crdt.Change.mark(
             id: wisp_crdt.CharId(counter: 2 * many + index + 1, site: "l"), from: .before(id: first.advanced(by: index)),
-            to: .after(id: first.advanced(by: 2 * many - index - 1)), name: "comment:\(index)", value: .some("on")
+            to: .after(id: first.advanced(by: 2 * many - index - 1)), name: f"comment:{index}", value: .some("on")
         )
         operations = operations.appending(wisp_crdt.Operation(site: "l", seq: index + 1, change: mark))
     }
@@ -114,8 +114,8 @@ func picturesAndDownloadsAreLimited() {
     }
     let ada = visitor(kernel, "ada")
     let id = made(ada)
-    for _ in 0..<120 { #expect(ada.get("/api/documents/\(id)/export/text").status == 200) }
-    #expect(ada.get("/api/documents/\(id)/export/text").status == 429)
+    for _ in 0..<120 { #expect(ada.get(f"/api/documents/{id}/export/text").status == 200) }
+    #expect(ada.get(f"/api/documents/{id}/export/text").status == 429)
 }
 
 @Test
@@ -127,13 +127,13 @@ func aDocumentAndAnHourHaveRoomForSoManyPictures() {
     }
     let (ada, lin) = (visitor(kernel, "ada"), visitor(kernel, "lin"))
     let (id, other) = (made(ada), made(ada))
-    #expect(ada.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"commenter"}}"#).status == 200)
+    #expect(ada.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"commenter"}}"#).status == 200)
     let adds = { (who: Browser, document: String, width: Int) -> Int in
-        who.send(http.Request.post("/api/documents/\(document)/images").withBytes(png(width, 1))).status
+        who.send(http.Request.post(f"/api/documents/{document}/images").withBytes(png(width, 1))).status
     }
     let fill = { (from: Int, to: Int) -> Bool in
         for number in from..<to {
-            if store.setFact(imageFact, "\(id)/" + hash.sha256Hex(words("\(number)")), .some("image/png 1x1 x")).isErr { return false }
+            if store.setFact(imageFact, f"{id}/" + hash.sha256Hex(words(f"{number}")), .some("image/png 1x1 x")).isErr { return false }
         }
         return true
     }
@@ -147,10 +147,10 @@ func aDocumentAndAnHourHaveRoomForSoManyPictures() {
     #expect(adds(ada, other, 3) == 201)
     // Ada sent three of her 200 for this hour, and the refused one counts too.
     for width in 4..<201 { #expect(adds(ada, other, width) == 201) }
-    let late = ada.send(http.Request.post("/api/documents/\(other)/images").withBytes(png(300, 1)))
+    let late = ada.send(http.Request.post(f"/api/documents/{other}/images").withBytes(png(300, 1)))
     #expect(late.status == 429 && late.headers.get("Retry-After").isSome)
     // It is an allowance for each person, and one that was lost costs nothing.
     #expect(adds(lin, id, 5) == 409)
-    #expect(store.setFact(imageFact, "\(other)/" + hash.sha256Hex(png(301, 1)), .some("image/png 301x1 x")).isOk)
+    #expect(store.setFact(imageFact, f"{other}/" + hash.sha256Hex(png(301, 1)), .some("image/png 301x1 x")).isOk)
     #expect(adds(ada, other, 301) == 201)
 }

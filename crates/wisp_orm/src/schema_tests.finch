@@ -91,7 +91,7 @@ func whatIsThrownAwayNeedsAnUndo() {
 // How many migrations a server made that starts with this database.
 func startUp(_ path: String) -> Int {
     let made = sqlite.openPool(path, maxConnections: 2).andThen { pool in Migrator.new(plan()).run(pool) }
-    if let error = made.err() { print("a server failed: \(error)") }
+    if let error = made.err() { print(f"a server failed: {error}") }
     return made.unwrapOr([]).count
 }
 

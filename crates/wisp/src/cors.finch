@@ -79,7 +79,7 @@ impl Cors {
         }
         for name in policy.headers.appending(contentsOf: policy.exposed) {
             if !http.isToken(name) {
-                return .err(SecurityConfigError(setting: "headers", problem: "'\(name)' is not a header name"))
+                return .err(SecurityConfigError(setting: "headers", problem: f"'{name}' is not a header name"))
             }
         }
         if policy.credentials && policy.exposed.contains("*") {
@@ -90,7 +90,7 @@ impl Cors {
         if !anyOrigin {
             for text in policy.origins {
                 guard let rule = parseOriginRule(text) else {
-                    return .err(SecurityConfigError(setting: "origins", problem: "'\(text)' is not an origin"))
+                    return .err(SecurityConfigError(setting: "origins", problem: f"'{text}' is not an origin"))
                 }
                 rules = rules.appending(rule)
             }
@@ -126,7 +126,7 @@ impl Cors {
         let methods = self.policy.methods.map { method in method.asString() }.join(", ")
         let aged = settingHeader(
             settingHeader(reply, "Access-Control-Allow-Methods", methods),
-            "Access-Control-Max-Age", "\(self.policy.maxAgeSeconds)"
+            "Access-Control-Max-Age", f"{self.policy.maxAgeSeconds}"
         )
         if !self.policy.headers.contains("*") {
             if self.policy.headers.isEmpty { return aged }

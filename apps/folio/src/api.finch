@@ -94,7 +94,7 @@ func api(_ routes: wisp.Routes, _ library: Library, _ store: Store, _ desk: Desk
             let id = store.createDocument(title: if title.isEmpty { "Untitled" } else { title }, owner: person)
                 .orAbort()?
             store.note(id, person, "created", title).orAbort()?
-            return wisp.created(Created(id: id), location: "/d/\(id)")
+            return wisp.created(Created(id: id), location: f"/d/{id}")
         }
         .get("/documents/{id}/sharing") { req in
             let (id, role) = allowed(req, store, .viewer)?

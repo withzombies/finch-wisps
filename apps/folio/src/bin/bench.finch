@@ -26,32 +26,32 @@ func main() -> Result<Void, String> {
     let writing = typed(options.int("operations"), burst: options.int("burst"), sites: sites)
     let log = writing.appending(contentsOf: overlapping(options.int("overlaps"), after: writing, sites[0]))
     let loaded = store.append(log, by: ada.id, to: id).mapError { e in f"cannot save: {e!r}" }?
-    print("/d/\(id) has \(log.count) operations")
+    print(f"/d/{id} has {log.count} operations")
 
     var began = folio.now()
     _ = store.load(id).mapError { e in f"cannot load: {e!r}" }?
-    print("read from the database in \(folio.now() - began) ms")
+    print(f"read from the database in {folio.now() - began} ms")
     began = folio.now()
     let history = folio.History(log: loaded, people: [:])
-    print("\(folio.revisions(history).count) revisions in \(folio.now() - began) ms")
+    print(f"{folio.revisions(history).count} revisions in {folio.now() - began} ms")
     began = folio.now()
     let chronicle = folio.Chronicle.of(loaded)
-    print("laid out in \(folio.now() - began) ms")
+    print(f"laid out in {folio.now() - began} ms")
     for part in [4, 2, 1] {
         began = folio.now()
         let version = versionOf(loaded.prefix(loaded.count / part))
         let base = versionOf(loaded.prefix(loaded.count / part - loaded.count / 10))
         let shown = chronicle.compare(version, with: .some(base), [:])
-        print("version at 1/\(part) compared in \(folio.now() - began) ms, \(shown.passages.count) passages")
+        print(f"version at 1/{part} compared in {folio.now() - began} ms, {shown.passages.count} passages")
     }
     if options.bool("open") {
         began = folio.now()
         let open = folio.Library.over(store).document(id).mapError { e in f"cannot open: {e!r}" }?
-        print("opened in \(folio.now() - began) ms, \(open.contents().utf8.count) bytes")
+        print(f"opened in {folio.now() - began} ms, {open.contents().utf8.count} bytes")
         began = folio.now()
         let runs = open.shown().runs.count
-        print("made ready to export in \(folio.now() - began) ms, \(runs) runs")
-        print("a commenter's letters took \(suggested(200, in: open, store, id, after: writing)?) ms for 200")
+        print(f"made ready to export in {folio.now() - began} ms, {runs} runs")
+        print(f"a commenter's letters took {suggested(200, in: open, store, id, after: writing)?} ms for 200")
     }
     return .ok(())
 }
@@ -67,7 +67,7 @@ func suggested(_ count: Int, in document: folio.Document, _ store: folio.Store, 
     if !document.join(peer, having: wisp_crdt.Version(seen: seen)) { return .err("cannot join") }
     let site = identity.site
     let first = log.count * 2 + 10_000
-    let name = "suggest-insert:\(site)-1"
+    let name = f"suggest-insert:{site}-1"
     let began = folio.now()
     for n in 0..<count {
         let place = wisp_crdt.CharId(counter: first + n * 2, site: site)
@@ -156,7 +156,7 @@ func overlapping(_ count: Int, after log: [wisp_crdt.Operation], _ site: String)
     for n in 0..<count {
         let from = wisp_crdt.Edge.before(id: wisp_crdt.CharId(counter: first + n, site: site))
         let to = wisp_crdt.Edge.after(id: wisp_crdt.CharId(counter: first + size - 1 - n, site: site))
-        for (name, value) in [("comment:\(n)", "on"), ("suggest-delete:\(site)-\(n)", "1")] {
+        for (name, value) in [(f"comment:{n}", "on"), (f"suggest-delete:{site}-{n}", "1")] {
             seq += 1
             more = more.appending(wisp_crdt.Operation(
                 site: site,

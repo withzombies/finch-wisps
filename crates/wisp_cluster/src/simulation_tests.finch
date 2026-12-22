@@ -36,7 +36,7 @@ func ledgersAgreeAfterAnything(_ seed: Int) {
         let kind = dice.roll(10)
         if step % 100 == 0 { alone = dice.roll(4) }
         if step < 500 && kind < 2 {
-            made = made.appending(ledgers[from].add("\(step)"))
+            made = made.appending(ledgers[from].add(f"{step}"))
         } else if kind < 6 {
             parcels = parcels.appending(.pull(from: from, to: to, version: ledgers[from].held()))
         } else if !parcels.isEmpty {

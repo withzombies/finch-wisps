@@ -155,7 +155,7 @@ impl<M: Model> Query<M> {
     // Leaving them out would change more rows than were asked for.
     func refuseLimits(_ what: String) -> Result<Void, sql.SqlError> {
         if self.plan.limit.isSome || self.plan.offset > 0 {
-            .err(.syntax("\(what) cannot have a limit"))
+            .err(.syntax(f"{what} cannot have a limit"))
         } else {
             .ok(())
         }

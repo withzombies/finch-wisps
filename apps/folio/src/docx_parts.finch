@@ -22,11 +22,11 @@ let docxClosing = """
 func docxContentTypes(remarks: Bool, notes: [NoteKind]) -> String {
     let main = "application/vnd.openxmlformats-officedocument.wordprocessingml"
     let more = if remarks {
-        "<Override PartName=\"/word/comments.xml\" ContentType=\"\(main).comments+xml\"/><Override PartName=\"/word/commentsExtended.xml\" ContentType=\"\(main).commentsExtended+xml\"/>"
+        f"<Override PartName=\"/word/comments.xml\" ContentType=\"{main}.comments+xml\"/><Override PartName=\"/word/commentsExtended.xml\" ContentType=\"{main}.commentsExtended+xml\"/>"
     } else {
         ""
     }
-    let noted = notes.map { kind in "<Override PartName=\"/word/\(kind.element)s.xml\" ContentType=\"\(main).\(kind.element)s+xml\"/>" }.join("")
+    let noted = notes.map { kind in f"<Override PartName=\"/word/{kind.element}s.xml\" ContentType=\"{main}.{kind.element}s+xml\"/>" }.join("")
     return docxPlainTypes.replacing("</Types>", with: more + noted + "</Types>")
 }
 
@@ -79,15 +79,15 @@ func docxNumbering(_ lists: Int) -> String {
     var bullets: [String] = []
     var numbers: [String] = []
     for level in 0..<9 {
-        let place = "<w:pPr><w:ind w:left=\"\((level + 1) * 500)\" w:hanging=\"360\"/></w:pPr>"
+        let place = f"<w:pPr><w:ind w:left=\"{(level + 1) * 500}\" w:hanging=\"360\"/></w:pPr>"
         let mark = if level == 0 { "•" } else { "◦" }
         let format = match level {
             case 1 => "lowerLetter"
             case 2 => "lowerRoman"
             case _ => "decimal"
         }
-        bullets = bullets.appending("<w:lvl w:ilvl=\"\(level)\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\(mark)\"/><w:lvlJc w:val=\"left\"/>\(place)</w:lvl>")
-        numbers = numbers.appending("<w:lvl w:ilvl=\"\(level)\"><w:start w:val=\"1\"/><w:numFmt w:val=\"\(format)\"/><w:lvlText w:val=\"%\(level + 1).\"/><w:lvlJc w:val=\"left\"/>\(place)</w:lvl>")
+        bullets = bullets.appending(f"<w:lvl w:ilvl=\"{level}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"{mark}\"/><w:lvlJc w:val=\"left\"/>{place}</w:lvl>")
+        numbers = numbers.appending(f"<w:lvl w:ilvl=\"{level}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{format}\"/><w:lvlText w:val=\"%{level + 1}.\"/><w:lvlJc w:val=\"left\"/>{place}</w:lvl>")
     }
     var parts = [
         xmlStart, "<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:abstractNum w:abstractNumId=\"1\"><w:multiLevelType w:val=\"hybridMultilevel\"/>",
@@ -95,25 +95,25 @@ func docxNumbering(_ lists: Int) -> String {
         numbers.join(""), "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>",
     ]
     for list in 0..<lists {
-        parts = parts.appending("<w:num w:numId=\"\(list + 2)\"><w:abstractNumId w:val=\"2\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"1\"/></w:lvlOverride></w:num>")
+        parts = parts.appending(f"<w:num w:numId=\"{list + 2}\"><w:abstractNumId w:val=\"2\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"1\"/></w:lvlOverride></w:num>")
     }
     return parts.appending("</w:numbering>").join("")
 }
 
 func docxProperties(_ title: String) -> String {
     let at = datetime.Instant.now().toRfc3339().prefix(19) + "Z"
-    return xmlStart + "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><dc:title>\(xmlText(title))</dc:title><dcterms:created xsi:type=\"dcterms:W3CDTF\">\(at)</dcterms:created></cp:coreProperties>"
+    return xmlStart + f"<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><dc:title>{xmlText(title)}</dc:title><dcterms:created xsi:type=\"dcterms:W3CDTF\">{at}</dcterms:created></cp:coreProperties>"
 }
 
 func docxDocumentRelations(links: [String], pictures hashes: [String], _ pictures: [String: Picture], remarks: Bool, notes: [NoteKind]) -> String {
     var parts = [
         xmlStart, "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
-        "<Relationship Id=\"rId1\" Type=\"\(officeRelations)/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId2\" Type=\"\(officeRelations)/numbering\" Target=\"numbering.xml\"/>",
+        f"<Relationship Id=\"rId1\" Type=\"{officeRelations}/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId2\" Type=\"{officeRelations}/numbering\" Target=\"numbering.xml\"/>",
     ]
     if remarks {
-        parts = parts.appending("<Relationship Id=\"rId3\" Type=\"\(officeRelations)/comments\" Target=\"comments.xml\"/><Relationship Id=\"rId4\" Type=\"http://schemas.microsoft.com/office/2011/relationships/commentsExtended\" Target=\"commentsExtended.xml\"/>")
+        parts = parts.appending(f"<Relationship Id=\"rId3\" Type=\"{officeRelations}/comments\" Target=\"comments.xml\"/><Relationship Id=\"rId4\" Type=\"http://schemas.microsoft.com/office/2011/relationships/commentsExtended\" Target=\"commentsExtended.xml\"/>")
     }
-    for kind in notes { parts = parts.appending("<Relationship Id=\"\(kind.element)s\" Type=\"\(officeRelations)/\(kind.element)s\" Target=\"\(kind.element)s.xml\"/>") }
+    for kind in notes { parts = parts.appending(f"<Relationship Id=\"{kind.element}s\" Type=\"{officeRelations}/{kind.element}s\" Target=\"{kind.element}s.xml\"/>") }
     return parts.appending(contentsOf: docxTargets(links: links, pictures: hashes, pictures))
         .appending("</Relationships>")
         .join("")
@@ -124,10 +124,10 @@ func docxTargets(links: [String], pictures hashes: [String], _ pictures: [String
     var parts: [String] = []
     for (index, hash) in hashes.enumerated() {
         guard let picture = pictures[hash] else { continue }
-        parts = parts.appending("<Relationship Id=\"picture\(index + 1)\" Type=\"\(officeRelations)/image\" Target=\"media/\(pictureName(hash, picture))\"/>")
+        parts = parts.appending(f"<Relationship Id=\"picture{index + 1}\" Type=\"{officeRelations}/image\" Target=\"media/{pictureName(hash, picture)}\"/>")
     }
     for (index, address) in links.enumerated() {
-        parts = parts.appending("<Relationship Id=\"link\(index + 1)\" Type=\"\(officeRelations)/hyperlink\" Target=\"\(xmlText(strictAddress(address)))\" TargetMode=\"External\"/>")
+        parts = parts.appending(f"<Relationship Id=\"link{index + 1}\" Type=\"{officeRelations}/hyperlink\" Target=\"{xmlText(strictAddress(address))}\" TargetMode=\"External\"/>")
     }
     return parts
 }
@@ -153,9 +153,9 @@ func strictAddress(_ address: String) -> String {
 /// A picture in the line of text. Sizes are in EMU, 9525 to the pixel.
 func docxDrawing(id: Int, relation: String, words: String, width: Int, height: Int) -> String {
     [
-        "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"\(width)\" cy=\"\(height)\"/><wp:docPr id=\"\(id)\" name=\"Picture \(id)\" descr=\"\(words)\"/>",
-        "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"\(id)\" name=\"Picture \(id)\" descr=\"\(words)\"/><pic:cNvPicPr/></pic:nvPicPr>",
-        "<pic:blipFill><a:blip r:embed=\"\(relation)\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>",
-        "<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"\(width)\" cy=\"\(height)\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>",
+        f"<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{width}\" cy=\"{height}\"/><wp:docPr id=\"{id}\" name=\"Picture {id}\" descr=\"{words}\"/>",
+        f"<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"Picture {id}\" descr=\"{words}\"/><pic:cNvPicPr/></pic:nvPicPr>",
+        f"<pic:blipFill><a:blip r:embed=\"{relation}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>",
+        f"<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{width}\" cy=\"{height}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>",
     ].join("")
 }

@@ -113,7 +113,7 @@ impl Room {
     }
 
     // The name of a suggestion by this person, as in "suggest-insert:<name>".
-    func named(_ peer: Peer, _ kind: String, _ number: Int = 1) -> String { "suggest-\(kind):\(peer.identity.site)-\(number)" }
+    func named(_ peer: Peer, _ kind: String, _ number: Int = 1) -> String { f"suggest-{kind}:{peer.identity.site}-{number}" }
 
     // Lin proposes a word after Ada's third letter. Answers with its first id.
     func proposes(_ text: String) -> Int {
@@ -133,7 +133,7 @@ impl Room {
         self.drawn().runs.map { run in
             let names = run.attributes.keys().map { name in name.split(separator: ":")[0] }.sorted()
                 .join(" ")
-            return if names.isEmpty { run.text } else { "\(run.text)[\(names)]" }
+            return if names.isEmpty { run.text } else { f"{run.text}[{names}]" }
         }
     }
 }
@@ -154,7 +154,7 @@ func aCommenterMaySuggestAndWithdraw() {
     #expect(desk.sends(desk.lin, [desk.cut(desk.lin, first + 1, 2)]).isOk)
     #expect(desk.sends(desk.lin, [
         desk.cut(desk.lin, first, 4), desk.over(desk.ada, 5, 7, desk.named(desk.lin, "delete"), nil), desk.over(desk.ada, 9, 13, desk.named(desk.lin, "format"), nil),
-        .put("suggestion/\(desk.lin.identity.site)-1/decision", .some("withdrawn"))
+        .put(f"suggestion/{desk.lin.identity.site}-1/decision", .some("withdrawn"))
     ]).isOk)
     #expect(desk.shape() == ["one two three"])
 }
@@ -189,7 +189,7 @@ func textMustArriveWithItsMark() {
     #expect(desk.refuses([word, desk.over(desk.lin, n, n + 2, mine, .some("1")), desk.over(desk.ada, 1, 3, mine, .some("1"))]))
     // The same text claimed twice, or by something that is not a suggestion.
     #expect(desk.refuses([word, desk.over(desk.lin, n, n + 2, mine, .some("1")), desk.over(desk.lin, n, n + 2, desk.named(desk.lin, "insert", 2), .some("1"))]))
-    for name in ["suggest-insert:", "suggest-insert:x", "suggest-insert:\(desk.lin.identity.site)", "suggest-insert:\(desk.lin.identity.site)-1:x", "suggest-other:\(desk.lin.identity.site)-1", "suggest-delete:\(desk.lin.identity.site)-1", "comment:t"] {
+    for name in ["suggest-insert:", "suggest-insert:x", f"suggest-insert:{desk.lin.identity.site}", f"suggest-insert:{desk.lin.identity.site}-1:x", f"suggest-other:{desk.lin.identity.site}-1", f"suggest-delete:{desk.lin.identity.site}-1", "comment:t"] {
         #expect(desk.refuses([word, desk.over(desk.lin, n, n + 2, name, .some("1"))]))
     }
     for value in ["", "on", "-1", "1e3", "1234567890123456"] {
@@ -226,9 +226,9 @@ func aSuggestionBelongsToItsAuthor() {
     #expect(desk.refuses([desk.over(desk.ada, n, n + 2, desk.named(desk.lin, "insert"), .some("1"))]))
     #expect(desk.refuses([desk.cut(desk.ada, n, 3)]))
     let site = desk.ada.identity.site
-    for value in ["accepted", "rejected", "withdrawn"] { #expect(desk.refuses([.put("suggestion/\(site)-1/decision", .some(value))])) }
-    #expect(desk.refuses([.put("suggestion/\(site)-1/reply/\(site)/1", .some("forged"))]))
-    #expect(desk.sends(desk.lin, [.put("suggestion/\(site)-1/reply/\(desk.lin.identity.site)/1", .some("why?"))]).isOk)
+    for value in ["accepted", "rejected", "withdrawn"] { #expect(desk.refuses([.put(f"suggestion/{site}-1/decision", .some(value))])) }
+    #expect(desk.refuses([.put(f"suggestion/{site}-1/reply/{site}/1", .some("forged"))]))
+    #expect(desk.sends(desk.lin, [.put(f"suggestion/{site}-1/reply/{desk.lin.identity.site}/1", .some("why?"))]).isOk)
     #expect(desk.shape() == ["one[suggest-delete suggest-format]", "new[suggest-insert]", " two three"])
 }
 
@@ -263,7 +263,7 @@ func acceptedTextIsOutOfReach() {
     let first = desk.proposes("abcd")
     let mine = desk.named(desk.lin, "insert")
     #expect(desk.refuses([desk.over(desk.lin, first, first + 3, mine, nil)]))
-    #expect(desk.refuses([.put("suggestion/\(desk.lin.identity.site)-1/decision", .some("accepted"))]))
+    #expect(desk.refuses([.put(f"suggestion/{desk.lin.identity.site}-1/decision", .some("accepted"))]))
     #expect(desk.accepts(first, first + 1))
     #expect(desk.shape() == ["oneab", "cd[suggest-insert]", " two three"])
     #expect(desk.refuses([desk.cut(desk.lin, first, 1)]))

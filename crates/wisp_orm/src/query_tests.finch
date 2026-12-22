@@ -34,7 +34,7 @@ func aviary(_ test: (sqlite.SqliteDb) -> Result<Void, sql.SqlError>) {
 
 func flock(_ count: Int) -> [Bird] {
     var birds: [Bird] = []
-    for n in 0..<count { birds = birds.appending(Bird(commonName: "b\(n)")) }
+    for n in 0..<count { birds = birds.appending(Bird(commonName: f"b{n}")) }
     return birds
 }
 
@@ -208,9 +208,9 @@ func eachDatabaseGetsItsOwnWords() {
         .sorted(by: "id", descending: true)
         .skipping(5)
     let columns = #""id", "common_name", "is_wild", "weight", "songs", "plumage""#
-    #expect(query.text(.postgres) == .ok(#"SELECT \#(columns) FROM "birds" WHERE "birds"."id" = ? ORDER BY "birds"."id" DESC OFFSET 5"#))
+    #expect(query.text(.postgres) == .ok("SELECT " + columns + #" FROM "birds" WHERE "birds"."id" = ? ORDER BY "birds"."id" DESC OFFSET 5"#))
     let quoted = columns.replacing("\"", with: "`")
-    #expect(query.text(.mysql) == .ok("SELECT \(quoted) FROM `birds` WHERE `birds`.`id` = ? ORDER BY `birds`.`id` DESC LIMIT 9223372036854775807 OFFSET 5"))
+    #expect(query.text(.mysql) == .ok(f"SELECT {quoted} FROM `birds` WHERE `birds`.`id` = ? ORDER BY `birds`.`id` DESC LIMIT 9223372036854775807 OFFSET 5"))
 }
 
 @Test

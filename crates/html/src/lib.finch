@@ -5,7 +5,7 @@
 // func birdCard(_ bird: Bird) -> html.Html {
 //     html.article([
 //         html.h2(bird.name),
-//         html.a("Read more").href("/birds/\(bird.id)")
+//         html.a("Read more").href(f"/birds/{bird.id}")
 //     ]).classes("card")
 // }
 //

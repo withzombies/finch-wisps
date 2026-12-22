@@ -97,14 +97,14 @@ impl Migrator {
         let batch = latest(states)
         for name in states.keys() {
             if states[name] == .some(batch) && !self.migrations.contains(where: { each in each.name == name }) {
-                return .err(.syntax("\(name) is not a migration of this program"))
+                return .err(.syntax(f"{name} is not a migration of this program"))
             }
         }
         var plan: [(Migration, [Step])] = []
         for migration in self.migrations.reversed() {
             if states[migration.name] != .some(batch) { continue }
             guard let steps = migration.reversed() else {
-                return .err(.syntax("\(migration.name) cannot be taken back, because it does not say how"))
+                return .err(.syntax(f"{migration.name} cannot be taken back, because it does not say how"))
             }
             plan = plan.appending((migration, steps))
         }
@@ -135,7 +135,7 @@ impl Migrator {
     func checkNames() -> Result<Void, sql.SqlError> {
         var seen: [String: Bool] = [:]
         for migration in self.migrations {
-            if seen[migration.name].isSome { return .err(.syntax("two migrations are called \(migration.name)")) }
+            if seen[migration.name].isSome { return .err(.syntax(f"two migrations are called {migration.name}")) }
             seen[migration.name] = true
         }
         return .ok(())
@@ -195,11 +195,11 @@ func alone<DB: sql.SqlExecutor, T>(_ db: DB, _ body: (DB) -> Result<T, sql.SqlEr
     // The name is for the whole server, which may have many databases.
     let name = "CONCAT('wisp_migrations.', LEFT(DATABASE(), 40))"
     return db.pinned { db in
-        let lock = db.query("SELECT GET_LOCK(\(name), 300)", params: [])?
+        let lock = db.query(f"SELECT GET_LOCK({name}, 300)", params: [])?
         if lock.rows.first?.values != .some([.int(1)]) { return .err(.transaction("another server is still migrating")) }
         let result = body(db)
         // Without this the connection would keep it in the pool.
-        let freed = db.query("SELECT RELEASE_LOCK(\(name))", params: [])
+        let freed = db.query(f"SELECT RELEASE_LOCK({name})", params: [])
         if result.isOk, let error = freed.err() { return .err(error) }
         return result
     }

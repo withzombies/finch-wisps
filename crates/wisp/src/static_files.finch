@@ -135,7 +135,7 @@ impl Middleware for StaticFiles {
                     case let .found(data) => { return serveFile(req, name, data) }
                     case .missing => { return next.call(req) }
                     case .refused => { return .err(Abort.notFound("file")) }
-                    case .tooLarge => { return .err(Abort.internal("\(name) is over the size limit for static files")) }
+                    case .tooLarge => { return .err(Abort.internal(f"{name} is over the size limit for static files")) }
                 }
             }
         }
@@ -163,11 +163,11 @@ func serveFile(_ req: Request, _ name: String, _ data: [UInt8]) -> Reply {
     match parseByteRange(header, size: data.count) {
         case .whole => { return .ok(whole) }
         case .outside => {
-            return .err(Abort.status(416, "the file has \(data.count) bytes")
-                    .withHeader("Content-Range", "bytes */\(data.count)"))
+            return .err(Abort.status(416, f"the file has {data.count} bytes")
+                    .withHeader("Content-Range", f"bytes */{data.count}"))
         }
         case let .part(first, last) => {
-            return .ok(whole.withHeader("Content-Range", "bytes \(first)-\(last)/\(data.count)")
+            return .ok(whole.withHeader("Content-Range", f"bytes {first}-{last}/{data.count}")
                     .copy(status: 206, body: data.slice(first..<(last + 1))))
         }
     }

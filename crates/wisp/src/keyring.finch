@@ -22,7 +22,7 @@ pub enum KeyError: Equatable, Debug {
 impl Display for KeyError {
     func description() -> String {
         match self {
-            case let .tooShort(count) => "a key needs at least 32 bytes, but this one has \(count)"
+            case let .tooShort(count) => f"a key needs at least 32 bytes, but this one has {count}"
             case .malformed => "a key must be written in base64"
             case let .crypto(error) => error.description()
         }

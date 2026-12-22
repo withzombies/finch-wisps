@@ -237,7 +237,7 @@ func typeName(_ kind: Kind, _ dialect: sql.SqlDialect) -> String {
         case (.text, .mysql) => "LONGTEXT"
         case (.text, _) => "TEXT"
         case (.string(_), .sqlite) => "TEXT"
-        case (.string(let size), _) => "VARCHAR(\(size))"
+        case (.string(let size), _) => f"VARCHAR({size})"
         case (.bytes, .sqlite) => "BLOB"
         case (.bytes, .postgres) => "BYTEA"
         case (.bytes, .mysql) => "LONGBLOB"

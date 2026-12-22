@@ -31,7 +31,7 @@ impl Content for String {
 }
 
 impl Content for Int {
-    func html() -> Html { .text("\(self)") }
+    func html() -> Html { .text(f"{self}") }
 }
 
 impl Content for [Html] {

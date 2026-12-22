@@ -65,7 +65,7 @@ impl Message {
             "To: " + self.to.map { each in each.rendered() }.join(",\r\n "),
             "Subject: " + headerText(oneLine(self.subject, maxScalars: 300)),
             "Date: " + mailDate(stamp.at),
-            "Message-ID: <\(stamp.id)@\(self.from.domain())>",
+            f"Message-ID: <{stamp.id}@{self.from.domain()}>",
             "MIME-Version: 1.0",
         ]
         if let address = self.replyTo { headers = headers.appending("Reply-To: " + address.rendered()) }
@@ -74,7 +74,7 @@ impl Message {
         guard let html = self.html else { return .ok(top + bodyPart(self.text, type: "text/plain")) }
         // Readers show the last part they understand.
         let edge = "--" + stamp.boundary
-        return .ok(top + "Content-Type: multipart/alternative;\r\n boundary=\"\(stamp.boundary)\"\r\n\r\n" +
+        return .ok(top + f"Content-Type: multipart/alternative;\r\n boundary=\"{stamp.boundary}\"\r\n\r\n" +
             edge + "\r\n" + bodyPart(self.text, type: "text/plain") +
             edge + "\r\n" + bodyPart(html, type: "text/html") + edge + "--\r\n")
     }

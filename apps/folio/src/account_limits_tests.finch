@@ -7,7 +7,7 @@ func age(_ site: Site, _ kind: String) {
         guard let value = fact.value, let parts = strings.splitOnce(value, separator: "\"expires\":") else { continue }
         let digits = parts.1.prefix(13)
         #expect(strings.parseInt(digits).unwrapOr(0) > now())
-        let old = parts.0 + "\"expires\":\(now() - 1)" + parts.1.dropFirst(13)
+        let old = parts.0 + f"\"expires\":{now() - 1}" + parts.1.dropFirst(13)
         #expect(site.store.setFact(kind, fact.key, .some(old)).isOk)
     }
 }
@@ -18,7 +18,7 @@ func oldLinksDoNotWork() {
         let ada = site.confirmed("ada", "ada@example.com")
         let id = newDocument(ada, "x")
         #expect(ada.post("/api/account/email", form(["address": "new@example.com", "password": "correct horse"])).status == 200)
-        #expect(ada.post("/api/documents/\(id)/invitations", inviteForm("lin@example.com", "viewer")).status == 200)
+        #expect(ada.post(f"/api/documents/{id}/invitations", inviteForm("lin@example.com", "viewer")).status == 200)
         let confirm = form(["token": tokenIn(site.letter(to: "new@example.com", count: 1))])
         let invite = form(["token": tokenIn(site.letter(to: "lin@example.com", count: 1))])
         let reset = form(["token": resetToken(site, "ada@example.com", letters: 2), "password": "a new password"])
@@ -108,8 +108,8 @@ func anAcceptedInvitationCountsInAnOpenDocument() {
         let ada = visitor(site.kernel, "ada")
         let lin = visitor(site.kernel, "lin")
         let id = newDocument(ada, "x")
-        #expect(ada.put("/api/documents/\(id)/link", #"{"role":{"case":"viewer"}}"#).status == 200)
-        #expect(ada.post("/api/documents/\(id)/invitations", inviteForm("lin@example.com", "editor")).status == 200)
+        #expect(ada.put(f"/api/documents/{id}/link", #"{"role":{"case":"viewer"}}"#).status == 200)
+        #expect(ada.post(f"/api/documents/{id}/invitations", inviteForm("lin@example.com", "editor")).status == 200)
         let token = form(["token": tokenIn(site.letter(to: "lin@example.com", count: 1))])
         guard let document = site.library.document(id).ok(), let peer = seat(site, "lin", in: document) else {
             #expect(false)
@@ -125,7 +125,7 @@ func anAcceptedInvitationCountsInAnOpenDocument() {
 func lettersAndLinksAreLimitedForEachClient() {
     behindProxy { site in
         let ask = { (address: String, n: Int) in
-            from(address, site, "/api/password/forgot", ["address": "nobody\(n)@example.com"])
+            from(address, site, "/api/password/forgot", ["address": f"nobody{n}@example.com"])
         }
         for n in 0..<40 { #expect(ask("203.0.113.9", n) == 204) }
         #expect(ask("203.0.113.9", 41) == 429 && ask("198.51.100.7", 41) == 204)
@@ -146,7 +146,7 @@ func aDocumentHasAFixedNumberOfOpenInvitations() {
     let ada = person(store, "ada")
     let id = store.createDocument(title: "x", owner: ada).unwrapOr("")
     let registrar = Registrar.over(store)
-    let invite = { (n: Int) in registrar.invite("guest\(n)@example.com", to: id, as: .viewer, by: ada).unwrapOr(false) }
+    let invite = { (n: Int) in registrar.invite(f"guest{n}@example.com", to: id, as: .viewer, by: ada).unwrapOr(false) }
     for n in 0..<maxInvitations { #expect(invite(n)) }
     #expect(!invite(maxInvitations) && invite(3))
     #expect(registrar.invitations(to: id).map { all in all.count } == .ok(maxInvitations))

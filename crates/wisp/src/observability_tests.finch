@@ -120,18 +120,18 @@ func metricsAreLabelledByPattern() {
         return
     }
     withScope { scope in
-        for n in 0..<50 { scope.spawn { _ = kernel.handle(http.Request.get("/birds/\(n)")) } }
+        for n in 0..<50 { scope.spawn { _ = kernel.handle(http.Request.get(f"/birds/{n}")) } }
     }
     _ = kernel.handle(http.Request.get("/nowhere/1"))
     _ = kernel.handle(http.Request.get("/nowhere/2"))
     let page = metrics.render()
     let bird = "method=\"GET\",route=\"/birds/{id}\""
-    #expect(page.contains("http_requests_total{\(bird),status=\"200\"} 50\n"))
+    #expect(page.contains(f"http_requests_total{{{bird},status=\"200\"}} 50\n"))
     #expect(page.contains("http_requests_total{method=\"GET\",route=\"unmatched\",status=\"404\"} 2\n"))
-    #expect(page.contains("http_request_duration_seconds_bucket{\(bird),le=\"30.000\"} 50\n"))
-    #expect(page.contains("http_request_duration_seconds_bucket{\(bird),le=\"60.000\"} 50\n"))
-    #expect(page.contains("http_request_duration_seconds_bucket{\(bird),le=\"+Inf\"} 50\n"))
-    #expect(page.contains("http_request_duration_seconds_count{\(bird)} 50\n"))
+    #expect(page.contains(f"http_request_duration_seconds_bucket{{{bird},le=\"30.000\"}} 50\n"))
+    #expect(page.contains(f"http_request_duration_seconds_bucket{{{bird},le=\"60.000\"}} 50\n"))
+    #expect(page.contains(f"http_request_duration_seconds_bucket{{{bird},le=\"+Inf\"}} 50\n"))
+    #expect(page.contains(f"http_request_duration_seconds_count{{{bird}}} 50\n"))
     #expect(page.contains("http_requests_in_flight 0\n") && !page.contains("/nowhere"))
     #expect(labelValue("a\"\\\n") == "a\\\"\\\\\\n")
 }

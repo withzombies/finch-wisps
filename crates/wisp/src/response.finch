@@ -48,11 +48,11 @@ pub struct Cookie: Equatable, Debug {
 
 impl Cookie {
     pub func headerValue() -> String {
-        var parts = ["\(self.name)=\(encoding.percentEncode(self.value))", "Path=\(self.path)"]
-        if let age = self.maxAgeSeconds { parts = parts.appending("Max-Age=\(age)") }
+        var parts = [f"{self.name}={encoding.percentEncode(self.value)}", f"Path={self.path}"]
+        if let age = self.maxAgeSeconds { parts = parts.appending(f"Max-Age={age}") }
         if self.httpOnly { parts = parts.appending("HttpOnly") }
         if self.secure { parts = parts.appending("Secure") }
-        parts = parts.appending("SameSite=\(self.sameSite)")
+        parts = parts.appending(f"SameSite={self.sameSite}")
         return parts.join("; ")
     }
 

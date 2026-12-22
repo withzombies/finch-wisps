@@ -190,7 +190,7 @@ impl Store {
     pub func note(_ document: String, _ person: Person, _ kind: String, _ detail: String) -> Result<Void, StoreError> {
         let event = EventRecord(account: person.id, kind: kind, detail: detail, at: self.now())
         let unique = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
-        return self.write { db in self.put(db, "event", "\(document)/\(unique)", .some(encoded(event)?)) }
+        return self.write { db in self.put(db, "event", f"{document}/{unique}", .some(encoded(event)?)) }
     }
 
     func events(of document: String) -> Result<[Event], StoreError> {
@@ -237,4 +237,4 @@ func keepEdit(_ db: sqlite.SqlitePool, _ saved: Saved, in document: String) -> R
     return .ok(())
 }
 
-func identityData(_ site: String, _ person: Person) -> [UInt8] { "\(site) \(person.id)".utf8.toArray() }
+func identityData(_ site: String, _ person: Person) -> [UInt8] { f"{site} {person.id}".utf8.toArray() }

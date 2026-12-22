@@ -15,7 +15,7 @@ func whoeverAcceptsGetsTheRole() {
     Site.open { site in
         let ada = visitor(site.kernel, "ada")
         let id = newDocument(ada, "Plans for spring")
-        let place = "/api/documents/\(id)/invitations"
+        let place = f"/api/documents/{id}/invitations"
         let lin = visitor(site.kernel, "lin")
         #expect(lin.post(place, inviteForm("x@example.com", "editor")).status == 404)
         #expect(ada.post(place, inviteForm("lin@example.com", "owner")).status == 400)
@@ -30,14 +30,14 @@ func whoeverAcceptsGetsTheRole() {
         #expect(body(stranger.post("/api/invitations/look", token)).contains("Plans for spring"))
         #expect(stranger.post("/api/invitations/accept", token).status == 401)
         #expect(ada.post("/api/invitations/accept", token).status == 200)
-        #expect(lin.get("/api/documents/\(id)/sharing").status == 404)
+        #expect(lin.get(f"/api/documents/{id}/sharing").status == 404)
         #expect(lin.post("/api/invitations/accept", token).status == 200)
         #expect(site.store.role(of: person(site.store, "lin", in: site), in: id) == .ok(.some(.commenter)))
         #expect(visitor(site.kernel, "eve").post("/api/invitations/accept", token).status == 410)
         #expect(body(ada.get(place)) == "[]")
         // People in the document learn who joined, and not by what address.
         #expect(lin.get(place).status == 403)
-        let activity = body(lin.get("/api/documents/\(id)/activity"))
+        let activity = body(lin.get(f"/api/documents/{id}/activity"))
         #expect(activity.contains("shared") && !activity.contains("example.com"))
     }
 }
@@ -51,7 +51,7 @@ func invitationsCanBeWithdrawnAndReplaced() {
     Site.open { site in
         let ada = visitor(site.kernel, "ada")
         let id = newDocument(ada, "x")
-        let place = "/api/documents/\(id)/invitations"
+        let place = f"/api/documents/{id}/invitations"
         #expect(ada.post(place, inviteForm("lin@example.com", "editor")).status == 200)
         let first = form(["token": tokenIn(site.letter(to: "lin@example.com", count: 1))])
         #expect(ada.post(place, inviteForm("lin@example.com", "viewer")).status == 200)
@@ -63,11 +63,11 @@ func invitationsCanBeWithdrawnAndReplaced() {
         #expect(one.count == 1 && one.first?.role == .some(.viewer))
         let other = newDocument(lin, "y")
         #expect(lin.send(http.Request.new(.delete, place + "/" + (one.first?.id ?? ""))).status == 404)
-        #expect(lin.send(http.Request.new(.delete, "/api/documents/\(other)/invitations/" + (one.first?.id ?? ""))).status == 200)
+        #expect(lin.send(http.Request.new(.delete, f"/api/documents/{other}/invitations/" + (one.first?.id ?? ""))).status == 200)
         #expect(lin.post("/api/invitations/look", second).status == 200)
         #expect(ada.send(http.Request.new(.delete, place + "/" + (one.first?.id ?? ""))).status == 200)
         #expect(lin.post("/api/invitations/accept", second).status == 410)
-        for bad in ["", ".", "..", "a.b.c", "\(id).x.", "x".repeating(500)] {
+        for bad in ["", ".", "..", "a.b.c", f"{id}.x.", "x".repeating(500)] {
             #expect(lin.post("/api/invitations/look", form(["token": bad])).status == 410)
         }
     }
@@ -79,8 +79,8 @@ func acceptingNeverTakesARoleAway() {
         let ada = visitor(site.kernel, "ada")
         let lin = visitor(site.kernel, "lin")
         let id = newDocument(ada, "x")
-        #expect(ada.put("/api/documents/\(id)/sharing", #"{"name":"lin","role":{"case":"editor"}}"#).status == 200)
-        #expect(ada.post("/api/documents/\(id)/invitations", inviteForm("lin@example.com", "viewer")).status == 200)
+        #expect(ada.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"editor"}}"#).status == 200)
+        #expect(ada.post(f"/api/documents/{id}/invitations", inviteForm("lin@example.com", "viewer")).status == 200)
         let token = form(["token": tokenIn(site.letter(to: "lin@example.com", count: 1))])
         #expect(lin.post("/api/invitations/accept", token).status == 200)
         #expect(site.store.role(of: person(site.store, "lin", in: site), in: id) == .ok(.some(.editor)))
@@ -94,7 +94,7 @@ func lettersCannotCarryAStrangersLink() {
     Site.open { site in
         let eve = visitor(site.kernel, "www.evil.example")
         let id = newDocument(eve, "Your account is locked, see evil.example/<b>")
-        #expect(eve.post("/api/documents/\(id)/invitations", inviteForm("ada@example.com", "viewer")).status == 200)
+        #expect(eve.post(f"/api/documents/{id}/invitations", inviteForm("ada@example.com", "viewer")).status == 200)
         let letter = site.letter(to: "ada@example.com", count: 1)
         #expect(letter.contains("Someone invites you to read a document in Folio") && !letter.contains("evil"))
     }

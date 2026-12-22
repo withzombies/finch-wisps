@@ -41,9 +41,9 @@ impl DocxRemarks {
             var close = ""
             var marks = ""
             for _ in remark.messages {
-                open += "<w:commentRangeStart w:id=\"\(id)\"/>"
-                close += "<w:commentRangeEnd w:id=\"\(id)\"/>"
-                marks += "<w:r><w:commentReference w:id=\"\(id)\"/></w:r>"
+                open += f"<w:commentRangeStart w:id=\"{id}\"/>"
+                close += f"<w:commentRangeEnd w:id=\"{id}\"/>"
+                marks += f"<w:r><w:commentReference w:id=\"{id}\"/></w:r>"
                 id += 1
             }
             let name = commentPrefix + remark.thread
@@ -108,33 +108,33 @@ func remarksHeft(_ remarks: [Remark]) -> Int {
 /// Nothing at all when there are no comments.
 func docxRemarkFiles(_ remarks: [Remark]) -> [(String, String)] {
     if remarks.isEmpty { return [] }
-    var words = [xmlStart, "<w:comments xmlns:w=\"\(wordSpace)\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\">"]
+    var words = [xmlStart, f"<w:comments xmlns:w=\"{wordSpace}\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\">"]
     var states = [xmlStart, "<w15:commentsEx xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\">"]
     var id = 0
     for remark in remarks {
         let parent = id
         for said in remark.messages {
             let name = xmlText(said.by.replacing("\n", with: " "))
-            words = words.appending("<w:comment w:id=\"\(id)\" w:author=\"\(name)\" w:date=\"\(wordDate(said.at))\" w:initials=\"\(xmlText(initials(said.by)))\">")
+            words = words.appending(f"<w:comment w:id=\"{id}\" w:author=\"{name}\" w:date=\"{wordDate(said.at)}\" w:initials=\"{xmlText(initials(said.by))}\">")
             let lines = said.text.split(separator: "\n")
             for (index, line) in lines.enumerated() {
                 // The last paragraph is what the other file knows it by.
                 let mark = if index == lines.count - 1 {
-                    " w14:paraId=\"\(paragraphName(id))\""
+                    f" w14:paraId=\"{paragraphName(id)}\""
                 } else {
                     ""
                 }
                 let pieces = line.split(separator: "\t").map { piece in "<w:t xml:space=\"preserve\">" + xmlText(piece) + "</w:t>" }
-                words = words.appending("<w:p\(mark)><w:r>" + pieces.join("<w:tab/>") + "</w:r></w:p>")
+                words = words.appending(f"<w:p{mark}><w:r>" + pieces.join("<w:tab/>") + "</w:r></w:p>")
             }
             words = words.appending("</w:comment>")
             let answers = if id == parent {
                 ""
             } else {
-                " w15:paraIdParent=\"\(paragraphName(parent))\""
+                f" w15:paraIdParent=\"{paragraphName(parent)}\""
             }
             let done = if remark.resolved { "1" } else { "0" }
-            states = states.appending("<w15:commentEx w15:paraId=\"\(paragraphName(id))\"\(answers) w15:done=\"\(done)\"/>")
+            states = states.appending(f"<w15:commentEx w15:paraId=\"{paragraphName(id)}\"{answers} w15:done=\"{done}\"/>")
             id += 1
         }
     }

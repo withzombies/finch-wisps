@@ -42,7 +42,7 @@ func htmlNotes(_ draft: Draft) -> html.Html {
 }
 
 // What a note is called in addresses. Our own import tells the kinds apart by it.
-func anchor(_ number: NoteNumber) -> String { (if number.atEnd { "endnote-" } else { "note-" }) + "\(number.count)" }
+func anchor(_ number: NoteNumber) -> String { (if number.atEnd { "endnote-" } else { "note-" }) + f"{number.count}" }
 
 func noteList(_ title: String, _ notes: [WrittenNote], _ pictures: [String: Picture]) -> html.Html {
     if notes.isEmpty { return html.nothing() }
@@ -220,10 +220,10 @@ func htmlParagraphs(_ paragraphs: [Paragraph], _ pictures: [String: Picture]) ->
 func styled(_ element: html.Html, _ paragraph: Paragraph, indents: Bool) -> html.Html {
     var rules: [String] = []
     if let align = paragraph.style["align"], ["center", "right", "justify"].contains(align) {
-        rules = rules.appending("text-align: \(align)")
+        rules = rules.appending(f"text-align: {align}")
     }
     let level = indentLevel(paragraph.style)
-    if indents && level > 0 { rules = rules.appending("margin-left: \(level * 2)em") }
+    if indents && level > 0 { rules = rules.appending(f"margin-left: {level * 2}em") }
     let directed = element.attr("dir", "auto")
     return if rules.isEmpty { directed } else { directed.attr("style", rules.join("; ")) }
 }
@@ -237,10 +237,10 @@ func htmlInline(_ content: [Inline], _ pictures: [String: Picture]) -> html.Html
                     return wrapped(html.text(printable(imageWords(attributes))), attributes)
                 }
                 let (width, height) = drawnSize(picture.shape, attributes, limit: 1600)
-                let source = "data:\(picture.shape.format.contentType());base64,\(encoding.encodeBase64(picture.data))"
+                let source = f"data:{picture.shape.format.contentType()};base64,{encoding.encodeBase64(picture.data)}"
                 let image = html.img(source, alt: printable(attributes["alt"] ?? ""))
-                    .attr("width", "\(width)")
-                    .attr("height", "\(height)")
+                    .attr("width", f"{width}")
+                    .attr("height", f"{height}")
                 return wrapped(image, attributes)
             }
             case let .note(number, _) => html.element("sup", html.a(html.text(number.text())).href("#" + anchor(number))

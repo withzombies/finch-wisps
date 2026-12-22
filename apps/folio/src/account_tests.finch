@@ -203,7 +203,7 @@ func lettersAndLinksAreLimited() {
         #expect(ask("Nobody@example.com") == 429 && ask("somebody@example.com") == 204)
         let person = visitor(site.kernel, "ada")
         for n in 0..<30 {
-            #expect(person.post("/api/account/email", form(["address": "a\(n)@example.com", "password": "correct horse"])).status == 200)
+            #expect(person.post("/api/account/email", form(["address": f"a{n}@example.com", "password": "correct horse"])).status == 200)
         }
         #expect(person.post("/api/account/email", form(["address": "z@example.com", "password": "correct horse"])).status == 429)
         let huge = form(["address": "x".repeating(20_000) + "@example.com"])

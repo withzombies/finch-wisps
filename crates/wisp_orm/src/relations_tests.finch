@@ -101,6 +101,6 @@ func longListsAreLoadedInBatches() {
 
 func crowd(_ count: Int) -> [Person] {
     var people: [Person] = []
-    for n in 0..<count { people = people.appending(Person(name: "p\(n)")) }
+    for n in 0..<count { people = people.appending(Person(name: f"p{n}")) }
     return people
 }

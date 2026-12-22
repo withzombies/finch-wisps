@@ -11,9 +11,9 @@ func aServerSaysWhenItMayHearLater() {
     #expect(south.store.isUnheard(id, by: ada.id) == .ok(true))
     let assets = Assets(page: "", script: "", editor: "", style: "")
     let browser = Browser(kernel: must(app(Library.over(south.store), store: south.store, assets: assets, secure: false).ok()), cookie: sessionCookie + "=" + token)
-    #expect(browser.get("/api/me").status == 503 && browser.get("/api/documents/\(id)/sharing").status == 503)
+    #expect(browser.get("/api/me").status == 503 && browser.get(f"/api/documents/{id}/sharing").status == 503)
     exchange(north, south)
-    #expect(browser.get("/api/me").status == 200 && browser.get("/api/documents/\(id)/sharing").status == 200)
+    #expect(browser.get("/api/me").status == 200 && browser.get(f"/api/documents/{id}/sharing").status == 200)
     // Lin was never given access, which may still come. Then it is taken away.
     #expect(south.store.isUnheard(id, by: lin.id) == .ok(true))
     #expect(north.store.share(id, with: lin, as: .some(.viewer)).isOk && north.store.share(id, with: lin, as: nil).isOk)

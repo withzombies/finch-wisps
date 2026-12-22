@@ -30,7 +30,7 @@ impl Images {
         return .ok(names.filter { name in isHash(name) }.map { name in (name, marked[name]) })
     }
 
-    func mark(_ hash: String, at ms: Int) -> Result<Void, fs.FsError> { self.root.atomicWriteString(hash + ".unused", "\(ms)") }
+    func mark(_ hash: String, at ms: Int) -> Result<Void, fs.FsError> { self.root.atomicWriteString(hash + ".unused", f"{ms}") }
 
     func unmark(_ hash: String) -> Result<Void, fs.FsError> { self.remove(hash + ".unused") }
 
@@ -108,7 +108,7 @@ impl Caretaker {
         if let folder = self.post.folder { _ = folder.forget(before: at - keepMs).mapError { e in setback(e) }? }
         kept(self.registrar.forgetFormer())?
         // They say whom letters were for.
-        _ = chores().forget(self.store.turns(), failedBefore: at - keepMs).mapError { e in wisp_queue.Setback.again("\(e)") }?
+        _ = chores().forget(self.store.turns(), failedBefore: at - keepMs).mapError { e in wisp_queue.Setback.again(f"{e}") }?
         return .ok(())
     }
 }

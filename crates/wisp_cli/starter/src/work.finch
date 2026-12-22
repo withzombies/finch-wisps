@@ -25,14 +25,14 @@ impl<DB: sql.SqlExecutor & Send> wisp_queue.Performer for Crew<DB> {
     func perform(_ work: Work, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
         match work {
             case let .announce(id) => {
-                let found = Sighting.find(self.db, id).mapError { e in wisp_queue.Setback.again("\(e)") }?
+                let found = Sighting.find(self.db, id).mapError { e in wisp_queue.Setback.again(f"{e}") }?
                 guard let sighting = found else { return .err(.never("it was deleted")) }
-                print("Someone saw a \(wisp.printable(sighting.bird)).")
+                print(f"Someone saw a {wisp.printable(sighting.bird)}.")
             }
             case .count => {
                 let count = Sighting.query()
-                    .count(self.db).mapError { e in wisp_queue.Setback.again("\(e)") }?
-                print("\(count) sightings so far.")
+                    .count(self.db).mapError { e in wisp_queue.Setback.again(f"{e}") }?
+                print(f"{count} sightings so far.")
             }
         }
         return .ok(())

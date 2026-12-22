@@ -42,16 +42,16 @@ func docxNotes(_ draft: Draft, _ body: DocxText) -> [DocxNotes] {
 }
 
 func docxNote(_ note: WrittenNote, _ kind: NoteKind, _ pictures: [String: Picture], _ out: DocxText) {
-    out.add("<w:\(kind.element) w:id=\"\(note.number.count)\">")
+    out.add(f"<w:{kind.element} w:id=\"{note.number.count}\">")
     for (index, line) in note.lines.enumerated() {
-        out.add("<w:p><w:pPr><w:pStyle w:val=\"\(kind.style)Text\"/></w:pPr>")
+        out.add(f"<w:p><w:pPr><w:pStyle w:val=\"{kind.style}Text\"/></w:pPr>")
         if index == 0 {
-            out.add("<w:r><w:rPr><w:rStyle w:val=\"\(kind.style)Reference\"/></w:rPr><w:\(kind.element)Ref/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>")
+            out.add(f"<w:r><w:rPr><w:rStyle w:val=\"{kind.style}Reference\"/></w:rPr><w:{kind.element}Ref/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>")
         }
         for inline in line { docxInline(inline, pictures, pageWidth, false, out) }
         out.add("</w:p>")
     }
-    out.add("</w:\(kind.element)>")
+    out.add(f"</w:{kind.element}>")
 }
 
 func docxNoteFiles(_ notes: [DocxNotes], _ pictures: [String: Picture]) -> [(String, String)] {
@@ -59,15 +59,15 @@ func docxNoteFiles(_ notes: [DocxNotes], _ pictures: [String: Picture]) -> [(Str
         let element = each.kind.element
         // Word expects the two lines that part notes from the text.
         let lines = [("separator", -1), ("continuationSeparator", 0)].map { line in
-            "<w:\(element) w:type=\"\(line.0)\" w:id=\"\(line.1)\"><w:p><w:r><w:\(line.0)/></w:r></w:p></w:\(element)>"
+            f"<w:{element} w:type=\"{line.0}\" w:id=\"{line.1}\"><w:p><w:r><w:{line.0}/></w:r></w:p></w:{element}>"
         }
-        let words = [docxOpening.replacing("<w:document", with: "<w:\(element)s").replacing("<w:body>", with: "")]
+        let words = [docxOpening.replacing("<w:document", with: f"<w:{element}s").replacing("<w:body>", with: "")]
             .appending(contentsOf: lines)
             .appending(contentsOf: each.text.xml)
-            .appending("</w:\(element)s>")
+            .appending(f"</w:{element}s>")
         let targets = [xmlStart, "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"]
             .appending(contentsOf: docxTargets(links: each.text.links, pictures: each.text.pictures, pictures))
             .appending("</Relationships>")
-        return [("word/\(element)s.xml", words.join("")), ("word/_rels/\(element)s.xml.rels", targets.join(""))]
+        return [(f"word/{element}s.xml", words.join("")), (f"word/_rels/{element}s.xml.rels", targets.join(""))]
     }
 }

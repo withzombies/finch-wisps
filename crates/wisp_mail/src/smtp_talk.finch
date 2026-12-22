@@ -44,9 +44,9 @@ impl<T: io.ByteTransport> SmtpTalk<T> {
     }
 
     func transfer(_ message: Message, _ text: String) -> Result<Void, MailError> {
-        self.ask("MAIL FROM:<\(message.from.address())>", [250], during: "the sender")?
+        self.ask(f"MAIL FROM:<{message.from.address()}>", [250], during: "the sender")?
         for recipient in message.to {
-            self.ask("RCPT TO:<\(recipient.address())>", [250, 251], during: "a recipient")?
+            self.ask(f"RCPT TO:<{recipient.address()}>", [250, 251], during: "a recipient")?
         }
         self.ask("DATA", [354], during: "DATA")?
         self.write(dotStuffed(text) + ".\r\n")?

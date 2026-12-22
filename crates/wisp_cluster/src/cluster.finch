@@ -85,7 +85,7 @@ impl Cluster {
                 case let .err(error) => logger().warn("turned a node away: " + error.description())
                 case let .ok((node, tunnel)) => {
                     let ended = self.feed(tunnel, node)
-                    if self.stopping.read() == 0 { logger().info("\(node) stopped reading: " + ended.description()) }
+                    if self.stopping.read() == 0 { logger().info(f"{node} stopped reading: " + ended.description()) }
                 }
             }
             return .ok(())
@@ -119,7 +119,7 @@ impl Cluster {
         var pause = 100
         while true {
             let (error, lasted) = self.visit(address)
-            if self.peers.failed(address, error.description()) { logger().warn("no link to \(address): " + error.description()) }
+            if self.peers.failed(address, error.description()) { logger().warn(f"no link to {address}: " + error.description()) }
             pause = if lasted { 100 } else { (pause * 2).min(self.settings.maxPauseMs) }
             // Spread out, so nodes that lost each other do not return in step.
             tasks.sleep(milliseconds: pause / 2 + random.int(in: 0..<pause).unwrapOr(0))
@@ -143,7 +143,7 @@ impl Cluster {
                         case let .err(error) => (error, false)
                         case let .ok((node, tunnel)) => {
                             self.peers.connected(address, node, now: self.clock.now())
-                            logger().info("linked to \(node) at \(address)")
+                            logger().info(f"linked to {node} at {address}")
                             let ended = self.follow(tunnel, node, address)
                             self.replica.lost(node)
                             return (ended, true)
@@ -190,7 +190,7 @@ func dialable(_ address: String) -> Result<String, String> {
     }
     let host = full.split(separator: "://").last ?? ""
     if host.isEmpty || address.contains("@") || host.contains("#") || host.contains("?") || (host.contains("/") && !host.hasSuffix("/")) {
-        return .err("a peer is written as host:port, ws://host:port or wss://host, not \(address)")
+        return .err(f"a peer is written as host:port, ws://host:port or wss://host, not {address}")
     }
     return .ok(full + if host.hasSuffix("/") { path.dropFirst(1) } else { path })
 }

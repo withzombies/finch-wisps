@@ -11,7 +11,7 @@ func covered(_ names: [String], nested: Bool = false) -> Text {
         log = log.appending(Operation(
             site: "a",
             seq: index + 2,
-            change: .mark(id: CharId(counter: size + index + 1, site: "a"), from: from, to: to, name: name, value: .some("\(index)"))
+            change: .mark(id: CharId(counter: size + index + 1, site: "a"), from: from, to: to, name: name, value: .some(f"{index}"))
         ))
     }
     return Text.replay(log, site: "b").0
@@ -19,7 +19,7 @@ func covered(_ names: [String], nested: Bool = false) -> Text {
 
 func comments(_ count: Int) -> [String] {
     var names: [String] = []
-    for n in 0..<count { names = names.appending("comment:\(n)") }
+    for n in 0..<count { names = names.appending(f"comment:{n}") }
     return names
 }
 
@@ -30,7 +30,7 @@ func aCharacterShowsTheNewestOfAFamily() {
     #expect(shown.count == familyLimit + 2)
     // Text that is only proposed says so, whatever else lies over it.
     #expect(shown["suggest-insert:old"].isSome && shown["bold"].isSome)
-    #expect(shown["comment:4"].isNone && shown["comment:5"].isSome && shown["comment:\(familyLimit + 4)"].isSome)
+    #expect(shown["comment:4"].isNone && shown["comment:5"].isSome && shown[f"comment:{familyLimit + 4}"].isSome)
 }
 
 @Test
@@ -79,9 +79,9 @@ func layersOpenAndCloseInAnyOrder() {
                 layers.close(gone)
                 open = open.filter { each in each.id != gone.id }
             } else {
-                let name = if roll(6) == 0 { "bold" } else { "comment:\(roll(45))" }
-                let value: String? = if roll(4) == 0 { nil } else { .some("\(n)") }
-                let layer = Layer.of(CharId(counter: roll(50), site: "s\(n)"), name, value)
+                let name = if roll(6) == 0 { "bold" } else { f"comment:{roll(45)}" }
+                let value: String? = if roll(4) == 0 { nil } else { .some(f"{n}") }
+                let layer = Layer.of(CharId(counter: roll(50), site: f"s{n}"), name, value)
                 layers.open(layer)
                 open = open.appending(layer)
             }

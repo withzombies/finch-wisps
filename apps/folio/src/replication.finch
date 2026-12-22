@@ -150,8 +150,8 @@ func factsBy(_ db: sqlite.SqlitePool, _ node: String, _ after: Int) -> Result<([
 }
 
 func cutQuery(_ table: String, _ columns: String, _ size: String) -> String {
-    let rows = "SELECT \(columns), stamp, \(size) AS size FROM \(table) WHERE node = ? AND stamp > ? ORDER BY stamp LIMIT ?"
-    return "SELECT * FROM (SELECT *, SUM(size) OVER (ORDER BY stamp ROWS UNBOUNDED PRECEDING) - size AS before FROM (\(rows))) WHERE before < ? ORDER BY stamp"
+    let rows = f"SELECT {columns}, stamp, {size} AS size FROM {table} WHERE node = ? AND stamp > ? ORDER BY stamp LIMIT ?"
+    return f"SELECT * FROM (SELECT *, SUM(size) OVER (ORDER BY stamp ROWS UNBOUNDED PRECEDING) - size AS before FROM ({rows})) WHERE before < ? ORDER BY stamp"
 }
 
 func cutParams(_ node: String, _ after: Int) -> [sql.SqlValue] {
@@ -160,6 +160,6 @@ func cutParams(_ node: String, _ after: Int) -> [sql.SqlValue] {
 
 func isLast(_ db: sqlite.SqlitePool, _ table: String, _ node: String, _ last: wisp_cluster.Entry?) -> Result<Bool, sql.SqlError> {
     guard let last else { return .ok(true) }
-    let newest = sql.queryOne(db, "SELECT MAX(stamp) AS newest FROM \(table) WHERE node = ?", params: [.text(node)]) { row in row.int("newest") }?
+    let newest = sql.queryOne(db, f"SELECT MAX(stamp) AS newest FROM {table} WHERE node = ?", params: [.text(node)]) { row in row.int("newest") }?
     return .ok(newest == last.stamp)
 }

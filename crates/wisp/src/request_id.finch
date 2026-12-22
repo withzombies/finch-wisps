@@ -40,7 +40,7 @@ func newRequestId() -> String {
     match uuid.v4() {
         case let .ok(id) => id.description()
         // Without randomness an id only has to differ within this process.
-        case .err(_) => "local-\(requestCount.add(1))"
+        case .err(_) => f"local-{requestCount.add(1)}"
     }
 }
 

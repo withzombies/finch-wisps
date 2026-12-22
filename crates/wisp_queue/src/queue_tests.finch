@@ -19,7 +19,7 @@ impl Performer for Crew {
         _ = self.begun.add(1)
         match work {
             case let .add(n) => { _ = self.sum.add(n) }
-            case let .flaky(until) => { if turn.attempt < until { return .err(.after(milliseconds: 0, "not yet, last: \(turn.isLast)")) } }
+            case let .flaky(until) => { if turn.attempt < until { return .err(.after(milliseconds: 0, f"not yet, last: {turn.isLast}")) } }
             case .hopeless => { return .err(.never("no")) }
             case let .slow(ms) => {
                 tasks.sleep(milliseconds: ms)
@@ -34,7 +34,7 @@ struct Quiet {}
 
 impl JobLog for Quiet {
     func note(_ event: JobEvent) {}
-    func trouble(_ queue: String, _ error: sql.SqlError) { print("trouble in \(queue): \(error)") }
+    func trouble(_ queue: String, _ error: sql.SqlError) { print(f"trouble in {queue}: {error}") }
 }
 
 func crew() -> Crew { Crew(sum: Atomic(0), begun: Atomic(0)) }

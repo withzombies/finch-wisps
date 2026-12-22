@@ -168,7 +168,7 @@ func related<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 
 func startUp<DB: sql.SqlExecutor>(_ db: DB) -> Int {
     let made = migrator().run(db)
-    if let error = made.err() { print("a server failed: \(error)") }
+    if let error = made.err() { print(f"a server failed: {error}") }
     return made.unwrapOr([]).count
 }
 

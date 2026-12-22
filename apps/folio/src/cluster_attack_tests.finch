@@ -48,7 +48,7 @@ func changingACommentWaitsForTheComment() {
     let (north, south) = twoServers()
     let scene = shared(north, south)
     let first = enter(scene.here, north.store, scene.lin)
-    let key = "comment/t1/\(first.identity.site)/1"
+    let key = f"comment/t1/{first.identity.site}/1"
     let (_, comment) = wisp_crdt.Text.empty(site: first.identity.site).put(key, .some("typo"))
     #expect(scene.here.edit([comment], from: first).isOk)
     // From a second tab, which has moved to a server without the comment.
@@ -97,7 +97,7 @@ func signsInAndOut(_ store: Store, _ who: Person) -> Bool {
 @Test
 func listsAndSignInsCanBeWrittenAtOnce() {
     let done: Result<Void, fs.FsError> = tempfile.withTempDir { dir in
-        let store = must(Store.open("\(dir.path())/a.sqlite").ok())
+        let store = must(Store.open(f"{dir.path()}/a.sqlite").ok())
         let ada = person(store, "ada")
         let id = store.createDocument(title: "x", owner: ada).unwrapOr("")
         let failures = Atomic(0)
@@ -174,7 +174,7 @@ func accessRemovedRestoredAndRemovedAgain() {
     let roles: [Role?] = [nil, .some(.editor), nil, .some(.commenter), nil]
     for (index, role) in roles.enumerated() {
         both(100)
-        let (next, op) = text.insert("\(index)", at: index)
+        let (next, op) = text.insert(f"{index}", at: index)
         text = next
         #expect(scene.there.edit([op], from: guest).isOk)
         both(100)
@@ -198,7 +198,7 @@ func aRestoredServerFindsWhatItLost() {
         for renamed in [false, true] {
             let (north, south) = twoServers()
             let scene = shared(north, south)
-            let backup = copied(north, to: "\(dir.path())/\(renamed).sqlite")
+            let backup = copied(north, to: f"{dir.path()}/{renamed}.sqlite")
             #expect(north.store.setFact("note", "after the backup", .some("x")).isOk)
             let writer = enter(scene.here, north.store, scene.ada)
             let op = typed(writer, "lost ")

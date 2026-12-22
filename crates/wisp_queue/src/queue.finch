@@ -59,7 +59,7 @@ impl<J: Encode & Decode> JobQueue<J> {
     /// Queue a job. Pass a transaction, and the job exists only if everything
     /// else in the transaction does. False when `once` found another.
     pub func push<DB: sql.SqlExecutor>(_ db: DB, _ job: J, _ terms: Terms) -> Result<Bool, sql.SqlError> {
-        let body = json.encode(job).mapError { e in sql.SqlError.decode("cannot write the job: \(e)") }?
+        let body = json.encode(job).mapError { e in sql.SqlError.decode(f"cannot write the job: {e}") }?
         let entry = Entry(queue: self.name, body: body, dueAt: now() + terms.afterMs)
         guard let key = terms.onlyOne else { return entry.insert(db).map { _ in true } }
         return entry.copy(onlyOne: .some(self.name + "/" + key))

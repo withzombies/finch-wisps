@@ -9,14 +9,14 @@ import wisp_queue
 func main() -> Result<Void, wisp_cli.Failure> {
     wisp_cli.Console.new("starter", about: "Which birds people saw")
         .site(address: "127.0.0.1:8080") {
-            let db = starter.open().mapError { e in wisp_cli.Failure.failed("\(e)") }?
+            let db = starter.open().mapError { e in wisp_cli.Failure.failed(f"{e}") }?
             return starter.kernel(db, secret: secret()?, folder: "public").mapError { e in wisp_cli.Failure.failed(e.description()) }
         }
         .database(starter.migrator()) { starter.open() }
         .jobs(starter.queue()) { starter.open() }
         .worker(
             starter.queue(), starter.timetable(), wisp_queue.Shift.new(),
-            performer: { starter.open().map { db in starter.crew(db) }.mapError { e in wisp_cli.Failure.failed("\(e)") } },
+            performer: { starter.open().map { db in starter.crew(db) }.mapError { e in wisp_cli.Failure.failed(f"{e}") } },
             open: { starter.open() }
         )
         .run()

@@ -76,7 +76,7 @@ impl Middleware for Maintenance {
         // Rendered here, because the message is meant for visitors and the
         // reasons of ordinary 5xx failures are hidden from them.
         let notice = Abort.unavailable(self.message)
-            .withHeader("Retry-After", "\(self.retryAfterSeconds)")
+            .withHeader("Retry-After", f"{self.retryAfterSeconds}")
             .withHeader("Cache-Control", "no-store")
         return .ok(renderAbort(notice, requestId: req.id, asHtml: req.wantsHtml(), exposeFaults: true))
     }

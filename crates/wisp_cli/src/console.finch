@@ -60,7 +60,7 @@ impl Console {
     pub func run(_ args: [String]) -> Result<Void, Failure> {
         for (at, order) in self.orders.enumerated() {
             if self.orders.dropFirst(at + 1).contains(where: { other in other.name == order.name }) {
-                return .err(.failed("two commands are called \(order.name)"))
+                return .err(.failed(f"two commands are called {order.name}"))
             }
         }
         guard let name = args.first, name != "help", name != "--help", name != "-h" else {
@@ -68,7 +68,7 @@ impl Console {
             return .ok(())
         }
         guard let order = self.orders.first(where: { each in each.name == name }) else {
-            return .err(.usage("there is no command '\(name)'\n\n" + self.help()))
+            return .err(.usage(f"there is no command '{name}'\n\n" + self.help()))
         }
         let given = order.spec.parseArgs(args.dropFirst(1)).mapError { e in Failure.usage(e.message() + "\n\n" + order.spec.helpText()) }?
         if given.helpRequested {

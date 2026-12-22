@@ -52,7 +52,7 @@ func project(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.SqlError
 
 func record<T: Decode>(_ fact: Fact) -> Result<T, sql.SqlError> {
     let decoded: Result<T, JsonError> = json.decode(fact.value ?? "")
-    return decoded.mapError { _ in sql.SqlError.decode("\(fact.kind) fact") }
+    return decoded.mapError { _ in sql.SqlError.decode(f"{fact.kind} fact") }
 }
 
 func encoded<T: Encode>(_ record: T) -> Result<String, sql.SqlError> {

@@ -171,7 +171,7 @@ func readPerson(_ row: sql.SqlRow) -> Result<Person, sql.SqlError> {
     .ok(Person(id: row.text("id")?, name: row.text("name")?, display: row.text("display")?))
 }
 
-func sessionData(_ random: String) -> [UInt8] { "session \(random)".utf8.toArray() }
+func sessionData(_ random: String) -> [UInt8] { f"session {random}".utf8.toArray() }
 
 /// The name others see: one line, and short enough for any place it is shown.
 func shownName(_ text: String) -> String {

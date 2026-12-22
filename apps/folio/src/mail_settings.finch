@@ -50,7 +50,7 @@ impl MailSettings {
     }
 
     func overridden(by environment: [String: String]) -> Result<MailSettings, String> {
-        let portText = environment["FOLIO_MAIL_PORT"] ?? "\(self.port)"
+        let portText = environment["FOLIO_MAIL_PORT"] ?? f"{self.port}"
         guard let port = strings.parseInt(portText)
             .ok() else { return .err("FOLIO_MAIL_PORT is not a number") }
         return .ok(MailSettings(

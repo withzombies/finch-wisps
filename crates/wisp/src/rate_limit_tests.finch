@@ -95,7 +95,7 @@ func failuresCarryRateLimitHeadersToo() {
 func rememberedCallersAreBounded() {
     let buckets = Buckets(recent: RecentMap<Int>.new(budget: 100))
     let quota = Quota.new(limit: 1, seconds: 60)
-    for n in 0..<1000 { #expect(buckets.spend("k\(n)", quota, now: 0).allowed) }
+    for n in 0..<1000 { #expect(buckets.spend(f"k{n}", quota, now: 0).allowed) }
     #expect(buckets.count() <= 100)
 }
 

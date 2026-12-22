@@ -28,7 +28,7 @@ func main() -> Result<Void, sql.SqlError> {
     let wren = Bird(name: "Wren", weight: .some(9.5)).insert(db)?
     wren.copy(weight: .some(9.0)).save(db)?
     let light = Bird.query().filter("weight", .less, 20.0).sorted(by: "name").fetch(db)?
-    print("\(light.count) light birds, the first with id \(wren.id)")
+    print(f"{light.count} light birds, the first with id {wren.id}")
     return .ok(())
 }
 ```

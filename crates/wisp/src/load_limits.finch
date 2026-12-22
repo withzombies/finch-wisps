@@ -37,7 +37,7 @@ impl Middleware for ConcurrencyLimit {
         // The permit goes back on every way out, including cancellation.
         let admitted = self.gate.permits.tryWithPermit { next.call(req) }
         return admitted ?? .err(Abort.unavailable("the server is busy")
-                .withHeader("Retry-After", "\(self.retryAfterSeconds)"))
+                .withHeader("Retry-After", f"{self.retryAfterSeconds}"))
     }
 
     func name() -> String { "concurrency-limit" }

@@ -112,7 +112,7 @@ func theHeaderCannotChooseTheAlgorithm() {
     #expect(verifier.verify(jwtRaw(#"{"alg":"EdDSA"}"#, payload, confused)).err() == .some(.badSignature))
     #expect(verifier.verify(jwtRaw(#"{"alg":"EdDSA"}"#, payload, JwtKey.ed25519(signer))).isOk)
     for alg in ["none", "None", "", "hs256"] {
-        let unsigned = jwtPart("{\"alg\":\"\(alg)\"}") + "." + jwtPart(payload) + "."
+        let unsigned = jwtPart(f"{{\"alg\":\"{alg}\"}}") + "." + jwtPart(payload) + "."
         #expect(verifier.verify(unsigned).err() == .some(.wrongAlgorithm))
         #expect(JwtVerifier.new(jwtShared(1)).verify(unsigned).err() == .some(.wrongAlgorithm))
     }

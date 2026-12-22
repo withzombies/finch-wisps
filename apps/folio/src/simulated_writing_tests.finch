@@ -11,20 +11,20 @@ impl Simulation {
         if !role.includes(.editor) || kind >= 10 { return self.suggests(tab, letter, at, canAccept: role.includes(.editor)) }
         // Their own comment, or a change to one from another of their tabs.
         let mine = tab.text.entries(prefix: "comment/").filter { entry in self.sites[recordSite(entry.key, nil) ?? ""] == .some(tab.person.id) }
-        let comment = mine.first.map { entry in entry.key } ?? "comment/t/\(site)/1"
+        let comment = mine.first.map { entry in entry.key } ?? f"comment/t/{site}/1"
         if kind == 9 {
             let (with, insertion) = tab.text.insert(imageScalar, at: at)
             let (text, mark) = with.format(at: at, count: 1, "image", .some("a".repeating(64) + "-4x4"), grows: false)
             return (text, [insertion, mark])
         }
         let (text, op) = match kind {
-            case 8 => tab.text.put(comment, .some("\(self.chance.roll(100))"))
-            case 7 => tab.text.put("table/t/gone/r\(self.chance.roll(3))", if self.chance.roll(2) == 0 {
+            case 8 => tab.text.put(comment, .some(f"{self.chance.roll(100)}"))
+            case 7 => tab.text.put(f"table/t/gone/r{self.chance.roll(3)}", if self.chance.roll(2) == 0 {
                 nil
             } else {
                 .some("yes")
             })
-            case 0 => tab.text.put("title", .some("Plan \(self.chance.roll(100))"))
+            case 0 => tab.text.put("title", .some(f"Plan {self.chance.roll(100)}"))
             case 1 => tab.text.format(at: at, count: 3, "bold", .some("on"), grows: true)
             case 2 => tab.text.delete(at: at, count: 1 + self.chance.roll(4))
             case _ => tab.text.insert(letter, at: at)
@@ -34,7 +34,7 @@ impl Simulation {
 
     func suggests(_ tab: Tab, _ letter: String, _ at: Int, canAccept: Bool) -> (wisp_crdt.Text, [wisp_crdt.Operation]) {
         let site = tab.text.site
-        let name = "\(site)-\(tab.made + 1)"
+        let name = f"{site}-{tab.made + 1}"
         let kind = self.chance.roll(6)
         if kind == 0 {
             let (text, op) = tab.text.format(at: at, count: 2, "suggest-delete:" + name, .some("1"), grows: false)
@@ -63,7 +63,7 @@ impl Simulation {
         for op in [insertion, mark] { self.proposals[EditId(site: site, seq: op.seq)] = true }
         if letter != "\n" || self.chance.roll(2) == 0 { return (text, [insertion, mark]) }
         // A proposed paragraph in a table.
-        let (inside, cell) = text.format(at: at, count: 1, "cell", .some("t/r\(self.chance.roll(3))/c1"), grows: false)
+        let (inside, cell) = text.format(at: at, count: 1, "cell", .some(f"t/r{self.chance.roll(3)}/c1"), grows: false)
         self.proposals[EditId(site: site, seq: cell.seq)] = true
         return (inside, [insertion, mark, cell])
     }

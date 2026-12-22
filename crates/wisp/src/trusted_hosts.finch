@@ -20,7 +20,7 @@ impl TrustedHosts {
         var patterns: [HostPattern] = []
         for host in hosts {
             guard let pattern = HostPattern.parse(host) else {
-                return .err(SecurityConfigError(setting: "hosts", problem: "'\(host)' is not a host"))
+                return .err(SecurityConfigError(setting: "hosts", problem: f"'{host}' is not a host"))
             }
             patterns = patterns.appending(pattern)
         }

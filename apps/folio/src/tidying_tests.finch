@@ -4,7 +4,7 @@ let day = 86_400_000
 
 func inserting(_ image: StoredImage, _ n: Int, _ identity: Identity) -> [wisp_crdt.Operation] {
     let id = wisp_crdt.CharId(counter: n, site: identity.site)
-    let mark = "\(image.hash)-\(image.shape.width)x\(image.shape.height)"
+    let mark = f"{image.hash}-{image.shape.width}x{image.shape.height}"
     return [
         wisp_crdt.Operation(site: identity.site, seq: 1, change: .insert(id: id, after: nil, text: imageScalar)),
         wisp_crdt.Operation(
@@ -66,7 +66,7 @@ func oldLettersAndFailuresAreForgotten() {
         let store = must(Store.open(":memory:").ok())
         let place = folder.path() + "/mail"
         let mailer = must(wisp_mail.FolderMailer.new(place).ok())
-        for name in ["1000-0123abcd.eml", "1000-0123abce.part", "\(store.now())-0123abcd.eml", "1000-notes.eml", "report.eml", "1000-0123abcd.eml.txt"] {
+        for name in ["1000-0123abcd.eml", "1000-0123abce.part", f"{store.now()}-0123abcd.eml", "1000-notes.eml", "report.eml", "1000-0123abcd.eml.txt"] {
             fs.writeString(place + "/" + name, "x")?
         }
         #expect(store.later(.tidy).isOk)

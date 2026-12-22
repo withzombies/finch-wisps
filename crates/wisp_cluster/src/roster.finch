@@ -88,7 +88,7 @@ func readersHearOnlyTheLatest() {
 func forgottenRemovalsMakeReadersBeginAgain() {
     let roster = Roster.new(Beacon.new())
     roster.announce("stays", .some("1"))
-    for n in 0..<3000 { roster.announce("k\(n)", nil) }
+    for n in 0..<3000 { roster.announce(f"k{n}", nil) }
     #expect(roster.changes(after: 1).isNone)
     #expect(roster.changes(after: 0).map { c in c.0.count } == .some(1))
 }

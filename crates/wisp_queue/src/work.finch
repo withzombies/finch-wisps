@@ -62,10 +62,10 @@ impl ConsoleJobLog {
 
 impl JobLog for ConsoleJobLog {
     func note(_ event: JobEvent) {
-        if event.outcome != .done { print("job \(event.id) of \(event.queue), attempt \(event.attempt): \(event.outcome.debugDescription())") }
+        if event.outcome != .done { print(f"job {event.id} of {event.queue}, attempt {event.attempt}: {event.outcome.debugDescription()}") }
     }
 
-    func trouble(_ queue: String, _ error: sql.SqlError) { print("queue \(queue): \(error)") }
+    func trouble(_ queue: String, _ error: sql.SqlError) { print(f"queue {queue}: {error}") }
 }
 
 /// How a server works on a queue.

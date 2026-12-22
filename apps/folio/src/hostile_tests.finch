@@ -204,6 +204,6 @@ func judgingByPageAgreesWithTheRule() {
             }
         }
     }
-    print("counted \(some), did not \(none), revived \(revived)")
+    print(f"counted {some}, did not {none}, revived {revived}")
     #expect(some > 200 && none > 200 && revived > 20)
 }

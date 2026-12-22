@@ -70,7 +70,7 @@ func jobsAreDoneAndRevived() {
     #expect(queue.push(db, .fail) == .ok(true) && console.run(["jobs:work", "--once"]).isOk)
     let failures = queue.failures(db).unwrapOr([])
     #expect(failures.count == 1 && console.run(["jobs"]).isOk && failureTable(failures).contains("bad<U+001B>[2J"))
-    #expect(isUsage(console.run(["jobs:retry", "x"])) && console.run(["jobs:retry", "\(failures[0].id)"]).isOk)
+    #expect(isUsage(console.run(["jobs:retry", "x"])) && console.run(["jobs:retry", f"{failures[0].id}"]).isOk)
     #expect(queue.tally(db).map { each in each.waiting } == .ok(1))
     #expect(console.run(["jobs:work", "--once"]).isOk && console.run(["jobs:forget"]).isOk && queue.tally(db).map { each in each.failed } == .ok(1))
 }

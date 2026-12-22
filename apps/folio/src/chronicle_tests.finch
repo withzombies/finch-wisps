@@ -25,9 +25,9 @@ func randomHistory(_ seed: Int, _ steps: Int) -> [Saved] {
         } else if kind < 7 {
             docs[who].delete(at: at, count: 1 + roll(5))
         } else if kind < 9 {
-            docs[who].format(at: at, count: roll(6), ["bold", "link", "block"][roll(3)], if roll(3) == 0 { nil } else { .some("\(roll(3))") }, grows: roll(2) == 0)
+            docs[who].format(at: at, count: roll(6), ["bold", "link", "block"][roll(3)], if roll(3) == 0 { nil } else { .some(f"{roll(3)}") }, grows: roll(2) == 0)
         } else {
-            docs[who].put("title", .some("\(roll(9))"))
+            docs[who].put("title", .some(f"{roll(9)}"))
         }
         docs[who] = doc
         log = log.appending(op)
@@ -109,7 +109,7 @@ func changesNameWhoMadeThem() {
     let shown = Chronicle.of(log)
         .compare(versionOf(log), with: .some(versionOf([log[0]])), ["a": ada, "l": lin])
     let told = shown.passages.map { each in
-        "\(each.text)|\(json.encode(each.fate).unwrapOr(""))|\(each.by.map { by in shown.people[by].name } ?? "")"
+        f"{each.text}|{json.encode(each.fate).unwrapOr("")}|{each.by.map { by in shown.people[by].name } ?? ""}"
     }
     #expect(told == [
         #"keep |{"case":"same"}|"#,
@@ -137,7 +137,7 @@ func unsettled(_ log: [Saved], _ seed: Int) -> [Saved] {
         seq += 1
         let mark = wisp_crdt.Change.mark(
             id: wisp_crdt.CharId(counter: 10_000 + seq, site: "d"), from: .before(id: first), to: .after(id: last),
-            name: "suggest-\(kind):d-\(dice.pick(3))", value: if dice.pick(3) == 0 {
+            name: f"suggest-{kind}:d-{dice.pick(3)}", value: if dice.pick(3) == 0 {
                 nil
             } else {
                 .some(value)

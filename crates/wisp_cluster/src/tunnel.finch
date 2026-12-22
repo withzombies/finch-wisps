@@ -64,4 +64,4 @@ impl Tunnel {
     }
 }
 
-func numbered(_ count: Int) -> [UInt8] { "\(count)".utf8.toArray() }
+func numbered(_ count: Int) -> [UInt8] { f"{count}".utf8.toArray() }

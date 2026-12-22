@@ -85,8 +85,8 @@ func anAddressAskedForWithTheOldPasswordDoesNotSurviveAReset() {
 func ofTwoBrowsersThatSignEachOtherOutOneStays() {
     Site.open { site in
         for n in 0..<5 {
-            _ = visitor(site.kernel, "user\(n)")
-            guard let person = site.store.person(named: "user\(n)").unwrapOr(nil) else { continue }
+            _ = visitor(site.kernel, f"user{n}")
+            guard let person = site.store.person(named: f"user{n}").unwrapOr(nil) else { continue }
             for _ in 0..<14 {
                 let start = { () in
                     Browser(kernel: site.kernel, cookie: sessionCookie + "=" + site.store.startSession(for: person).unwrapOr(""))
@@ -119,7 +119,7 @@ func aStrangerCannotKeepSomeoneFromSigningIn() {
         #expect(attempt("198.51.100.7", "correct horse") == 200)
         // Many addresses together still have a limit.
         for n in 1..<11 {
-            for _ in 0..<10 { _ = attempt("192.0.2.\(n)", "a wrong guess") }
+            for _ in 0..<10 { _ = attempt(f"192.0.2.{n}", "a wrong guess") }
         }
         #expect(attempt("192.0.2.99", "a wrong guess") == 429)
     }
@@ -132,7 +132,7 @@ func signInsAreLimitedForEachClient() {
             from(address, site, "/api/login", ["name": name, "password": ""])
         }
         // One customer's whole network counts as one, whatever names it tries.
-        for n in 0..<60 { #expect(attempt("2001:db8:1:2::\(n)", "nobody\(n)") == 401) }
+        for n in 0..<60 { #expect(attempt(f"2001:db8:1:2::{n}", f"nobody{n}") == 401) }
         #expect(attempt("2001:db8:1:2:ffff::1", "nobody") == 429)
         #expect(attempt("2001:db8:1:3::1", "nobody") == 401)
     }
@@ -170,7 +170,7 @@ func aStrangerCannotUseUpTheLettersToAnAddress() {
         #expect(ask(visitor(site.kernel, "ada")) == 200)
         // Nor can many accounts fill somebody's inbox.
         for n in 0..<4 {
-            let more = visitor(site.kernel, "eve\(n)")
+            let more = visitor(site.kernel, f"eve{n}")
             for _ in 0..<5 { _ = ask(more) }
         }
         #expect(ask(visitor(site.kernel, "late")) == 429)
@@ -204,7 +204,7 @@ func oneInvitationServesOnePersonEvenAtTheSameMoment() {
     Site.open { site in
         let ada = visitor(site.kernel, "ada")
         let id = newDocument(ada, "x")
-        #expect(ada.post("/api/documents/\(id)/invitations", inviteForm("lin@example.com", "viewer")).status == 200)
+        #expect(ada.post(f"/api/documents/{id}/invitations", inviteForm("lin@example.com", "viewer")).status == 200)
         let token = form(["token": tokenIn(site.letter(to: "lin@example.com", count: 1))])
         let lin = visitor(site.kernel, "lin")
         let eve = visitor(site.kernel, "eve")

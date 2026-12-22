@@ -24,7 +24,7 @@ func order(_ key: String, _ body: String = "tea", user: String = "ada") -> http.
         .withHeader("X-User", user)
 }
 
-func counted(_ n: Int) -> Reply { withCookie(text("order \(n)", status: 201), Cookie(name: "seen", value: "1")) }
+func counted(_ n: Int) -> Reply { withCookie(text(f"order {n}", status: 201), Cookie(name: "seen", value: "1")) }
 
 @Test
 func repeatsGetTheFirstReply() {
@@ -131,13 +131,13 @@ func repliesTooLargeToKeepStillStopARepeat() {
 func memoryIsBoundedAndCancelledClaimsAreSwept() {
     let memory = ReplyMemory.new(bytes: 10_000)
     for n in 0..<1000 {
-        guard case let .run(claim) = memory.begin("done\(n)", "p", now: 0) else {
+        guard case let .run(claim) = memory.begin(f"done{n}", "p", now: 0) else {
             #expect(false)
             return
         }
-        memory.finish("done\(n)", claim, .some(http.Response.ok("x")), expires: 10)
+        memory.finish(f"done{n}", claim, .some(http.Response.ok("x")), expires: 10)
         // Cancelled: ended without a call to finish.
-        guard case let .run(lost) = memory.begin("lost\(n)", "p", now: 0) else {
+        guard case let .run(lost) = memory.begin(f"lost{n}", "p", now: 0) else {
             #expect(false)
             return
         }

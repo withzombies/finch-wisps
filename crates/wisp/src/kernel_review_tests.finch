@@ -124,9 +124,9 @@ func concurrentRequestsKeepTheirOwnFailures() {
     withScope { scope in
         for n in 0..<200 {
             scope.spawn {
-                let reply = kernel.handle(http.Request.get("/fail/n\(n)x").withHeader("X-Request-Id", "id-\(n)"))
+                let reply = kernel.handle(http.Request.get(f"/fail/n{n}x").withHeader("X-Request-Id", f"id-{n}"))
                 let body = reply.text().unwrapOr("")
-                if !body.contains("no n\(n)x") || !body.contains("\"id-\(n)\"") { _ = wrong.add(1) }
+                if !body.contains(f"no n{n}x") || !body.contains(f"\"id-{n}\"") { _ = wrong.add(1) }
             }
         }
     }

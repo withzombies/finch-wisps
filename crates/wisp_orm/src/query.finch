@@ -37,12 +37,12 @@ impl Plan {
             if order.descending { statement.add(" DESC") }
         }
         if let limit = self.limit {
-            _ = statement.add(" LIMIT \(limit.max(0))")
+            _ = statement.add(f" LIMIT {limit.max(0)}")
         } else if self.offset > 0 && statement.dialect != .postgres {
             // Only PostgreSQL takes an offset alone.
             _ = statement.add(" LIMIT 9223372036854775807")
         }
-        if self.offset > 0 { statement.add(" OFFSET \(self.offset)") }
+        if self.offset > 0 { statement.add(f" OFFSET {self.offset}") }
         return .ok(())
     }
 }

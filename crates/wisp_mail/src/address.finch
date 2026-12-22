@@ -52,7 +52,7 @@ impl Address {
 
 /// Only the domain, since addresses are personal and often end up in logs.
 impl Debug for Address {
-    func debugDescription() -> String { "Address(...@\(self.domain()))" }
+    func debugDescription() -> String { f"Address(...@{self.domain()})" }
 }
 
 /// Whether `text` can name a host, such as `mail.example.com`.

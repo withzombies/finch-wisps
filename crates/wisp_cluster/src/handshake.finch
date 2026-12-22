@@ -114,7 +114,7 @@ impl Membership {
 
     /// Reject anything that could make two different handshakes look alike.
     func check(_ hello: Hello) -> Result<Void, LinkError> {
-        if hello.protocol != protocolVersion { return .err(.refused("it speaks version \(hello.protocol) of the protocol")) }
+        if hello.protocol != protocolVersion { return .err(.refused(f"it speaks version {hello.protocol} of the protocol")) }
         if !isNodeName(hello.node) || hello.nonce.utf8.count != 64 || encoding.decodeHex(hello.nonce).isErr || hello.key.utf8.count != 64 || encoding.decodeHex(hello.key).isErr {
             return .err(.refused("malformed greeting"))
         }
@@ -135,7 +135,7 @@ impl Membership {
 }
 
 func signed(_ side: Side, _ exchange: Exchange, _ now: Int) -> [UInt8] {
-    [side.label(), transcript(exchange), "\(now)"].join("\n").utf8.toArray()
+    [side.label(), transcript(exchange), f"{now}"].join("\n").utf8.toArray()
 }
 
 // Names and numbers cannot contain a line break, so this has one reading.
