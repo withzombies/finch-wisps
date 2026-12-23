@@ -61,12 +61,7 @@ func nothingIsLostWhenTimeRunsOut() {
     let count = 20_000
     var got = 0
     withScope { scope in
-        for part in 0..<4 {
-            scope.spawn { for n in 0..<(count / 4) {
-                #expect(box.push(n))
-                if n % 7 == part { tasks.sleep(milliseconds: 1) }
-            } }
-        }
+        for part in 0..<4 { scope.spawn { pushMany(box, count / 4, part) } }
         var idle = 0
         while got < count && idle < 2_000 {
             let items = box.next(within: 1)
@@ -75,4 +70,11 @@ func nothingIsLostWhenTimeRunsOut() {
         }
     }
     #expect(got == count)
+}
+
+func pushMany(_ box: Inbox<Int>, _ count: Int, _ part: Int) {
+    for n in 0..<count {
+        #expect(box.push(n))
+        if n % 7 == part { tasks.sleep(milliseconds: 1) }
+    }
 }

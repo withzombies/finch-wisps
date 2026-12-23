@@ -1,0 +1,60 @@
+// Which size of whose camera fits on a line. Only rules, without tasks or clocks.
+
+/// How many voices are allowed for when the pictures are chosen.
+let VOICES = 3
+
+/// The sizes a camera comes in, the best first, and the bits a second each may take.
+let LARGE = 1_500_000
+let MIDDLE = 500_000
+let SMALL = 150_000
+
+/// What fits on a line: a size for each place, or "" for none. The voices come first,
+/// then a small picture for everybody in the order of the places, then a better one
+/// for the large place.
+func divided(_ rate: Int, _ places: Int) -> [String] {
+    let left = rate - VOICES * 50_000
+    let count = (left / SMALL).max(0).min(places)
+    var sizes = (0..<places).stream().toArray().map { n in if n < count { "q" } else { "" } }
+    if count == places && places > 0 {
+        let spare = left - (count - 1) * SMALL
+        let large = if spare >= LARGE { "f" } else if spare >= MIDDLE { "h" } else { "q" }
+        sizes = [large].appending(contentsOf: sizes.dropFirst())
+    }
+    return sizes
+}
+
+/// What the line has to carry for one step more than these. The library sends filling
+/// up to that much, or it would never learn that the line has become better: with
+/// little to send, its estimate only sinks. 0 if there is nothing better.
+func oneBetter(_ sizes: [String]) -> Int {
+    let now = sizes.reduce(VOICES * 50_000) { sum, each in sum + rate(of: each) }
+    if sizes.contains("") { return now + SMALL }
+    return match sizes.first ?? "f" { case "q" => now - SMALL + MIDDLE case "h" => now - MIDDLE + LARGE case _ => 0 }
+}
+
+func rate(of size: String) -> Int {
+    match size {
+        case "f" => LARGE
+        case "h" => MIDDLE
+        case "q" => SMALL
+        case _ => 0
+    }
+}
+
+@Test
+func triesOneStepMore() {
+    #expect(divided(oneBetter(["", ""]), 2) == ["q", ""])
+    #expect(divided(oneBetter(["q", ""]), 2) == ["q", "q"])
+    #expect(divided(oneBetter(["q", "q"]), 2) == ["h", "q"])
+    #expect(divided(oneBetter(["h", "q"]), 2) == ["f", "q"])
+    #expect(oneBetter(["f", "q"]) == 0 && oneBetter([]) == 0)
+}
+
+@Test
+func soundOutlivesPictures() {
+    #expect(divided(100_000, 4) == ["", "", "", ""])
+    #expect(divided(320_000, 4) == ["q", "", "", ""])
+    #expect(divided(800_000, 4) == ["q", "q", "q", "q"])
+    #expect(divided(1_100_000, 4) == ["h", "q", "q", "q"])
+    #expect(divided(5_000_000, 4) == ["f", "q", "q", "q"])
+}

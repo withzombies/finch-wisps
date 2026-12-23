@@ -16,10 +16,13 @@ cable 1 "delay 20ms" "delay 20ms"; good=$holder
 cable 2 "${1:-delay 20ms}" "${2:-delay 20ms}"; bad=$holder
 target/release/call 10.9.0.1:8099 10.9.0.1:0 > /tmp/roost-$$ 2>&1 & server=$!
 sleep 1; at=$(($(date +%s%3N) + 3000))
+# The one with the bad line comes first, so that the server calls it 1.
+nsenter -t $bad -n rtc/target/release/load 10.9.0.1:8099 1 24 1 9 10 $at > /tmp/roost-$$-bad & last=$!; sleep 1
 nsenter -t $good -n rtc/target/release/load 10.9.0.1:8099 9 24 3 0 10 $at > /tmp/roost-$$-good &
-nsenter -t $bad -n rtc/target/release/load 10.9.0.1:8099 1 24 1 9 10 $at > /tmp/roost-$$-bad & wait $!; sleep 1
+wait $last; sleep 1
 echo "=== down: $1 | up: $2"; echo "THE ONE WITH THE BAD LINE"; cat /tmp/roost-$$-bad; tc -s qdisc show dev v2 | sed -n 2p
 echo "THE OTHERS"; cat /tmp/roost-$$-good
-echo "sizes for the bad line: $(grep "^sizes 10 " /tmp/roost-$$ | cut -d' ' -f3- | tail -6 | tr '\n' ';')"
-grep -v "^sizes\|^switch\|^ready" /tmp/roost-$$ | sort | uniq -c | head -5
+echo "sizes for the bad line: $(grep "^sizes 1 " /tmp/roost-$$ | cut -d' ' -f3- | head -30 | tr '\n' ';')"
+echo "estimate: $(grep "^estimate 1 " /tmp/roost-$$ | cut -d" " -f3 | tr "\n" " ")"
+grep -v "^sizes\|^switch\|^ready\|^estimate" /tmp/roost-$$ | sort | uniq -c | head -5
 rm -f /tmp/roost-$$*; kill $server $good $bad

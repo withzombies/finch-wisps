@@ -104,35 +104,6 @@ impl Stage {
     func audible(to listener: Int) -> [Int?] { self.voices.map { each in if each == .some(listener) { nil } else { each } } }
 }
 
-/// The sizes a camera comes in, the best first, and the bits a second each may take.
-let LARGE = 1_500_000
-let MIDDLE = 500_000
-let SMALL = 150_000
-
-/// What fits on a line: a size for each place, or "" for none. The voices come first,
-/// then a small picture for everybody in the order of the places, then a better one
-/// for the large place.
-func divided(_ rate: Int, _ places: Int) -> [String] {
-    let left = rate - VOICES * 50_000
-    let count = (left / SMALL).max(0).min(places)
-    var sizes = (0..<places).stream().toArray().map { n in if n < count { "q" } else { "" } }
-    if count == places && places > 0 {
-        let spare = left - (count - 1) * SMALL
-        let large = if spare >= LARGE { "f" } else if spare >= MIDDLE { "h" } else { "q" }
-        sizes = [large].appending(contentsOf: sizes.dropFirst())
-    }
-    return sizes
-}
-
-func rate(of size: String) -> Int {
-    match size {
-        case "f" => LARGE
-        case "h" => MIDDLE
-        case "q" => SMALL
-        case _ => 0
-    }
-}
-
 func room(_ count: Int) -> Stage { (1...count).stream().toArray().reduce(Stage()) { stage, id in stage.joined(id) } }
 
 @Test
@@ -188,13 +159,4 @@ func threeAreHeardAndKeepTheirPlaces() {
     #expect(stage.quiet(2, at: 10).heard(4, at: 20).voices == [.some(1), .some(4), .some(3)])
     #expect(stage.audible(to: 2) == [.some(1), nil, .some(3)])
     #expect(stage.left(1).heard(5, at: 30).voices == [.some(5), .some(2), .some(3)])
-}
-
-@Test
-func soundOutlivesPictures() {
-    #expect(divided(100_000, 4) == ["", "", "", ""])
-    #expect(divided(320_000, 4) == ["q", "", "", ""])
-    #expect(divided(800_000, 4) == ["q", "q", "q", "q"])
-    #expect(divided(1_100_000, 4) == ["h", "q", "q", "q"])
-    #expect(divided(5_000_000, 4) == ["f", "q", "q", "q"])
 }

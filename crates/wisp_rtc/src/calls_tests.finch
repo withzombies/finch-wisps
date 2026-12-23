@@ -1,0 +1,238 @@
+// Whole calls through a real port on this machine. The browsers are stand-ins whose
+// pictures and sounds only say who sent them, so a test can tell who was seen.
+
+import io
+import ip
+import rtc
+import tasks
+
+/// A host that only notes things down.
+actor Notebook {
+    var lines: [Int: Line] = [:]
+    var speaking: [Int] = []
+    var quiet: [Int] = []
+    var endings: [Ending] = []
+}
+
+impl Host for Notebook {
+    func ready(_ line: Line, places: Int) { self.lines[line.id] = line }
+    func speaking(_ line: Line) { if !self.speaking.contains(line.id) { self.speaking = self.speaking.appending(line.id) } }
+    func quiet(_ line: Line) { self.quiet = self.quiet.appending(line.id) }
+    func left(_ line: Line, _ ending: Ending) { self.endings = self.endings.appending(ending) }
+}
+
+impl Notebook {
+    func line(_ id: Int) -> Line? { self.lines[id] }
+    func heard() -> ([Int], [Int]) { (self.speaking, self.quiet) }
+    func ended() -> [Ending] { self.endings }
+}
+
+/// A browser's page. It is loud while `isLoud` is 1 and goes away when `isOpen` is 0.
+class Page {
+    let id: Atomic<Int>
+    let isLoud: Atomic<Int>
+    let isOpen: Atomic<Int>
+    /// Who was seen and heard since the last look.
+    let seen: Mutex<[Int]>
+    let heard: Mutex<[Int]>
+}
+
+impl Page {
+    static func new() -> Page { Page(id: Atomic(0), isLoud: Atomic(0), isOpen: Atomic(1), seen: Mutex([]), heard: Mutex([])) }
+
+    /// Who comes within the next `ms`.
+    func look(_ ms: Int) -> ([Int], [Int]) {
+        _ = self.seen.update { _ in [] }
+        _ = self.heard.update { _ in [] }
+        tasks.sleep(milliseconds: ms)
+        return (self.seen.read().sorted(), self.heard.read().sorted())
+    }
+
+    func run(_ calls: Calls<Notebook>) {
+        let socket = io.UdpSocket.bind("127.0.0.1:0").ok()!
+        let peer = rtc.Peer.calling(socket.localAddress().ok()!.description(), 2, 3).ok()!
+        let offer = peer.offer()
+        let packets = Inbox<([UInt8], String)>.new()
+        withScope { scope in
+            scope.spawn { while let one = socket.receive(maxBytes: 2000).ok() { _ = packets.push((one.bytes, one.source.description())) } }
+            let answer = calls.join(offer).ok()!
+            _ = self.id.add(answer.line.id)
+            precondition(peer.answered(answer.sdp).isOk)
+            self.talk(peer, socket, packets)
+            socket.close()
+        }
+    }
+
+    func talk(_ peer: rtc.Peer, _ socket: io.UdpSocket, _ packets: Inbox<([UInt8], String)>) {
+        let began = millis()
+        var isWhole = true
+        var n = 0
+        while self.isOpen.read() == 1 {
+            isWhole = self.settle(peer, socket) || isWhole
+            for (bytes, source) in packets.next(within: Int(peer.waitMs()).min(5).max(1)) {
+                _ = peer.receive(source, bytes)
+                isWhole = self.settle(peer, socket) || isWhole
+            }
+            _ = peer.tick()
+            isWhole = self.settle(peer, socket) || isWhole
+            while n * 20 < millis() - began {
+                _ = peer.pretend("", n, self.id.read(), self.isLoud.read() == 1)
+                isWhole = self.settle(peer, socket) || isWhole
+                if n % 2 == 0 {
+                    let whole = isWhole
+                    isWhole = false
+                    for size in ["q", "h", "f"] {
+                        _ = peer.pretend(size, n / 2, self.id.read(), whole)
+                        isWhole = self.settle(peer, socket) || isWhole
+                    }
+                }
+                n += 1
+            }
+        }
+    }
+
+    func note(_ came: rtc.Frame?) {
+        guard let frame = came else { return }
+        let who = Int(frame.who())
+        if frame.isVideo() {
+            _ = self.seen.update { now in with(who, now) }
+        } else {
+            _ = self.heard.update { now in with(who, now) }
+        }
+    }
+
+    // True if somebody needs a whole picture.
+    func settle(_ peer: rtc.Peer, _ socket: io.UdpSocket) -> Bool {
+        var isAsked = false
+        while true {
+            match peer.next().unwrapOr(5) {
+                case 1 => { _ = socket.send(peer.packet(), to: ip.SocketAddress.parse(peer.destination()).ok()!) }
+                case 2 => { self.note(peer.frame()) }
+                case 3 => { isAsked = true }
+                case 0 | 5 => { return isAsked }
+                case _ => {}
+            }
+        }
+        return isAsked
+    }
+}
+
+func with(_ who: Int, _ list: [Int]) -> [Int] { if list.contains(who) { list } else { list.appending(who) } }
+
+/// Wait until `isTrue`, at most five seconds.
+func eventually(_ isTrue: () -> Bool) -> Bool {
+    for _ in 0..<500 {
+        if isTrue() { return true }
+        tasks.sleep(milliseconds: 10)
+    }
+    return false
+}
+
+func withCall(_ count: Int, _ body: ([Page], [Line], Notebook) -> Void) {
+    let host = Notebook()
+    let calls = Calls.open("127.0.0.1:0", for: host).ok()!
+    let pages = (0..<count).stream().map { _ in Page.new() }.toArray()
+    withScope { scope in
+        scope.spawn { calls.run() }
+        withScope { inner in
+            for page in pages { inner.spawn { page.run(calls) } }
+            let isReady = eventually { pages.allSatisfy { page in host.line(page.id.read()).isSome } }
+            #expect(isReady)
+            if isReady { body(pages, pages.compactMap { page in host.line(page.id.read()) }, host) }
+            for page in pages { _ = page.isOpen.add(-1) }
+            for page in pages { if let line = host.line(page.id.read()) { line.hangUp() } }
+        }
+        calls.stop()
+    }
+}
+
+@Test
+func aPlaceShowsWhomItIsTold() {
+    withCall(3) { pages, lines, _ in
+        let ids = lines.map { each in each.id }
+        #expect(pages[0].look(200) == ([], []))
+        lines[0].show([.some(lines[1]), nil], hearing: [.some(lines[2])])
+        #expect(eventually { pages[0].look(100) == ([ids[1]], [ids[2]]) })
+        // Somebody else, and nobody of the others got anything.
+        lines[0].show([.some(lines[2]), nil], hearing: [.some(lines[1])])
+        #expect(eventually { pages[0].look(100) == ([ids[2]], [ids[1]]) })
+        #expect(pages[1].look(100) == ([], []) && pages[2].look(1) == ([], []))
+        lines[0].show([nil, nil], hearing: [nil])
+        #expect(eventually { pages[0].look(100) == ([], []) })
+    }
+}
+
+@Test
+func aChangeLeavesNoGap() {
+    withCall(3) { pages, lines, _ in
+        let ids = lines.map { each in each.id }
+        lines[0].show([.some(lines[1])], hearing: [])
+        #expect(eventually { pages[0].look(100).0 == [ids[1]] })
+        for turn in 0..<10 {
+            lines[0].show([.some(lines[1 + (turn + 1) % 2])], hearing: [])
+            // In every eighth of a second something comes.
+            #expect(!pages[0].look(125).0.isEmpty)
+        }
+        #expect(eventually { pages[0].look(100).0 == [ids[1]] })
+    }
+}
+
+@Test
+func theHostHearsWhoSpeaks() {
+    withCall(2) { pages, lines, host in
+        _ = pages[1].isLoud.add(1)
+        #expect(eventually { host.heard().0 == [lines[1].id] })
+        #expect(host.heard().1 == [])
+        _ = pages[1].isLoud.add(-1)
+        #expect(eventually { host.heard().1 == [lines[1].id] })
+    }
+}
+
+@Test
+func whoeverIsSilencedIsNotHeard() {
+    withCall(2) { pages, lines, host in
+        lines[0].show([.some(lines[1])], hearing: [.some(lines[1])])
+        #expect(eventually { pages[0].look(100) == ([lines[1].id], [lines[1].id]) })
+        lines[1].silence(true)
+        #expect(eventually { pages[0].look(100) == ([lines[1].id], []) })
+        _ = pages[1].isLoud.add(1)
+        tasks.sleep(milliseconds: 200)
+        #expect(host.heard().0 == [])
+        lines[1].silence(false)
+        #expect(eventually { pages[0].look(100).1 == [lines[1].id] && host.heard().0 == [lines[1].id] })
+    }
+}
+
+@Test
+func hangingUpEndsOneConnection() {
+    withCall(3) { pages, lines, host in
+        lines[0].show([.some(lines[1]), .some(lines[2])], hearing: [])
+        #expect(eventually { pages[0].look(100).0.count == 2 })
+        lines[1].hangUp()
+        #expect(eventually { host.ended() == [.hungUp] })
+        #expect(eventually { pages[0].look(100).0 == [lines[2].id] })
+        // Showing somebody who has gone does no harm.
+        lines[0].show([.some(lines[1]), .some(lines[2])], hearing: [])
+        #expect(pages[0].look(200).0 == [lines[2].id])
+    }
+}
+
+@Test
+func strangersAreRefusedOrForgotten() {
+    let host = Notebook()
+    let calls = Calls.open("127.0.0.1:0", for: host).ok()!
+    let good = rtc.Peer.calling("127.0.0.1:9", 1, 1).ok()!.offer()
+    withScope { scope in
+        scope.spawn { calls.run() }
+        for offer in ["", "hello", "v=0\r\n"] { #expect(calls.join(offer).isErr) }
+        #expect(calls.coming() == 0)
+        // Many at the same moment, who never come. Some may be refused, and the next one
+        // is let in again.
+        withScope { inner in for _ in 0..<300 { inner.spawn { _ = calls.join(good) } } }
+        #expect(calls.join(good).isOk && calls.coming() > 1)
+        // They do not keep the server from stopping.
+        calls.stop()
+        #expect(calls.join(good).isErr)
+    }
+    #expect(calls.coming() == 0 && host.ended() == [])
+}

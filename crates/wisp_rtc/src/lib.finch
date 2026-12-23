@@ -1,0 +1,64 @@
+// Sound and pictures between browsers, through this program. A browser sends its
+// microphone and camera once. The program says whom each browser sees and hears, and
+// can change that at any moment without telling the page. See the README.
+
+import datetime
+
+/// One browser's connection, to talk about it from any task.
+pub struct Line {
+    /// Different for each connection of the same `Calls`.
+    pub let id: Int
+    let box: Inbox<Work>
+}
+
+impl Line {
+    /// Whom this browser sees and hears from now on, by place. Nil leaves a place
+    /// empty. The first place gets the best size that its line can carry, the others a
+    /// small one. Whoever was in a place stays until the next one can begin, and those
+    /// who are named again go on undisturbed.
+    pub func show(_ pictures: [Line?], hearing voices: [Line?]) { _ = self.box.push(.show(pictures, voices)) }
+
+    /// Pass on nothing that this browser's microphone hears, whatever its page does.
+    pub func silence(_ isSilent: Bool) { _ = self.box.push(.silence(isSilent)) }
+
+    /// End the connection.
+    pub func hangUp() { _ = self.box.push(.hangUp) }
+}
+
+/// What a program wants to know about its connections. The methods are called from
+/// the connections' own tasks, so an actor fits well. They hold up the sound and
+/// pictures of that connection, so they should only note things down.
+pub trait Host {
+    /// It is connected, and its page has this many places for pictures.
+    func ready(_ line: Line, places: Int)
+    /// Somebody makes a sound. Called about ten times a second while they do.
+    func speaking(_ line: Line)
+    /// They have made none for a moment.
+    func quiet(_ line: Line)
+    /// It is over. Called once for each that was ready.
+    func left(_ line: Line, _ ending: Ending)
+}
+
+/// What a browser has to be told, for `setRemoteDescription`.
+pub struct Answer {
+    pub let sdp: String
+    pub let line: Line
+}
+
+pub enum Refusal: Debug {
+    /// The offer could not be read, or it asks for something unknown.
+    case badOffer(String)
+    /// Too many are on their way already, or the server stops. Try again later.
+    case tooMany
+}
+
+pub enum Ending: Equatable, Debug {
+    /// The page went away, or its network did.
+    case left
+    /// `Line.hangUp` was called.
+    case hungUp
+    /// The browser sent something that made no sense.
+    case failed(String)
+}
+
+func millis() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }

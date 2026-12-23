@@ -4,20 +4,22 @@
 import io
 import sync
 
+/// Where the sound and pictures of everybody arrive.
 class Port {
     let socket: io.UdpSocket
+    /// What browsers are told to send to.
     let address: String
     let names: sync.ConcurrentMap<String, Inbox<Work>>
 }
 
 impl Port {
-    static func open(_ address: String) -> Result<Port, io.IOError> {
+    static func open(_ address: String, _ announced: String?) -> Result<Port, io.IOError> {
         let socket = io.UdpSocket.bind(address)?
         let here = socket.localAddress()?
-        return .ok(Port(socket: socket, address: here.description(), names: sync.ConcurrentMap.new()))
+        return .ok(Port(socket: socket, address: announced ?? here.description(), names: sync.ConcurrentMap.new()))
     }
 
-    // Until the socket closes.
+    /// Pass packets on to their connections until `close`. Give it a task of its own.
     func run() {
         var known: [String: Inbox<Work>] = [:]
         while true {
@@ -34,6 +36,8 @@ impl Port {
             if !box.push(.packet(packet.bytes, source)) && box.isClosed() { known = known.removing(source) }
         }
     }
+
+    func close() { self.socket.close() }
 }
 
 /// The receiver's name in a connectivity check (STUN, RFC 8489), where the attribute
@@ -49,4 +53,18 @@ func nameOfCheck(_ bytes: [UInt8]) -> String? {
         at += 4 + (size + 3) / 4 * 4
     }
     return nil
+}
+
+@Test
+func readsTheNameInACheck() {
+    let head: [UInt8] = [0, 1, 0, 12, 0x21, 0x12, 0xA4, 0x42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let name: [UInt8] = [0, 6, 0, 5, 97, 98, 58, 99, 100, 0, 0, 0]
+    #expect(nameOfCheck(head.appending(contentsOf: name)) == .some("ab"))
+    // Another attribute comes first.
+    #expect(nameOfCheck(head.appending(contentsOf: [0x80, 0x22, 0, 1, 1, 0, 0, 0]).appending(contentsOf: name)) == .some("ab"))
+    // One that claims to be longer than the packet, one cut short, and sound.
+    #expect(nameOfCheck(head.appending(contentsOf: [0, 6, 255, 255, 97, 58])).isNone)
+    #expect(nameOfCheck(head).isNone && nameOfCheck([]).isNone)
+    let sound: [UInt8] = [0x80]
+    #expect(nameOfCheck(sound.appending(contentsOf: head.dropFirst()).appending(contentsOf: name)).isNone)
 }

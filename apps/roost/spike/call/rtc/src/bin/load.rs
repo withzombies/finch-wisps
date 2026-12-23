@@ -28,7 +28,7 @@ fn join(server: &str, n: usize) -> Person {
     let route = UdpSocket::bind("0.0.0.0:0").unwrap();
     route.connect(server).unwrap();
     let socket = UdpSocket::bind((route.local_addr().unwrap().ip(), 0)).unwrap();
-    let mut rtc = Rtc::builder().clear_codecs().enable_opus(true, false).enable_vp8(true).build(Instant::now());
+    let mut rtc = Rtc::builder().set_reordering_size_audio(0).clear_codecs().enable_opus(true, false).enable_vp8(true).build(Instant::now());
     rtc.add_local_candidate(Candidate::host(socket.local_addr().unwrap(), "udp").unwrap());
     let mut change = rtc.sdp_api();
     let mic = change.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);

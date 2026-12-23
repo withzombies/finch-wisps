@@ -1,4 +1,4 @@
-//! One participant's connection, for Finch. It does no networking and knows no
+//! One connection to a browser, for Finch. It does no networking and knows no
 //! clock but `Instant::now`. Finch gives it packets and asks what to do next.
 //!
 //! A page has a microphone, a camera and a fixed number of places for what others
@@ -9,8 +9,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 use str0m::bwe::{Bitrate, BweKind};
-use str0m::change::SdpOffer;
-use str0m::media::{KeyframeRequestKind, MediaData, MediaKind, MediaTime, Mid, Rid};
+use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
+use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaData, MediaKind, MediaTime, Mid, Rid, Simulcast, SimulcastLayer};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
@@ -27,6 +27,10 @@ pub struct Peer {
     estimate: i64,
     until: Instant,
     is_broken: bool,
+    // Only of a caller in a test.
+    microphone: Option<Mid>,
+    offer: String,
+    pending: Option<SdpPendingOffer>,
 }
 
 /// Where the page shows or plays what somebody else sends.
@@ -49,6 +53,8 @@ impl Frame {
     /// Which size of the camera this is, or "" if there is only one.
     pub fn layer(&self) -> String { self.0.rid.map(|r| r.to_string()).unwrap_or_default() }
     pub fn is_whole(&self) -> bool { self.0.is_keyframe() }
+    /// Who sent it, if it is from a test.
+    pub fn who(&self) -> i64 { self.0.data.get(10).copied().unwrap_or(0) as i64 }
     /// Nothing is missing between this and the one before.
     pub fn follows(&self) -> bool { self.0.contiguous }
     /// 0 is as loud as can be and 127 is silence.
@@ -71,7 +77,49 @@ impl Peer {
             .enable_bwe(Some(Bitrate::kbps(1500)))
             .build(now);
         rtc.add_local_candidate(Candidate::host(here, "udp").map_err(text)?);
-        Ok(Peer { rtc, here, camera: None, pictures: vec![], voices: vec![], packet: vec![], destination: String::new(), frame: None, asked: 0, estimate: 0, until: now, is_broken: false })
+        Ok(Peer { rtc, here, camera: None, pictures: vec![], voices: vec![], packet: vec![], destination: String::new(), frame: None, asked: 0, estimate: 0, until: now, is_broken: false, microphone: None, offer: String::new(), pending: None })
+    }
+
+    /// The other side, as a browser would be: one that sends sound and a camera in
+    /// three sizes and has these places. Only for tests.
+    pub fn calling(here: &str, places: i64, voices: i64) -> Result<Peer, String> {
+        let mut peer = Peer::open(here)?;
+        let here = peer.here;
+        peer.rtc = Rtc::builder().clear_codecs().enable_opus(true, false).enable_vp8(true).build(Instant::now());
+        peer.rtc.add_local_candidate(Candidate::host(here, "udp").map_err(text)?);
+        let mut change = peer.rtc.sdp_api();
+        peer.microphone = Some(change.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None));
+        let sizes = Simulcast { send: ["q", "h", "f"].map(SimulcastLayer::new).into(), recv: vec![] };
+        peer.camera = Some(change.add_media(MediaKind::Video, Direction::SendOnly, None, None, Some(sizes)));
+        for _ in 0..places { change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None); }
+        for _ in 0..voices { change.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None); }
+        let (offer, pending) = change.apply().ok_or("nothing to offer")?;
+        peer.offer = offer.to_sdp_string();
+        peer.pending = Some(pending);
+        Ok(peer)
+    }
+
+    pub fn offer(&self) -> &str { &self.offer }
+
+    pub fn answered(&mut self, answer: &str) -> Result<(), String> {
+        let pending = self.pending.take().ok_or("no offer waits")?;
+        self.rtc.sdp_api().accept_answer(pending, SdpAnswer::from_sdp_string(answer).map_err(text)?).map_err(text)
+    }
+
+    /// Send 20 ms of sound, or a picture of one size, as number `n`. Nobody could play
+    /// it: it only says who sent it.
+    pub fn pretend(&mut self, layer: &str, n: i64, who: i64, is_whole: bool) -> Result<(), String> {
+        let mut data = vec![if is_whole { 0x10 } else { 0x11 }, 0, 0, 0x9d, 0x01, 0x2a, 0x00, 0x05, 0xd0, 0x02, who as u8];
+        data.resize(200, 1);
+        let is_video = !layer.is_empty();
+        let Some(writer) = self.rtc.writer(if is_video { self.camera } else { self.microphone }.ok_or("no camera")?) else { return Ok(()) };
+        let pt = writer.payload_params().next().ok_or("no format")?.pt();
+        let (writer, time) = if is_video {
+            (writer.rid(layer.into()), MediaTime::from_90khz(n as u64 * 4500))
+        } else {
+            (writer.audio_level(if is_whole { -20 } else { -90 }, is_whole), MediaTime::new(n as u64 * 960, Frequency::FORTY_EIGHT_KHZ))
+        };
+        writer.write(pt, Instant::now(), time, data).map_err(text)
     }
 
     /// A panic in the library costs this connection and no other.
@@ -132,6 +180,7 @@ impl Peer {
                     }
                     Event::MediaData(data) => { self.frame = Some(Frame(data)); return Ok(2) }
                     Event::KeyframeRequest(r) => {
+                        if self.microphone.is_some() { self.asked = 0; return Ok(3) }
                         if let Some(n) = self.pictures.iter().position(|p| p.mid == r.mid) { self.asked = n as i64; return Ok(3) }
                     }
                     Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => { self.estimate = estimate.as_u64() as i64; return Ok(6) }

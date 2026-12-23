@@ -1,80 +1,36 @@
-// The hard part of Roost: everybody sends one camera and one microphone, and sees
-// whoever speaks. `call [address for http] [address for media]`
+// The hard part of Roost, on `wisp_rtc`: everybody sends a camera and a microphone and
+// sees whoever speaks. `call [address for http] [address for media]`
 
-import datetime
 import fs
 import process
-import rtc
 import wisp
-
-struct Joining {
-    let offer: String
-    let answer: wisp.Outbox<Result<String, String>>
-}
-
-func millis() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }
-
-func connection(_ room: Room, _ port: Port, _ joining: Joining) {
-    let result = talk(room, port, joining)
-    _ = joining.answer.push(.err(result.err() ?? "over"))
-    print("left: " + (result.err() ?? "over"))
-}
-
-func talk(_ room: Room, _ port: Port, _ joining: Joining) -> Result<Void, String> {
-    let peer = rtc.Peer.open(port.address)?
-    let answer = peer.accept(joining.offer)?
-    let box = Inbox<Work>.new()
-    let name = peer.name()
-    let id = room.enter(box)
-    let one = Connection(id: id, peer: peer, box: box, socket: port.socket, room: room)
-    _ = port.names.set(name, box)
-    _ = joining.answer.push(.ok(answer))
-    let ended = one.run()
-    _ = port.names.remove(name)
-    box.close()
-    one.leave()
-    room.leave(id)
-    return ended
-}
+import wisp_rtc
 
 func main() -> Result<Void, String> {
     let args = process.args()
     let place = if args.count > 1 { args[1] } else { "127.0.0.1:8099" }
-    let port = Port.open(if args.count > 2 { args[2] } else { "127.0.0.1:0" }).mapError { e in f"{e}" }?
     let room = Room()
-    let doors = Inbox<Joining>.new()
+    let calls = wisp_rtc.Calls.open(if args.count > 2 { args[2] } else { "127.0.0.1:0" }, for: room).mapError { e in f"{e}" }?
     let page = fs.readString("page.html").unwrapOr("no page")
-    let routes = wisp.Routes.new()
-        .get("/") { _ in wisp.html(page) }
-        .get("/size") { _ in
-            let (inside, coming) = room.size()
-            return wisp.text(f"{inside} inside, {coming} coming")
-        }
-        .post("/join") { req in
-            let answer = wisp.Outbox<Result<String, String>>.new(limit: 2)
-            if !doors.push(Joining(offer: req.text()?, answer: answer), limit: 100) { return .err(wisp.Abort.unavailable("too many at once")) }
-            let said = answer.next()?.first ?? .err("no answer")
-            return wisp.text(said.mapError { e in wisp.Abort.badRequest(e) }?)
-        }
     var ended: Result<Void, String> = .ok(())
     withScope { scope in
-        scope.spawn { port.run() }
-        scope.spawn {
-            admit(room, port, doors)
-            port.socket.close()
-        }
+        scope.spawn { calls.run() }
+        let routes = wisp.Routes.new()
+            .get("/") { _ in wisp.html(page) }
+            .get("/size") { _ in wisp.text(f"{room.size()} inside, {calls.coming()} coming") }
+            .post("/join") { req in
+                match calls.join(req.text()?) {
+                    case let .ok(answer) => wisp.text(answer.sdp)
+                    case .err(.tooMany) => .err(wisp.Abort.unavailable("too many at once"))
+                    case let .err(.badOffer(why)) => .err(wisp.Abort.badRequest(why))
+                }
+            }
         print("ready")
         ended = wisp.Kernel.new(routes)
             .ok()!
             .run(on: place).mapError { e in f"{e}" }
-        doors.close()
-    }
-    return ended
-}
-
-func admit(_ room: Room, _ port: Port, _ doors: Inbox<Joining>) {
-    withScope { scope in
-        while !doors.isClosed() { for one in doors.next(within: 200) { scope.spawn { connection(room, port, one) } } }
+        calls.stop()
         room.stop()
     }
+    return ended
 }

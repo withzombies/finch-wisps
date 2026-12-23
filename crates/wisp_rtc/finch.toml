@@ -1,0 +1,15 @@
+[package]
+name = "wisp_rtc"
+version = "0.1.0"
+
+[rust.rtc]
+crate = "wisp_rtc_native"
+path = "rust"
+send_types = ["Frame"]
+exports = [
+    "Peer::open", "Peer::name", "Peer::accept", "Peer::receive", "Peer::tick", "Peer::next", "Peer::wait_ms",
+    "Peer::packet", "Peer::destination", "Peer::frame", "Peer::asked", "Peer::estimate", "Peer::picture_places",
+    "Peer::set_rates", "Peer::aim", "Peer::clear", "Peer::forward", "Peer::ask_picture",
+    "Peer::calling", "Peer::offer", "Peer::answered", "Peer::pretend",
+    "Frame::is_video", "Frame::layer", "Frame::is_whole", "Frame::follows", "Frame::quietness", "Frame::who",
+]

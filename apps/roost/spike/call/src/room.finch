@@ -1,46 +1,39 @@
 // Who is in the room. It decides and passes no sound or pictures on.
 
+import datetime
+import wisp_rtc
+
 actor Room {
     var stage: Stage = Stage()
-    var boxes: [Int: Inbox<Work>] = [:]
+    var lines: [Int: wisp_rtc.Line] = [:]
     var seen: [Int: [Int?]] = [:]
     var places: [Int: Int] = [:]
-    var count: Int = 0
     var isStopping: Bool = false
 }
 
-/// Somebody whose sound or camera fills a place.
-struct Seat {
-    let id: Int
-    let box: Inbox<Work>
+impl wisp_rtc.Host for Room {
+    func ready(_ line: wisp_rtc.Line, places: Int) {
+        if self.lines[line.id].isNone { self.stage = self.stage.joined(line.id) }
+        self.lines[line.id] = line
+        self.places[line.id] = places
+        if self.isStopping { line.hangUp() }
+        self.tell()
+    }
+
+    func left(_ line: wisp_rtc.Line, _ ending: wisp_rtc.Ending) {
+        print(f"left {line.id}: {ending!r}")
+        self.stage = self.stage.left(line.id)
+        self.lines = self.lines.removing(line.id)
+        self.seen = self.seen.removing(line.id)
+        self.places = self.places.removing(line.id)
+        self.tell()
+    }
+
+    func speaking(_ line: wisp_rtc.Line) { self.change(self.stage.heard(line.id, at: millis())) }
+    func quiet(_ line: wisp_rtc.Line) { self.change(self.stage.quiet(line.id, at: millis())) }
 }
 
 impl Room {
-    func enter(_ box: Inbox<Work>) -> Int {
-        self.count += 1
-        self.boxes[self.count] = box
-        if self.isStopping { _ = box.push(.stop) }
-        return self.count
-    }
-
-    /// Nobody is in the room before this. The page is connected and has this many places for pictures.
-    func ready(_ id: Int, places: Int) {
-        if self.places[id].isNone { self.stage = self.stage.joined(id) }
-        self.places[id] = places
-        self.tell()
-    }
-
-    func leave(_ id: Int) {
-        self.stage = self.stage.left(id)
-        self.boxes = self.boxes.removing(id)
-        self.seen = self.seen.removing(id)
-        self.places = self.places.removing(id)
-        self.tell()
-    }
-
-    func heard(_ id: Int) { self.change(self.stage.heard(id, at: millis())) }
-    func quiet(_ id: Int) { self.change(self.stage.quiet(id, at: millis())) }
-
     func change(_ next: Stage) {
         let isVisible = next.recent != self.stage.recent || next.voices != self.stage.voices
         self.stage = next
@@ -48,25 +41,21 @@ impl Room {
     }
 
     func tell() {
-        for (id, places) in self.places {
-            guard let box = self.boxes[id] else { continue }
-            let pictures = self.stage.seen(by: id, places: places, before: self.seen[id] ?? [])
+        for (id, line) in self.lines {
+            let pictures = self.stage.seen(by: id, places: self.places[id] ?? 0, before: self.seen[id] ?? [])
             self.seen[id] = pictures
-            _ = box.push(.show(pictures.map { each in self.seat(each) }, self.stage.audible(to: id).map { each in self.seat(each) }))
+            line.show(pictures.map { each in self.line(each) }, hearing: self.stage.audible(to: id).map { each in self.line(each) })
         }
     }
 
-    func seat(_ id: Int?) -> Seat? {
-        guard let who = id, let box = self.boxes[who] else { return nil }
-        return .some(Seat(id: who, box: box))
-    }
+    func line(_ id: Int?) -> wisp_rtc.Line? { if let who = id { self.lines[who] } else { nil } }
 
-    /// Ends every connection, also those that begin later.
     func stop() {
         self.isStopping = true
-        for (_, box) in self.boxes { _ = box.push(.stop) }
+        for (_, line) in self.lines { line.hangUp() }
     }
 
-    /// Those who are connected, and those who may still be.
-    func size() -> (Int, Int) { (self.places.count, self.boxes.count - self.places.count) }
+    func size() -> Int { self.lines.count }
 }
+
+func millis() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }

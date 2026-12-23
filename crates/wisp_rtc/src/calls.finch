@@ -1,0 +1,95 @@
+// Every connection of a program: one UDP port, and a task for each browser.
+
+import io
+import rtc
+
+/// How many offers may wait for their answer, and how many answered pages may be on
+/// their way. Strangers can ask for both, so there must be an end to it.
+let MOST_WAITING_OFFERS = 100
+let MOST_COMING = 500
+
+struct Joining {
+    let offer: String
+    let reply: Inbox<Result<Answer, Refusal>>
+}
+
+/// What connections have in common until they are connected.
+class Gate {
+    let coming: Atomic<Int>
+    let isShut: Atomic<Int>
+}
+
+/// The connections of one port, for one host.
+pub class Calls<H: Host & Send> {
+    let port: Port
+    let host: H
+    let door: Inbox<Joining>
+    let gate: Gate
+    let count: Atomic<Int>
+}
+
+impl<H: Host & Send> Calls<H> {
+    /// Open the UDP port `address`, such as `10.0.0.1:7000`. If browsers reach it under
+    /// another one, as behind a router or with `0.0.0.0`, say so in `announcing`.
+    pub static func open(_ address: String, announcing: String? = nil, for host: H) -> Result<Calls<H>, io.IOError> {
+        return .ok(Calls<H>(
+            port: Port.open(address, announcing)?,
+            host: host,
+            door: Inbox<Joining>.new(),
+            gate: Gate(coming: Atomic(0), isShut: Atomic(0)),
+            count: Atomic(0)
+        ))
+    }
+
+    /// Hold every connection until `stop`, and then until all of them are over. Give it
+    /// a task of its own.
+    pub func run() {
+        withScope { scope in
+            scope.spawn { self.port.run() }
+            self.admit()
+            self.port.close()
+        }
+    }
+
+    func admit() {
+        withScope { scope in
+            while !self.door.isClosed() { for one in self.door.next(within: 200) { scope.spawn { self.hold(one) } } }
+        }
+    }
+
+    /// Answer a browser's offer. The page gives the answer to `setRemoteDescription`.
+    pub func join(_ offer: String) -> Result<Answer, Refusal> {
+        let reply = Inbox<Result<Answer, Refusal>>.new()
+        if self.coming() >= MOST_COMING || !self.door.push(Joining(offer: offer, reply: reply), limit: MOST_WAITING_OFFERS) { return .err(.tooMany) }
+        // Only a server that has stopped in this very moment does not answer.
+        for _ in 0..<50 { if let said = reply.next(within: 200).first { return said } }
+        return .err(.tooMany)
+    }
+
+    /// How many got an answer and are not connected yet.
+    pub func coming() -> Int { self.gate.coming.read() }
+
+    /// Let nobody in any more. Those who are on their way are given up. Those who are
+    /// connected stay until `Line.hangUp`.
+    pub func stop() {
+        self.door.close()
+        _ = self.gate.isShut.add(1)
+    }
+
+    func hold(_ one: Joining) {
+        let opened = rtc.Peer.open(self.port.address).andThen { peer in peer.accept(one.offer).map { text in (peer, text) } }
+        guard case let .ok((peer, text)) = opened else {
+            _ = one.reply.push(.err(.badOffer(opened.err() ?? "")))
+            return
+        }
+        let box = Inbox<Work>.new()
+        let line = Line(id: self.count.add(1), box: box)
+        let name = peer.name()
+        _ = self.port.names.set(name, box)
+        _ = self.gate.coming.add(1)
+        _ = one.reply.push(.ok(Answer(sdp: text, line: line)))
+        Connection<H>(line: line, peer: peer, box: box, socket: self.port.socket, host: self.host, gate: self.gate).run()
+        _ = self.port.names.remove(name)
+        box.close()
+    }
+}
