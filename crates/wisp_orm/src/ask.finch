@@ -30,13 +30,7 @@ impl Change {
 
 impl<M: Model> Query<M> {
     pub func fetch<DB: sql.SqlExecutor>(_ db: DB) -> Result<[M], sql.SqlError> {
-        let result = (self.select(db.dialect())?).query(db)?
-        var found: [M] = []
-        for row in result.rows {
-            let record: M = read(row)?
-            found = found.appending(record)
-        }
-        return .ok(found)
+        readAll((self.select(db.dialect())?).query(db)?)
     }
 
     /// The first row in the query's order, or the one with the lowest key.
@@ -56,7 +50,9 @@ impl<M: Model> Query<M> {
         }
     }
 
+    /// Whether any row matches. Like the sums below, it cannot have a limit.
     pub func exists<DB: sql.SqlExecutor>(_ db: DB) -> Result<Bool, sql.SqlError> {
+        self.refuseLimits("exists")?
         let columns = M.columns()?
         let statement = Statement.over(db.dialect())
             .add("SELECT 1 FROM ")
@@ -72,8 +68,9 @@ impl<M: Model> Query<M> {
     pub func most<DB: sql.SqlExecutor>(_ db: DB, _ column: String) -> Result<sql.SqlValue, sql.SqlError> { self.over(db, "MAX", column) }
 
     /// One page of rows. It counts them all, which takes a while for a very long
-    /// table. `after` does not.
+    /// table. `after` does not. The query cannot have a limit of its own.
     pub func page<DB: sql.SqlExecutor>(_ db: DB, number: Int, size: Int = 20) -> Result<Page<M>, sql.SqlError> {
+        self.refuseLimits("page")?
         let size = size.max(1).min(1000)
         // Far enough for any table, and too little to overflow.
         let number = number.max(1).min(1_000_000_000)
@@ -85,21 +82,22 @@ impl<M: Model> Query<M> {
     }
 
     /// The next rows by key. Unlike pages, they stay right while rows are added
-    /// and deleted, and the last ones come as fast as the first.
+    /// and deleted, and the last ones come as fast as the first. The query cannot
+    /// have an order or a limit of its own.
     pub func after<DB: sql.SqlExecutor, V: sql.ToSqlValue>(_ db: DB, _ key: V, limit: Int) -> Result<[M], sql.SqlError> {
-        self.copy(plan: self.plan.copy(orders: [], offset: 0))
-            .filter(M.key(), .more, key)
+        self.refuseOrder("after")?
+        return self.filter(M.key(), .more, key)
             .sorted(by: M.key())
             .limit(limit)
             .fetch(db)
     }
 
     /// Go through any number of rows in order of their keys, `size` at a time.
-    /// `body` may change or delete the rows it is given.
+    /// `body` may change or delete the rows it is given. The query cannot have an
+    /// order or a limit of its own.
     pub func each<DB: sql.SqlExecutor>(_ db: DB, size: Int = 500, _ body: ([M]) -> Result<Void, sql.SqlError>) -> Result<Void, sql.SqlError> {
-        let ordered = self.copy(plan: self.plan.copy(orders: [], offset: 0))
-            .sorted(by: M.key())
-            .limit(size.max(1))
+        self.refuseOrder("each")?
+        let ordered = self.sorted(by: M.key()).limit(size.max(1))
         var next = ordered
         while true {
             let batch = next.fetch(db)?
@@ -152,7 +150,8 @@ impl<M: Model> Query<M> {
         return statement.execute(db).map { outcome in outcome.rowsAffected }
     }
 
-    // Leaving them out would change more rows than were asked for.
+    // Leaving them out would answer another question than was asked, or change
+    // more rows.
     func refuseLimits(_ what: String) -> Result<Void, sql.SqlError> {
         if self.plan.limit.isSome || self.plan.offset > 0 {
             .err(.syntax(f"{what} cannot have a limit"))
@@ -161,7 +160,13 @@ impl<M: Model> Query<M> {
         }
     }
 
+    func refuseOrder(_ what: String) -> Result<Void, sql.SqlError> {
+        if !self.plan.orders.isEmpty { return .err(.syntax(f"{what} goes by key and cannot have another order")) }
+        return self.refuseLimits(what)
+    }
+
     func over<DB: sql.SqlExecutor>(_ db: DB, _ function: String, _ column: String) -> Result<sql.SqlValue, sql.SqlError> {
+        self.refuseLimits(function)?
         known(column, self.plan.table, M.columns()?)?
         return self.compute(db, function + "(" + db.dialect().quoteIdentifier(column) + ")")
     }

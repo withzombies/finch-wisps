@@ -221,6 +221,82 @@ func postgresAndMySqlInserts() {
     let mysql = sql.MockSqlDb.create(dialect: .mysql)
     mysql.expectExec("INSERT INTO `birds` (`common_name`", rowsAffected: 1, lastInsertId: .some(42))
     #expect(Bird(commonName: "Emu").insert(mysql).map { bird in bird.id } == .ok(42))
-    mysql.expectExec("ON DUPLICATE KEY UPDATE `is_wild` = VALUES(`is_wild`)", rowsAffected: 2, lastInsertId: nil)
+    mysql.expectExec("ON DUPLICATE KEY UPDATE `is_wild` = IF(`common_name` = VALUES(`common_name`), VALUES(`is_wild`), `is_wild`)", rowsAffected: 2, lastInsertId: nil)
     #expect(Bird(commonName: "Emu").upsert(mysql, conflict: ["common_name"]).isOk)
+}
+
+@Test
+func aLimitOrOrderIsNeverDropped() {
+    aviary { db in
+        let nothing = { (_: [Bird]) -> Result<Void, sql.SqlError> in .ok(()) }
+        for query in [Bird.query().limit(1), Bird.query().skipping(1)] {
+            #expect(query.each(db, nothing).isErr && query.after(db, 0, limit: 5).isErr && query.page(db, number: 1).isErr)
+            #expect(query.exists(db).isErr && query.sum(db, "id").isErr && query.least(db, "id").isErr && query.most(db, "id").isErr)
+        }
+        let sorted = Bird.query().sorted(by: "common_name")
+        #expect(sorted.each(db, nothing).isErr && sorted.after(db, 0, limit: 5).isErr && (sorted.exists(db)?))
+        return .ok(())
+    }
+}
+
+@Test
+func whatHasNoValueIsNotHidden() {
+    aviary { db in
+        // Owl has no weight, so it is not a light bird.
+        #expect(names(Bird.query().filter(.neither([Filter.on("weight", .less, 10.0)])).sorted(by: "id").fetch(db)?) == "Finch Owl")
+        for comparison in [Comparison.less, .atMost, .more, .atLeast] {
+            #expect(Bird.query().filter("weight", comparison, sql.SqlValue.nullValue).fetch(db).isErr)
+        }
+        #expect(names(Bird.query().filter("weight", sql.SqlValue.nullValue).fetch(db)?) == "Owl")
+        return .ok(())
+    }
+}
+
+@Test
+func mixedKeysNeedTwoStatements() {
+    aviary { db in
+        var birds: [Bird] = []
+        // The one with a key would clash if the others were given numbers first.
+        for n in 0..<6 { birds = birds.appending(Bird(id: if n % 2 == 0 { 0 } else { 4 + n }, commonName: f"b{n}")) }
+        #expect((insertAll(db, birds)?) == 6)
+        #expect((Bird.query().count(db)?) == 9 && (Bird.find(db, 5)?)?.commonName == .some("b1"))
+        let mock = sql.MockSqlDb.create(dialect: .sqlite)
+        mock.stub("INSERT", reply: .exec(sql.ExecOutcome(rowsAffected: 3, lastInsertId: nil)))
+        #expect(insertAll(mock, birds) == .ok(6) && mock.calls().count == 2)
+        return .ok(())
+    }
+}
+
+struct Swapped: Decode, Equatable, Debug {
+    let name: String
+    let id: Int
+    let missing: Int = 7
+}
+
+@Test
+func columnsAreFoundInAnyOrder() {
+    let result = sql.QueryResult.fromRows(columns: ["other", "id", "name", "id"], rows: [
+        [.nullValue, .int(1), .text("a"), .int(8)], [.nullValue, .int(2), .text("b"), .int(9)]
+    ])
+    let found: Result<[Swapped], sql.SqlError> = readAll(result)
+    #expect(found == .ok([Swapped(name: "a", id: 1), Swapped(name: "b", id: 2)]))
+    let lacking: Result<[Swapped], sql.SqlError> = readAll(sql.QueryResult.fromRows(columns: ["name"], rows: [[.text("a")]]))
+    #expect(lacking == .err(.columnNotFound("id")))
+    let wrong: Result<[Swapped], sql.SqlError> = readAll(sql.QueryResult.fromRows(columns: ["name", "id"], rows: [[.text("a"), .int(1)], [.text("b"), .text("x")]]))
+    #expect(wrong.isErr)
+}
+
+@Test
+func mySqlSaysWhenAnotherIndexWasInTheWay() {
+    let mysql = sql.MockSqlDb.create(dialect: .mysql)
+    mysql.stub("INSERT", reply: .exec(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+    mysql.stub("UPDATE", reply: .exec(sql.ExecOutcome(rowsAffected: 0, lastInsertId: nil)))
+    mysql.expectQuery("SELECT 1", columns: ["1"], rows: [[.int(1)]])
+    mysql.expectQuery("SELECT 1", columns: ["1"], rows: [])
+    let kite = Bird(commonName: "Kite")
+    #expect(kite.upsert(mysql, conflict: ["common_name"]).isOk)
+    #expect(match kite.upsert(mysql, conflict: ["common_name"]) {
+        case .err(.constraint(_)) => true
+        case _ => false
+    })
 }

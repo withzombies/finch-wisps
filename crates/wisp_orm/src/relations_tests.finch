@@ -63,6 +63,11 @@ func findingByWhatIsRelated() {
         #expect(called(leaders.fetch(db)?) == "Lin")
         #expect(titles(Walk.query().filter(leader().among(Person.query().filter("name", "Ada"))).sorted(by: "id").fetch(db)?) == "Marsh Coast")
         #expect(called(Person.query().filter(.neither([led().having(Walk.query().filter(.compare("leader_id", .differs, .nullValue)))])).fetch(db)?) == "Kay")
+        // One walk has no leader, which says nothing about Kay.
+        #expect(called(Person.query().filter(.neither([led().having(Walk.query())])).fetch(db)?) == "Kay")
+        let notAda = Walk.query()
+            .filter(.neither([leader().among(Person.query().filter("name", "Ada"))]))
+        #expect(titles(notAda.sorted(by: "id").fetch(db)?) == "Wood Hill")
         return .ok(())
     }
 }
@@ -103,4 +108,20 @@ func crowd(_ count: Int) -> [Person] {
     var people: [Person] = []
     for n in 0..<count { people = people.appending(Person(name: f"p{n}")) }
     return people
+}
+
+@Test
+func settingSendsOnlyWhatChanges() {
+    let few = 20_000
+    var all: [Person] = []
+    for n in 1..<few + 1 { all = all.appending(Person(id: n, name: "")) }
+    let walk = Walk(id: 1, leaderId: nil, title: "")
+    let db = sql.MockSqlDb.create(dialect: .sqlite)
+    // Everyone but the last is there, and one who should not be.
+    let there = all.map { person in [sql.SqlValue.int(1), .int(if person.id == few { few + 1 } else { person.id })] }
+    db.expectQuery("SELECT", columns: ["walk_id", "person_id"], rows: there)
+    db.expectExec("DELETE", rowsAffected: 1, lastInsertId: nil)
+    db.expectExec("INSERT", rowsAffected: 1, lastInsertId: nil)
+    #expect(guests().set(db, walk, all).isOk && db.calls().count == 3)
+    #expect(db.calls()[1].params == [.int(1), .int(few + 1)] && db.calls()[2].params == [.int(1), .int(few)])
 }

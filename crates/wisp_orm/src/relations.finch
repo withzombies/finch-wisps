@@ -43,9 +43,10 @@ impl<One: Model, Many: Model> HasMany<One, Many> {
     pub func load<DB: sql.SqlExecutor>(_ db: DB, for ones: [One], from query: Query<Many>) -> Result<Related<One, Many>, sql.SqlError> {
         query.refuseLimits("loading related records")?
         var byKey: [String: [Many]] = [:]
+        let picker = Picker(column: self.foreignKey)
         for keys in inBatches(distinct(keysOf(ones)?)) {
             for each in query.settled().filter(.among(self.foreignKey, keys)).fetch(db)? {
-                let key = (value(of: self.foreignKey, in: each)?).description()
+                let key = (value(by: picker, in: each)?).description()
                 byKey[key] = (byKey[key] ?? []).appending(each)
             }
         }
@@ -80,9 +81,10 @@ impl<Many: Model, One: Model> BelongsTo<Many, One> {
     pub func load<DB: sql.SqlExecutor>(_ db: DB, for all: [Many]) -> Result<Owners<Many, One>, sql.SqlError> {
         let keys = distinct(valuesOf(self.foreignKey, all)?).filter { key in !key.isNull() }
         var byKey: [String: One] = [:]
+        let picker = Picker(column: One.key())
         for some in inBatches(keys) {
             for one in Query<One>.all().filter(.among(One.key(), some)).fetch(db)? {
-                byKey[(keyOf(one)?).description()] = one
+                byKey[(value(by: picker, in: one)?).description()] = one
             }
         }
         return .ok(Owners(foreignKey: self.foreignKey, byKey: byKey))
@@ -117,6 +119,7 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
     pub func load<DB: sql.SqlExecutor>(_ db: DB, for lefts: [Left], from query: Query<Right>) -> Result<Related<Left, Right>, sql.SqlError> {
         query.refuseLimits("loading related records")?
         var byKey: [String: [Right]] = [:]
+        let picker = Picker(column: Right.key())
         // One query for all the pairs of a record, so that its own come in order.
         for keys in inBatches(distinct(keysOf(lefts)?)) {
             var holders: [String: [String]] = [:]
@@ -127,7 +130,7 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
             let paired = Plan(table: self.table, filters: [.among(self.left, keys)])
             let chosen = Selection(column: self.right, plan: paired, columns: [self.left, self.right])
             for right in query.settled().filter(Right.key(), within: chosen).fetch(db)? {
-                for left in holders[(keyOf(right)?).description()] ?? [] {
+                for left in holders[(value(by: picker, in: right)?).description()] ?? [] {
                     byKey[left] = (byKey[left] ?? []).appending(right)
                 }
             }
@@ -137,8 +140,11 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
 
     /// Pair `left` with these. Pairs that are there already stay.
     pub func attach<DB: sql.SqlExecutor>(_ db: DB, _ left: Left, _ rights: [Right]) -> Result<Void, sql.SqlError> {
-        let key = keyOf(left)?
-        for some in inBatches(distinct(keysOf(rights)?)) {
+        self.add(db, keyOf(left)?, keysOf(rights)?)
+    }
+
+    func add<DB: sql.SqlExecutor>(_ db: DB, _ left: sql.SqlValue, _ rights: [sql.SqlValue]) -> Result<Void, sql.SqlError> {
+        for some in inBatches(distinct(rights)) {
             let ignoring = if db.dialect() == .mysql {
                 "INSERT IGNORE INTO "
             } else {
@@ -152,7 +158,7 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
                 .add(") VALUES ")
             for (index, right) in some.enumerated() {
                 statement.add(if index > 0 { ", (" } else { "(" })
-                    .values([key, right])
+                    .values([left, right])
                     .add(")")
             }
             if db.dialect() != .mysql { statement.add(" ON CONFLICT DO NOTHING") }
@@ -171,9 +177,9 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
     pub func set<DB: sql.SqlExecutor>(_ db: DB, _ left: Left, _ rights: [Right]) -> Result<Void, sql.SqlError> {
         let wanted = keysOf(rights)?
         let key = keyOf(left)?
-        let old = (self.pairs(db, [key])?).map { pair in pair.1 }.filter { right in !wanted.contains(right) }
-        self.remove(db, key, old)?
-        return self.attach(db, left, rights)
+        let old = (self.pairs(db, [key])?).map { pair in pair.1 }
+        self.remove(db, key, without(wanted, old))?
+        return self.add(db, key, without(old, wanted))
     }
 
     func remove<DB: sql.SqlExecutor>(_ db: DB, _ left: sql.SqlValue, _ rights: [sql.SqlValue]) -> Result<Void, sql.SqlError> {
@@ -214,7 +220,8 @@ func keysOf<M: Model>(_ records: [M]) -> Result<[sql.SqlValue], sql.SqlError> { 
 
 func valuesOf<M: Model>(_ column: String, _ records: [M]) -> Result<[sql.SqlValue], sql.SqlError> {
     var values: [sql.SqlValue] = []
-    for record in records { values = values.appending(value(of: column, in: record)?) }
+    let picker = Picker(column: column)
+    for record in records { values = values.appending(value(by: picker, in: record)?) }
     return .ok(values)
 }
 
@@ -225,6 +232,13 @@ func distinct(_ values: [sql.SqlValue]) -> [sql.SqlValue] {
         seen[value.description()] = true
         return isNew
     }
+}
+
+// Those of `values` that are not in `others`.
+func without(_ others: [sql.SqlValue], _ values: [sql.SqlValue]) -> [sql.SqlValue] {
+    var known: [String: Bool] = [:]
+    for value in others { known[value.description()] = true }
+    return values.filter { value in known[value.description()].isNone }
 }
 
 // Databases limit how many values a statement may have.

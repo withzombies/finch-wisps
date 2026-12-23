@@ -58,9 +58,13 @@ pub trait Model: Encode & Decode {
 pub func keyOf<M: Model>(_ record: M) -> Result<sql.SqlValue, sql.SqlError> { value(of: M.key(), in: record) }
 
 func value<M: Model>(of column: String, in record: M) -> Result<sql.SqlValue, sql.SqlError> {
-    let found = (cells(record)?).first(where: { cell in cell.column == column })
-    guard let found else { return .err(.columnNotFound(M.table() + "." + column)) }
-    return .ok(found.value)
+    value(by: Picker(column: column), in: record)
+}
+
+// `picker` may be used for one record after another.
+func value<M: Model>(by picker: Picker, in record: M) -> Result<sql.SqlValue, sql.SqlError> {
+    guard let found = picker.pick(from: record)? else { return .err(.columnNotFound(M.table() + "." + picker.column)) }
+    return .ok(found)
 }
 
 // Rows in one statement, and values in one, that every database takes.
@@ -68,10 +72,25 @@ let maxRows = 500
 let maxValues = 30_000
 
 /// Save many new rows with few statements. Answers with how many. Wrap it in
-/// `sql.withTransaction` if some must not be saved without the rest.
+/// `sql.withTransaction` if some must not be saved without the rest. Those that
+/// have a key already go first, so that the database does not give theirs away.
 pub func insertAll<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M]) -> Result<Int, sql.SqlError> {
-    var rows: [[Cell]] = []
-    for record in records { rows = rows.appending(withoutBlankKey(cells(record)?, M.key())) }
+    let labels = Labels()
+    var keyed: [[Cell]] = []
+    var blank: [[Cell]] = []
+    for record in records {
+        let row = cells(record, labels)?
+        let sent = withoutBlankKey(row, M.key())
+        if sent.count == row.count {
+            keyed = keyed.appending(sent)
+        } else {
+            blank = blank.appending(sent)
+        }
+    }
+    return .ok((insertRows(db, M.table(), keyed)?) + (insertRows(db, M.table(), blank)?))
+}
+
+func insertRows<DB: sql.SqlExecutor>(_ db: DB, _ table: String, _ rows: [[Cell]]) -> Result<Int, sql.SqlError> {
     var total = 0
     var from = 0
     while from < rows.count {
@@ -81,7 +100,7 @@ pub func insertAll<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M]) -> R
         var to = from
         while to < rows.count && to - from < limit && rows[to].map({ cell in cell.column }) == columns { to += 1 }
         let statement = Statement.over(db.dialect())
-        writeInsert(statement, M.table(), rows.slice(from..<to))
+        writeInsert(statement, table, rows.slice(from..<to))
         total += (statement.execute(db)?).rowsAffected
         from = to
     }
@@ -136,7 +155,7 @@ func saveOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M) -> Result<Voi
     let changes = row.filter { cell in cell.column != M.key() }.map { cell in Change.to(cell.column, cell.value) }
     let same = M.query().filter(M.key(), key)
     if changes.isEmpty || (same.update(db, changes)?) == 0 {
-        // MySQL counts only the rows that became different.
+        // Some drivers count only the rows that became different.
         if !(same.exists(db)?) { return .err(.unexpectedRowCount(0)) }
     }
     return .ok(())
@@ -158,8 +177,7 @@ func insertNew<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict:
     match statement.execute(db) {
         case .ok(_) => { return .ok(true) }
         case let .err(.constraint(why)) => {
-            let same = row.filter { cell in conflict.contains(cell.column) }.map { cell in Filter.compare(cell.column, .equals, cell.value) }
-            return if M.query().filter(.every(same)).exists(db)? {
+            return if holder(M.query(), row, conflict).exists(db)? {
                 .ok(false)
             } else {
                 .err(.constraint(why))
@@ -167,6 +185,20 @@ func insertNew<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict:
         }
         case let .err(error) => { return .err(error) }
     }
+}
+
+// The row with the same values in `conflict`. A unique index takes any number of
+// rows without a value, so such a row is never the same as another.
+func holder<M: Model>(_ query: Query<M>, _ row: [Cell], _ conflict: [String]) -> Query<M> {
+    var query = query
+    for cell in row.filter({ cell in conflict.contains(cell.column) }) {
+        query = query.filter(if cell.value.isNull() {
+            .either([])
+        } else {
+            .compare(cell.column, .equals, cell.value)
+        })
+    }
+    return query
 }
 
 func checkConflict(_ table: String, _ row: [Cell], _ conflict: [String]) -> Result<Void, sql.SqlError> {
@@ -183,16 +215,19 @@ func upsertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict:
     // The key of the row that is there stays what it was.
     let changed = row.map { cell in cell.column }.filter { column in !conflict.contains(column) && column != M.key() }
     if statement.dialect == .mysql {
-        // Something has to be set, so set what is equal anyway.
-        let set = if changed.isEmpty { conflict.prefix(1) } else { changed }
-        statement.add(" ON DUPLICATE KEY UPDATE ")
-        for (index, column) in set.enumerated() {
-            statement.add(if index > 0 { ", " } else { "" })
-                .name(column)
-                .add(" = VALUES(")
-                .name(column)
-                .add(")")
+        if row.contains(where: { cell in cell.value.isNull() && conflict.contains(cell.column) }) {
+            // Never the same as another row, so whatever is in the way is an error.
+            return statement.execute(db).map { _ in () }
         }
+        writeGuardedUpdate(statement, conflict, changed)
+        // Two is a row that became different. One is a new row, one that was
+        // like this already, or one that another index brought up.
+        if (statement.execute(db)?).rowsAffected > 1 { return .ok(()) }
+        let same = holder(M.query(), row, conflict)
+        let changes = row.filter { cell in changed.contains(cell.column) }.map { cell in Change.to(cell.column, cell.value) }
+        // If two rows are in the way, this fails and says which index it was.
+        if (same.update(db, changes)?) > 0 || (same.exists(db)?) { return .ok(()) }
+        return .err(.constraint(f"another row of {M.table()} has a value that must be unique, and not in {conflict.join(", ")}"))
     } else {
         statement.add(" ON CONFLICT (").names(conflict).add(if changed.isEmpty {
             ") DO NOTHING"
@@ -208,4 +243,29 @@ func upsertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict:
     }
     _ = statement.execute(db)?
     return .ok(())
+}
+
+// MySQL does this for a clash on any unique index, and cannot be told which one
+// was meant. So each column keeps its value unless the row is the right one.
+func writeGuardedUpdate(_ statement: Statement, _ conflict: [String], _ changed: [String]) {
+    statement.add(" ON DUPLICATE KEY UPDATE ")
+    // Something has to be set, so set what is equal anyway.
+    if changed.isEmpty { statement.name(conflict[0]).add(" = ").name(conflict[0]) }
+    for (index, column) in changed.enumerated() {
+        statement.add(if index > 0 { ", " } else { "" })
+            .name(column)
+            .add(" = IF(")
+        for (place, same) in conflict.enumerated() {
+            statement.add(if place > 0 { " AND " } else { "" })
+                .name(same)
+                .add(" = VALUES(")
+                .name(same)
+                .add(")")
+        }
+        statement.add(", VALUES(")
+            .name(column)
+            .add("), ")
+            .name(column)
+            .add(")")
+    }
 }

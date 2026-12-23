@@ -23,6 +23,8 @@ pub enum Filter: Equatable, Debug {
     case within(String, Selection)
     case every([Filter])
     case either([Filter])
+    /// Every row for which none of these holds, also where that is because a
+    /// column has no value.
     case neither([Filter])
     /// SQL for what is missing here, with `?` for each value. Never put anything
     /// from a client in the text.
@@ -58,6 +60,9 @@ func write(_ filter: Filter, to statement: Statement, _ table: String, _ columns
     match filter {
         case let .compare(column, comparison, value) => {
             known(column, table, columns)?
+            if value.isNull() && comparison != .equals && comparison != .differs {
+                return .err(.typeMismatch(table + "." + column, "a value to compare with"))
+            }
             // The table's name keeps it apart from a selection's columns.
             statement.name(table).add(".").name(column)
             match (comparison, value) {
@@ -104,14 +109,18 @@ func write(_ filter: Filter, to statement: Statement, _ table: String, _ columns
                 .name(selection.column)
                 .add(" FROM ")
                 .name(selection.plan.table)
-            selection.plan.writeFilters(to: statement, selection.columns)?
+            // A single null would make SQL unsure of every row that is not there.
+            let present = Filter.compare(selection.column, .differs, .nullValue)
+            selection.plan.copy(filters: selection.plan.filters.appending(present))
+                .writeFilters(to: statement, selection.columns)?
             statement.add(")")
         }
         case let .every(filters) => { join(filters, " AND ", "1 = 1", statement, table, columns)? }
         case let .either(filters) => { join(filters, " OR ", "1 = 0", statement, table, columns)? }
         case let .neither(filters) => {
-            statement.add("NOT ")
+            // NOT leaves out the rows where a null makes the answer unknown.
             join(filters, " OR ", "(1 = 0)", statement, table, columns)?
+            statement.add(" IS NOT TRUE")
         }
         case let .raw(text, values) => {
             statement.add("(" + text + ")")

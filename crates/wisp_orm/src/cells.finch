@@ -14,21 +14,43 @@ pub struct Cell: Equatable, Debug {
 }
 
 /// The cells of a record, in the order of its fields.
-pub func cells<T: Encode>(_ record: T) -> Result<[Cell], sql.SqlError> {
-    let writer = RowWriter()
-    match record.encode(to: writer) {
-        case .ok(_) => {}
-        case let .err(.failed(why)) => { return .err(.decode(f"cannot write a row: {why}")) }
-        case let .err(.unsupportedName(name)) => { return .err(.decode(f"cannot write a row with a field {name}")) }
-        case .err(.ambiguousNull) => { return .err(.decode("cannot write an optional inside another")) }
-    }
+pub func cells<T: Encode>(_ record: T) -> Result<[Cell], sql.SqlError> { cells(record, Labels()) }
+
+// `labels` may be shared by records of one type, one after another.
+func cells<T: Encode>(_ record: T, _ labels: Labels) -> Result<[Cell], sql.SqlError> {
+    labels.next = 0
+    let writer = RowWriter(labels: labels)
+    record.encode(to: writer).mapError { e in unwritable(e) }?
     if writer.single.isSome { return .err(.decode("only a struct can be a row")) }
     return .ok(writer.cells)
 }
 
+func unwritable(_ error: EncodeError) -> sql.SqlError {
+    match error {
+        case let .failed(why) => .decode(f"cannot write a row: {why}")
+        case let .unsupportedName(name) => .decode(f"cannot write a row with a field {name}")
+        case .ambiguousNull => .decode("cannot write an optional inside another")
+    }
+}
+
 /// Reads a record from a row. Columns that it has no field for are ignored.
-pub func read<T: Decode>(_ row: sql.SqlRow) -> Result<T, sql.SqlError> {
-    T.decode(from: RowReader(row: row)).mapError { e in
+pub func read<T: Decode>(_ row: sql.SqlRow) -> Result<T, sql.SqlError> { read(row, Places(columns: row.columns)) }
+
+/// Reads a record from each row of a result. This is much faster than `read` for
+/// each, because it looks for the columns only once.
+pub func readAll<T: Decode>(_ result: sql.QueryResult) -> Result<[T], sql.SqlError> {
+    let places = Places(columns: result.columns.map { column in column.name })
+    var records: [T] = []
+    for row in result.rows {
+        let record: T = read(row, places)?
+        records = records.appending(record)
+    }
+    return .ok(records)
+}
+
+func read<T: Decode>(_ row: sql.SqlRow, _ places: Places) -> Result<T, sql.SqlError> {
+    places.labels.next = 0
+    return T.decode(from: RowReader(row: row, places: places)).mapError { e in
         match e {
             case let .missingKey(name) => sql.SqlError.columnNotFound(columnName(name))
             case let .invalidValue(name) => sql.SqlError.decode(f"cannot read {name}")
@@ -49,7 +71,57 @@ pub func columnName(_ field: String) -> String {
     return name
 }
 
+// The columns of a type's fields, worked out once for all its records. Records
+// of a type name their fields in the same order, so the next one is nearly
+// always where it was last time.
+class Labels {
+    var fields: [String] = []
+    var columns: [String] = []
+    var next: Int = 0
+}
+
+impl Labels {
+    /// The place of a field in `columns`.
+    func index(of field: String) -> Int {
+        var index = self.next
+        if index >= self.fields.count || self.fields[index] != field {
+            index = self.fields.firstIndex(of: field) ?? self.fields.count
+            if index == self.fields.count {
+                self.fields = self.fields.appending(field)
+                self.columns = self.columns.appending(columnName(field))
+            }
+        }
+        self.next = index + 1
+        return index
+    }
+
+    func column(of field: String) -> String {
+        // First, because this may add the column.
+        let index = self.index(of: field)
+        return self.columns[index]
+    }
+}
+
+// Where the fields of a type are in the rows of one result.
+class Places {
+    let columns: [String]
+    let labels: Labels = Labels()
+    // For each label. Nil if the result has no such column.
+    var found: [Int?] = []
+}
+
+impl Places {
+    func place(of field: String) -> Int? {
+        let index = self.labels.index(of: field)
+        if index == self.found.count {
+            self.found = self.found.appending(self.columns.firstIndex(of: self.labels.columns[index]))
+        }
+        return self.found[index]
+    }
+}
+
 class RowWriter {
+    let labels: Labels
     var cells: [Cell] = []
     // What was written, if it was no record.
     var single: sql.SqlValue? = nil
@@ -59,7 +131,7 @@ impl Encoder for RowWriter {
     func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
 
     func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
-        self.cells = self.cells.appending(Cell(column: columnName(name), value: cell(value)?))
+        self.cells = self.cells.appending(Cell(column: self.labels.column(of: name), value: cell(value)?))
         return .ok(())
     }
 
@@ -79,7 +151,7 @@ impl RowWriter {
 }
 
 func cell<T: Encode>(_ value: T) -> Result<sql.SqlValue, EncodeError> {
-    let inner = RowWriter()
+    let inner = RowWriter(labels: Labels())
     if value.encode(to: inner).isOk {
         if let single = inner.single { return .ok(single) }
         if inner.cells.count == 1 && inner.cells[0].column == "case" { return .ok(inner.cells[0].value) }
@@ -87,8 +159,44 @@ func cell<T: Encode>(_ value: T) -> Result<sql.SqlValue, EncodeError> {
     return json.encode(value).map { text in sql.SqlValue.text(text) }.mapError { e in EncodeError.failed(f"{e}") }
 }
 
+// Takes one column of a record and passes over the others, which may be long
+// lists that would have to be written as JSON.
+class Picker {
+    let column: String
+    let labels: Labels = Labels()
+    var value: sql.SqlValue? = nil
+}
+
+impl Picker {
+    func pick<T: Encode>(from record: T) -> Result<sql.SqlValue?, sql.SqlError> {
+        self.labels.next = 0
+        self.value = nil
+        record.encode(to: self).mapError { e in unwritable(e) }?
+        return .ok(self.value)
+    }
+}
+
+impl Encoder for Picker {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
+
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        if self.value.isNone && self.labels.column(of: name) == self.column {
+            self.value = .some(cell(value)?)
+        }
+        return .ok(())
+    }
+
+    func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func string(_ value: String) -> Result<Void, EncodeError> { .ok(()) }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { .ok(()) }
+    func float(_ value: Float64) -> Result<Void, EncodeError> { .ok(()) }
+    func null() -> Result<Void, EncodeError> { .ok(()) }
+}
+
 struct RowReader {
     let row: sql.SqlRow
+    let places: Places
 }
 
 impl Decoder for RowReader {
@@ -100,8 +208,7 @@ impl Decoder for RowReader {
 
 impl RecordDecoder for RowReader {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
-        let column = columnName(name)
-        guard let index = self.row.columns.firstIndex(of: column) else { return .ok(.missing) }
+        guard let index = self.places.place(of: name) else { return .ok(.missing) }
         let value = self.row.values[index]
         let plain: Result<T, DecodeError> = T.decode(from: CellReader(value: value))
         if let found = plain.ok() { return .ok(.present(found)) }
@@ -110,7 +217,7 @@ impl RecordDecoder for RowReader {
             let nested: Result<T, JsonError> = json.decode(text)
             if let found = nested.ok() { return .ok(.present(found)) }
         }
-        return .err(.invalidValue(f"column {column} from {value.typeName()}"))
+        return .err(.invalidValue(f"column {columnName(name)} from {value.typeName()}"))
     }
 }
 

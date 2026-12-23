@@ -33,7 +33,7 @@ Every part of this is judged by four goals.
 
 ### What it gets wrong today
 
-Each of these was run, except where noted.
+Each of these was run, except where noted. **Steps 1 and 2 of the plan are done since**, which repaired the first eight rows of this table. The last three wait for step 4. The line numbers are from before.
 
 | Where | What happens |
 | --- | --- |
@@ -182,7 +182,7 @@ func patch<DB: sql.SqlExecutor>(_ db: DB, _ me: Int, _ id: Int, _ req: wisp.Requ
 | Today | 3, one with a hand-written `Decode` | 6 |
 | After | 1, or 0 if the list may show whole birds | 0 |
 
-The last check in `patch` is there because MySQL counts only rows that became different, and because a body `{}` changes nothing.
+The last check in `patch` is there because a body `{}` changes nothing.
 
 ### When is a second struct right?
 
@@ -432,7 +432,7 @@ INSERT INTO `facts` (...) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE
 
 - **It is atomic.** It is one statement, and the row is locked while it runs. Six connections sending 1,800 upserts to one row left the newest there, on MySQL and on PostgreSQL.
 - **The order of assignments matters.** MySQL makes them from left to right, and later ones see earlier results. The compared columns come last and in reverse. Then, whenever the guard turns false half way, the columns that are left are equal already.
-- **The guard names the conflict columns.** So if the row clashes on another unique index, nothing is overwritten. The database then reports 0 changed rows, which also happens when the old row wins. To tell these apart, a second statement looks for a row with the same key. If there is none, the answer is `.constraint`. That look is not atomic with the first, but it decides only which answer is given, never what is stored.
+- **The guard names the conflict columns.** So if the row clashes on another unique index, nothing is overwritten. The driver then reports 1 row, as it does for a new row, for one that was like this already, and when the old row wins. Only 2 means that a row became different. After a 1, plain `upsert` updates the row with the same conflict values. If there is none, the answer is `.constraint`. If that row clashes as well, the update fails and names the index. With `keep`, a look must take the place of the update, or it would write over a newer row. If a conflict value is null, a plain `INSERT` is sent, since such a row is never the same as another.
 - Plain `upsert` gets the same guard, which repairs `model.finch:185`.
 - `VALUES()` is deprecated in MySQL in favour of a row alias. It works in 8.4 and is what the package uses now. Changing to the alias is a separate decision, since I did not check MariaDB.
 
@@ -500,7 +500,7 @@ This table is the contract. A test with `Meter` holds each line. `n` is the numb
 | `each`, for N rows found | N / size, rounded down, + 1 | size |
 | `insert`, `delete`, `update` | 1 | 1 or 0 |
 | `save` | 1, or 2 when the database reports no change | 0 |
-| `upsert` | 1. On MySQL 2 when nothing was stored | 0 |
+| `upsert` | 1. On MySQL 2 unless a row became different, and 3 if there is nothing to change or another index is in the way | 0 |
 | `insertAll` | n / 500, rounded up. One more at most if some have keys and some do not | 0 |
 | `upsertAll` | n / 500, rounded up. Twice that on MySQL | 0 |
 | `HasMany.load`, `HasMany.count`, `BelongsTo.load` | n / 500, rounded up | `atMost` + 1, or one for each key |
@@ -669,7 +669,7 @@ Where a claim comes from a page I read, it is linked. The last paragraph lists w
 3. **Is 10,000 the right end for `page`**, and should it be possible to set it?
 4. **Should `Input` be here or in a package of its own?** It is the only part about clients rather than databases. It needs `Column` and the reader of rows, so I put it here.
 5. **Does `Meter` belong here or in `sql`?** It works with any SQL.
-6. **Should `update` on MySQL count matching rows?** The connection flag `CLIENT_FOUND_ROWS` would do it, and `save` and `patch` would need no second look. That is a change to Finch's driver.
+6. **Can `save` do without its second look?** Finch's MySQL driver sets `CLIENT_FOUND_ROWS`, so `update` counts matching rows on all three databases. The look is only needed for a model that has nothing but a key.
 
 ## Future possibilities
 
@@ -685,8 +685,8 @@ Each step can be merged alone, with everything passing. The first two are worth 
 
 | # | Step | Tested by |
 | --- | --- | --- |
-| 1 | **Fix what is wrong today**, without new API: `set` through a dictionary and only new pairs, `insertAll` in two groups, nulls in `having` and `neither`, errors for a limit or order that `each`, `after`, `exists` and `sum` would ignore | A test for each row of the table above. `set` with 20,000 pairs, counted with `MockSqlDb` |
-| 2 | **Guard `upsert` on MySQL** against other unique indexes | `tests/databases.finch`: a table with two unique indexes. It fails today |
+| 1 (done) | **Fix what is wrong today**, without new API: `set` through a dictionary and only new pairs, `insertAll` in two groups, nulls in `having` and `neither`, errors for a limit or order that `each`, `after`, `exists` and `sum` would ignore | A test for each row of the table above. `set` with 20,000 pairs, counted with `MockSqlDb` |
+| 2 (done) | **Guard `upsert` on MySQL** against other unique indexes | `tests/databases.finch`: a table with two unique indexes. It failed before |
 | 3 | **`Meter`**, and the table of costs as tests | Each line of the table, for 0, 1, 500 and 501 records |
 | 4 | **`Bounded`**: `limit`, `atMost`, `only`. `Cursor` and `part`. Remove `Query.fetch`. End of `page` and `skipping`. `everyRow` | Existing tests, changed. A `compile_fail` example in the README for `fetch` without a bound. `only` with a wrong name sends nothing |
 | 5 | **`Sql<Row>`** | A join and a `UNION ALL` on all three databases, its own `LIMIT`, no rows with a wrong column |

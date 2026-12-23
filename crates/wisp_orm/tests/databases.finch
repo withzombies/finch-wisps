@@ -53,6 +53,18 @@ impl wisp_orm.Model for Person {
     static func table() -> String { "wisp_people" }
 }
 
+/// Unique in two ways.
+struct Ring: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let code: String
+    let bird: String?
+    let note: String = ""
+}
+
+impl wisp_orm.Model for Ring {
+    static func table() -> String { "wisp_rings" }
+}
+
 func migrator() -> wisp_orm.Migrator {
     let of = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.Column in wisp_orm.Column.of(name, kind) }
     let birds = wisp_orm.Table.new("wisp_birds")
@@ -83,7 +95,7 @@ func migrator() -> wisp_orm.Migrator {
 }
 
 func clear<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
-    for table in ["wisp_sightings", "wisp_nests", "wisp_people", "wisp_persons", "wisp_birds", "wisp_migrations"] {
+    for table in ["wisp_sightings", "wisp_nests", "wisp_people", "wisp_persons", "wisp_birds", "wisp_rings", "wisp_migrations"] {
         _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)?
     }
     return .ok(())
@@ -102,7 +114,7 @@ func rows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
         .first(db)? else { return .err(.unexpectedRowCount(0)) }
     #expect(!owl.isWild && owl.weight.isNone)
     owl.copy(weight: .some(300.0)).save(db)?
-    // Nothing changes, which MySQL reports as no rows.
+    // Nothing changes, which is no error.
     #expect(owl.copy(weight: .some(300.0)).save(db) == .ok(()))
     #expect(owl.copy(id: 99_999).save(db) == .err(.unexpectedRowCount(0)))
     Bird(commonName: "Wren", weight: .some(8.0)).upsert(db, conflict: ["common_name"])?
@@ -152,6 +164,9 @@ func related<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let found = nests.load(db, for: birds)?
     #expect(birds.map { bird in found.of(bird).map { nest in nest.place }.join("+") } == ["oak+elm", "", "ivy"])
     #expect(names(Bird.query().filter(nests.having(Nest.query().filter("place", "ivy"))).fetch(db)?) == "Wren")
+    let homeless = Bird.query()
+        .filter(.neither([nests.having(Nest.query()), wisp_orm.Filter.on("weight", .less, 1.0)]))
+    #expect(names(homeless.filter("common_name", "Owl").fetch(db)?) == "Owl")
     let owners = wisp_orm.BelongsTo<Nest, Bird>.by("bird_id").load(db, for: found.of(birds[2]))?
     #expect(owners.of(found.of(birds[2])[0]) == .some(birds[2]))
     let seen = wisp_orm.ManyToMany<Person, Bird>.through("wisp_sightings", "person_id", "bird_id")
@@ -164,6 +179,49 @@ func related<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     // Its nests go with it.
     #expect((birds[0].delete(db)?) && (Nest.query().count(db)?) == 1)
     return .ok(())
+}
+
+func isTaken<T>(_ result: Result<T, sql.SqlError>) -> Bool {
+    match result {
+        case .err(.constraint(_)) => true
+        case _ => false
+    }
+}
+
+// An upsert may only write over the row it names, never over one that another
+// index brought up.
+func rings<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let of = { (name: String) -> wisp_orm.Column in wisp_orm.Column.of(name, .string(50)) }
+    let table = wisp_orm.Table.new("wisp_rings")
+        .id()
+        .column(of("code"))
+        .column(of("bird").optional())
+        .column(of("note"))
+        .unique(["code"])
+        .unique(["bird"])
+    let made = wisp_orm.Migrator.new([wisp_orm.Migration.new("rings", [.create(table)])])
+    _ = made.run(db)?
+    let first = Ring(code: "a", bird: .some("Wren"))
+    let second = Ring(code: "b", bird: .some("Owl"))
+    _ = wisp_orm.insertAll(db, [first, second])?
+    first.copy(note: "new").upsert(db, conflict: ["code"])?
+    // The same again is no error.
+    first.copy(note: "new").upsert(db, conflict: ["code"])?
+    // A new code for a bird that has a ring.
+    #expect(isTaken(Ring(code: "c", bird: .some("Wren"), note: "bad").upsert(db, conflict: ["code"])))
+    // Both rows are in the way.
+    #expect(isTaken(Ring(code: "b", bird: .some("Wren"), note: "bad").upsert(db, conflict: ["code"])))
+    // A number that is taken, with a new code.
+    let ids = Ring.query().sorted(by: "code").fetch(db)?
+    #expect(isTaken(Ring(id: ids[0].id, code: "d", bird: nil, note: "bad").upsert(db, conflict: ["code"])))
+    // No value is never the same as another.
+    Ring(code: "e", bird: nil).upsert(db, conflict: ["bird"])?
+    #expect(isTaken(Ring(code: "e", bird: nil, note: "bad").upsert(db, conflict: ["bird"])))
+    let left = Ring.query().sorted(by: "code").fetch(db)?
+    #expect(left.map { ring in ring.code + ring.note } == ["anew", "b", "e"])
+    #expect(left.map { ring in ring.bird ?? "-" } == ["Wren", "Owl", "-"])
+    _ = made.rollBack(db)?
+    return clear(db)
 }
 
 func startUp<DB: sql.SqlExecutor>(_ db: DB) -> Int {
@@ -187,6 +245,7 @@ func failing<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
     clear(db)?
     failing(db)?
+    rings(db)?
     let count = Atomic(0)
     withScope { scope in
         for _ in 0..<4 { scope.spawn { _ = count.add(startUp(db)) } }

@@ -51,6 +51,10 @@ Each method answers with a new query, so one can be shared and narrowed in sever
 | Change rows without reading them | `.update(db, [Change.add("sightings", 1)])` |
 | Use SQL that is missing here | `.filter(.raw("length(name) > ?", [.int(3)]))` |
 
+`page`, `after`, `each`, `exists` and the sums answer with an error if the query has a limit, and `after` and `each` also if it has an order, instead of ignoring it. `.neither` finds every row for which its conditions do not hold, so a bird without a weight is among those that are not light. Comparing with null by `.less` and the like is an error.
+
+For SQL of your own, `readAll(db.query(text, params: values)?)` reads each row into a struct.
+
 Values are always sent apart from the SQL. A column that the model does not have is an error, so a sort order from a client cannot do harm. Only the text of `.raw` is taken as it is.
 
 ## Relations
@@ -77,6 +81,7 @@ A migration is a list of steps, and steps are values, so most can be taken back 
 
 - The tests always run against SQLite. `tests/databases.finch` says how to run the same checks against PostgreSQL and MySQL. They pass on PostgreSQL 17 and MySQL 8.4.
 - Without TLS, Finch's MySQL driver logs in with a password only on this machine, or if the server has seen that password since it started.
+- `upsert` never writes over a row that only another unique index brought up. On MySQL, which cannot be told the index, that takes a second statement unless a row was changed.
 - A model has one key column. A table with several can be used through `ManyToMany` or plain `sql`.
 - A `[UInt8]` field would be stored as a JSON list. Read and write large binary values with `sql`.
 - SQLite checks references only on connections with `PRAGMA foreign_keys = ON`. `sqlite.openPool` sets that for a file. For `:memory:`, and with `sqlite.open`, you have to.
