@@ -69,7 +69,7 @@ roost-video video { display: block; width: 100%; height: 100%; object-fit: cover
 .chat { grid-area: chat; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: .5rem; margin: .75rem .75rem 0 0; padding: .75rem; border-radius: 12px; background: var(--raised); }
 .chat ol { overflow: auto; display: grid; gap: .6rem; align-content: start; } .chat li { overflow-wrap: anywhere; white-space: pre-wrap; } .author { display: block; font-size: .85rem; color: var(--act); } .own .author { color: var(--quiet); }
 
-.knocks { display: grid; gap: .5rem; } .knocks li { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; padding: .75rem; border-radius: 12px; background: var(--raised); border: 1px solid var(--act); } .knocks span { flex: 1 1 100%; overflow-wrap: anywhere; }
+.knocks { display: grid; gap: .5rem; } .knocks li { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; padding: .75rem; border-radius: 12px; background: var(--raised); border: 1px solid var(--act); } .knocks li > span { flex: 1 1 100%; overflow-wrap: anywhere; }
 .menu { position: absolute; top: .4rem; right: .4rem; display: grid; justify-items: end; gap: .25rem; } .menu .round { width: 2.25rem; height: 2.25rem; }
 .choices { display: grid; border-radius: 8px; background: var(--raised); border: 1px solid var(--line); overflow: hidden; } .choices button { padding: .5rem 1rem; text-align: left; } .choices button:hover:not(:disabled) { background: var(--night); }
 .sharing roost-video video { object-fit: contain; }

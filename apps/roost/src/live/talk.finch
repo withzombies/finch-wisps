@@ -11,19 +11,64 @@ let MOST_BYTES = 100_000
 /// In bytes. The page stops at 1,000 characters, of up to three bytes each.
 let MOST_TEXT = 3000
 
-/// `who` is signed in. Whether the room lets them in is decided here.
-pub func talk(_ channel: websocket.Connection, _ who: wisp.Principal, in place: storage.Room, of hall: Hall) -> Result<Void, websocket.WebSocketError> {
-    guard case let .some(.hello(page, microphone, camera)) = read(channel)?, page.utf8.count == 32 else { return refuse(channel, "this page is out of date, please load it again") }
-    guard let standing = hall.store.standing(place, who.id).ok() else { return .ok(()) }
-    let room = hall.rooms.take(place.code)
-    let news = wisp.Outbox<ToPage>.new(limit: MOST_NEWS)
-    let caller = Caller(account: who.id, name: who.name, page: page, standing: standing)
-    let result = match room.enter(caller, microphone: microphone, camera: camera, news: news) {
-        case let .ok(id) => Page(channel: channel, room: room, place: place, hall: hall, id: id, news: news).run()
-        case .err(.full) => refuse(channel, "this room is full")
-    }
-    hall.rooms.give(place.code)
+/// How long a page may take to say hello.
+let TO_GREET = 10_000
+/// How often to look whether somebody is still signed in.
+let BETWEEN_LOOKS = 5000
+
+/// Somebody who is signed in, and how to find out whether they still are.
+pub struct Visitor {
+    let account: String
+    let isStillThere: (() -> Bool) & Send
+}
+
+impl Visitor {
+    pub static func new(_ account: String, isStillThere: (() -> Bool) & Send) -> Visitor { Visitor(account: account, isStillThere: isStillThere) }
+}
+
+/// Whether the room lets them in is decided here.
+pub func talk(_ channel: websocket.Connection, _ who: Visitor, in code: String, of hall: Hall) -> Result<Void, websocket.WebSocketError> {
+    if !hall.visits.begin(who.account) { return refuse(channel, "you have this open in too many places") }
+    let result = greet(channel, who, code, hall)
+    hall.visits.end(who.account)
     return result
+}
+
+func greet(_ channel: websocket.Connection, _ who: Visitor, _ code: String, _ hall: Hall) -> Result<Void, websocket.WebSocketError> {
+    let first = tasks.withTimeout(milliseconds: TO_GREET) { read(channel) }
+    guard case let .ok(.some(.hello(page, microphone, camera))) = first, page.utf8.count == 32 else { return refuse(channel, "this page is out of date, please load it again") }
+    // The database is asked after `take`. Whatever a host does from now on reaches this
+    // very room, and what they did before is in the database.
+    let room = hall.rooms.take(code)
+    let news = wisp.Outbox<ToPage>.new(limit: MOST_NEWS)
+    let result = match enter(room, who, code, hall, news, (page, microphone, camera)) {
+        case let .ok(seated) => Page(channel: channel, room: room, place: seated.place, hall: hall, id: seated.id, news: news, who: who).run()
+        case let .err(reason) => refuse(channel, reason)
+    }
+    hall.rooms.give(code)
+    return result
+}
+
+struct Seated {
+    let id: Int
+    let place: storage.Room
+}
+
+/// The number they have in the room, or why they do not get in.
+func enter(_ room: Room, _ who: Visitor, _ code: String, _ hall: Hall, _ news: wisp.Outbox<ToPage>, _ hello: (String, Bool, Bool)) -> Result<Seated, String> {
+    let store = hall.store
+    let trouble = "the server has a problem, please try again"
+    let found = store.room(code).mapError { _ in trouble }?
+    guard let place = found else { return .err("the host has closed this room") }
+    let owner = store.account(who.account).mapError { _ in trouble }?
+    guard let account = owner else { return .err("you have signed out") }
+    let standing = store.standing(place, who.account).mapError { _ in trouble }?
+    let caller = Caller(account: who.account, login: account.name, name: account.shown, page: hello.0, standing: standing)
+    return match room.enter(caller, microphone: hello.1, camera: hello.2, news: news) {
+        case let .ok(id) => .ok(Seated(id: id, place: place))
+        case .err(.full) => .err("this room is full")
+        case .err(.closed) => .err("the host has closed this room")
+    }
 }
 
 /// How many messages a page may send at once, and how many a second after that. Nobody
@@ -63,6 +108,7 @@ struct Page {
     let hall: Hall
     let id: Int
     let news: wisp.Outbox<ToPage>
+    let who: Visitor
 }
 
 impl Page {
@@ -75,11 +121,16 @@ impl Page {
             }
         }
         let news = self.news
+        let look = self.who.isStillThere
+        let isOver = Atomic(0)
         par let delivered = deliver(news, to: sender)
+        par let looked = keepLooking(look, news, until: isOver)
         let result = self.listen()
         self.room.leave(self.id)
         self.news.close()
+        _ = isOver.add(1)
         _ = delivered
+        _ = looked
         return result
     }
 
@@ -144,6 +195,21 @@ func read(_ channel: websocket.Connection) -> Result<FromPage?, websocket.WebSoc
     guard case let .text(text) = channel.receive()?, text.utf8.count <= MOST_BYTES else { return .ok(nil) }
     let message: Result<FromPage, JsonError> = json.decode(text)
     return .ok(message.ok())
+}
+
+// Whoever signs out, here or in another tab, also leaves the call.
+func keepLooking(_ isStillThere: (() -> Bool) & Send, _ news: wisp.Outbox<ToPage>, until isOver: Atomic<Int>) {
+    var waited = 0
+    while isOver.read() == 0 {
+        tasks.sleep(milliseconds: 250)
+        waited += 250
+        if waited < BETWEEN_LOOKS { continue }
+        waited = 0
+        if isStillThere() { continue }
+        _ = news.push(.refused(reason: "you have signed out"))
+        news.close()
+        return
+    }
 }
 
 func deliver(_ news: wisp.Outbox<ToPage>, to sender: websocket.Sender) {

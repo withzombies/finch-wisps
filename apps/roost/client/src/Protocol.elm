@@ -15,7 +15,7 @@ type alias Person =
 {-| Somebody who waits to be let in.
 -}
 type alias Knock =
-    { id : Int, name : String }
+    { id : Int, name : String, login : String }
 
 
 type ToPage
@@ -86,7 +86,7 @@ toPage =
                             Decode.succeed Muted
 
                         "knocks" ->
-                            data (Decode.map Knocks (Decode.field "people" (Decode.list (Decode.map2 Knock id (Decode.field "name" Decode.string)))))
+                            data (Decode.map Knocks (Decode.field "people" (Decode.list (Decode.map3 Knock id (Decode.field "name" Decode.string) (Decode.field "login" Decode.string)))))
 
                         "welcome" ->
                             data (Decode.map2 Welcome (Decode.field "you" Decode.int) (Decode.field "people" (Decode.list person)))

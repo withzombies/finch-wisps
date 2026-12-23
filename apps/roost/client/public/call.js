@@ -16,13 +16,16 @@ class Call {
     this.screen = null;
     this.places = Array.from({ length: PLACES }, () => new MediaStream());
     this.link = null;
+    // Counts how often the page has let go of the devices. What the browser grants only
+    // after that must not stay on.
+    this.age = 0;
     // The server knows by this that a page which comes back is the same one.
     this.page = [...crypto.getRandomValues(new Uint8Array(16))].map((n) => n.toString(16).padStart(2, "0")).join("");
   }
 
   // Ask for the devices. Without a camera or microphone one can still watch.
   async preview() {
-    for (const track of this.own.getTracks()) { track.stop(); this.own.removeTrack(track); }
+    this.release(); const age = this.age;
     const video = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } }, audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
     const ask = (wish) => navigator.mediaDevices.getUserMedia(wish).then((s) => s.getTracks(), (error) => error);
     let got = navigator.mediaDevices ? await ask({ audio, video }) : new Error("insecure"), why = null;
@@ -31,6 +34,7 @@ class Call {
       const each = why === "missing" ? await Promise.all([ask({ audio }), ask({ video })]) : [];
       got = each.filter(Array.isArray).flat();
     }
+    if (age !== this.age) { for (const track of got) track.stop(); return; }
     for (const track of got) {
       this.own.addTrack(track);
       // Somebody pulled the plug, or took the permission back.
@@ -48,11 +52,12 @@ class Call {
   // Send the screen in place of the camera. The others see it large.
   async share(isOn) {
     if (!isOn) return this.showScreen(null);
+    const link = this.link;
     // Nobody has to say why they pressed "Cancel".
     const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { max: 15 } } }).catch(() => null);
     const [track] = stream?.getVideoTracks() ?? [];
     if (!track) return;
-    if (!this.link) return track.stop();
+    if (!this.link || this.link !== link) return track.stop();
     // Sharp letters matter more than smooth movement.
     track.contentHint = "detail";
     // The browser has a button of its own to end it.
@@ -68,17 +73,25 @@ class Call {
   }
 
   // Hold a connection to the room until `leave`, and open it again whenever it breaks.
-  join({ path, microphone, camera }) {
+  join({ code, microphone, camera }) {
     this.leave();
-    this.link = { path, microphone, camera, delay: 500 };
+    this.link = { code, microphone, camera, delay: 500 };
     this.open(this.link);
   }
 
   open(link) {
-    const socket = link.socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${link.path}`);
-    socket.onopen = () => { if (link !== this.link) return; this.send({ case: "hello", data: { page: this.page, microphone: link.microphone, camera: link.camera } }); };
+    let isOpen = false;
+    const socket = link.socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/m/${link.code}/socket`);
+    socket.onopen = () => { isOpen = true; if (link !== this.link) return; this.send({ case: "hello", data: { page: this.page, microphone: link.microphone, camera: link.camera } }); };
     socket.onmessage = ({ data }) => { if (link === this.link) this.heard(link, JSON.parse(data)); };
-    socket.onclose = () => { if (link === this.link) this.again(link); };
+    // Browsers do not say why a socket does not open, so ask in another way.
+    socket.onclose = async () => {
+      if (link !== this.link) return;
+      const status = isOpen ? 0 : await fetch(`/api/rooms/${link.code}`).then((r) => r.status, () => 0);
+      if (link !== this.link) return;
+      if (status !== 401 && status !== 404) return this.again(link);
+      this.heard(link, { case: "refused", data: { reason: status === 401 ? "you have signed out" : "the host has closed this room" } });
+    };
   }
 
   heard(link, message) {
@@ -152,5 +165,5 @@ class Call {
   }
 
   // Also the camera and its light.
-  release() { this.leave(); for (const track of this.own.getTracks()) { track.stop(); this.own.removeTrack(track); } }
+  release() { this.age++; this.leave(); for (const track of this.own.getTracks()) { track.stop(); this.own.removeTrack(track); } }
 }

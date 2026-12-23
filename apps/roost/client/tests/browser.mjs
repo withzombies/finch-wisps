@@ -84,7 +84,7 @@ const scenarios = {
     await ada.enter(); await until("alone", async () => (await ada.text()).includes("Nobody else is here"));
     const bob = await Page.open(link, "Bob"); await bob.enter();
     await until("Bob waits", async () => (await bob.text()).includes("asked to let you in"));
-    await until("Ada hears of him", async () => (await ada.text(".knocks")).includes("Bob wants to come in"));
+    await until("Ada hears of him", async () => (await ada.text(".knocks")).includes(`Bob (${bob.account}) wants to come in`));
     if (pictures) await ada.run.picture(`${pictures}/knock.png`);
     await ada.press("Let in Bob"); await ada.see("Bob"); await bob.see("Ada");
     same("nobody waits", await ada.text(".knocks"), "");
@@ -192,6 +192,31 @@ const scenarios = {
     for (const page of [ada, bob]) await page.run.close();
     await stop(second); rmSync(folder, { recursive: true });
     return [];
+  },
+  "no camera stays on after going away": async () => {
+    const ada = await Page.open(site, "Ada"), live = () => ada.run(`call.own.getTracks().length + (window.given ?? []).filter((t) => t.readyState === "live").length`);
+    // The browser takes a second to ask, or the server a second to answer.
+    for (const slow of ["devices", "room"]) {
+      await ada.go(site);
+      await ada.run(`(() => { window.given = []; const wait = (what) => new Promise((done) => setTimeout(done, 800)).then(what), ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        navigator.mediaDevices.getUserMedia = (wish) => (${slow === "devices"} ? wait(() => ask(wish)) : ask(wish)).then((s) => { given.push(...s.getTracks()); return s; });
+        if (${slow === "room"}) { const send = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.send = function (body) { setTimeout(() => send.call(this, body), 800); }; } })()`);
+      await ada.type("#title", "Quick"); await ada.submit("#title");
+      await until("the room's address", () => ada.run(`location.pathname.startsWith("/m/")`)); await sleep(slow === "room" ? 50 : 300);
+      await ada.run("history.back()"); await sleep(2200);
+      same(`devices on after going back from a slow ${slow}`, await live(), 0); same("the page", await ada.text("h1"), "Hello, Ada");
+    }
+    return [ada];
+  },
+  "whoever signs out or lost the room is told, and does not try for ever": async () => {
+    const [ada, bob, cleo] = await meet("Ada", "Bob", "Cleo"), code = await ada.run("call.link.code");
+    await bob.run(`fetch("/api/session", { method: "DELETE" }).then((r) => r.status)`);
+    await until("Bob is out", async () => (await bob.text()).includes("You have signed out")); await until("two are left", async () => (await ada.tiles()).length === 2);
+    // Cleo is away while the room is closed.
+    await cleo.run(`(() => { call.link.delay = 1500; call.link.socket.close(); })()`);
+    await ada.run(`fetch("/api/rooms/${code}", { method: "DELETE" }).then((r) => r.status)`);
+    await until("Cleo hears of it", async () => (await cleo.text()).includes("The host has closed this room")); same("no more tries", await cleo.run("call.link === null"), true);
+    return [ada, bob, cleo];
   },
   "a phone's screen has room for everything": async () => {
     const all = await meet("Ada", "Bob"), [ada] = all;

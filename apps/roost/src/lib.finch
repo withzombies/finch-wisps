@@ -36,9 +36,10 @@ pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overH
         }
         .group("/m/{code}") { inner in
             inner.use(traffic.SameOrigin.new()).use(accounts.recognise()).use(auth.RequireUser.new()).socket("/socket") { req in
-                let who = req.user()?
+                let who = (req.user()?).id
                 let room = rooms.find(req)?
-                return .ok(websocket.accept(req.raw) { channel in live.talk(channel, who, in: room, of: hall) })
+                let visitor = live.Visitor.new(who, isStillThere: { () in accounts.isSignedIn(req, who) })
+                return .ok(websocket.accept(req.raw) { channel in live.talk(channel, visitor, in: room.code, of: hall) })
             }
         }
     let plain = security.SecurityHeaders.new()

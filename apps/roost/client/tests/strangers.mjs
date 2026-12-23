@@ -54,6 +54,22 @@ const scenarios = {
     }
     check("Ada is gone", ada.isOpen); check("somebody is left", ada.heard("person").length === ada.heard("left").length);
   },
+  "sockets that never say hello": async () => {
+    const m = await account("Mallory"), code = await room(m), Cookie = m;
+    const all = Array.from({ length: 1100 }, () => { const one = { isOpen: true }; one.socket = new WebSocket(`ws://${at}/m/${code}/socket`, { headers: { Cookie } }); one.socket.onclose = () => { one.isOpen = false; }; return one; });
+    await sleep(1500);
+    check("the server is stuck", await Promise.race([fetch(site).then((r) => r.ok), sleep(3000).then(() => false)]));
+    const left = all.filter((one) => one.isOpen).length; check(`${left} are still there`, left <= 10);
+    await until("the last ones are gone", () => all.every((one) => !one.isOpen), 12000);
+    return `${left} of 1,100 stayed, for ten seconds`;
+  },
+  "a room that was closed before the hello": async () => {
+    const a = await account("Ada"), code = await room(a), m = await account("Mallory");
+    const socket = new WebSocket(`ws://${at}/m/${code}/socket`, { headers: { Cookie: m } }), news = []; socket.onmessage = ({ data }) => news.push(JSON.parse(data)); await new Promise((d) => { socket.onopen = d; });
+    check("not closed", (await fetch(`${site}/api/rooms/${code}`, { method: "DELETE", headers: { Origin: site, Cookie: a } })).status === 204);
+    socket.send(JSON.stringify({ case: "hello", data: { page: "0".repeat(32), microphone: true, camera: true } }));
+    await until("an answer", () => news.length > 0); check(`got ${news[0].case}`, news[0].case === "refused");
+  },
   "many who knock": async () => {
     const a = await account("Ada"), code = await room(a, false), ada = await enter(a, code), m = await account("Mallory");
     const all = await Promise.all(Array.from({ length: 80 }, () => enter(m, code)));
@@ -66,9 +82,9 @@ const scenarios = {
     check("Bob had to go as well", bob.isOpen);
   },
   "memory after much coming and going": async () => {
-    const a = await account("Ada"), code = await room(a), marks = [];
+    const a = await account("Ada"), code = await room(a), marks = [], crowd = await Promise.all(Array.from({ length: 8 }, () => account("Crowd")));
     for (let round = 0; round < 40; round++) {
-      const all = await Promise.all(Array.from({ length: 40 }, () => enter(a, code)));
+      const all = await Promise.all(Array.from({ length: 40 }, (_, n) => enter(crowd[n % 8], code)));
       for (const one of all) { one.say("say", { text: "x".repeat(500) }); one.say("hand", { isUp: true }); }
       await sleep(30); for (const one of all) one.socket.close(); await until("all gone", () => all.every((one) => !one.isOpen));
       if (round % 8 === 7) marks.push(memory());

@@ -94,7 +94,7 @@ impl<H: Host & Send> Connection<H> {
         }
         self.leave()
         if !self.isConnected { _ = self.gate.coming.add(-1) }
-        if self.toldPlaces >= 0 { self.host.left(self.line, ending) }
+        self.host.left(self.line, ending)
     }
 
     func talk() -> Result<Ending, String> {

@@ -56,9 +56,37 @@ impl Rooms {
     func all() -> [Room] { self.used.values().map { each in each.room } }
 }
 
+/// How many pages one account has open, in all rooms.
+actor Visits {
+    var open: [String: Int] = [:]
+}
+
+/// Each holds one of the server's connections, of which there are 1,024.
+let MOST_PAGES = 10
+
+impl Visits {
+    /// Each `begin` that says yes needs an `end` later.
+    func begin(_ account: String) -> Bool {
+        let count = self.open[account] ?? 0
+        if count >= MOST_PAGES { return false }
+        self.open[account] = count + 1
+        return true
+    }
+
+    func end(_ account: String) {
+        let count = self.open[account] ?? 0
+        if count <= 1 {
+            self.open = self.open.removing(account)
+        } else {
+            self.open[account] = count - 1
+        }
+    }
+}
+
 pub class Hall {
     let store: storage.Store
     let rooms: Rooms
+    let visits: Visits
     let desk: Desk
     let calls: wisp_rtc.Calls<Desk>
 }
@@ -68,7 +96,7 @@ impl Hall {
     /// it under another one.
     pub static func open(_ address: String, announcing: String? = nil, keeping store: storage.Store) -> Result<Hall, io.IOError> {
         let desk = Desk(seats: sync.ConcurrentMap.new())
-        return .ok(Hall(store: store, rooms: Rooms(), desk: desk, calls: wisp_rtc.Calls.open(address, announcing: announcing, for: desk)?))
+        return .ok(Hall(store: store, rooms: Rooms(), visits: Visits(), desk: desk, calls: wisp_rtc.Calls.open(address, announcing: announcing, for: desk)?))
     }
 
     /// Until `close`. Give it a task of its own.

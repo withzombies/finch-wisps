@@ -110,7 +110,8 @@ Browsers send the loudness with each packet of sound, so the server does not hav
 
 - **The server can see and hear every call.** It has to decrypt what it passes on. The page says so. Encryption from one person to the other is possible later, and then the server can record nothing.
 - Only somebody whom the room has let in gets an answer to their offer, over the socket of their session. Media from an address without a valid connection is dropped before `str0m` sees it.
-- Muted by the host means that the room stops passing it on, not that a page is asked to be quiet.
+- Muted by the host means that the room stops passing it on, not that a page is asked to be quiet. This also holds after a broken connection. The person may turn the microphone on again, as in other programs. Whoever disturbs on purpose has to be removed.
+- Whoever signs out, or whose session ends, is out of the call within five seconds.
 - Everything a page sends has a limit: pictures and sound per second, chat, and requests for a whole picture. Otherwise one page could make everybody else send large pictures all the time.
 - `str0m` reads data from strangers. It is Rust, but its list of changes has several crashes from malformed packets, so we follow its versions. A crash in it would end the whole server. The wrapper therefore catches a panic and ends only that connection.
 
@@ -137,6 +138,10 @@ Each ends with something that works and is measured.
 
 - **Firefox hides `127.0.0.1` from a page that may not use the camera.** Such a visitor cannot reach a server that listens only there. A real server is not affected, and the test uses the machine's own address.
 - **Whoever floods a room is read more slowly**, not refused. Forty messages at once and ten a second are more than anybody presses, and nothing gets lost.
+
+- **What was asked for can arrive after nobody wants it any more.** A browser may ask for the camera for many seconds. Somebody who had gone back meanwhile found it on, on the home page. `call.js` counts how often it has let go of the devices, and drops what belongs to an earlier count.
+- **Somebody whose connection breaks has to come back under the same number.** Otherwise a host who is about to remove or mute them presses on somebody who is no longer there.
+- **Take the room first, then ask the database who may enter.** The other way round, a decision of the host can fall into the gap between the two.
 
 ## Risks
 

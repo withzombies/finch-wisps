@@ -233,17 +233,19 @@ func strangersAreRefusedOrForgotten() {
     let host = Notebook()
     let calls = Calls.open("127.0.0.1:0", for: host).ok()!
     let good = rtc.Peer.calling("127.0.0.1:9", 1, 1).ok()!.offer()
+    let answered = Atomic(0)
     withScope { scope in
         scope.spawn { calls.run() }
         for offer in ["", "hello", "v=0\r\n"] { #expect(calls.join(offer).isErr) }
         #expect(calls.coming() == 0)
         // Many at the same moment, who never come. Some may be refused, and the next one
         // is let in again.
-        withScope { inner in for _ in 0..<300 { inner.spawn { _ = calls.join(good) } } }
+        withScope { inner in for _ in 0..<300 { inner.spawn { if calls.join(good).isOk { _ = answered.add(1) } } } }
         #expect(calls.join(good).isOk && calls.coming() > 1)
         // They do not keep the server from stopping.
         calls.stop()
         #expect(calls.join(good).isErr)
     }
-    #expect(calls.coming() == 0 && host.ended() == [])
+    // Whoever keeps a list of lines hears of the end of each, also of these.
+    #expect(calls.coming() == 0 && host.ended().count == answered.read() + 1)
 }

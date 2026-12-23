@@ -38,7 +38,8 @@ pub trait Host {
     func speaking(_ line: Line)
     /// They have made none for a moment.
     func quiet(_ line: Line)
-    /// It is over. Called once for each that was ready.
+    /// It is over. Called once for each `Line` that `join` gave, also if it was never
+    /// ready.
     func left(_ line: Line, _ ending: Ending)
 }
 

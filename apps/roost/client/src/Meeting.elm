@@ -187,7 +187,7 @@ join model =
     in
     command "join"
         (Encode.object
-            [ ( "path", Encode.string ("/m/" ++ model.room.code ++ "/socket") )
+            [ ( "code", Encode.string model.room.code )
             , ( "microphone", Encode.bool on.microphone )
             , ( "camera", Encode.bool on.camera )
             ]
@@ -461,7 +461,7 @@ viewKnocks knocks =
             (List.map
                 (\knock ->
                     li []
-                        [ span [] [ text (knock.name ++ " wants to come in") ]
+                        [ span [] [ text knock.name, span [ class "quiet" ] [ text (" (" ++ knock.login ++ ")") ], text " wants to come in" ]
                         , button [ class "primary", onClick (AdmitPressed True knock.id), attribute "aria-label" ("Let in " ++ knock.name) ] [ text "Let in" ]
                         , button [ class "secondary", onClick (AdmitPressed False knock.id), attribute "aria-label" ("Refuse " ++ knock.name) ] [ text "Refuse" ]
                         ]

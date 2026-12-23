@@ -18,20 +18,38 @@ pub actor Room {
     /// Accounts that a host has sent away. What the database said about them may have
     /// been read before that.
     var barred: Set<String> = Set.from([])
+    /// By page. One that lost its connection comes back as the same person, so that
+    /// what a host is about to do still finds them.
+    var known: [String: Known] = [:]
+    var isClosed: Bool = false
     var count: Int = 0
 }
 
 /// Who comes in, before the room has given a number.
 pub struct Caller {
     let account: String
+    /// What they sign in with. Nobody else has the same.
+    let login: String
+    /// What they are called, which anybody may choose.
     let name: String
     let page: String
     let standing: model.Standing
 }
 
+struct Known {
+    let id: Int
+    let account: String
+    /// A host has turned off the microphone, and its owner has not turned it on since.
+    let isMuted: Bool = false
+}
+
+/// More pages than this are forgotten once they have left.
+let MOST_KNOWN = 1000
+
 struct Guest {
     let person: Person
     let account: String
+    let login: String
     let page: String
     let news: wisp.Outbox<ToPage>
     let line: wisp_rtc.Line? = nil
@@ -42,6 +60,7 @@ struct Guest {
 
 pub enum EntryError: Equatable, Debug {
     case full
+    case closed
 }
 
 /// More than this many wait in front of a room only if somebody plays a trick.
@@ -54,11 +73,14 @@ impl Room {
 
     /// Let a page in, or have it wait for a host. It is told which.
     func enter(_ caller: Caller, microphone: Bool, camera: Bool, news: wisp.Outbox<ToPage>) -> Result<Int, EntryError> {
+        if self.isClosed { return .err(.closed) }
         // The page made up its own name, and only the same account may use it again.
         for (id, old) in self.everybody() { if old.page == caller.page && old.account == caller.account { self.leave(id) } }
-        self.count += 1
-        let person = Person(id: self.count, name: caller.name, microphone: microphone, camera: camera, isHost: caller.standing == .host)
-        let guest = Guest(person: person, account: caller.account, page: caller.page, news: news)
+        let known = self.recognise(caller)
+        let person = Person(id: known.id, name: caller.name, microphone: microphone && !known.isMuted, camera: camera, isHost: caller.standing == .host)
+        let guest = Guest(person: person, account: caller.account, login: caller.login, page: caller.page, news: news)
+        // Before the welcome, so that the page does not turn it on again.
+        if known.isMuted { _ = news.push(.muted) }
         if caller.standing == .stranger || self.barred.contains(caller.account) {
             let others = self.knocking.values().filter { each in each.account != caller.account }
             // One account with many tabs must not shut out the others.
@@ -71,6 +93,15 @@ impl Room {
         if self.guests.count >= MOST_PEOPLE { return .err(.full) }
         self.seat(guest)
         return .ok(person.id)
+    }
+
+    func recognise(_ caller: Caller) -> Known {
+        if let known = self.known[caller.page], known.account == caller.account { return known }
+        self.count += 1
+        let known = Known(id: self.count, account: caller.account)
+        if self.known.count >= MOST_KNOWN { self.known = self.known.filter { _, each in self.guests[each.id].isSome || self.knocking[each.id].isSome } }
+        self.known[caller.page] = known
+        return known
     }
 
     func everybody() -> [Int: Guest] { self.guests.merging(self.knocking) }
@@ -109,8 +140,9 @@ impl Room {
     /// Whose page this is, inside or in front of the door. Nil for a host, whom nobody
     /// can send away.
     func account(_ id: Int) -> String? {
-        guard let guest = self.everybody()[id], !guest.person.isHost else { return nil }
-        return .some(guest.account)
+        if self.isHost(id) { return nil }
+        return self.known.values()
+            .first(where: { each in each.id == id }).map { each in each.account }
     }
 
     /// Every page of this account that waits comes in, or is sent away.
@@ -136,8 +168,11 @@ impl Room {
     }
 
     func mute(_ id: Int) {
+        if self.isHost(id) { return }
+        // Also somebody whose connection is just broken.
+        for (page, known) in self.known { if known.id == id { self.known[page] = known.copy(isMuted: true) } }
         guard let guest = self.guests[id], guest.person.microphone else { return }
-        self.devices(id, microphone: false, camera: guest.person.camera)
+        self.silence(guest)
         _ = guest.news.push(.muted)
     }
 
@@ -146,7 +181,7 @@ impl Room {
         self.leave(id)
     }
 
-    func knocks() -> [Knock] { self.knocking.values().map { each in Knock(id: each.person.id, name: each.person.name) }.sorted(by: { a, b in a.id < b.id }) }
+    func knocks() -> [Knock] { self.knocking.values().map { each in Knock(id: each.person.id, name: each.person.name, login: each.login) }.sorted(by: { a, b in a.id < b.id }) }
 
     func tellHosts() {
         let waiting = self.knocks()
@@ -163,17 +198,28 @@ impl Room {
         }
         if let old = guest.line { old.hangUp() }
         self.guests[id] = guest.copy(line: .some(line), places: 0, seen: [])
+        self.quiet(id)
         line.silence(!guest.person.microphone)
     }
 
     func devices(_ id: Int, microphone: Bool, camera: Bool) {
         if let waiting = self.knocking[id] { self.knocking[id] = waiting.copy(person: waiting.person.copy(microphone: microphone, camera: camera)) }
         guard let guest = self.guests[id] else { return }
-        // Muted means that nothing is passed on, not only that the page says so.
-        if let line = guest.line { line.silence(!microphone) }
+        if microphone {
+            // Its owner has turned it on again, after a host turned it off.
+            if let known = self.known[guest.page], known.isMuted { self.known[guest.page] = known.copy(isMuted: false) }
+            if let line = guest.line { line.silence(false) }
+        }
         self.change(guest.person.copy(microphone: microphone, camera: camera))
-        if !microphone { self.quiet(id) }
+        if !microphone { self.silence(self.guests[id] ?? guest) }
         if camera != guest.person.camera { self.arrange() }
+    }
+
+    /// Muted means that nothing is passed on, not only that the page says so.
+    func silence(_ guest: Guest) {
+        if let line = guest.line { line.silence(true) }
+        if guest.person.microphone { self.change(guest.person.copy(microphone: false)) }
+        self.quiet(guest.person.id)
     }
 
     func share(_ id: Int, isOn: Bool) {
@@ -202,6 +248,8 @@ impl Room {
     func lost(_ id: Int, _ line: wisp_rtc.Line) {
         guard let guest = self.guests[id], guest.line?.id == .some(line.id) else { return }
         self.guests[id] = guest.copy(line: nil, places: 0, seen: [])
+        // Or they would keep one of the three voices.
+        self.quiet(id)
         self.arrange()
     }
 
@@ -257,10 +305,13 @@ impl Room {
 
     func size() -> Int { self.guests.count }
 
+    func isSpeaking(_ id: Int) -> Bool { self.stage.isSpeaking(id) }
+
     func names() -> [String] { self.guests.values().map { each in each.person.name }.sorted() }
 
     /// Everybody has to go, because the room is closed or the server stops.
     func close(_ reason: String?) {
+        self.isClosed = true
         for (id, guest) in self.everybody() {
             if let reason = reason { _ = guest.news.push(.refused(reason: reason)) }
             self.leave(id)

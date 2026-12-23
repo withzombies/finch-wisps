@@ -69,6 +69,15 @@ impl Accounts {
         })
     }
 
+    /// Whether the session of this request goes on. If the database does not answer,
+    /// nobody is thrown out for that.
+    pub func isSignedIn(_ req: wisp.Request, _ id: String) -> Bool {
+        match self.sessions.current(req) {
+            case let .ok(session) => session.andThen { each in each.userId } == .some(id)
+            case .err(_) => true
+        }
+    }
+
     func signUp(_ req: wisp.Request) -> wisp.Reply {
         let given = req.read(newAccount)?
         match self.store.signUp(name: given.name, shown: given.shown, password: given.password) {

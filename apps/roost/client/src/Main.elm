@@ -35,7 +35,7 @@ type Msg
     = LinkPressed UrlRequest
     | UrlChanged Url
     | Recognised (Result Problems Account)
-    | RoomFound (Result Problems Room)
+    | RoomFound String (Result Problems Room)
     | SignOutPressed
     | SignedOut (Result Problems ())
     | RetryPressed
@@ -62,7 +62,7 @@ open : Model -> ( Model, Cmd Msg )
 open model =
     case String.split "/" model.url.path of
         [ "", "m", code ] ->
-            ( { model | page = Loading }, Api.room code RoomFound )
+            ( { model | page = Loading }, Api.room code (RoomFound code) )
 
         _ ->
             let
@@ -99,15 +99,18 @@ update msg model =
         ( Recognised (Err problems), _ ) ->
             failed problems model
 
-        ( RoomFound (Ok room), _ ) ->
-            let
-                ( meeting, work ) =
-                    Meeting.init model.origin room
-            in
-            ( { model | page = InMeeting meeting }, Cmd.map ForMeeting work )
+        ( RoomFound code answer, Loading ) ->
+            -- Somebody may have gone elsewhere meanwhile, and must not find the camera on.
+            if model.url.path /= "/m/" ++ code then
+                ( model, Cmd.none )
 
-        ( RoomFound (Err problems), _ ) ->
-            failed problems model
+            else
+                case answer of
+                    Ok room ->
+                        Meeting.init model.origin room |> Tuple.mapBoth (\meeting -> { model | page = InMeeting meeting }) (Cmd.map ForMeeting)
+
+                    Err problems ->
+                        failed problems model
 
         ( RetryPressed, _ ) ->
             ( { model | page = Loading }, Api.me Recognised )

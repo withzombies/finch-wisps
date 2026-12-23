@@ -5,7 +5,7 @@ import wisp
 
 func news() -> wisp.Outbox<ToPage> { wisp.Outbox<ToPage>.new(limit: 500) }
 
-func caller(_ name: String, _ standing: model.Standing = .welcome) -> Caller { Caller(account: name, name: name, page: name, standing: standing) }
+func caller(_ name: String, _ standing: model.Standing = .welcome) -> Caller { Caller(account: name, login: name.lowercased(), name: name, page: name, standing: standing) }
 
 func guest(_ room: Room, _ name: String, _ standing: model.Standing = .welcome, news: wisp.Outbox<ToPage>? = nil) -> Result<Int, EntryError> { room.enter(caller(name, standing), microphone: true, camera: true, news: news ?? wisp.Outbox<ToPage>.new(limit: 500)) }
 
@@ -15,7 +15,8 @@ func aPageThatComesBackReplacesItself() {
     let ada = news()
     #expect(guest(room, "Ada", news: .some(ada)) == .ok(1))
     #expect(guest(room, "Bob") == .ok(2))
-    #expect(guest(room, "Bob") == .ok(3))
+    // As the same person, so that a host who is about to press still finds them.
+    #expect(guest(room, "Bob") == .ok(2))
     let heard = ada.next() ?? []
     #expect(heard.contains(.left(id: 2)))
     #expect(room.names() == ["Ada", "Bob"])
@@ -73,7 +74,7 @@ func aStrangerWaitsUntilAHostSaysYes() {
     // What is said and who comes is not for those outside.
     _ = guest(room, "Ada", .host, news: .some(host))
     room.say(2, "secret")
-    #expect((host.next() ?? []).contains(.knocks(people: [Knock(id: 1, name: "Eve")])))
+    #expect((host.next() ?? []).contains(.knocks(people: [Knock(id: 1, name: "Eve", login: "eve")])))
     room.admit("Eve", isWelcome: true)
     #expect(room.names() == ["Ada", "Eve"])
     let heard = eve.next() ?? []
@@ -121,4 +122,45 @@ func manyTabsDoNotShutOutAnybody() {
     for n in 0..<MOST_TABS { #expect(room.enter(caller("Mallory", .stranger).copy(page: f"{n}"), microphone: true, camera: true, news: news()).isOk) }
     #expect(room.enter(caller("Mallory", .stranger).copy(page: "more"), microphone: true, camera: true, news: news()) == .err(.full))
     #expect(guest(room, "Bob", .stranger).isOk)
+}
+
+@Test
+func aMuteOutlivesABrokenConnection() {
+    let room = Room.new()
+    let bob = news()
+    _ = guest(room, "Ada", .host)
+    _ = guest(room, "Bob")
+    room.leave(2)
+    room.mute(2)
+    _ = guest(room, "Bob", news: .some(bob))
+    let heard = bob.next() ?? []
+    #expect(heard.first == .some(.muted) && heard.dropFirst().first.map { each in isWelcome(each) } == .some(true))
+    room.speaking(2)
+    #expect(!room.isSpeaking(2))
+    // Until Bob turns the microphone on. Then a new connection keeps it on.
+    room.devices(2, microphone: true, camera: true)
+    room.leave(2)
+    let again = news()
+    _ = guest(room, "Bob", news: .some(again))
+    #expect(!(again.next() ?? []).contains(.muted))
+}
+
+@Test
+func somebodyWhoIsJustAwayCanBeRemoved() {
+    let room = Room.new()
+    _ = guest(room, "Ada", .host)
+    _ = guest(room, "Bob")
+    room.leave(2)
+    #expect(room.account(2) == .some("Bob"))
+    room.remove("Bob")
+    _ = guest(room, "Bob")
+    #expect(room.names() == ["Ada"])
+}
+
+@Test
+func nobodyEntersAClosedRoom() {
+    let room = Room.new()
+    _ = guest(room, "Ada", .host)
+    room.close(.some("over"))
+    #expect(guest(room, "Bob") == .err(.closed) && room.size() == 0)
 }

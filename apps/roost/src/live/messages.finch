@@ -55,4 +55,6 @@ pub struct Person: Encode, Equatable, Debug {
 pub struct Knock: Encode, Equatable, Debug {
     pub let id: Int
     pub let name: String
+    /// Anybody can call themselves Bob, but only one signs in as `bob`.
+    pub let login: String
 }
