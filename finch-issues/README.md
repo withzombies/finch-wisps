@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 10 and 12 to 15 are fixed**. 5 is as intended, 10 was added on 2026-12-22, and 11 to 15 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 10 and 12 to 16 are fixed**. 5 is as intended, 10 was added on 2026-12-22, and 11 to 16 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -19,6 +19,7 @@ Found while building this repository. Each has a small program here that shows i
 | 13 | Open |
 | 14 | Open |
 | 15 | Open. `wisp_input` works around it |
+| 16 | Open |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -36,6 +37,7 @@ Found while building this repository. Each has a small program here that shows i
 | 13 | SQLite answers with old column names after another connection changed the table | Bug, wrong values without an error | `sqlite-stale-columns.finch` |
 | 14 | A JSON value of the wrong type is an error that does not say where it was | Missing feature | `json-wrong-type-names-the-type.finch` |
 | 15 | A closure may be given a class, but not a struct that holds one | Bug | `closure-refuses-a-struct-with-a-class.finch` |
+| 16 | A UDP socket cannot ask for a larger receive buffer | Missing feature | `udp-receive-buffer.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -256,3 +258,18 @@ func withStruct(_ box: Box, _ body: (Holder) -> Int) -> Int { body(Holder(box: b
 **Suggested fix:** treat both alike.
 
 **Here:** `Item` in `wisp_input` is a class for this reason alone. As a struct it could not be passed to the closure of `Fields.list`.
+
+## 16. A UDP socket cannot ask for a larger receive buffer
+
+While a program is busy, packets wait in the socket's buffer. Once it is full, the system throws the rest away without telling anybody. `io.UdpSocket` has no way to set its size (`SO_RCVBUF`).
+
+`udp-receive-buffer.finch` sends 3,000 packets of 1,200 bytes to a socket on the same machine and only then reads. In three runs each:
+
+| System | Default size | Packets that arrived |
+| --- | --- | --- |
+| Linux | 212,992 bytes, up to 16 MB if asked for | 92, 92, 92 |
+| macOS | 786,896 bytes | 638, 831, 638 |
+
+**Suggested fix:** let `bind` take the size of the receive buffer, and perhaps of the send buffer. Offer a way to read the size that the system really gave, since Linux silently gives less when `net.core.rmem_max` is lower.
+
+**Here:** `wisp_rtc` receives the sound and pictures of all calls on one socket. No trouble has been traced to this yet, and calls with 50 people ran well.

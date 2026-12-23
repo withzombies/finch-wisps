@@ -1,0 +1,22 @@
+// Sends a burst to a socket that is busy, and counts what is still there afterwards.
+// The rest was thrown away by the system, and Finch offers no way to ask for more room.
+
+import io
+import tasks
+
+let SENT = 3000
+
+func main() -> Result<Void, IOError> {
+    let server = io.UdpSocket.bind("127.0.0.1:0")?
+    let client = io.UdpSocket.connect(address: server.localAddress()?)?
+    let packet = (0..<1200).stream().map { _ in UInt8(7) }.toArray()
+    for _ in 0..<SENT { _ = client.send(packet) }
+    var got = 0
+    while true {
+        let next = tasks.withTimeout(milliseconds: 200) { server.receive() }
+        if next.isErr { break }
+        got += 1
+    }
+    print(f"{got} of {SENT} packets arrived")
+    return .ok(())
+}
