@@ -2,69 +2,83 @@
 
 import sql
 
-pub enum Comparison: Equatable, Debug {
+/// Which rows of `M`. The methods of its columns make most of them, as in
+/// `Bird.weight().below(20.0)`.
+pub enum Filter<M>: Equatable, Debug {
+    case test(Test)
+    case every([Filter<M>])
+    case either([Filter<M>])
+    /// Every row for which none of these holds, also where that is because a
+    /// column has no value.
+    case neither([Filter<M>])
+    /// SQL for what is missing here, with `?` for each value. Never put anything
+    /// from a client in the text.
+    case raw(String, [sql.SqlValue])
+}
+
+/// What a column was compared with.
+pub struct Test: Equatable, Debug {
+    let condition: Condition
+}
+
+/// One column of the rows a query finds. See `Query.selecting`.
+pub struct Selection<V>: Equatable, Debug {
+    let picked: Picked
+}
+
+impl<M> Filter<M> {
+    func untyped() -> Condition {
+        match self {
+            case let .test(test) => test.condition
+            case let .every(filters) => .every(filters.map { filter in filter.untyped() })
+            case let .either(filters) => .either(filters.map { filter in filter.untyped() })
+            case let .neither(filters) => .neither(filters.map { filter in filter.untyped() })
+            case let .raw(text, values) => .raw(text, values)
+        }
+    }
+}
+
+enum Comparison: Equatable, Debug {
     case equals
     case differs
     case less
     case atMost
     case more
     case atLeast
-    /// These three compare text. `%` and `_` in it mean themselves. Whether
-    /// capitals matter is up to the database.
     case contains
     case startsWith
     case endsWith
 }
 
-pub enum Filter: Equatable, Debug {
-    case compare(String, Comparison, sql.SqlValue)
-    case among(String, [sql.SqlValue])
-    /// The column's value is among those that another query selects.
-    case within(String, Selection)
-    case every([Filter])
-    case either([Filter])
-    /// Every row for which none of these holds, also where that is because a
-    /// column has no value.
-    case neither([Filter])
-    /// SQL for what is missing here, with `?` for each value. Never put anything
-    /// from a client in the text.
+// A filter without its model, since one query may hold a selection of another.
+enum Condition: Equatable, Debug {
+    case compare(Ref, Comparison, sql.SqlValue)
+    case among(Ref, [sql.SqlValue])
+    case within(Ref, Picked)
+    case every([Condition])
+    case either([Condition])
+    case neither([Condition])
     case raw(String, [sql.SqlValue])
+    /// The value could not be written.
+    case broken(sql.SqlError)
 }
 
-impl Filter {
-    /// `Filter.on("name", "Wren")`. Comparing with nil finds rows without a value.
-    pub static func on<V: sql.ToSqlValue>(_ column: String, _ value: V) -> Filter {
-        .compare(column, .equals, value.toSqlValue())
-    }
-
-    pub static func on<V: sql.ToSqlValue>(_ column: String, _ comparison: Comparison, _ value: V) -> Filter {
-        .compare(column, comparison, value.toSqlValue())
-    }
-
-    pub static func on<V: sql.ToSqlValue>(_ column: String, among values: [V]) -> Filter {
-        .among(column, values.map { value in value.toSqlValue() })
-    }
-}
-
-/// One column of the rows a query finds. See `Query.selecting`.
-pub struct Selection: Equatable, Debug {
-    let column: String
+struct Picked: Equatable, Debug {
+    let ref: Ref
     let plan: Plan
-    let columns: [String]
+    let shape: Shape
 }
 
-// Writes a condition on `table`, which has these columns. A name is checked
-// here because SQLite takes a quoted name it does not know for a string, and
-// then finds nothing without saying why.
-func write(_ filter: Filter, to statement: Statement, _ table: String, _ columns: [String]) -> Result<Void, sql.SqlError> {
-    match filter {
-        case let .compare(column, comparison, value) => {
-            known(column, table, columns)?
+func write(_ condition: Condition, to statement: Statement, _ shape: Shape) -> Result<Void, sql.SqlError> {
+    let table = shape.table
+    match condition {
+        case let .compare(ref, comparison, value) => {
+            shape.check(ref)?
             if value.isNull() && comparison != .equals && comparison != .differs {
-                return .err(.typeMismatch(table + "." + column, "a value to compare with"))
+                return .err(.typeMismatch(table + "." + ref.name, "a value to compare with"))
             }
             // The table's name keeps it apart from a selection's columns.
-            statement.name(table).add(".").name(column)
+            statement.name(table).add(".").name(ref.name)
             match (comparison, value) {
                 case (.equals, .nullValue) => { statement.add(" IS NULL") }
                 case (.differs, .nullValue) => { statement.add(" IS NOT NULL") }
@@ -77,65 +91,66 @@ func write(_ filter: Filter, to statement: Statement, _ table: String, _ columns
                 case (.contains, let .text(text)) => { like(statement, "%" + escaped(text) + "%") }
                 case (.startsWith, let .text(text)) => { like(statement, escaped(text) + "%") }
                 case (.endsWith, let .text(text)) => { like(statement, "%" + escaped(text)) }
-                case _ => { return .err(.typeMismatch(table + "." + column, "text to search for")) }
+                case _ => { return .err(.typeMismatch(table + "." + ref.name, "text to search for")) }
             }
         }
-        case let .among(column, values) => {
-            known(column, table, columns)?
+        case let .among(ref, values) => {
+            shape.check(ref)?
             // An empty list is not allowed in SQL.
             if values.isEmpty {
                 statement.add("1 = 0")
             } else {
                 statement.name(table)
                     .add(".")
-                    .name(column)
+                    .name(ref.name)
                     .add(" IN (")
                     .values(values)
                     .add(")")
             }
         }
-        case let .within(column, selection) => {
-            known(column, table, columns)?
-            known(selection.column, selection.plan.table, selection.columns)?
+        case let .within(ref, picked) => {
+            shape.check(ref)?
+            picked.shape.check(picked.ref)?
             statement.name(table)
                 .add(".")
-                .name(column)
+                .name(ref.name)
                 .add(" IN (SELECT ")
-                .name(selection.plan.table)
+                .name(picked.plan.table)
                 .add(".")
-                .name(selection.column)
+                .name(picked.ref.name)
                 .add(" FROM ")
-                .name(selection.plan.table)
+                .name(picked.plan.table)
             // A single null would make SQL unsure of every row that is not there.
-            let present = Filter.compare(selection.column, .differs, .nullValue)
-            selection.plan.copy(filters: selection.plan.filters.appending(present))
-                .writeFilters(to: statement, selection.columns)?
+            let present = Condition.compare(picked.ref, .differs, .nullValue)
+            picked.plan.copy(filters: picked.plan.filters.appending(present))
+                .writeFilters(to: statement, picked.shape)?
             statement.add(")")
         }
-        case let .every(filters) => { join(filters, " AND ", "1 = 1", statement, table, columns)? }
-        case let .either(filters) => { join(filters, " OR ", "1 = 0", statement, table, columns)? }
+        case let .every(filters) => { join(filters, " AND ", "1 = 1", statement, shape)? }
+        case let .either(filters) => { join(filters, " OR ", "1 = 0", statement, shape)? }
         case let .neither(filters) => {
             // NOT leaves out the rows where a null makes the answer unknown.
-            join(filters, " OR ", "(1 = 0)", statement, table, columns)?
+            join(filters, " OR ", "(1 = 0)", statement, shape)?
             statement.add(" IS NOT TRUE")
         }
         case let .raw(text, values) => {
             statement.add("(" + text + ")")
             statement.params = statement.params.appending(contentsOf: values)
         }
+        case let .broken(error) => { return .err(error) }
     }
     return .ok(())
 }
 
-func join(_ filters: [Filter], _ word: String, _ empty: String, _ statement: Statement, _ table: String, _ columns: [String]) -> Result<Void, sql.SqlError> {
-    if filters.isEmpty {
+func join(_ conditions: [Condition], _ word: String, _ empty: String, _ statement: Statement, _ shape: Shape) -> Result<Void, sql.SqlError> {
+    if conditions.isEmpty {
         statement.add(empty)
         return .ok(())
     }
     statement.add("(")
-    for (index, filter) in filters.enumerated() {
+    for (index, condition) in conditions.enumerated() {
         if index > 0 { statement.add(word) }
-        write(filter, to: statement, table, columns)?
+        write(condition, to: statement, shape)?
     }
     statement.add(")")
     return .ok(())
@@ -147,12 +162,4 @@ func escaped(_ text: String) -> String {
     text.replacing("!", with: "!!")
         .replacing("%", with: "!%")
         .replacing("_", with: "!_")
-}
-
-func known(_ column: String, _ table: String, _ columns: [String]) -> Result<Void, sql.SqlError> {
-    if columns.contains(column) {
-        .ok(())
-    } else {
-        .err(.columnNotFound(table + "." + column))
-    }
 }

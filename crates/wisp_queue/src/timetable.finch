@@ -64,14 +64,14 @@ impl<J: Encode & Decode> Timetable<J> {
         var queued: [String] = []
         for moment in self.moments {
             let slot = moment.every.slot(at: ms)
-            let beat = wisp_orm.Query<Beat>.all().keyed(moment.name)
+            let beat = Beat.query().keyed(moment.name)
             guard let last = beat.first(db)? else {
-                _ = Beat(name: moment.name, slot: slot).insertUnlessTaken(db, conflict: ["name"])?
+                _ = Beat(name: moment.name, slot: slot).insertUnlessTaken(db, conflict: Beat.key())?
                 continue
             }
             if last.slot >= slot { continue }
             let isMine = sql.withTransaction(db) { tx in
-                if (beat.filter("slot", .less, slot).update(tx, [wisp_orm.Change.set("slot", slot)])?) == 0 { return .ok(false) }
+                if (beat.filter(Beat.slot().below(slot)).update(tx, [Beat.slot().to(slot)])?) == 0 { return .ok(false) }
                 return self.queue.push(tx, moment.job)
             }?
             if isMine { queued = queued.appending(moment.name) }

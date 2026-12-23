@@ -210,15 +210,22 @@ impl RecordDecoder for RowReader {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
         guard let index = self.places.place(of: name) else { return .ok(.missing) }
         let value = self.row.values[index]
-        let plain: Result<T, DecodeError> = T.decode(from: CellReader(value: value))
-        if let found = plain.ok() { return .ok(.present(found)) }
-        // A list, a record or an enum case with values.
-        if case let .text(text) = value {
-            let nested: Result<T, JsonError> = json.decode(text)
-            if let found = nested.ok() { return .ok(.present(found)) }
-        }
+        let read: Result<T, DecodeError> = valueFrom(value)
+        if let found = read.ok() { return .ok(.present(found)) }
         return .err(.invalidValue(f"column {columnName(name)} from {value.typeName()}"))
     }
+}
+
+// What `cell` made.
+func valueFrom<V: Decode>(_ value: sql.SqlValue) -> Result<V, DecodeError> {
+    let plain: Result<V, DecodeError> = V.decode(from: CellReader(value: value))
+    if plain.isOk { return plain }
+    // A list, a record or an enum case with values.
+    if case let .text(text) = value {
+        let nested: Result<V, JsonError> = json.decode(text)
+        if let found = nested.ok() { return .ok(found) }
+    }
+    return plain
 }
 
 struct CellReader {
@@ -283,8 +290,12 @@ impl RecordDecoder for CaseReader {
 // Asks a type which fields it has by letting it read from here.
 class FieldNames {
     var columns: [String] = []
-    // The first field that cannot be made up, after which reading stops.
+    // What each column is saved as. See `kindOf`.
+    var kinds: [String: String] = [:]
+    // The last field that could not be made up. Reading goes on after one with a
+    // default, so this is the one that stopped it.
     var stuck: String? = nil
+    var isAskingKinds: Bool = false
 }
 
 struct FieldLister {
@@ -292,8 +303,9 @@ struct FieldLister {
 }
 
 impl FieldNames {
-    static func of<T: Decode>() -> FieldNames {
+    static func of<T: Decode>(kinds: Bool = false) -> FieldNames {
         let names = FieldNames()
+        names.isAskingKinds = kinds
         let made: Result<T, DecodeError> = T.decode(from: FieldLister(names: names))
         // A default took the place of the field.
         if made.isOk { names.stuck = nil }
@@ -320,14 +332,16 @@ impl Decoder for FieldLister {
 
 impl RecordDecoder for FieldLister {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
-        self.names.columns = self.names.columns.appending(columnName(name))
+        let column = columnName(name)
+        self.names.columns = self.names.columns.appending(column)
+        if self.names.isAskingKinds { self.names.kinds[column] = kindOf<T>() }
         let plain: Result<T, DecodeError> = T.decode(from: FieldLister(names: FieldNames()))
         if let value = plain.ok() { return .ok(.present(value)) }
         for text in ["[]", "{}"] {
             let nested: Result<T, JsonError> = json.decode(text)
             if let value = nested.ok() { return .ok(.present(value)) }
         }
-        if self.names.stuck.isNone { self.names.stuck = .some(columnName(name)) }
+        self.names.stuck = .some(column)
         // Enough when the field has a default.
         return .ok(.missing)
     }

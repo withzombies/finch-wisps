@@ -16,18 +16,6 @@ impl<T: Encode> Page<T> {
     pub func hasNext() -> Bool { self.number < self.pages() }
 }
 
-/// What to change in the rows of a query.
-pub enum Change: Equatable, Debug {
-    case to(String, sql.SqlValue)
-    /// Add to a number where it is, so that others can do so at the same time.
-    case by(String, sql.SqlValue)
-}
-
-impl Change {
-    pub static func set<V: sql.ToSqlValue>(_ column: String, _ value: V) -> Change { .to(column, value.toSqlValue()) }
-    pub static func add<V: sql.ToSqlValue>(_ column: String, _ amount: V) -> Change { .by(column, amount.toSqlValue()) }
-}
-
 impl<M: Model, Row: Encode & Decode> Only<M, Row> {
     /// Like `Query.page`.
     pub func page<DB: sql.SqlExecutor>(_ db: DB, number: Int, size: Int = 20) -> Result<Page<Row>, sql.SqlError> {
@@ -69,19 +57,26 @@ impl<M: Model> Query<M> {
 
     /// Whether any row matches.
     pub func exists<DB: sql.SqlExecutor>(_ db: DB) -> Result<Bool, sql.SqlError> {
-        let columns = M.columns()?
         let statement = Statement.over(db.dialect())
             .add("SELECT 1 FROM ")
             .name(self.plan.table)
-        self.plan.writeFilters(to: statement, columns)?
+        self.plan.writeFilters(to: statement, Shape.of<M>()?)?
         return statement.add(" LIMIT 1").query(db).map { result in !result.rows.isEmpty }
     }
 
-    /// Null when no row has a value. PostgreSQL and MySQL answer with text when
-    /// the exact sum may be larger than an `Int`.
-    pub func sum<DB: sql.SqlExecutor>(_ db: DB, _ column: String) -> Result<sql.SqlValue, sql.SqlError> { self.over(db, "SUM", column) }
-    pub func least<DB: sql.SqlExecutor>(_ db: DB, _ column: String) -> Result<sql.SqlValue, sql.SqlError> { self.over(db, "MIN", column) }
-    pub func most<DB: sql.SqlExecutor>(_ db: DB, _ column: String) -> Result<sql.SqlValue, sql.SqlError> { self.over(db, "MAX", column) }
+    /// Nil when no row has a value. A sum of integers that is too large for an
+    /// `Int` is an error.
+    pub func sum<DB: sql.SqlExecutor, C: Counted>(_ db: DB, _ column: C) -> Result<C.Base?, sql.SqlError> where C.Owner == M {
+        self.over(db, "SUM", column.base())
+    }
+
+    pub func least<DB: sql.SqlExecutor, C: Named>(_ db: DB, _ column: C) -> Result<C.Base?, sql.SqlError> where C.Owner == M {
+        self.over(db, "MIN", column.base())
+    }
+
+    pub func most<DB: sql.SqlExecutor, C: Named>(_ db: DB, _ column: C) -> Result<C.Base?, sql.SqlError> where C.Owner == M {
+        self.over(db, "MAX", column.base())
+    }
 
     /// One page of rows. It counts them all, which takes a while for a very long
     /// table, and the database reads the pages before this one. `part` does neither.
@@ -89,63 +84,47 @@ impl<M: Model> Query<M> {
         self.whole().page(db, number: number, size: size)
     }
 
-    /// The next rows by key. Unlike pages, they stay right while rows are added
-    /// and deleted, and the last ones come as fast as the first. The query cannot
-    /// have an order of its own.
-    pub func after<DB: sql.SqlExecutor, V: sql.ToSqlValue>(_ db: DB, _ key: V, limit: Int) -> Result<[M], sql.SqlError> {
-        self.refuseOrder("after")?
-        return self.filter(M.key(), .more, key)
-            .sorted(by: M.key())
-            .limit(limit)
-            .fetch(db)
-    }
-
     /// Go through any number of rows in order of their keys, `size` at a time.
     /// `body` may change or delete the rows it is given. The query cannot have an
-    /// order of its own.
+    /// order of its own, since a change could move a row in it.
     pub func each<DB: sql.SqlExecutor>(_ db: DB, size: Int = 500, _ body: ([M]) -> Result<Void, sql.SqlError>) -> Result<Void, sql.SqlError> {
-        self.refuseOrder("each")?
-        let ordered = self.sorted(by: M.key())
-        var next = ordered
+        if !self.plan.orders.isEmpty { return .err(.syntax("each goes by key and cannot have another order")) }
+        let size = size.max(1)
+        let ordered = self.settled()
+        let shape = Shape.of<M>()?
+        var last: [sql.SqlValue]? = nil
         while true {
-            let batch = next.limit(size.max(1)).fetch(db)?
-            guard let last = batch.last else { return .ok(()) }
-            // Before `body`, which may delete it.
-            let key = keyOf(last)?
-            body(batch)?
-            if batch.count < size.max(1) { return .ok(()) }
-            next = ordered.filter(M.key(), .more, key)
+            let result = (ordered.selectPart(db.dialect(), shape.columns, shape, last, size)?).query(db)?
+            if result.rows.isEmpty { return .ok(()) }
+            last = .some(ordered.place(result.rows[result.rows.count - 1])?)
+            body(readAll(result)?)?
+            if result.rows.count < size { return .ok(()) }
         }
     }
 
     /// Change these rows without reading them. Answers with how many. The query
     /// needs a filter or `everyRow`.
-    pub func update<DB: sql.SqlExecutor>(_ db: DB, _ changes: [Change]) -> Result<Int, sql.SqlError> {
+    pub func update<DB: sql.SqlExecutor>(_ db: DB, _ changes: [Change<M>]) -> Result<Int, sql.SqlError> {
         self.refuseForgotten("update")?
         if changes.isEmpty { return .ok(0) }
-        let columns = M.columns()?
+        let shape = Shape.of<M>()?
         let statement = Statement.over(db.dialect())
             .add("UPDATE ")
             .name(self.plan.table)
             .add(" SET ")
         for (index, change) in changes.enumerated() {
+            shape.check(change.ref)?
             if index > 0 { statement.add(", ") }
-            match change {
-                case let .to(column, value) => {
-                    known(column, self.plan.table, columns)?
-                    statement.name(column).add(" = ").value(value)
-                }
-                case let .by(column, amount) => {
-                    known(column, self.plan.table, columns)?
-                    statement.name(column)
-                        .add(" = ")
-                        .name(column)
-                        .add(" + ")
-                        .value(amount)
-                }
+            statement.name(change.ref.name).add(" = ")
+            if change.adds { statement.name(change.ref.name).add(" + ") }
+            let value = change.value?
+            // SQLite takes a record for 0, and would lose the number that is there.
+            if change.adds, case let .text(text) = value, text.hasPrefix("{") {
+                return .err(.typeMismatch(shape.table + "." + change.ref.name, "a number to add, and not JSON"))
             }
+            statement.value(value)
         }
-        self.plan.writeFilters(to: statement, columns)?
+        self.plan.writeFilters(to: statement, shape)?
         return statement.execute(db).map { outcome in outcome.rowsAffected }
     }
 
@@ -156,7 +135,7 @@ impl<M: Model> Query<M> {
         let statement = Statement.over(db.dialect())
             .add("DELETE FROM ")
             .name(self.plan.table)
-        self.plan.writeFilters(to: statement, M.columns()?)?
+        self.plan.writeFilters(to: statement, Shape.of<M>()?)?
         return statement.execute(db).map { outcome in outcome.rowsAffected }
     }
 
@@ -167,22 +146,22 @@ impl<M: Model> Query<M> {
         return .ok(())
     }
 
-    // Ignoring it would answer another question than was asked.
-    func refuseOrder(_ what: String) -> Result<Void, sql.SqlError> {
-        if !self.plan.orders.isEmpty { return .err(.syntax(f"{what} goes by key and cannot have another order")) }
-        return .ok(())
-    }
-
-    func over<DB: sql.SqlExecutor>(_ db: DB, _ function: String, _ column: String) -> Result<sql.SqlValue, sql.SqlError> {
-        known(column, self.plan.table, M.columns()?)?
-        return self.compute(db, function + "(" + db.dialect().quoteIdentifier(column) + ")")
+    func over<DB: sql.SqlExecutor, V: Encode & Decode>(_ db: DB, _ function: String, _ column: Column<M, V>) -> Result<V?, sql.SqlError> {
+        (Shape.of<M>()?).check(column.ref)?
+        let found = self.compute(db, function + "(" + db.dialect().quoteIdentifier(column.ref.name) + ")")?
+        if found.isNull() { return .ok(nil) }
+        // PostgreSQL and MySQL sum integers as decimals, which arrive as text. As
+        // JSON that is a number.
+        let value: Result<V, DecodeError> = valueFrom(found)
+        if let value = value.ok() { return .ok(.some(value)) }
+        return .err(.typeMismatch(f"{function} of {M.table()}.{column.ref.name}", kindOf<V>()))
     }
 
     func compute<DB: sql.SqlExecutor>(_ db: DB, _ expression: String) -> Result<sql.SqlValue, sql.SqlError> {
         let statement = Statement.over(db.dialect())
             .add("SELECT " + expression + " FROM ")
             .name(self.plan.table)
-        self.plan.writeFilters(to: statement, M.columns()?)?
+        self.plan.writeFilters(to: statement, Shape.of<M>()?)?
         let result = statement.query(db)?
         guard let row = result.rows.first else { return .err(.unexpectedRowCount(0)) }
         return .ok(row.values[0])

@@ -1,0 +1,266 @@
+import datetime
+import sql
+import sqlite
+
+struct Grant: Encode, Decode, Equatable, Debug {
+    let document: String
+    let person: Int
+    let role: String = "reader"
+    let rank: Int = 0
+}
+
+impl Grant {
+    static func document() -> Column<Grant, String> { Column.named("document") }
+    static func person() -> Column<Grant, Int> { Column.named("person") }
+    static func role() -> Column<Grant, String> { Column.named("role") }
+    static func rank() -> Column<Grant, Int> { Column.named("rank") }
+}
+
+impl Model for Grant {
+    static func table() -> String { "grants" }
+    static func key() -> Key<Grant, (String, Int)> { Key.of(Grant.document(), Grant.person()) }
+}
+
+// A number that we choose, and 0 is the ground floor.
+struct Floor: Encode, Decode, Equatable, Debug {
+    let level: Int
+    let name: String
+}
+
+impl Floor {
+    static func level() -> Column<Floor, Int> { Column.named("level") }
+    static func name() -> Column<Floor, String> { Column.named("name") }
+}
+
+impl Model for Floor {
+    static func table() -> String { "floors" }
+    static func key() -> Key<Floor, Int> { Key.of(Floor.level()) }
+}
+
+func office(_ test: (sqlite.SqliteDb) -> Result<Void, sql.SqlError>) {
+    let done = sqlite.inMemory().andThen { db in
+        _ = db.execBatch("""
+            CREATE TABLE grants (document TEXT NOT NULL, person INTEGER NOT NULL, role TEXT NOT NULL, rank INTEGER NOT NULL, PRIMARY KEY (document, person));
+            CREATE TABLE floors (level INTEGER PRIMARY KEY, name TEXT NOT NULL);
+            """)?
+        return test(db)
+    }
+    #expect(done == .ok(()))
+}
+
+@Test
+func aRowNamedByTwoColumns() {
+    office { db in
+        let one = Grant(document: "a", person: 0).insert(db)?
+        #expect(one == Grant(document: "a", person: 0) && one.insert(db).isErr)
+        #expect((insertAll(db, [Grant(document: "a", person: 1), Grant(document: "b", person: 0)])?) == 2)
+        // Both columns count, for each of these.
+        #expect((Grant.find(db, ("a", 0))?) == .some(one) && (Grant.find(db, ("b", 1))?).isNone)
+        one.copy(role: "owner").save(db)?
+        #expect(Grant(document: "b", person: 1).save(db) == .err(.unexpectedRowCount(0)))
+        let roles = { () -> Result<[String], sql.SqlError> in
+            Grant.query()
+                .settled()
+                .fetchAll(db).map { all in all.map { grant in grant.role } }
+        }
+        #expect((roles()?) == ["owner", "reader", "reader"])
+        one.copy(role: "editor").upsert(db, conflict: Grant.key())?
+        Grant(document: "b", person: 1, role: "new").upsert(db, conflict: Grant.key())?
+        #expect((roles()?) == ["editor", "reader", "reader", "new"])
+        #expect(!(one.insertUnlessTaken(db, conflict: Grant.key())?) && (Grant(document: "c", person: 0).insertUnlessTaken(db, conflict: Grant.key())?))
+        #expect((Grant.query().keyed(("a", 1)).update(db, [Grant.rank().plus(4)])?) == 1 && (Grant.query().sum(db, Grant.rank())?) == .some(4))
+        #expect((one.delete(db)?) && !(one.delete(db)?) && (Grant.query().count(db)?) == 4)
+        return .ok(())
+    }
+}
+
+@Test
+func listsGoByBothColumns() {
+    office { db in
+        var all: [Grant] = []
+        for document in ["x", "y", "z"] {
+            for person in 0..<7 { all = all.appending(Grant(document: document, person: person, rank: person % 3)) }
+        }
+        _ = insertAll(db, all)?
+        #expect((Grant.query().first(db)?) == .some(all[0]))
+        let byRank = Grant.query().sorted(by: Grant.rank().descending())
+        let whole = byRank.sorted(by: Grant.document().ascending())
+            .sorted(by: Grant.person().ascending())
+            .fetchAll(db)?
+        for size in [1, 2, 7, 20, 21, 22] {
+            var seen: [Grant] = []
+            Grant.query().each(db, size: size) { some in
+                seen = seen.appending(contentsOf: some)
+                return .ok(())
+            }?
+            var parts: [Grant] = []
+            var sent: String? = nil
+            while true {
+                let part = byRank.part(db, after: byRank.cursor(sent).unwrapOr(nil), size: size)?
+                parts = parts.appending(contentsOf: part.items)
+                guard let next = part.next else { break }
+                sent = .some(next.text())
+            }
+            var paged: [Grant] = []
+            for number in 1..<(21 + size - 1) / size + 1 { paged = paged.appending(contentsOf: (byRank.page(db, number: number, size: size)?).items) }
+            #expect(seen == all && parts == whole && paged == whole)
+        }
+        // Each batch may lose the rows it was given.
+        Grant.query().each(db, size: 4) { some in
+            for grant in some { _ = grant.delete(db)? }
+            return .ok(())
+        }?
+        #expect((Grant.query().count(db)?) == 0)
+        return .ok(())
+    }
+}
+
+// The other table could not say which row it means.
+@Test
+func aRelationNeedsAKeyOfOneColumn() {
+    office { db in
+        let meter = Meter<sqlite.SqliteDb>.over(db)
+        let floors = ManyToMany<Grant, Floor>.through("pairs", "grant", "floor")
+        let grant = Grant(document: "a", person: 1)
+        let why = sql.SqlError.syntax("grants has a key of 2 columns, and a relation needs one")
+        #expect(floors.load(meter, for: [grant]).err() == .some(why) && floors.attach(meter, grant, []) == .err(why))
+        #expect(floors.reversed().load(meter, for: [Floor(level: 1, name: "")]).err() == .some(why))
+        #expect(meter.count() == 0)
+        return .ok(())
+    }
+}
+
+@Test
+func zeroIsAKeyLikeAnyOther() {
+    office { db in
+        let meter = Meter<sqlite.SqliteDb>.over(db)
+        let ground = Floor(level: 0, name: "ground")
+        #expect((ground.insert(meter)?) == ground && (Floor.find(db, 0)?) == .some(ground))
+        #expect(ground.insert(db).isErr && !(ground.insertUnlessTaken(db, conflict: Floor.key())?))
+        ground.copy(name: "lobby").save(db)?
+        ground.copy(name: "hall").upsert(db, conflict: Floor.key())?
+        #expect((Floor.query().fetchAll(db)?) == [ground.copy(name: "hall")])
+        #expect((ground.delete(db)?) && (Floor.query().count(db)?) == 0)
+        // All have the same columns, so this is one statement.
+        let all = [Floor(level: -1, name: "cellar"), ground, Floor(level: 1, name: "first")]
+        #expect((insertAll(meter, all)?) == 3 && meter.count() == 2)
+        #expect((Floor.query().sorted(by: Floor.level().ascending()).fetchAll(db)?) == all)
+        return .ok(())
+    }
+}
+
+// The database gives such a row its key, so it cannot be the same as another.
+@Test
+func onlyAGeneratedKeyCanBeBlank() {
+    aviary { db in
+        let emu = Bird(commonName: "Emu")
+        #expect(emu.upsert(db, conflict: Bird.key()) == .err(.columnNotFound("birds.id")))
+        #expect((emu.insert(db)?).id == 4 && (Bird.find(db, 0)?).isNone)
+        emu.copy(id: 9, commonName: "Kite").upsert(db, conflict: Bird.key())?
+        #expect((Bird.find(db, 9)?)?.commonName == .some("Kite"))
+        return .ok(())
+    }
+}
+
+struct Seat: Encode, Decode, Equatable, Debug {
+    let hall: Int
+    let block: String
+    let row: Int
+    let number: Int
+    let guest: String = ""
+}
+
+impl Seat {
+    static func hall() -> Column<Seat, Int> { Column.named("hall") }
+    static func block() -> Column<Seat, String> { Column.named("block") }
+    static func row() -> Column<Seat, Int> { Column.named("row") }
+    static func number() -> Column<Seat, Int> { Column.named("number") }
+}
+
+impl Model for Seat {
+    static func table() -> String { "seats" }
+    static func key() -> Key<Seat, (((Int, String), Int), Int)> {
+        Key<Seat, (Int, String)>.of(Seat.hall(), Seat.block())
+            .and(Seat.row())
+            .and(Seat.number())
+    }
+}
+
+@Test
+func aKeyOfThreeOrFourColumns() {
+    office { db in
+        _ = db.execBatch("CREATE TABLE seats (hall INTEGER, block TEXT, row INTEGER, number INTEGER, guest TEXT, PRIMARY KEY (hall, block, row, number), UNIQUE (block, row, number))")?
+        let seat = Seat(hall: 1, block: "b", row: 2, number: 3)
+        _ = insertAll(db, [seat, seat.copy(number: 4), seat.copy(row: 3)])?
+        seat.copy(guest: "Ada").save(db)?
+        #expect((Seat.find(db, (((1, "b"), 2), 3))?)?.guest == .some("Ada") && (Seat.find(db, (((1, "b"), 2), 4))?)?.guest == .some(""))
+        #expect((Seat.find(db, (((1, "c"), 2), 3))?).isNone)
+        // The same place in another hall, by the index on three of them.
+        let place = Key<Seat, (String, Int, Int)>.of(Seat.block(), Seat.row(), Seat.number())
+        #expect(!(seat.copy(hall: 2).insertUnlessTaken(db, conflict: place)?) && (seat.copy(hall: 2, number: 5).insertUnlessTaken(db, conflict: place)?))
+        #expect(Seat.query().matching(place.refs, ("b", 2, 5).keyValues()?).fetchAll(db).map { found in found.map { each in each.hall } } == .ok([2]))
+        #expect((seat.delete(db)?) && (Seat.query().count(db)?) == 3)
+        return .ok(())
+    }
+}
+
+// Answers with more values than it has columns.
+struct Slip: Encode, Decode, Equatable, Debug { let number: Int = 0 }
+
+impl KeyValue for Slip {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { .ok([.int(self.number), .int(1)]) }
+}
+
+struct Note: Encode, Decode, Equatable, Debug { let slip: Slip }
+
+impl Model for Note {
+    static func table() -> String { "notes" }
+    static func key() -> Key<Note, Slip> { Key.of(Column<Note, Slip>.named("slip")) }
+}
+
+@Test
+func aKeyValueOfAnotherSizeSendsNothing() {
+    office { db in
+        let meter = Meter<sqlite.SqliteDb>.over(db)
+        #expect(Note.find(meter, Slip()) == .err(.syntax("the number of values in a key of notes is 2, not 1")) && meter.count() == 0)
+        return .ok(())
+    }
+}
+
+impl KeyValue for Size {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+struct Shift: Encode, Decode, Equatable, Debug {
+    let size: Size
+    let day: datetime.CivilDate
+    let number: Int64
+}
+
+impl Shift {
+    static func size() -> Column<Shift, Size> { Column.named("size") }
+    static func day() -> Column<Shift, datetime.CivilDate> { Column.named("day") }
+    static func number() -> Column<Shift, Int64> { Column.named("number") }
+}
+
+impl Model for Shift {
+    static func table() -> String { "shifts" }
+    static func key() -> Key<Shift, ((Size, datetime.CivilDate), Int64)> {
+        Key<Shift, (Size, datetime.CivilDate)>.of(Shift.size(), Shift.day()).and(Shift.number())
+    }
+    static func columns() -> Result<[String], sql.SqlError> { .ok(["size", "day", "number"]) }
+}
+
+@Test
+func aKeyIsSoughtAsItWasSaved() {
+    office { db in
+        _ = db.execBatch("CREATE TABLE shifts (size TEXT, day TEXT, number INTEGER, PRIMARY KEY (size, day, number))")?
+        guard let day = datetime.CivilDate.parseIso("2026-01-02").ok() else { return .err(.closed) }
+        let one = Shift(size: .small, day: day, number: Int64(7)).insert(db)?
+        #expect((Shift.find(db, ((Size.small, day), Int64(7)))?) == .some(one))
+        #expect((Shift.find(db, ((Size.large, day), Int64(7)))?).isNone && (Shift.find(db, ((Size.small, day), Int64(8)))?).isNone)
+        #expect((Shift.query().filter(Shift.number().equals(Int64(7))).update(db, [Shift.number().plus(Int64(2))])?) == 1)
+        #expect((Shift.query().sum(db, Shift.number())?) == .some(Int64(9)))
+        return .ok(())
+    }
+}

@@ -1,18 +1,31 @@
-// Structs as rows, on SQLite, PostgreSQL and MySQL.
+// Structs as rows, on SQLite, PostgreSQL and MySQL. Columns and keys know their
+// model and their type, so a filter that does not fit does not compile. Outside
+// this package, the names below begin with `wisp_orm.`
 //
 // ```finch,ignore
 // struct Bird: Encode, Decode, Equatable {
 //     let id: Int = 0
 //     let name: String
-//     let weight: Float64?
+//     let weight: Float64? = nil
 // }
 //
-// impl wisp_orm.Model for Bird {
+// impl Bird {
+//     static func id() -> Column<Bird, Int> { Column.named("id") }
+//     static func name() -> Column<Bird, String> { Column.named("name") }
+//     static func weight() -> OptionalColumn<Bird, Float64> { OptionalColumn.named("weight") }
+// }
+//
+// impl Model for Bird {
 //     static func table() -> String { "birds" }
+//     static func key() -> Key<Bird, Int> { Key.generated(Bird.id()) }
 // }
 //
 // let wren = Bird(name: "Wren", weight: .some(9.5)).insert(db)?
-// let light = Bird.query().filter("weight", .less, 20.0).sorted(by: "name").limit(50).fetch(db)?
+// let light = Bird.query()
+//     .filter(Bird.weight().below(20.0))
+//     .sorted(by: Bird.name().ascending())
+//     .limit(50)
+//     .fetch(db)?
 // ```
 //
 // `db` is anything that implements `sql.SqlExecutor`: a connection, a pool, or

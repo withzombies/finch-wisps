@@ -16,16 +16,16 @@ func whatOneRecordCosts() {
         #expect(sent(db) { db in Bird.query().first(db).map { _ in () } } == 1)
         #expect(sent(db) { db in Bird.query().exists(db).map { _ in () } } == 1)
         #expect(sent(db) { db in Bird.query().count(db).map { _ in () } } == 1)
-        #expect(sent(db) { db in Bird.query().sum(db, "weight").map { _ in () } } == 1)
+        #expect(sent(db) { db in Bird.query().sum(db, Bird.weight()).map { _ in () } } == 1)
         #expect(sent(db) { db in Bird.query().limit(2).fetch(db).map { _ in () } } == 1)
         #expect(sent(db) { db in Bird.query().page(db, number: 1).map { _ in () } } == 2)
-        let byWeight = Bird.query().sorted(by: "weight")
+        let byWeight = Bird.query().sorted(by: Bird.weight().ascending())
         let start = byWeight.part(db, after: nil, size: 1)?
         #expect(start.next.isSome && sent(db) { db in byWeight.part(db, after: start.next).map { _ in () } } == 1)
         #expect(sent(db) { db in Bird(commonName: "Emu").insert(db).map { _ in () } } == 1)
         #expect(sent(db) { db in wren.save(db) } == 1)
-        #expect(sent(db) { db in wren.upsert(db, conflict: ["common_name"]) } == 1)
-        #expect(sent(db) { db in Bird.query().everyRow().update(db, [Change.set("is_wild", true)]).map { _ in () } } == 1)
+        #expect(sent(db) { db in wren.upsert(db, conflict: Bird.byName()) } == 1)
+        #expect(sent(db) { db in Bird.query().everyRow().update(db, [Bird.isWild().to(true)]).map { _ in () } } == 1)
         #expect(sent(db) { db in Bird.query().everyRow().update(db, []).map { _ in () } } == 0)
         #expect(sent(db) { db in wren.delete(db).map { _ in () } } == 1)
         return .ok(())
@@ -40,9 +40,9 @@ func whatManyRecordsCost(_ count: Int, _ batches: Int, _ rounds: Int) {
         #expect(sent(db) { db in insertAll(db, crowd(count)).map { _ in () } } == batches)
         #expect(sent(db) { db in Person.query().each(db) { _ in .ok(()) } } == rounds)
         let people = Person.query().fetchAll(db)?
-        let led = people.map { person in Walk(leaderId: .some(person.id), title: "") }
-        #expect(sent(db) { db in HasMany<Person, Walk>.by("leader_id").load(db, for: people).map { _ in () } } == batches)
-        #expect(sent(db) { db in leader().load(db, for: led).map { _ in () } } == batches)
+        let guided = people.map { person in Walk(leaderId: .some(person.id), title: "") }
+        #expect(sent(db) { db in led().load(db, for: people).map { _ in () } } == batches)
+        #expect(sent(db) { db in leader().load(db, for: guided).map { _ in () } } == batches)
         #expect(sent(db) { db in guests().attach(db, walks[0], people) } == batches)
         #expect(sent(db) { db in guests().reversed().load(db, for: people).map { _ in () } } == 2 * batches)
         // The same again, then nobody, then everybody.

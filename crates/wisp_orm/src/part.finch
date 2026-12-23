@@ -3,10 +3,10 @@
 // part comes as fast as the first.
 //
 // ```finch,ignore
-// let birds = Bird.query().sorted(by: "name")
+// let birds = Bird.query().sorted(by: Bird.name().ascending())
 // let from = birds.cursor(req.query("after")).mapError { e in Abort.badRequest(f"{e}") }?
 // let part = birds.part(db, after: from, size: 50).orAbort()?
-// return wisp.json(part)      // {"items": [...], "next": "WyJ..."}
+// return wisp.json(part)      // {"items": [...], "next": "eyJv..."}
 // ```
 
 import encoding
@@ -73,7 +73,7 @@ impl<M: Model> Query<M> {
         if place.order != orderMark(self.plan) || place.at.count != self.plan.orders.count { return nil }
         // Every row has a key.
         for (index, order) in self.plan.orders.enumerated() {
-            if case .none = place.at[index], order.column == M.key() { return nil }
+            if case .none = place.at[index], keyNames<M>().contains(order.ref.name) { return nil }
         }
         return .some(place.at.map { spot in
             match spot {
@@ -95,38 +95,50 @@ impl<M: Model, Row: Encode & Decode> Only<M, Row> {
         let last = cursor.andThen { cursor in ordered.open(cursor.token) }
         if cursor.isSome && last.isNone { return .err(.syntax("this cursor belongs to another order")) }
         // The cursor needs the columns of the order too. `Row` passes over them.
-        var names = self.columns()?
+        let shape = Shape.of<M>()?
+        var names = self.columns(shape)?
         for order in ordered.plan.orders {
-            if !names.contains(order.column) { names = names.appending(order.column) }
+            shape.check(order.ref)?
+            if !names.contains(order.ref.name) { names = names.appending(order.ref.name) }
         }
         // One more shows whether there is a next part.
-        let result = (ordered.selectPart(db.dialect(), names, last, size + 1)?).query(db)?
+        let result = (ordered.selectPart(db.dialect(), names, shape, last, size + 1)?).query(db)?
         let items: [Row] = readAll(result)?
         if items.count <= size { return .ok(Part(items: items, next: nil)) }
-        var values: [sql.SqlValue] = []
-        for order in ordered.plan.orders { values = values.appending(result.rows[size - 1].get(order.column)?) }
+        let values = ordered.place(result.rows[size - 1])?
         return .ok(Part(items: items.slice(0..<size), next: .some(Cursor(token: seal(values, ordered.plan)?))))
     }
 }
 
 impl<M: Model> Query<M> {
+    // The values of a row that this query sorts by.
+    func place(_ row: sql.SqlRow) -> Result<[sql.SqlValue], sql.SqlError> {
+        var values: [sql.SqlValue] = []
+        for order in self.plan.orders { values = values.appending(row.get(order.ref.name)?) }
+        return .ok(values)
+    }
+
     // `a > ? OR (a = ? AND b > ?)` would be shorter. But an index then only finds
     // the first row with that `a`, and every part reads all of them again. So
     // each step is a query of its own, for which an index finds the start.
-    func selectPart(_ dialect: sql.SqlDialect, _ names: [String], _ last: [sql.SqlValue]?, _ limit: Int) -> Result<Statement, sql.SqlError> {
-        guard let last else { return .ok((self.select(dialect, names)?).add(f" LIMIT {limit}")) }
-        let steps = following(self.plan.orders, last, M.key(), dialect)
+    func selectPart(_ dialect: sql.SqlDialect, _ names: [String], _ shape: Shape, _ last: [sql.SqlValue]?, _ limit: Int) -> Result<Statement, sql.SqlError> {
+        guard let last else { return .ok((self.select(dialect, names, shape)?).add(f" LIMIT {limit}")) }
+        let steps = following(self.plan.orders, last, keyNames<M>(), dialect)
+        if steps.count == 1 {
+            let only = self.narrowed(.every(steps[0])).select(dialect, names, shape)?
+            return .ok(only.add(f" LIMIT {limit}"))
+        }
         let statement = Statement.over(dialect)
         for (index, step) in steps.enumerated() {
-            let some = self.filter(.every(step)).select(dialect, names)?
+            let some = self.narrowed(.every(step)).select(dialect, names, shape)?
             statement.add(if index > 0 { " UNION ALL " } else { "" }).add("SELECT * FROM (")
             statement.add(some.text()).add(f" LIMIT {limit}) AS part{index}")
             statement.params = statement.params.appending(contentsOf: some.params)
         }
         for (index, order) in self.plan.orders.enumerated() {
             statement.add(if index == 0 { " ORDER BY " } else { ", " })
-                .name(order.column)
-                .add(if order.descending { " DESC" } else { "" })
+                .name(order.ref.name)
+                .add(if order.isDescending { " DESC" } else { "" })
         }
         return .ok(statement.add(f" LIMIT {limit}"))
     }
@@ -134,21 +146,21 @@ impl<M: Model> Query<M> {
 
 // Conditions that together find each row after the one with these values, and
 // none of them twice. First come those that share the most with it.
-func following(_ orders: [Order], _ last: [sql.SqlValue], _ key: String, _ dialect: sql.SqlDialect) -> [[Filter]] {
-    var steps: [[Filter]] = []
+func following(_ orders: [Sorting], _ last: [sql.SqlValue], _ key: [String], _ dialect: sql.SqlDialect) -> [[Condition]] {
+    var steps: [[Condition]] = []
     for reach in 0..<orders.count {
         let at = orders.count - 1 - reach
         let same = orders.slice(0..<at)
             .enumerated()
-            .map { pair in Filter.compare(pair.1.column, .equals, last[pair.0]) }
-        let (column, value) = (orders[at].column, last[at])
+            .map { pair in Condition.compare(pair.1.ref, .equals, last[pair.0]) }
+        let (ref, value) = (orders[at].ref, last[at])
         // PostgreSQL takes null for the greatest value, the others for the least.
-        let nullsFirst = (dialect == .postgres) == orders[at].descending
+        let nullsFirst = (dialect == .postgres) == orders[at].isDescending
         if !value.isNull() {
-            steps = steps.appending(same.appending(.compare(column, if orders[at].descending { .less } else { .more }, value)))
-            if !nullsFirst && column != key { steps = steps.appending(same.appending(.compare(column, .equals, .nullValue))) }
+            steps = steps.appending(same.appending(.compare(ref, if orders[at].isDescending { .less } else { .more }, value)))
+            if !nullsFirst && !key.contains(ref.name) { steps = steps.appending(same.appending(.compare(ref, .equals, .nullValue))) }
         } else if nullsFirst {
-            steps = steps.appending(same.appending(.compare(column, .differs, .nullValue)))
+            steps = steps.appending(same.appending(.compare(ref, .differs, .nullValue)))
         }
     }
     return steps
@@ -170,7 +182,7 @@ struct Place: Encode, Decode {
 
 // Says for which table and order a cursor is, without telling clients any names.
 func orderMark(_ plan: Plan) -> String {
-    let orders = plan.orders.map { order in order.column + (if order.descending { " DESC" } else { "" }) }
+    let orders = plan.orders.map { order in order.ref.name + (if order.isDescending { " DESC" } else { "" }) }
     return hash.sha256Hex((plan.table + "\n" + orders.join("\n")).utf8.toArray()).prefix(12)
 }
 

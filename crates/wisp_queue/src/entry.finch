@@ -35,9 +35,21 @@ pub struct Failure: Encode, Equatable, Debug {
 
 impl wisp_orm.Model for Entry {
     static func table() -> String { "wisp_jobs" }
+    static func key() -> wisp_orm.Key<Entry, Int> { wisp_orm.Key.generated(Entry.id()) }
 }
 
 impl Entry {
+    static func id() -> wisp_orm.Column<Entry, Int> { wisp_orm.Column.named("id") }
+    static func queue() -> wisp_orm.Column<Entry, String> { wisp_orm.Column.named("queue") }
+    static func attempts() -> wisp_orm.Column<Entry, Int> { wisp_orm.Column.named("attempts") }
+    static func dueAt() -> wisp_orm.Column<Entry, Int> { wisp_orm.Column.named("due_at") }
+    static func token() -> wisp_orm.Column<Entry, String> { wisp_orm.Column.named("token") }
+    static func leasedUntil() -> wisp_orm.Column<Entry, Int> { wisp_orm.Column.named("leased_until") }
+    static func failedAt() -> wisp_orm.OptionalColumn<Entry, Int> { wisp_orm.OptionalColumn.named("failed_at") }
+    static func error() -> wisp_orm.OptionalColumn<Entry, String> { wisp_orm.OptionalColumn.named("error") }
+    static func onlyOne() -> wisp_orm.OptionalColumn<Entry, String> { wisp_orm.OptionalColumn.named("only_one") }
+    static func byOnlyOne() -> wisp_orm.Key<Entry, String> { wisp_orm.Key.of(Entry.onlyOne()) }
+
     func given() -> Failure {
         Failure(id: self.id, body: self.body, attempts: self.attempts, at: self.failedAt ?? 0, error: self.error ?? "")
     }
@@ -50,7 +62,12 @@ struct Beat: Encode, Decode {
 
 impl wisp_orm.Model for Beat {
     static func table() -> String { "wisp_beats" }
-    static func key() -> String { "name" }
+    static func key() -> wisp_orm.Key<Beat, String> { wisp_orm.Key.of(Beat.name()) }
+}
+
+impl Beat {
+    static func name() -> wisp_orm.Column<Beat, String> { wisp_orm.Column.named("name") }
+    static func slot() -> wisp_orm.Column<Beat, Int> { wisp_orm.Column.named("slot") }
 }
 
 /// Make the tables, for a program that has no migrations of its own.
@@ -60,7 +77,7 @@ pub func install<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 
 /// The tables that queues need. Put it among the migrations of the program.
 pub func migration() -> wisp_orm.Migration {
-    let column = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.Column in wisp_orm.Column.of(name, kind) }
+    let column = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.NewColumn in wisp_orm.NewColumn.of(name, kind) }
     let jobs = wisp_orm.Table.new("wisp_jobs")
         .id()
         .column(column("queue", .string(60)))

@@ -33,7 +33,8 @@ pub struct Reference: Equatable, Debug {
     pub let onDelete: OnDelete
 }
 
-pub struct Column: Equatable, Debug {
+/// A column of a table that is made or changed. `Column` is one of a model.
+pub struct NewColumn: Equatable, Debug {
     pub let name: String
     pub let kind: Kind
     pub let isOptional: Bool = false
@@ -41,20 +42,20 @@ pub struct Column: Equatable, Debug {
     pub let reference: Reference? = nil
 }
 
-impl Column {
+impl NewColumn {
     /// A column that every row needs a value for.
-    pub static func of(_ name: String, _ kind: Kind) -> Column { Column(name: name, kind: kind) }
+    pub static func of(_ name: String, _ kind: Kind) -> NewColumn { NewColumn(name: name, kind: kind) }
 
     /// May be null.
-    pub func optional() -> Column { self.copy(isOptional: true) }
+    pub func optional() -> NewColumn { self.copy(isOptional: true) }
 
     /// What rows have when nobody says. A table with rows needs this, or
     /// `optional`, for a new column.
-    pub func defaults<V: sql.ToSqlValue>(to value: V) -> Column { self.copy(initial: .some(value.toSqlValue())) }
+    pub func defaults<V: sql.ToSqlValue>(to value: V) -> NewColumn { self.copy(initial: .some(value.toSqlValue())) }
 
     /// SQLite checks this only on connections with `PRAGMA foreign_keys = ON`. A
     /// pool on a file sets that. A single connection, or `:memory:`, does not.
-    pub func references(_ table: String, _ column: String = "id", onDelete: OnDelete = .refuse) -> Column {
+    pub func references(_ table: String, _ column: String = "id", onDelete: OnDelete = .refuse) -> NewColumn {
         self.copy(reference: .some(Reference(table: table, column: column, onDelete: onDelete)))
     }
 }
@@ -64,10 +65,10 @@ pub struct Index: Equatable, Debug {
     pub let isUnique: Bool = false
 }
 
-/// `Table.new("nests").id().column(Column.of("bird_id", .integer).references("birds"))`
+/// `Table.new("nests").id().column(NewColumn.of("bird_id", .integer).references("birds"))`
 pub struct Table: Equatable, Debug {
     pub let name: String
-    pub let columns: [Column] = []
+    pub let columns: [NewColumn] = []
     pub let indexes: [Index] = []
     /// Set when no single column is the key, as in a table that joins two others.
     pub let keys: [String] = []
@@ -75,9 +76,9 @@ pub struct Table: Equatable, Debug {
 
 impl Table {
     pub static func new(_ name: String) -> Table { Table(name: name) }
-    pub func id(_ name: String = "id") -> Table { self.column(Column.of(name, .id)) }
-    pub func column(_ column: Column) -> Table { self.copy(columns: self.columns.appending(column)) }
-    pub func column(_ name: String, _ kind: Kind) -> Table { self.column(Column.of(name, kind)) }
+    pub func id(_ name: String = "id") -> Table { self.column(NewColumn.of(name, .id)) }
+    pub func column(_ column: NewColumn) -> Table { self.copy(columns: self.columns.appending(column)) }
+    pub func column(_ name: String, _ kind: Kind) -> Table { self.column(NewColumn.of(name, kind)) }
     pub func key(_ columns: [String]) -> Table { self.copy(keys: columns) }
     pub func index(_ columns: [String]) -> Table { self.copy(indexes: self.indexes.appending(Index(columns: columns))) }
 
@@ -92,7 +93,7 @@ pub enum Step: Equatable, Debug {
     case create(Table)
     case drop(String)
     case rename(String, to: String)
-    case addColumn(String, Column)
+    case addColumn(String, NewColumn)
     case dropColumn(String, String)
     case renameColumn(String, String, to: String)
     case addIndex(String, Index)
@@ -201,7 +202,7 @@ func indexName(_ table: String, _ index: Index) -> String {
     return "index_" + hash.sha256Hex(name.utf8.toArray()).prefix(40)
 }
 
-func define(_ column: Column, _ statement: Statement) {
+func define(_ column: NewColumn, _ statement: Statement) {
     statement.name(column.name).add(" " + typeName(column.kind, statement.dialect))
     if column.kind == .id { return }
     if !column.isOptional { statement.add(" NOT NULL") }

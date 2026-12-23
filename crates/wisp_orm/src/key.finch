@@ -1,0 +1,145 @@
+// What names a row.
+
+import datetime
+import sql
+
+/// The columns that name a row of `M`, which together hold a `K`.
+///
+/// `Key.of(Beat.name())`, or `Key.of(Grant.document(), Grant.person())` for a key
+/// of the type `(String, Int)`.
+pub struct Key<M, K>: Equatable, Debug {
+    let refs: [Ref]
+    let isGenerated: Bool = false
+}
+
+impl<M, K> Key<M, K> {
+    /// The database chooses the key of a new row, which has 0 until it is saved.
+    pub static func generated<C: Named>(_ column: C) -> Key<M, K> where C.Owner == M, C.Base == K {
+        Key(refs: [column.base().ref], isGenerated: true)
+    }
+
+    pub static func of<C: Named>(_ column: C) -> Key<M, K> where C.Owner == M, C.Base == K {
+        Key(refs: [column.base().ref])
+    }
+
+    pub static func of<A: Named, B: Named>(_ a: A, _ b: B) -> Key<M, K> where A.Owner == M, B.Owner == M, K == (A.Base, B.Base) {
+        Key(refs: [a.base().ref, b.base().ref])
+    }
+
+    pub static func of<A: Named, B: Named, C: Named>(_ a: A, _ b: B, _ c: C) -> Key<M, K>
+        where A.Owner == M, B.Owner == M, C.Owner == M, K == (A.Base, B.Base, C.Base)
+    {
+        Key(refs: [a.base().ref, b.base().ref, c.base().ref])
+    }
+
+    /// One more column, for a key of four or more. The value nests as well, so
+    /// `Key<Seat, (Int, Int, Int)>.of(a, b, c).and(d)` takes `((a, b, c), d)`.
+    pub func and<C: Named>(_ column: C) -> Key<M, (K, C.Base)> where C.Owner == M {
+        Key(refs: self.refs.appending(column.base().ref))
+    }
+}
+
+/// What can be the value of a key, or two or three of them. For a type of your
+/// own, let `saved` say it:
+///
+/// ```finch,ignore
+/// impl wisp_orm.KeyValue for Size {
+///     func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { wisp_orm.saved(self) }
+/// }
+/// ```
+pub trait KeyValue {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError>
+}
+
+/// What one column holds for this value.
+pub func saved<T: Encode>(_ value: T) -> Result<[sql.SqlValue], sql.SqlError> { cellOf(value).map { cell in [cell] } }
+
+impl KeyValue for Int {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for String {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for Bool {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for Float64 {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for Int8 {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for Int16 {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for Int32 {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for Int64 {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for UInt8 {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for UInt16 {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for UInt32 {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for UInt64 {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for datetime.CivilDate {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for datetime.CivilTime {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for datetime.CivilDateTime {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl KeyValue for datetime.Instant {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+impl<A: KeyValue, B: KeyValue> KeyValue for (A, B) {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> {
+        .ok((self.0.keyValues()?).appending(contentsOf: self.1.keyValues()?))
+    }
+}
+
+impl<A: KeyValue, B: KeyValue, C: KeyValue> KeyValue for (A, B, C) {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { ((self.0, self.1), self.2).keyValues() }
+}
+
+func keyNames<M: Model>() -> [String] { M.key().refs.map { ref in ref.name } }
+
+// The key of a record, in the order of its columns.
+func keyOf<M: Model>(_ record: M) -> Result<[sql.SqlValue], sql.SqlError> {
+    var values: [sql.SqlValue] = []
+    for ref in M.key().refs { values = values.appending(value(of: ref.name, in: record)?) }
+    return .ok(values)
+}
+
+// The one column of a key, for tables that point at it with one of their own.
+func soleKey<M: Model>() -> Result<Ref, sql.SqlError> {
+    let refs = M.key().refs
+    if refs.count != 1 { return .err(.syntax(f"{M.table()} has a key of {refs.count} columns, and a relation needs one")) }
+    return .ok(refs[0])
+}

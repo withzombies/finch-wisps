@@ -10,17 +10,17 @@ func birdTableSteps() -> [Step] {
             Table.new(birds)
                 .id()
                 .column("name", .string(100))
-                .column(Column.of("note", .string(40)).defaults(to: "it's \\ new"))
-                .column(Column.of("wild", .boolean).defaults(to: true))
-                .column(Column.of("weight", .real).optional())
+                .column(NewColumn.of("note", .string(40)).defaults(to: "it's \\ new"))
+                .column(NewColumn.of("wild", .boolean).defaults(to: true))
+                .column(NewColumn.of("weight", .real).optional())
                 .unique(["name"])
         ),
-        .create(Table.new("nests").id().column(Column.of("bird_id", .integer).references(birds, onDelete: .cascade)).index(["bird_id"]))
+        .create(Table.new("nests").id().column(NewColumn.of("bird_id", .integer).references(birds, onDelete: .cascade)).index(["bird_id"]))
     ]
 }
 
 func plan() -> [Migration] {
-    [Migration.new("1-birds", birdTableSteps()), Migration.new("2-eggs", [.addColumn("nests", Column.of("eggs", .integer).defaults(to: 0))])]
+    [Migration.new("1-birds", birdTableSteps()), Migration.new("2-eggs", [.addColumn("nests", NewColumn.of("eggs", .integer).defaults(to: 0))])]
 }
 
 func states(_ status: [(String, MigrationState)]) -> [MigrationState] { status.map { each in each.1 } }
@@ -83,7 +83,7 @@ func aMigrationThatFailsLeavesNothing() {
 func whatIsThrownAwayNeedsAnUndo() {
     let gone = Migration.new("x", [.renameColumn(birds, "a", to: "b"), .dropColumn(birds, "c")])
     #expect(gone.reversed().isNone)
-    #expect(gone.copy(undo: [.addColumn(birds, Column.of("c", .text).optional())]).reversed().isSome)
+    #expect(gone.copy(undo: [.addColumn(birds, NewColumn.of("c", .text).optional())]).reversed().isSome)
     let index = Index(columns: ["a"])
     #expect(Migration.new("y", [.rename("a", to: "b"), .addIndex("b", index)]).reversed() == .some([.dropIndex("b", index), .rename("b", to: "a")]))
 }

@@ -1,0 +1,245 @@
+// Columns as values that know their model and what they hold, so that a filter
+// on the wrong table, or with a value of the wrong type, does not compile.
+//
+// ```finch,ignore
+// impl Bird {
+//     static func name() -> Column<Bird, String> { Column.named("name") }
+//     static func weight() -> OptionalColumn<Bird, Float64> { OptionalColumn.named("weight") }
+// }
+//
+// Bird.query().filter(Bird.weight().below(20.0)).sorted(by: Bird.name().ascending())
+// ```
+//
+// The name and the type are written once. Whether they fit the struct is seen
+// when a statement is made, before anything is sent.
+
+import sql
+
+/// A column of `M` whose field is a `V`.
+pub struct Column<M, V: Encode & Decode>: Equatable, Debug {
+    let ref: Ref
+}
+
+/// A column of `M` whose field is a `V?`.
+pub struct OptionalColumn<M, V: Encode & Decode>: Equatable, Debug {
+    let ref: Ref
+}
+
+// A column without its types.
+struct Ref: Equatable, Debug {
+    let name: String
+    /// What `kindOf` says of its type, or "" if nobody knows.
+    let kind: String = ""
+}
+
+impl<M, V: Encode & Decode> Column<M, V> {
+    /// `name` is the one in the database, such as `common_name`.
+    pub static func named(_ name: String) -> Column<M, V> { Column(ref: Ref(name: name, kind: kindOf<V>())) }
+
+    /// Rows with another value. If the field may be null after all, those without
+    /// one are left out, as SQL does.
+    pub func differs(_ value: V) -> Filter<M> { compare(self.ref, .differs, value) }
+
+    pub func to(_ value: V) -> Change<M> { Change(ref: self.ref, value: cellOf(value), adds: false) }
+}
+
+impl<M, V: Encode & Decode> OptionalColumn<M, V> {
+    pub static func named(_ name: String) -> OptionalColumn<M, V> { OptionalColumn(ref: Ref(name: name, kind: kindOf<V>())) }
+
+    pub func isMissing() -> Filter<M> { .test(Test(condition: .compare(self.ref, .equals, .nullValue))) }
+    pub func isPresent() -> Filter<M> { .test(Test(condition: .compare(self.ref, .differs, .nullValue))) }
+
+    /// Rows with another value or none.
+    pub func differs(_ value: V) -> Filter<M> { .neither([compare(self.ref, .equals, value)]) }
+
+    pub func to(_ value: V?) -> Change<M> { Change(ref: self.ref, value: cellOf(value), adds: false) }
+}
+
+/// What both kinds of column can do. None of these comparisons finds a row
+/// without a value.
+pub trait Named {
+    associatedtype Owner
+    associatedtype Base: Encode & Decode
+
+    /// This column, as if every row had a value.
+    func base() -> Column<Self.Owner, Self.Base>
+
+    func equals(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .equals, value) }
+    func below(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .less, value) }
+    func atMost(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .atMost, value) }
+    func above(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .more, value) }
+    func atLeast(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .atLeast, value) }
+
+    /// Rows with one of these values.
+    func among(_ values: [Self.Base]) -> Filter<Self.Owner> {
+        var cells: [sql.SqlValue] = []
+        for value in values {
+            match cellOf(value) {
+                case let .ok(cell) => { cells = cells.appending(cell) }
+                case let .err(error) => { return .test(Test(condition: .broken(error))) }
+            }
+        }
+        return .test(Test(condition: .among(self.base().ref, cells)))
+    }
+
+    /// Rows whose value another query finds, as in
+    /// `Bird.id().within(Nest.query().selecting(Nest.birdId()))`.
+    func within(_ selection: Selection<Self.Base>) -> Filter<Self.Owner> {
+        .test(Test(condition: .within(self.base().ref, selection.picked)))
+    }
+
+    func ascending() -> Order<Self.Owner> { Order(ref: self.base().ref) }
+    func descending() -> Order<Self.Owner> { Order(ref: self.base().ref, isDescending: true) }
+}
+
+impl<M, V: Encode & Decode> Named for Column<M, V> {
+    func base() -> Column<M, V> { self }
+}
+
+impl<M, V: Encode & Decode> Named for OptionalColumn<M, V> {
+    func base() -> Column<M, V> { Column(ref: self.ref) }
+}
+
+/// Text to search in. `%` and `_` in it mean themselves. Whether capitals matter
+/// is up to the database.
+pub trait Searched {
+    associatedtype Owner
+    func base() -> Column<Self.Owner, String>
+    func contains(_ text: String) -> Filter<Self.Owner> { compare(self.base().ref, .contains, text) }
+    func startsWith(_ text: String) -> Filter<Self.Owner> { compare(self.base().ref, .startsWith, text) }
+    func endsWith(_ text: String) -> Filter<Self.Owner> { compare(self.base().ref, .endsWith, text) }
+}
+
+impl<M> Searched for Column<M, String> {
+    func base() -> Column<M, String> { self }
+}
+
+impl<M> Searched for OptionalColumn<M, String> {
+    func base() -> Column<M, String> { Column(ref: self.ref) }
+}
+
+/// What a database can add up. For a type of your own, write
+/// `impl wisp_orm.Amount for Cents {}`, and an `encode` that answers with
+/// `encoder.integer(self.value)`. The one from the compiler makes JSON of it.
+pub trait Amount: Encode & Decode {}
+impl Amount for Int {}
+impl Amount for Int8 {}
+impl Amount for Int16 {}
+impl Amount for Int32 {}
+impl Amount for Int64 {}
+impl Amount for UInt8 {}
+impl Amount for UInt16 {}
+impl Amount for UInt32 {}
+impl Amount for UInt64 {}
+impl Amount for Float64 {}
+
+pub trait Counted {
+    associatedtype Owner
+    associatedtype Base: Amount
+    func base() -> Column<Self.Owner, Self.Base>
+
+    /// Add to a number where it is, so that others can do so at the same time. A
+    /// row without a value stays without.
+    func plus(_ amount: Self.Base) -> Change<Self.Owner> {
+        Change(ref: self.base().ref, value: cellOf(amount), adds: true)
+    }
+}
+
+impl<M, V: Amount> Counted for Column<M, V> {
+    func base() -> Column<M, V> { self }
+}
+
+impl<M, V: Amount> Counted for OptionalColumn<M, V> {
+    func base() -> Column<M, V> { Column(ref: self.ref) }
+}
+
+pub struct Order<M>: Equatable, Debug {
+    let ref: Ref
+    let isDescending: Bool = false
+}
+
+/// What to change in the rows of a query. Made by `to` and `plus` of a column.
+pub struct Change<M>: Equatable, Debug {
+    let ref: Ref
+    let value: Result<sql.SqlValue, sql.SqlError>
+    let adds: Bool
+}
+
+func compare<M, V: Encode>(_ ref: Ref, _ comparison: Comparison, _ value: V) -> Filter<M> {
+    match cellOf(value) {
+        case let .ok(cell) => .test(Test(condition: .compare(ref, comparison, cell)))
+        case let .err(error) => .test(Test(condition: .broken(error)))
+    }
+}
+
+// The same as in a row, so that an enum is found by how it was saved.
+func cellOf<V: Encode>(_ value: V) -> Result<sql.SqlValue, sql.SqlError> { cell(value).mapError { e in unwritable(e) } }
+
+// What a model's table looks like, as far as its struct says.
+struct Shape: Equatable, Debug {
+    let table: String
+    let columns: [String]
+    /// By column, where it is known.
+    let kinds: [String: String] = [:]
+}
+
+impl Shape {
+    static func of<M: Model>() -> Result<Shape, sql.SqlError> {
+        let fields = FieldNames.of<M>(kinds: true)
+        return .ok(Shape(table: M.table(), columns: M.columns()?, kinds: fields.kinds))
+    }
+
+    // SQLite takes a quoted name it does not know for a string, and then finds
+    // nothing without saying why. It also compares text with a number. Numbers of
+    // two sorts do compare, and adding up a Boolean column counts its rows.
+    func check(_ ref: Ref) -> Result<Void, sql.SqlError> {
+        if !self.columns.contains(ref.name) { return .err(.columnNotFound(self.table + "." + ref.name)) }
+        let kind = self.kinds[ref.name] ?? ""
+        if (ref.kind == "text") != (kind == "text") && !ref.kind.isEmpty && !kind.isEmpty {
+            return .err(.syntax(f"the column {self.table}.{ref.name} is declared as {ref.kind}, but its field is {kind}"))
+        }
+        return .ok(())
+    }
+}
+
+// What a type is saved as, in words, or "" if that is not clear. Types that are
+// saved in the same way have the same kind, so an enum may be searched as text.
+// Only what the type reads is known, so nothing is said of nulls: a type may take
+// them for a value of its own.
+func kindOf<T: Decode>() -> String {
+    let asked = Asked()
+    let _: Result<T, DecodeError> = T.decode(from: Asking(asked: asked))
+    return if asked.isUnsure { "" } else { asked.kind }
+}
+
+class Asked {
+    var kind: String = ""
+    // The type tried several ways, or something inside it is not clear.
+    var isUnsure: Bool = false
+}
+
+struct Asking {
+    let asked: Asked
+}
+
+impl Asking {
+    // Never a value, so that a type which can read several forms goes on to the next.
+    func note<T>(_ kind: String) -> Result<T, DecodeError> {
+        if kind.isEmpty || (!self.asked.kind.isEmpty && self.asked.kind != kind) { self.asked.isUnsure = true }
+        self.asked.kind = kind
+        return .err(.invalidValue(kind))
+    }
+}
+
+impl Decoder for Asking {
+    // The name of a case, or JSON. Its fields do not matter, and asking them too
+    // would take twice as long for each level of nesting.
+    func record(_ name: String) -> Result<FieldLister, DecodeError> { self.note("text") }
+
+    func integer() -> Result<Int, DecodeError> { self.note("an integer") }
+    func string() -> Result<String, DecodeError> { self.note("text") }
+    func boolean() -> Result<Bool, DecodeError> { self.note("a Boolean") }
+    func float() -> Result<Float64, DecodeError> { self.note("a real number") }
+
+    func optional<T: Decode>() -> Result<T?, DecodeError> { self.note(kindOf<T>()) }
+}

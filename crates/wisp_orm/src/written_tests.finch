@@ -3,7 +3,7 @@ struct Led: Decode, Equatable, Debug {
     let leaderName: String?
 }
 
-struct Counted: Decode, Equatable, Debug {
+struct Leading: Decode, Equatable, Debug {
     let name: String
     let walks: Int = -1
 }
@@ -20,7 +20,7 @@ func joinsAndGroupsAreReadByName() {
         let all = Sql<Led>.of(ledWalks + " ORDER BY w.id")
         #expect((all.fetchAll(db)?).last == .some(Led(title: "Hill", leaderName: nil)))
         #expect((all.atMost(4).fetch(db)?) == (all.fetchAll(db)?) && all.atMost(3).fetch(db).isErr)
-        let counted = Sql<Counted>.of("SELECT count(w.id) AS walks, p.name FROM people p LEFT JOIN walks w ON w.leader_id = p.id GROUP BY p.id ORDER BY p.id")
+        let counted = Sql<Leading>.of("SELECT count(w.id) AS walks, p.name FROM people p LEFT JOIN walks w ON w.leader_id = p.id GROUP BY p.id ORDER BY p.id")
         #expect((counted.fetchAll(db)?).map { each in each.walks } == [2, 1, 0])
         return .ok(())
     }
@@ -47,7 +47,7 @@ func aWrongColumnIsFoundWithoutAnyRow() {
         #expect((Sql<Led>.of(ledWalks + none).fetchAll(db)?).isEmpty)
         let wrong = Sql<Led>.of("SELECT title, 1 AS leader_nmae FROM walks" + none)
         #expect(wrong.fetchAll(db) == .err(.columnNotFound("leader_name")) && wrong.atMost(1).fetch(db).isErr)
-        #expect(Sql<Counted>.of("SELECT name FROM people").fetchAll(db) == .err(.columnNotFound("walks")))
+        #expect(Sql<Leading>.of("SELECT name FROM people").fetchAll(db) == .err(.columnNotFound("walks")))
         let twice = Sql<Person>.of("SELECT p.id, p.name, w.id FROM people p JOIN walks w ON w.leader_id = p.id")
         #expect(twice.fetchAll(db).isErr && Sql<Int>.of("SELECT 1").fetchAll(db).isErr)
         return .ok(())

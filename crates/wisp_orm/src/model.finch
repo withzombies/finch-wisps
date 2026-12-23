@@ -3,15 +3,19 @@
 import sql
 
 /// A struct whose values are the rows of a table. The compiler can write
-/// `Encode` and `Decode`, so all that is left to say is the table's name.
-///
-/// Give a number the database chooses a default of 0. `insert` leaves such a
-/// key out, and answers with the record as saved.
+/// `Encode` and `Decode`, so all that is left to say is the table's name, its key
+/// and the columns that queries use.
 pub trait Model: Encode & Decode {
+    /// The type of the key, such as `Int`, or `(String, Int)` for two columns.
+    associatedtype Id: KeyValue
+
     static func table() -> String
 
-    /// The column that names a row.
-    static func key() -> String { "id" }
+    /// The columns that name a row, as in `Key.of(Beat.name())`. For a number that
+    /// the database chooses, give the field a default of 0 and answer with
+    /// `Key.generated(Bird.id())`. `insert` then leaves out a 0, and answers with
+    /// the record as saved.
+    static func key() -> Key<Self, Self.Id>
 
     /// Every column. This works by itself unless a field without a default is an
     /// enum or a type that checks what it reads. Then queries say which field,
@@ -21,7 +25,14 @@ pub trait Model: Encode & Decode {
     /// Every row, to be narrowed down.
     static func query() -> Query<Self> { Query<Self>.all() }
 
-    static func find<DB: sql.SqlExecutor, V: sql.ToSqlValue>(_ db: DB, _ key: V) -> Result<Self?, sql.SqlError> {
+    /// The order by a column that a client named, or nil if there is none.
+    static func order(named name: String, descending: Bool = false) -> Order<Self>? {
+        // Without columns, the query says why.
+        if case let .ok(columns) = Self.columns(), !columns.contains(name) { return nil }
+        return .some(Order(ref: Ref(name: name), isDescending: descending))
+    }
+
+    static func find<DB: sql.SqlExecutor>(_ db: DB, _ key: Self.Id) -> Result<Self?, sql.SqlError> {
         Query<Self>.all().keyed(key).first(db)
     }
 
@@ -35,27 +46,27 @@ pub trait Model: Encode & Decode {
 
     /// Save a new row, or write over the one that has the same values in
     /// `conflict`. Those columns need a unique index.
-    func upsert<DB: sql.SqlExecutor>(_ db: DB, conflict: [String]) -> Result<Void, sql.SqlError> {
-        upsertOne(db, self, conflict)
+    ///
+    /// Give such an index a name beside the columns:
+    /// `static func byName() -> Key<Bird, String> { Key.of(Bird.name()) }`
+    func upsert<DB: sql.SqlExecutor, K>(_ db: DB, conflict: Key<Self, K>) -> Result<Void, sql.SqlError> {
+        upsertOne(db, self, conflict.refs.map { ref in ref.name })
     }
 
     /// Save a new row unless there is one with the same values in `conflict`,
     /// which need a unique index. Answers with whether it was saved. Unlike a
     /// failed `insert`, this does not end a transaction on PostgreSQL.
-    func insertUnlessTaken<DB: sql.SqlExecutor>(_ db: DB, conflict: [String]) -> Result<Bool, sql.SqlError> {
-        insertNew(db, self, conflict)
+    func insertUnlessTaken<DB: sql.SqlExecutor, K>(_ db: DB, conflict: Key<Self, K>) -> Result<Bool, sql.SqlError> {
+        insertNew(db, self, conflict.refs.map { ref in ref.name })
     }
 
     /// Whether there was a row to delete.
     func delete<DB: sql.SqlExecutor>(_ db: DB) -> Result<Bool, sql.SqlError> {
         Query<Self>.all()
-            .keyed(keyOf(self)?)
+            .matching(Self.key().refs, keyOf(self)?)
             .delete(db).map { count in count > 0 }
     }
 }
-
-/// The value of a record's key.
-pub func keyOf<M: Model>(_ record: M) -> Result<sql.SqlValue, sql.SqlError> { value(of: M.key(), in: record) }
 
 func value<M: Model>(of column: String, in record: M) -> Result<sql.SqlValue, sql.SqlError> {
     value(by: Picker(column: column), in: record)
@@ -107,8 +118,11 @@ func insertRows<DB: sql.SqlExecutor>(_ db: DB, _ table: String, _ rows: [[Cell]]
     return .ok(total)
 }
 
-func withoutBlankKey(_ row: [Cell], _ key: String) -> [Cell] {
-    row.filter { cell in cell.column != key || (cell.value != .int(0) && cell.value != .nullValue) }
+// Only a key that the database chooses can be blank. In any other, 0 is a value.
+func withoutBlankKey<M: Model>(_ row: [Cell], _ key: Key<M, M.Id>) -> [Cell] {
+    if !key.isGenerated { return row }
+    let name = key.refs[0].name
+    return row.filter { cell in cell.column != name || (cell.value != .int(0) && cell.value != .nullValue) }
 }
 
 func writeInsert(_ statement: Statement, _ table: String, _ rows: [[Cell]]) {
@@ -136,29 +150,34 @@ func insertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M) -> Result<M
         _ = statement.execute(db)?
         return .ok(record)
     }
+    let name = M.key().refs[0].name
     let key: sql.SqlValue = if db.dialect() == .postgres {
-        statement.add(" RETURNING ").name(M.key())
+        statement.add(" RETURNING ").name(name)
         let result = statement.query(db)?
         guard let first = result.rows.first else { return .err(.unexpectedRowCount(0)) }
         first.values[0]
     } else {
-        guard let id = (statement.execute(db)?).lastInsertId else { return .err(.columnNotFound(M.table() + "." + M.key())) }
+        guard let id = (statement.execute(db)?).lastInsertId else { return .err(.columnNotFound(M.table() + "." + name)) }
             .int(id)
     }
-    let saved = row.map { cell in if cell.column == M.key() { cell.copy(value: key) } else { cell } }
+    let saved = row.map { cell in if cell.column == name { cell.copy(value: key) } else { cell } }
     return read(sql.SqlRow(columns: saved.map { cell in cell.column }, values: saved.map { cell in cell.value }))
 }
 
 func saveOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M) -> Result<Void, sql.SqlError> {
     let row = cells(record)?
-    let key = keyOf(record)?
-    let changes = row.filter { cell in cell.column != M.key() }.map { cell in Change.to(cell.column, cell.value) }
-    let same = M.query().filter(M.key(), key)
+    let key = keyNames<M>()
+    let changes: [Change<M>] = changesTo(row.filter { cell in !key.contains(cell.column) })
+    let same = M.query().matching(M.key().refs, keyOf(record)?)
     if changes.isEmpty || (same.update(db, changes)?) == 0 {
         // Some drivers count only the rows that became different.
         if !(same.exists(db)?) { return .err(.unexpectedRowCount(0)) }
     }
     return .ok(())
+}
+
+func changesTo<M: Model>(_ row: [Cell]) -> [Change<M>] {
+    row.map { cell in Change(ref: Ref(name: cell.column), value: .ok(cell.value), adds: false) }
 }
 
 func insertNew<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict: [String]) -> Result<Bool, sql.SqlError> {
@@ -192,18 +211,19 @@ func insertNew<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict:
 func holder<M: Model>(_ query: Query<M>, _ row: [Cell], _ conflict: [String]) -> Query<M> {
     var query = query
     for cell in row.filter({ cell in conflict.contains(cell.column) }) {
-        query = query.filter(if cell.value.isNull() {
+        query = query.narrowed(if cell.value.isNull() {
             .either([])
         } else {
-            .compare(cell.column, .equals, cell.value)
+            .compare(Ref(name: cell.column), .equals, cell.value)
         })
     }
     return query
 }
 
 func checkConflict(_ table: String, _ row: [Cell], _ conflict: [String]) -> Result<Void, sql.SqlError> {
-    if conflict.isEmpty { return .err(.syntax("name the columns that say which row is the same")) }
-    for column in conflict { known(column, table, row.map { cell in cell.column })? }
+    for column in conflict {
+        if !row.contains(where: { cell in cell.column == column }) { return .err(.columnNotFound(table + "." + column)) }
+    }
     return .ok(())
 }
 
@@ -213,7 +233,8 @@ func upsertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict:
     let statement = Statement.over(db.dialect())
     writeInsert(statement, M.table(), [row])
     // The key of the row that is there stays what it was.
-    let changed = row.map { cell in cell.column }.filter { column in !conflict.contains(column) && column != M.key() }
+    let key = keyNames<M>()
+    let changed = row.map { cell in cell.column }.filter { column in !conflict.contains(column) && !key.contains(column) }
     if statement.dialect == .mysql {
         if row.contains(where: { cell in cell.value.isNull() && conflict.contains(cell.column) }) {
             // Never the same as another row, so whatever is in the way is an error.
@@ -224,7 +245,7 @@ func upsertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict:
         // like this already, or one that another index brought up.
         if (statement.execute(db)?).rowsAffected > 1 { return .ok(()) }
         let same = holder(M.query(), row, conflict)
-        let changes = row.filter { cell in changed.contains(cell.column) }.map { cell in Change.to(cell.column, cell.value) }
+        let changes: [Change<M>] = changesTo(row.filter { cell in changed.contains(cell.column) })
         // If two rows are in the way, this fails and says which index it was.
         if (same.update(db, changes)?) > 0 || (same.exists(db)?) { return .ok(()) }
         return .err(.constraint(f"another row of {M.table()} has a value that must be unique, and not in {conflict.join(", ")}"))

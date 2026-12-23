@@ -37,16 +37,14 @@ impl<M: Model> Query<M> {
     func whole() -> Only<M, M> { Only(query: self, isNarrow: false) }
 
     // Only with these columns of the model.
-    func select(_ dialect: sql.SqlDialect, _ names: [String]) -> Result<Statement, sql.SqlError> {
-        let columns = M.columns()?
-        for name in names { known(name, self.plan.table, columns)? }
+    func select(_ dialect: sql.SqlDialect, _ names: [String], _ shape: Shape) -> Result<Statement, sql.SqlError> {
         let statement = Statement.over(dialect)
             .add("SELECT ")
             .names(names)
             .add(" FROM ")
             .name(self.plan.table)
-        self.plan.writeFilters(to: statement, columns)?
-        self.plan.writeOrder(to: statement, columns)?
+        self.plan.writeFilters(to: statement, shape)?
+        self.plan.writeOrder(to: statement, shape)?
         return .ok(statement)
     }
 }
@@ -64,16 +62,18 @@ impl<M: Model, Row: Decode> Only<M, Row> {
         readAll((self.select(db.dialect())?).query(db)?)
     }
 
-    func columns() -> Result<[String], sql.SqlError> {
-        if !self.isNarrow { return M.columns() }
+    func columns(_ shape: Shape) -> Result<[String], sql.SqlError> {
+        if !self.isNarrow { return .ok(shape.columns) }
         let names = FieldNames.of<Row>()
         if let stuck = names.stuck { return .err(.decode(f"give the field {stuck} a default, because nothing can stand in for it")) }
         if names.columns.isEmpty { return .err(.decode("only a struct can be a row")) }
+        for name in names.columns { shape.check(Ref(name: name))? }
         return .ok(names.columns)
     }
 
     func select(_ dialect: sql.SqlDialect) -> Result<Statement, sql.SqlError> {
-        self.query.select(dialect, self.columns()?)
+        let shape = Shape.of<M>()?
+        return self.query.select(dialect, self.columns(shape)?, shape)
     }
 }
 

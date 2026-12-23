@@ -11,6 +11,15 @@ pub struct Sighting: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Sighting {
     static func table() -> String { "sightings" }
+    static func key() -> wisp_orm.Key<Sighting, Int> { wisp_orm.Key.generated(Sighting.id()) }
+}
+
+// The columns, for queries such as
+// `Sighting.query().filter(Sighting.bird().equals("Wren"))`.
+impl Sighting {
+    static func id() -> wisp_orm.Column<Sighting, Int> { wisp_orm.Column.named("id") }
+    static func bird() -> wisp_orm.Column<Sighting, String> { wisp_orm.Column.named("bird") }
+    static func place() -> wisp_orm.Column<Sighting, String> { wisp_orm.Column.named("place") }
 }
 
 func sightings() -> wisp_orm.Migration {
@@ -24,7 +33,7 @@ func sightings() -> wisp_orm.Migration {
 
 func latest<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Sighting], sql.SqlError> {
     Sighting.query()
-        .sorted(by: "id", descending: true)
+        .sorted(by: Sighting.id().descending())
         .limit(50)
         .fetch(db)
 }

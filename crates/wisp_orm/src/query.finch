@@ -4,37 +4,37 @@
 
 import sql
 
-pub struct Order: Equatable, Debug {
-    pub let column: String
-    pub let descending: Bool = false
-}
-
 /// A query without the type of its rows.
 struct Plan: Equatable, Debug {
     let table: String
-    let filters: [Filter] = []
-    let orders: [Order] = []
+    let filters: [Condition] = []
+    let orders: [Sorting] = []
     /// Whether a change of the whole table is meant.
     let isEvery: Bool = false
 }
 
+struct Sorting: Equatable, Debug {
+    let ref: Ref
+    let isDescending: Bool = false
+}
+
 impl Plan {
-    func writeFilters(to statement: Statement, _ columns: [String]) -> Result<Void, sql.SqlError> {
+    func writeFilters(to statement: Statement, _ shape: Shape) -> Result<Void, sql.SqlError> {
         for (index, filter) in self.filters.enumerated() {
             statement.add(if index == 0 { " WHERE " } else { " AND " })
-            write(filter, to: statement, self.table, columns)?
+            write(filter, to: statement, shape)?
         }
         return .ok(())
     }
 
-    func writeOrder(to statement: Statement, _ columns: [String]) -> Result<Void, sql.SqlError> {
+    func writeOrder(to statement: Statement, _ shape: Shape) -> Result<Void, sql.SqlError> {
         for (index, order) in self.orders.enumerated() {
-            known(order.column, self.table, columns)?
+            shape.check(order.ref)?
             statement.add(if index == 0 { " ORDER BY " } else { ", " })
                 .name(self.table)
                 .add(".")
-                .name(order.column)
-            if order.descending { statement.add(" DESC") }
+                .name(order.ref.name)
+            if order.isDescending { statement.add(" DESC") }
         }
         return .ok(())
     }
@@ -48,32 +48,33 @@ impl<M: Model> Query<M> {
     pub static func all() -> Query<M> { Query(plan: Plan(table: M.table())) }
 
     /// Only rows for which this holds as well.
-    pub func filter(_ filter: Filter) -> Query<M> {
-        self.copy(plan: self.plan.copy(filters: self.plan.filters.appending(filter)))
-    }
+    pub func filter(_ filter: Filter<M>) -> Query<M> { self.narrowed(filter.untyped()) }
 
     /// The row with this key.
-    pub func keyed<V: sql.ToSqlValue>(_ key: V) -> Query<M> { self.filter(M.key(), key) }
-
-    pub func filter<V: sql.ToSqlValue>(_ column: String, _ value: V) -> Query<M> { self.filter(Filter.on(column, value)) }
-
-    pub func filter<V: sql.ToSqlValue>(_ column: String, _ comparison: Comparison, _ value: V) -> Query<M> {
-        self.filter(Filter.on(column, comparison, value))
+    pub func keyed(_ key: M.Id) -> Query<M> {
+        match key.keyValues() {
+            case let .ok(values) => self.matching(M.key().refs, values)
+            case let .err(error) => self.narrowed(.broken(error))
+        }
     }
 
-    pub func filter<V: sql.ToSqlValue>(_ column: String, among values: [V]) -> Query<M> {
-        self.filter(Filter.on(column, among: values))
+    func narrowed(_ condition: Condition) -> Query<M> {
+        self.copy(plan: self.plan.copy(filters: self.plan.filters.appending(condition)))
     }
 
-    /// `Bird.query().filter("id", within: Nest.query().selecting("bird_id"))`
-    pub func filter(_ column: String, within selection: Selection) -> Query<M> { self.filter(.within(column, selection)) }
+    func matching(_ refs: [Ref], _ values: [sql.SqlValue]) -> Query<M> {
+        // Only a `KeyValue` that somebody wrote could have another number.
+        if refs.count != values.count {
+            return self.narrowed(.broken(.syntax(f"the number of values in a key of {M.table()} is {values.count}, not {refs.count}")))
+        }
+        var query = self
+        for (index, ref) in refs.enumerated() { query = query.narrowed(.compare(ref, .equals, values[index])) }
+        return query
+    }
 
     /// Says that `update` or `delete` is meant for the whole table. Without this
     /// and without a filter they are errors, since a filter may have been forgotten.
     pub func everyRow() -> Query<M> { self.copy(plan: self.plan.copy(isEvery: true)) }
-
-    /// Rows for which at least one of these holds.
-    pub func filter(either filters: [Filter]) -> Query<M> { self.filter(.either(filters)) }
 
     /// Apply `change` only when there is a value, as with optional search fields.
     pub func when<V>(_ value: V?, _ change: (Query<M>, V) -> Query<M>) -> Query<M> {
@@ -84,15 +85,22 @@ impl<M: Model> Query<M> {
         }
     }
 
-    /// Sort by this, after what was said before. A name from a client is safe
-    /// here: one that is no column is an error.
-    pub func sorted(by column: String, descending: Bool = false) -> Query<M> {
-        self.copy(plan: self.plan.copy(orders: self.plan.orders.appending(Order(column: column, descending: descending))))
+    /// Sort by this, after what was said before.
+    pub func sorted(by order: Order<M>) -> Query<M> { self.sorted(order.ref, order.isDescending) }
+
+    func sorted(_ ref: Ref, _ isDescending: Bool = false) -> Query<M> {
+        self.copy(plan: self.plan.copy(orders: self.plan.orders.appending(Sorting(ref: ref, isDescending: isDescending))))
     }
 
-    /// One column of these rows, for `filter(_:within:)`.
-    pub func selecting(_ column: String) -> Selection {
-        Selection(column: column, plan: self.plan, columns: M.columns().unwrapOr([]))
+    /// One column of these rows, for `within` of a column that holds the same.
+    pub func selecting<C: Named>(_ column: C) -> Selection<C.Base> where C.Owner == M {
+        Selection(picked: self.picking(column.base().ref))
+    }
+
+    func picking(_ ref: Ref) -> Picked {
+        // Without columns, the name is an error where it is used.
+        let shape: Result<Shape, sql.SqlError> = Shape.of<M>()
+        return Picked(ref: ref, plan: self.plan, shape: shape.unwrapOr(Shape(table: M.table(), columns: [])))
     }
 
     /// The SQL that `fetchAll` sends, with `?` for each value.
@@ -105,10 +113,10 @@ impl<M: Model> Query<M> {
     // Rows that are equal in every other way still have an order, or a row
     // could be on two pages and another on none.
     func settled() -> Query<M> {
-        if self.plan.orders.contains(where: { order in order.column == M.key() }) {
-            self
-        } else {
-            self.sorted(by: M.key())
+        var query = self
+        for ref in M.key().refs {
+            if !query.plan.orders.contains(where: { order in order.ref.name == ref.name }) { query = query.sorted(ref) }
         }
+        return query
     }
 }

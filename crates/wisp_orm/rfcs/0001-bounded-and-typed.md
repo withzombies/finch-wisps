@@ -2,7 +2,7 @@
 
 - Package: `wisp_orm`
 - Date: 2026-12-22
-- Status: steps 1 to 5 are built. See the plan at the end
+- Status: steps 1 to 6 are built. See the plan at the end
 
 ## Summary
 
@@ -86,7 +86,9 @@ impl Bird {
 
 A static function may have the name of a field. `bird.weight` is the value and `Bird.weight()` is the column. Declare the columns you filter, sort or change. The others, such as `notes` here, need no line. This is the price of typed columns: one line for each, with the name in it once.
 
-`generated` says that the database makes the key. Only then may a new record have the id 0. `save` and `delete` of a record that still has 0 are errors before anything is sent.
+`generated` says that the database makes the key. Only then does `insert` leave out an id that is 0 or null. In any other key, 0 is a value.
+
+An earlier version of this proposal refused to `save` or `delete` a record that still has 0, before anything is sent. That was wrong: a table can hold a row with the key 0, and it has to be possible to change and delete it. For a new record nothing is lost. No row has its key, so `save` is an error and `delete` answers with false.
 
 ### Asking
 
@@ -277,26 +279,39 @@ let page = birdsPage(meter)?
 ### Columns
 
 ```finch,ignore
-pub struct Column<M, V: Encode & Decode>: Equatable, Debug { let name: String }
-pub struct OptionalColumn<M, V: Encode & Decode>: Equatable, Debug { let name: String }
+pub struct Column<M, V: Encode & Decode>: Equatable, Debug { let ref: Ref }          // a name and a kind
+pub struct OptionalColumn<M, V: Encode & Decode>: Equatable, Debug { let ref: Ref }
 
 pub trait Named {
     associatedtype Owner
-    associatedtype Base: Encode & Decode     // V
-    associatedtype Value: Encode & Decode    // V, or V? for an optional column
+    associatedtype Base: Encode & Decode     // V, for an optional column too
     func base() -> Column<Self.Owner, Self.Base>
-    func whole() -> Column<Self.Owner, Self.Value>
+    // equals, below, atMost, above, atLeast, among, within, ascending, descending
+}
+
+pub enum Filter<M>: Equatable, Debug {
+    case test(Test)      // what the methods of a column make
+    case every([Filter<M>])
+    case either([Filter<M>])
+    case neither([Filter<M>])
+    case raw(String, [sql.SqlValue])
 }
 ```
 
-- Both have `equals`, `differs`, `below`, `atMost`, `above`, `atLeast`, `among`, `ascending` and `descending`. `Column<M, String>` adds `contains`, `startsWith` and `endsWith`. None takes nil.
+- `Named` holds what both can do. `differs` and `to` are on each type, since they mean something else where a value may be missing. No comparison takes nil.
 - `OptionalColumn` adds `isMissing` and `isPresent`, and its `to` accepts nil.
+- A column of `String` adds `contains`, `startsWith` and `endsWith`, optional or not. One of a number adds `plus`, and only such a column can be given to `sum`. A number type of your own joins with `impl wisp_orm.Amount for Cents {}`. It has to be saved as a number: adding to JSON is refused, since SQLite takes a record for 0 and the number was lost.
+- `within` takes a `Selection<V>`, one column of the rows that another query finds. The two columns must have the same type.
+- `Filter` is an enum, so conditions are combined as `.either([a, b])`. The methods of `Query` need no variants for that. Inside, it becomes a `Condition` without a model, because one query may hold a selection of another model.
+- The type `Column` of migrations is now `NewColumn`. The two would have had one name. It stays untyped, because a migration describes the table of its day and must not change with the struct.
 - A value is turned into a cell by the same code that writes rows, so an enum column can be compared with `.equals(.plain)`.
 - `Filter<M>`, `Order<M>` and `Change<M>` carry the model, so they cannot be used on another.
 
-**What the compiler cannot see** is whether `named("nmae")` or its type matches the struct. This is checked when a statement is written, as `known` does today, and now with the kind of value too. The decoder that lists the columns can also note what each field asks for: an integer, text, an optional real and so on. Asking the column's `V` the same question and comparing takes about 30 lines. A mismatch is an error before anything is sent. A wrong name is therefore written in one place, and the first use finds it.
+**What the compiler cannot see** is whether `named("nmae")` or its type matches the struct. This is checked when a statement is written, with the kind of value too. The decoder that lists the columns also notes what each field asks for: an integer, text, a real number and so on. `Column.named` asks its `V` the same question. A mismatch is an error before anything is sent. A wrong name is therefore written in one place, and the first use finds it.
 
-**Names from a client**, such as a sort order: `Bird.order(named: text, descending: true)` gives a `Result<Order<Bird>, _>` and fails for a name that is no column.
+The check refuses only what is saved in another way. An enum is saved as text, so a column of it may be declared as `Column<Bird, String>` and searched. A struct that is written as an integer fits an integer field. Numbers of two sorts and Booleans fit each other, since databases compare and add them up. Nulls are not compared: a type may read null as a value of its own, and nothing tells it from an optional. The price is that two different enums look the same, and that a list or a dictionary has no kind and is not compared.
+
+**Names from a client**, such as a sort order: `Bird.order(named: text, descending: true)` gives an `Order<Bird>?`, which is nil for a name that is no column. An optional is enough, since there is only one thing that can be wrong.
 
 ### Bounded queries
 
@@ -327,6 +342,7 @@ impl<M: Model, Row: Decode> Bounded<M, Row> {
 ### Going through many rows
 
 - `each(db, size:)` goes by key, `size` at a time, on a `Query` that has no order. An order is an error, since it would be ignored.
+- `after(db, lastId, limit:)` is gone. `part` goes on in any order, and for a key that is already known there is `.filter(Bird.id().above(lastId)).sorted(by: Bird.id().ascending()).limit(50)`.
 - `part(db, after:, size:)` on a `Query` gives a `Part<M, M>` with `items` and `next: Cursor<M>?`. It is the way to go on in any order. See below.
 - `page(db, number:, size:)` stays, since people want page numbers, and has no end. An earlier version of this proposal refused to skip more than 10,000 rows. But PostgreSQL 17 skips those in 4 ms, and 100,000 of a million rows in about 90, so a list that works would have broken one day because its table grew. The last page of that million takes 0.9 s, which `part` avoids.
 
@@ -398,10 +414,12 @@ UPDATE "documents" SET "changed" = CASE WHEN "changed" < ? THEN ? ELSE "changed"
 ### Keys
 
 ```finch,ignore
-pub struct Key<M, K>: Equatable, Debug { let columns: [String]; let isGenerated: Bool }
-// Key.generated(Bird.id())   Key.of(a)   Key.of(a, b)   Key.of(a, b, c)
+pub struct Key<M, K>: Equatable, Debug { let refs: [Ref]; let isGenerated: Bool }
+// Key.generated(Bird.id())   Key.of(a)   Key.of(a, b)   Key.of(a, b, c)   Key<M, (A, B, C)>.of(a, b, c).and(d)
 
-pub trait KeyValue { func keyValues() -> [sql.SqlValue] }   // Int, String, and tuples of two or three
+// Numbers, String, Bool, dates and times, and tuples of two or three. For others,
+// `saved(self)` answers with what a row holds, so the two cannot differ.
+pub trait KeyValue { func keyValues() -> Result<[sql.SqlValue], sql.SqlError> }
 
 pub trait Model: Encode & Decode {
     associatedtype Id: KeyValue
@@ -411,13 +429,15 @@ pub trait Model: Encode & Decode {
 }
 ```
 
-`key()` has no default any more, because Finch has no defaults for associated types. That is one more line for each model. It also ends a guess: today any key that is 0 is taken for "not set".
+`key()` has no default any more, because Finch has no defaults for associated types. That is one more line for each model. It also ends a guess: before, any key that was 0 was taken for "not set".
 
-Relations need a key of one column. `HasMany` on a model with a pair as its key does not compile, since no column has a tuple as its type. Use `Sql<Row>` there.
+Relations need a key of one column. `HasMany` on a model with a pair as its key does not compile, since no column has a tuple as its type. `ManyToMany` names its columns as strings, because its table of pairs has no model, so there such a key is an error before anything is sent. Use `Sql<Row>` instead.
 
 ### Upsert
 
-`upsert(db, conflict: Key, keep: Winner? = nil) -> Result<Bool, _>`. `Winner.greatest` and `least` take one to three columns, compared in order. They must be `Column`, because a comparison with null would silently keep the old row. A key on a nullable unique column is written `Key.of(Entry.onlyOne().base())`.
+`upsert(db, conflict: Key, keep: Winner? = nil) -> Result<Bool, _>`. `Winner.greatest` and `least` take one to three columns, compared in order. They must be `Column`, because a comparison with null would silently keep the old row. A key may be on a nullable unique column, as in `Key.of(Entry.onlyOne())`.
+
+Finch infers the types of a `Key` only from a result type that is written out. So `conflict: Key.of(Bird.name())` does not compile. Give the key a name beside the columns, `static func byName() -> Key<Bird, String> { Key.of(Bird.name()) }`, or write `Key<Bird, String>.of(Bird.name())`.
 
 ```sql
 -- SQLite, PostgreSQL
@@ -490,7 +510,7 @@ SELECT "bird_id", COUNT(*) FROM "nests" WHERE "nests"."bird_id" IN (?, ?, ?) GRO
 
 ### Indexes
 
-- `Column.references(...)` in a migration makes an index on that column, unless a key or an index of the table begins with it. MySQL, Rails and Django do this already. `.references(..., indexed: false)` turns it off.
+- `NewColumn.references(...)` in a migration makes an index on that column, unless a key or an index of the table begins with it. MySQL, Rails and Django do this already. `.references(..., indexed: false)` turns it off.
 - `nests.check(db)` asks the catalog whether some index begins with the foreign key, and is an error if not. Call it in a test after the migrations have run. It is one statement, and sees indexes made by hand.
 
 ### What each operation costs
@@ -542,9 +562,12 @@ The version becomes 0.2.0. Most changes are compile errors, which is the intent.
 | Change | Who notices |
 | --- | --- |
 | `key()` is required | Every model: `Entry` and `Beat` in `wisp_queue`, `Sighting` in the starter |
+| `Column` in migrations becomes `NewColumn` | Every migration that uses it |
+| `after` is gone | Only tests |
+| `sum`, `least` and `most` answer with the type of the column instead of a `SqlValue` | Only tests |
 | Strings become columns | Every filter, order and change. In `wisp_queue` that is `queue.finch` and `timetable.finch` |
 | `fetch` without a bound becomes `fetchAll`, and `limit` comes after filters and orders | `wisp_queue` and the starter already call `limit` last before every `fetch`, so nothing |
-| `conflict: ["name"]` becomes a `Key` | `queue.finch:66`, `timetable.finch:69` |
+| `conflict: ["name"]` becomes a `Key` with its type written out | `queue.finch:66`, `timetable.finch:69` |
 | `load` needs `atMost` | Only tests |
 | **Silent:** `neither` and `differs` now find rows with null | Only tests use them |
 | **At run time:** no `delete` without a filter, no order with `each` | Nobody in this workspace |
@@ -556,7 +579,8 @@ The version becomes 0.2.0. Most changes are compile errors, which is the intent.
 
 - **Compiled and run** (Finch 0.1.0, SQLite): a prototype of about 300 lines with `Column`, `OptionalColumn`, `Named`, `Key`, `Bounded`, `only`, `Sql`, `Input`, `Meter`, `raised` and the refusal to update without a filter. The endpoints in the guide compiled against that prototype and the real `wisp`, except for `.insert(db)` in `create`, which the prototype lacks. The code under "Today" compiled against the current package.
 - **Compiled in small separate programs**: tuple keys with `find`, `Key.of` by number of columns, `HasMany.by` with its `where` clause, `Winner`, and the comparison of kinds. Also `SecretColumn.to`, and reading a struct with a `mem.Secret`, using a copy of a draft of that type. It is not on Finch's main branch yet and its details may change.
-- **Not compiled**: `insert(with:)`, `only(revealing:)`, `check`, `count` on relations, `upsertAll`, `everyRow`, and `order(named:)`.
+- **Not compiled**: `insert(with:)`, `only(revealing:)`, `check`, `count` on relations and `upsertAll`.
+- **Built since**: what steps 1 to 6 of the plan name. Where it came out otherwise than proposed, the text above says so.
 - **Compiled and run** (SQLite): `Cursor` and `part`, for four orders and four sizes over 1,003 rows with many ties, each giving exactly the rows of one full read. That test used the usual condition. The branches gave the same rows in a separate test of 40,000 on SQLite, and for one part on the two servers.
 - **SQL run** on SQLite 3.54, PostgreSQL 17 and MySQL 8.4, with values written into the text: both forms of upsert with older, equal, tied and newer rows, the clash on another index, `IS NOT TRUE`, the grouped count, `raised`, and the catalog queries for indexes. Plans were read for the paging conditions. None of it ran through Finch's PostgreSQL or MySQL drivers yet.
 
@@ -564,7 +588,8 @@ The version becomes 0.2.0. Most changes are compile errors, which is the intent.
 
 - **Columns are declared by hand**, one line each. Without macros or key paths there is no way around it. A model with 20 columns that are all filtered has 20 more lines.
 - **`Bird.weight()` has parentheses**, because Finch has no static constants.
-- **Two column types** have to be learned, though the compiler says which one is needed.
+- **Two column types** have to be learned. Nothing says which one is needed. A `Column` on a field that may be null works, but its `differs` leaves out the rows without a value.
+- **Some statements take a few microseconds longer to prepare.** The fields of the struct are listed once more, for the kinds. A `SELECT` with three filters takes 22 microseconds as before, a `find` 31 instead of 29, and a `count` 15 instead of 9, on SQLite in memory. Until each statement made only one `Shape`, a `SELECT` took 11 more.
 - **Every program that uses the package has to be changed.** There are few now, so the time is right.
 - **Numbers invite guessing.** Some people will write `atMost(1_000_000)` everywhere. That is still better than no number, since it stops a program before its memory runs out.
 - **Joins stay strings.** A renamed column breaks `Sql<Row>` at run time. A test that runs each such query once, on an empty table, finds it.
@@ -660,7 +685,7 @@ Where a claim comes from a page I read, it is linked. The last paragraph lists w
 
 - **jOOQ** has a `SEEK` clause because `OFFSET` gets slow at high page numbers ([seek](https://www.jooq.org/doc/latest/manual/sql-building/sql-statements/select-statement/seek-clause/)). It warns of null in `NOT IN` ([IN](https://www.jooq.org/doc/latest/manual/sql-building/conditional-expressions/in-predicate/)), and can log or refuse an update without a condition ([Settings](https://www.jooq.org/javadoc/latest/org.jooq/org/jooq/conf/Settings.html)). We take all three, always on.
 - **GitLab** met the trap described under Cursors. Its [guide](https://docs.gitlab.com/development/database/keyset_pagination/) says that `OR` is hard for PostgreSQL to use an index with, and its own library writes a `UNION` when several columns are sorted. We do the same, for all orders.
-- **Laravel**'s [`cursorPaginate`](https://laravel.com/docs/12.x/pagination) needs an order that is unique and has no nulls, and leaves that to the caller. We add the key and refuse nullable columns. **Rails** 8 lets [`in_batches`](https://rubydoc.info/docs/rails/8.0.0/ActiveRecord/Batches) go by other columns, but still ignores an order set on the query. A [report](https://github.com/prisma/prisma/issues/11138) says that **Prisma**'s cursors were no faster than an offset. I did not check whether that has changed.
+- **Laravel**'s [`cursorPaginate`](https://laravel.com/docs/12.x/pagination) needs an order that is unique and has no nulls, and leaves that to the caller. We add the key and allow null. **Rails** 8 lets [`in_batches`](https://rubydoc.info/docs/rails/8.0.0/ActiveRecord/Batches) go by other columns, but still ignores an order set on the query. A [report](https://github.com/prisma/prisma/issues/11138) says that **Prisma**'s cursors were no faster than an offset. I did not check whether that has changed.
 - **Elasticsearch** refuses to page past 10,000 hits and points to `search_after` ([paging](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results)).
 - **Active Record** has `find_each`, because loading a whole table may not fit in memory ([querying](https://guides.rubyonrails.org/active_record_querying.html)). None of the pages I read showed a library that *requires* a bound. This is the least proven part of the design.
 - **Ecto** refuses to compare with nil. So do we, in the compiler. It allows an upsert with a condition on PostgreSQL, and notes that MySQL has no conflict target ([Repo](https://ecto.hexdocs.pm/Ecto.Repo.html)). **Django** requires the conflict columns only on PostgreSQL and SQLite.
@@ -672,7 +697,7 @@ Where a claim comes from a page I read, it is linked. The last paragraph lists w
 ## Unresolved questions
 
 1. **Is a required bound right?** Settled: no. There is `fetchAll`.
-2. **Should strings stay beside typed columns?** I recommend removing them. Two ways to write a filter are not thin.
+2. **Should strings stay beside typed columns?** Settled: no, they are removed. Two ways to write a filter are not thin. Names stay strings where there is no model: in migrations, in the table of a `ManyToMany`, in `raw` and in `Sql`.
 3. **Should `page` have an end?** Settled: no. See "Going through many rows".
 4. **Should `Input` be here or in a package of its own?** It is the only part about clients rather than databases. It needs `Column` and the reader of rows, so I put it here.
 5. **Does `Meter` belong here or in `sql`?** It works with any SQL.
@@ -697,7 +722,7 @@ Each step can be merged alone, with everything passing. The first two are worth 
 | 3 (done) | **`Meter`**, and the table of costs as tests | Each line of the table that exists already, for 0, 1, 500 and 501 records. The others come with their steps |
 | 4 (done) | **`Bounded`**: `limit`, `atMost`, `only`. `Cursor` and `part`. `Query.fetch` becomes `fetchAll`. `everyRow` | Existing tests, changed. A `compile_fail` example in the README for `fetch` without a bound. `only` with a wrong name sends nothing |
 | 5 (done) | **`Sql<Row>`** | A join and a `UNION ALL` on all three databases, its own `LIMIT`, no rows with a wrong column |
-| 6 | **`Key`, `Id` and typed columns**, first beside the strings. Then move `wisp_queue` and the starter, then remove the strings | Every existing test in its new form. A wrong name and a wrong kind send nothing. Tests of `wisp_queue` on all three databases |
+| 6 (done) | **`Key`, `Id` and typed columns**, instead of the strings and not beside them. `wisp_queue` and the starter moved in the same step. `NewColumn` in migrations. `after` removed | Every existing test in its new form. A wrong name and a wrong kind send nothing. Tests of `wisp_queue` on all three databases |
 | 7 | **`keep`, `upsertAll`, `raised`, `lowered`, `Change.sql`** | Older, tied, equal and newer rows in both directions. Four tasks that write one row at once, 1,000 times. Two equal keys in one list |
 | 8 | **`Input` and secret columns**. Secret columns wait until `mem.Secret` is on Finch's main branch, as described in its `docs/log-privacy.md`, with the endpoints of the guide in the README | A field that may not be set, null, a wrong type, nothing sent. A secret column is in no reply, and `save` keeps it. `only` without `revealing` sends nothing. A `compile_fail` example of a model with a `mem.Secret` |
 | 9 | **`count` and `atMost` on relations**, index with `references`, `check` | 1,200 parents. A table without an index fails `check` on all three databases |
