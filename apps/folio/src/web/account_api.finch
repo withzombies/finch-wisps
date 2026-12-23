@@ -72,18 +72,16 @@ struct Named: Encode, Decode {
 
 pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
     return routes
-        .get("/account") { req in wisp.json(account(caller(req)?, desk)?) }
-        .put("/account") { req in
-            let person = caller(req)?
+        .get("/account", signedIn { _, person in wisp.json(account(person, desk)?) })
+        .put("/account", signedIn { req, person in
             let form: Names = req.json()?
             desk.limits.changes.use(person.id, now: model.now())?
             let renamed = desk.store.rename(person, name: form.name, display: form.display)
                 .orAbort()?
             desk.library.rename(renamed)
             return wisp.json(account(renamed, desk)?)
-        }
-        .post("/account/password") { req in
-            let person = caller(req)?
+        })
+        .post("/account/password", signedIn { req, person in
             let form: NewPassword = req.json()?
             if !storage.isStrong(form.password) { return .err(storage.AccountError.weakPassword.abort()) }
             let seal = prove(person, form.current, req, desk)?
@@ -91,16 +89,14 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
                 .orAbort()?
             tell(person, "The password was changed", desk)
             return onlyHere(person, session, desk)
-        }
-        .post("/account/sign-out-others") { req in
-            let person = caller(req)?
+        })
+        .post("/account/sign-out-others", signedIn { req, person in
             // Without a limit, since whoever is in another browser could use it up.
             let session = desk.registrar.signOutOthers(person, session: req.cookie(sessionCookie) ?? "")
                 .orAbort()?
             return onlyHere(person, session, desk)
-        }
-        .post("/account/email") { req in
-            let person = caller(req)?
+        })
+        .post("/account/email", signedIn { req, person in
             let form: NewEmail = req.json()?
             let address = form.address.trimmed()
             if address.isEmpty {
@@ -116,7 +112,7 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
                 askToConfirm(person, checked, seal, desk)?
             }
             return wisp.json(account(person, desk)?)
-        }
+        })
         .post("/email/confirm") { req in
             let form: Token = req.json()?
             desk.limits.links.use(req)?
@@ -158,8 +154,7 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             desk.limits.links.use(req)?
             return wisp.json(desk.registrar.offer(form.token).orAbort()?)
         }
-        .post("/invitations/accept") { req in
-            let person = caller(req)?
+        .post("/invitations/accept", signedIn { req, person in
             let form: Token = req.json()?
             desk.limits.links.use(req)?
             let (offer, inviter) = desk.registrar.accept(form.token, as: person).orAbort()?
@@ -168,29 +163,25 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
                 desk.store.note(offer.document, inviter, "shared", person.display).orAbort()?
             }
             return wisp.json(offer)
-        }
-        .get("/documents/{id}/invitations") { req in
-            let (id, _) = allowed(req, desk.store, .owner)?
-            return wisp.json(desk.registrar.invitations(to: id).orAbort()?)
-        }
-        .post("/documents/{id}/invitations") { req in
-            let person = caller(req)?
-            let (id, _) = allowed(req, desk.store, .owner)?
+        })
+        .get("/documents/{id}/invitations", needs(.owner, desk.store) { _, doc in
+            return wisp.json(desk.registrar.invitations(to: doc.id).orAbort()?)
+        })
+        .post("/documents/{id}/invitations", needs(.owner, desk.store) { req, doc in
             let form: Invite = req.json()?
             if form.role == .owner { return .err(wisp.Abort.badRequest("a document has one owner")) }
             let address = mailable(form.address.trimmed())?
-            desk.limits.letter(req, "invite", by: person, to: address)?
+            desk.limits.letter(req, "invite", by: doc.person, to: address)?
             hasRoom(desk)?
-            if !(desk.registrar.invite(address.address(), to: id, as: form.role, by: person).orAbort()?) {
+            if !(desk.registrar.invite(address.address(), to: doc.id, as: form.role, by: doc.person).orAbort()?) {
                 return .err(wisp.Abort.conflict("too many invitations are open, withdraw one first"))
             }
-            return wisp.json(desk.registrar.invitations(to: id).orAbort()?)
-        }
-        .delete("/documents/{id}/invitations/{invitation}") { req in
-            let (id, _) = allowed(req, desk.store, .owner)?
-            desk.registrar.withdraw(req.param("invitation") ?? "", from: id).orAbort()?
-            return wisp.json(desk.registrar.invitations(to: id).orAbort()?)
-        }
+            return wisp.json(desk.registrar.invitations(to: doc.id).orAbort()?)
+        })
+        .delete("/documents/{id}/invitations/{invitation}", needs(.owner, desk.store) { req, doc in
+            desk.registrar.withdraw(req.param("invitation") ?? "", from: doc.id).orAbort()?
+            return wisp.json(desk.registrar.invitations(to: doc.id).orAbort()?)
+        })
 }
 
 func account(_ person: model.Person, _ desk: Desk) -> Result<Account, wisp.Abort> {

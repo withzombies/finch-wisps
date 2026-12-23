@@ -14,25 +14,22 @@ struct Unsent: Encode, Decode {
 
 func unsentApi(_ routes: wisp.Routes, _ library: live.Library, _ store: storage.Store) -> wisp.Routes {
     return routes
-        .post("/identity") { req in
-            _ = allowed(req, store, .viewer)?
-            return wisp.json(store.newIdentity(for: caller(req)?).orAbort()?)
-        }
-        .post("/unsent") { req in
-            let person = caller(req)?
-            let (id, _) = allowed(req, store, .commenter)?
+        .post("/identity", needs(.viewer, store) { _, doc in
+            return wisp.json(store.newIdentity(for: doc.person).orAbort()?)
+        })
+        .post("/unsent", needs(.commenter, store) { req, doc in
             let unsent: Unsent = req.json()?
             // More than anyone has pages, and few enough to check.
             if unsent.identities.count > 200 { return .err(wisp.Abort.badRequest("too many sites")) }
             for each in unsent.identities {
-                if !store.owns(each, person) { return .err(wisp.Abort.forbidden("unknown identity")) }
+                if !store.owns(each, doc.person) { return .err(wisp.Abort.forbidden("unknown identity")) }
             }
             for op in unsent.operations {
                 if live.weight(op.change) > live.maxEditBytes * 2 { return .err(wisp.Abort.badRequest("that change is too large")) }
             }
             let sites = unsent.identities.map { each in each.site }
-            return wisp.json((library.document(id).orAbort()?).deliver(unsent.operations, as: sites, from: person).orAbort()?)
-        }
+            return wisp.json((library.document(doc.id).orAbort()?).deliver(unsent.operations, as: sites, from: doc.person).orAbort()?)
+        })
 }
 
 impl wisp.AbortError for live.EditError {

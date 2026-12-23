@@ -30,32 +30,29 @@ pub func contentApi(_ routes: wisp.Routes, _ library: live.Library, _ store: sto
     // A document full of pictures takes real work to put together.
     let exporting = traffic.Throttle.new(limit: 120, windowMs: 3_600_000)
     return routes
-        .post("/documents/{id}/images") { req in
-            let person = caller(req)?
-            let (id, role) = allowed(req, store, .commenter)?
-            let most = if role.includes(.editor) {
+        .post("/documents/{id}/images", needs(.commenter, store) { req, doc in
+            let most = if doc.role.includes(.editor) {
                 storage.maxImagesPerDocument
             } else {
                 storage.maxSuggestedImages
             }
             // One that belongs here but was lost with another server is welcome back.
             let name = hash.sha256Hex(req.raw.body)
-            if store.isAttached(name, to: id).orAbort()? && (store.images.read(name).orAbort()?).isNone {
+            if store.isAttached(name, to: doc.id).orAbort()? && (store.images.read(name).orAbort()?).isNone {
                 return uploaded(store.images.write(req.raw.body).orAbort()?)
             }
-            uploads.use(person.id, now: model.now())?
-            if (store.images(of: id).orAbort()?).count >= most {
+            uploads.use(doc.person.id, now: model.now())?
+            if (store.images(of: doc.id).orAbort()?).count >= most {
                 return .err(wisp.Abort.conflict(f"this document already has {most} pictures"))
             }
             let image = store.images.write(req.raw.body).orAbort()?
-            store.attach(image, to: id, by: person).orAbort()?
+            store.attach(image, to: doc.id, by: doc.person).orAbort()?
             return uploaded(image)
-        }
-        .get("/documents/{id}/images/{hash}") { req in
-            let (id, _) = allowed(req, store, .viewer)?
+        })
+        .get("/documents/{id}/images/{hash}", needs(.viewer, store) { req, doc in
             let hash = req.param("hash") ?? ""
             // Knowing a picture's name is not enough: it must belong here.
-            if !model.isHash(hash) || !store.isAttached(hash, to: id)
+            if !model.isHash(hash) || !store.isAttached(hash, to: doc.id)
                 .orAbort()? { return .err(wisp.Abort.notFound("image")) }
             guard let data = store.images.read(hash).orAbort()?, let shape = model.imageShape(data) else {
                 store.images.expect([hash])
@@ -67,25 +64,23 @@ pub func contentApi(_ routes: wisp.Routes, _ library: live.Library, _ store: sto
                     .withHeader("Cross-Origin-Resource-Policy", "same-origin")
                     .withHeader("Cache-Control", "private, max-age=31536000, immutable")
                     .withHeader("ETag", f"\"{hash}\""))
-        }
-        .get("/documents/{id}/export/{format}") { req in
-            let person = caller(req)?
-            let (id, _) = allowed(req, store, .viewer)?
-            exporting.use(person.id, now: model.now())?
+        })
+        .get("/documents/{id}/export/{format}", needs(.viewer, store) { req, doc in
+            exporting.use(doc.person.id, now: model.now())?
             guard let format = exports.ExportFormat.named(req.param("format") ?? "") else { return .err(wisp.Abort.notFound("format")) }
             // Only a Word document has a place for comments, and not every reader
             // of it should get them.
             let hasRemarks = format == .docx && req.query("comments") != .some("no")
-            let shown = (library.document(id).orAbort()?).shown(remarks: hasRemarks)
+            let shown = (library.document(doc.id).orAbort()?).shown(remarks: hasRemarks)
             let blocks = shown.blocks()
-            let pictures = exports.picturesIn(blocks, allowed: store.images(of: id).orAbort()?, from: store.images)
+            let pictures = exports.picturesIn(blocks, allowed: store.images(of: doc.id).orAbort()?, from: store.images)
                 .orAbort()?
-            let title = store.title(of: id).orAbort()? ?? "Untitled"
+            let title = store.title(of: doc.id).orAbort()? ?? "Untitled"
             let file = exports.export(exports.Draft(title: title, blocks: blocks, pictures: pictures, remarks: shown.remarks), as: format)
                 .orAbort()?
             return .ok(http.Response.bytes(200, file.data, contentType: file.contentType)
                     .withHeader("Content-Disposition", exports.attachment(file.name)))
-        }
+        })
 }
 
 impl wisp.AbortError for storage.ImageError {

@@ -94,14 +94,12 @@ pub func routes(_ library: live.Library, store: storage.Store, assets: Assets, s
             return web.accountApi(guarded.use(web.SignedIn(store: store)), desk)
         }
         .group("/d/{id}") { inner in
-            inner.use(web.SignedIn(store: store)).socket("/socket") { req in
-                let person = web.caller(req)?
-                let (id, _) = web.allowed(req, store, .viewer)?
-                let document = library.document(id).orAbort()?
+            inner.use(web.SignedIn(store: store)).socket("/socket", web.needs(.viewer, store) { req, doc in
+                let document = library.document(doc.id).orAbort()?
                 return .ok(websocket.accept(req.raw) { channel in
-                    live.converse(channel, on: document, store: store, person: person, session: req.cookie(web.sessionCookie) ?? "")
+                    live.converse(channel, on: document, store: store, person: doc.person, session: req.cookie(web.sessionCookie) ?? "")
                 })
-            }
+            })
         }
 }
 

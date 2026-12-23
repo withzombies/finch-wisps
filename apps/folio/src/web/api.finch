@@ -89,43 +89,37 @@ pub func api(_ routes: wisp.Routes, _ library: live.Library, _ store: storage.St
             if let token = req.cookie(sessionCookie) { store.endSession(token).orAbort()? }
             return wisp.withCookie(wisp.noContent(), wisp.Cookie.expired(sessionCookie))
         }
-        .get("/me") { req in wisp.json(caller(req)?) }
-        .get("/documents") { req in wisp.json(store.documents(for: (caller(req)?).id).orAbort()?) }
-        .post("/documents") { req in
-            let person = caller(req)?
+        .get("/me", signedIn { _, person in wisp.json(person) })
+        .get("/documents", signedIn { _, person in wisp.json(store.documents(for: person.id).orAbort()?) })
+        .post("/documents", signedIn { req, person in
             let form: NewDocument = req.json()?
             let title = form.title.trimmed().prefix(200)
             let id = store.createDocument(title: if title.isEmpty { "Untitled" } else { title }, owner: person)
                 .orAbort()?
             store.note(id, person, "created", title).orAbort()?
             return wisp.created(Created(id: id), location: f"/d/{id}")
-        }
-        .get("/documents/{id}/sharing") { req in
-            let (id, role) = allowed(req, store, .viewer)?
-            return wisp.json(sharing(id, role, store)?)
-        }
-        .put("/documents/{id}/sharing") { req in
-            let person = caller(req)?
-            let (id, _) = allowed(req, store, .owner)?
+        })
+        .get("/documents/{id}/sharing", needs(.viewer, store) { _, doc in
+            return wisp.json(sharing(doc.id, doc.role, store)?)
+        })
+        .put("/documents/{id}/sharing", needs(.owner, store) { req, doc in
             let form: Share = req.json()?
             if form.role == .some(.owner) { return .err(wisp.Abort.badRequest("a document has one owner")) }
             guard let other = store.person(named: form.name).orAbort()? else {
                 return .err(wisp.Abort.notFound("person"))
             }
-            if other.id == person.id { return .err(wisp.Abort.badRequest("you already own this document")) }
-            store.share(id, with: other, as: form.role).orAbort()?
+            if other.id == doc.person.id { return .err(wisp.Abort.badRequest("you already own this document")) }
+            store.share(doc.id, with: other, as: form.role).orAbort()?
             let kind = if form.role.isSome { "shared" } else { "unshared" }
-            return changed(id, person, kind, other.display, library, store)
-        }
-        .put("/documents/{id}/link") { req in
-            let person = caller(req)?
-            let (id, _) = allowed(req, store, .owner)?
+            return changed(doc.id, doc.person, kind, other.display, library, store)
+        })
+        .put("/documents/{id}/link", needs(.owner, store) { req, doc in
             let form: Link = req.json()?
             if form.role == .some(.owner) { return .err(wisp.Abort.badRequest("a link cannot make owners")) }
-            store.setLink(id, to: form.role).orAbort()?
+            store.setLink(doc.id, to: form.role).orAbort()?
             let detail = if let open = form.role { open.name() } else { "" }
-            return changed(id, person, "link", detail, library, store)
-        }
+            return changed(doc.id, doc.person, "link", detail, library, store)
+        })
         .group("/documents/{id}") { inner in historyApi(inner, library, store) }
         .group("/documents/{id}") { inner in unsentApi(inner, library, store) }
 }
@@ -152,33 +146,6 @@ func changed(
 func sharing(_ id: String, _ role: model.Role, _ store: storage.Store) -> Result<Sharing, wisp.Abort> {
     let members = store.members(of: id).orAbort()?
     return .ok(Sharing(role: role, link: store.link(of: id).orAbort()?, members: members))
-}
-
-func document(_ req: wisp.Request, _ library: live.Library, _ store: storage.Store) -> Result<live.Document, wisp.Abort> {
-    let (id, _) = allowed(req, store, .viewer)?
-    return library.document(id).orAbort()
-}
-
-pub func caller(_ req: wisp.Request) -> Result<model.Person, wisp.Abort> {
-    if req.local("unheard").isSome { return .err(wisp.Abort.unavailable("this server has not heard of your sign-in yet. Try again in a moment, or sign in again")) }
-    let principal = req.user()?
-    return .ok(model.Person(id: principal.id, name: principal.name, display: req.local("display") ?? principal.name))
-}
-
-/// The document in the path and the caller's role, which must include `least`.
-/// A document the caller may not see looks the same as one that is missing. A
-/// server that may yet hear of it from another says so instead.
-pub func allowed(_ req: wisp.Request, _ store: storage.Store, _ least: model.Role) -> Result<(String, model.Role), wisp.Abort> {
-    let person = caller(req)?
-    let id = req.param("id") ?? ""
-    guard let role = store.role(of: person.id, in: id).orAbort()? else {
-        if store.isUnheard(id, by: person.id).orAbort()? {
-            return .err(wisp.Abort.unavailable("this server has not heard of that document yet, or it does not exist"))
-        }
-        return .err(wisp.Abort.notFound("document"))
-    }
-    if !role.includes(least) { return .err(wisp.Abort.forbidden()) }
-    return .ok((id, role))
 }
 
 impl wisp.AbortError for storage.StoreError {
