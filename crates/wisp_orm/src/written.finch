@@ -1,0 +1,68 @@
+// SQL written by hand, for joins, groups and whatever else the queries here
+// cannot say.
+//
+// ```finch,ignore
+// struct Member: Encode, Decode { let id: Int; let name: String; let role: String }
+//
+// let members = Sql<Member>.of("""
+//     SELECT p.id, p.name, g.role FROM grants g JOIN people p ON p.id = g.person WHERE g.doc = ?
+//     """, [.int(doc)]).atMost(500).fetch(db)?
+// ```
+
+import sql
+
+/// A statement whose rows are read into `Row` by the names of their columns, so
+/// `displayName` takes `display_name`. Use `AS` for one with another name.
+pub struct Sql<Row: Decode>: Equatable, Debug {
+    let text: String
+    let params: [sql.SqlValue]
+}
+
+pub struct BoundedSql<Row: Decode>: Equatable, Debug {
+    let source: Sql<Row>
+    let count: Int
+}
+
+impl<Row: Decode> Sql<Row> {
+    /// `text` has a `?` for each of `params`. Never put anything from a client in
+    /// the text.
+    pub static func of(_ text: String, _ params: [sql.SqlValue] = []) -> Sql<Row> { Sql(text: text, params: params) }
+
+    /// Every row, or an error if there are more than `count`. It adds a LIMIT, so
+    /// the text cannot have one of its own at its end, nor a semicolon.
+    pub func atMost(_ count: Int) -> BoundedSql<Row> {
+        BoundedSql(source: self, count: count.max(0).min(1_000_000_000_000))
+    }
+
+    /// Every row that the text asks for, all in memory at once.
+    pub func fetchAll<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Row], sql.SqlError> {
+        let result = db.query(self.text, params: self.params)?
+        checkColumns<Row>(result)?
+        return readAll(result)
+    }
+}
+
+impl<Row: Decode> BoundedSql<Row> {
+    pub func fetch<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Row], sql.SqlError> {
+        // On a line of its own, since the text may end in a comment.
+        let limited = self.source.text + f"\nLIMIT {self.count + 1}"
+        let result = db.query(limited, params: self.source.params)?
+        checkColumns<Row>(result)?
+        if result.rows.count > self.count { return .err(.syntax(f"atMost({self.count}) found more rows than that")) }
+        return readAll(result)
+    }
+}
+
+// A missing column would be no error for a field that is optional or has a
+// default, and none at all without rows. Of two with one name, only the first
+// would be read.
+func checkColumns<Row: Decode>(_ result: sql.QueryResult) -> Result<Void, sql.SqlError> {
+    let names = FieldNames.of<Row>().columns
+    if names.isEmpty { return .err(.decode("only a struct can be a row")) }
+    for name in names {
+        let found = result.columns.filter { column in column.name == name }.count
+        if found == 0 { return .err(.columnNotFound(name)) }
+        if found > 1 { return .err(.decode(f"two columns have the name {name}, so give one another with AS")) }
+    }
+    return .ok(())
+}

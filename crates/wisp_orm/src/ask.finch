@@ -84,7 +84,7 @@ impl<M: Model> Query<M> {
     pub func most<DB: sql.SqlExecutor>(_ db: DB, _ column: String) -> Result<sql.SqlValue, sql.SqlError> { self.over(db, "MAX", column) }
 
     /// One page of rows. It counts them all, which takes a while for a very long
-    /// table. `after` does not.
+    /// table, and the database reads the pages before this one. `part` does neither.
     pub func page<DB: sql.SqlExecutor>(_ db: DB, number: Int, size: Int = 20) -> Result<Page<M>, sql.SqlError> {
         self.whole().page(db, number: number, size: size)
     }

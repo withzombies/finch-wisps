@@ -59,7 +59,17 @@ Each method answers with a new query, so one can be shared and narrowed in sever
 
 `fetchAll` holds every row in memory at once, so keep it for tables that stay small. `limit` and `atMost` come last: they give a `Bounded`, which can only leave out rows with `skipping` and be fetched. Counting or deleting with a limit does not compile. `update` and `delete` without a filter are errors unless you write `everyRow()`, so a forgotten filter cannot empty a table. `after` and `each` go by key, and answer with an error if the query has another order. `.neither` finds every row for which its conditions do not hold, so a bird without a weight is among those that are not light. Comparing with null by `.less` and the like is an error.
 
-For SQL of your own, `readAll(db.query(text, params: values)?)` reads each row into a struct.
+For joins, groups and the like, write the SQL and say what a row looks like:
+
+```finch,ignore
+struct Member: Encode, Decode { let id: Int; let displayName: String; let role: String }
+
+let members = wisp_orm.Sql<Member>.of("""
+    SELECT p.id, p.display_name, g.role FROM grants g JOIN people p ON p.id = g.person WHERE g.doc = ?
+    """, [.int(doc)]).atMost(500).fetch(db)?
+```
+
+Columns are found by name, so use `AS` where one differs. A missing column is an error even if there are no rows, so a test on an empty table finds a wrong name. `atMost` adds a `LIMIT` and `fetchAll` sends the text as it is.
 
 Values are always sent apart from the SQL. A column that the model does not have is an error, so a sort order from a client cannot do harm. Only the text of `.raw` is taken as it is.
 

@@ -176,6 +176,7 @@ func related<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     #expect(names((seen.load(db, for: people, from: Bird.query().sorted(by: "common_name", descending: true))?).of(people[0])) == "Wren Owl Finch")
     sql.withTransaction(db) { tx in seen.set(tx, people[0], [birds[1]]) }?
     #expect(names((seen.load(db, for: people)?).of(people[0])) == "Owl")
+    written(db)?
     // Its nests go with it.
     #expect((birds[0].delete(db)?) && (Nest.query().count(db)?) == 1)
     return .ok(())
@@ -226,6 +227,34 @@ func parts<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     #expect(light.items.count == 3 && rest.items.count == 4 && rest.next.isNone)
     // The nests go with their bird.
     return ours.delete(db).map { count in #expect(count == 7) }
+}
+
+struct Home: Decode, Equatable, Debug {
+    let bird: String
+    let place: String?
+    let isBig: Bool
+}
+
+struct Total: Decode, Equatable, Debug {
+    let kind: String
+    let many: Int
+}
+
+// Statements of our own, which every database takes.
+func written<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let homes = "SELECT b.common_name AS bird, n.place, b.weight > ? AS is_big FROM wisp_birds b LEFT JOIN wisp_nests n ON n.bird_id = b.id WHERE b.common_name IN (?, ?)"
+    let asked: [sql.SqlValue] = [.float(100.0), .text("Owl"), .text("Wren")]
+    let found = wisp_orm.Sql<Home>.of(homes + " ORDER BY b.common_name -- by name", asked)
+    #expect((found.atMost(2).fetch(db)?) == [Home(bird: "Owl", place: nil, isBig: true), Home(bird: "Wren", place: .some("ivy"), isBig: false)])
+    #expect(found.atMost(1).fetch(db).isErr && (found.fetchAll(db)?).count == 2)
+    let totals = wisp_orm.Sql<Total>.of("SELECT 'birds' AS kind, COUNT(*) AS many FROM wisp_birds UNION ALL SELECT 'nests', COUNT(*) FROM wisp_nests")
+    #expect((totals.atMost(2).fetch(db)?).map { total in total.many } == [Bird.query().count(db)?, Nest.query().count(db)?])
+    // Its own end stays its own.
+    for end in [" LIMIT 1", ";"] {
+        #expect(wisp_orm.Sql<Total>.of("SELECT place AS kind, id AS many FROM wisp_nests" + end).atMost(5).fetch(db).isErr)
+    }
+    #expect(wisp_orm.Sql<Total>.of("SELECT place AS kind, id AS mnay FROM wisp_nests WHERE id = 0").atMost(5).fetch(db) == .err(.columnNotFound("many")))
+    return .ok(())
 }
 
 func isTaken<T>(_ result: Result<T, sql.SqlError>) -> Bool {

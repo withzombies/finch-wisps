@@ -2,7 +2,7 @@
 
 - Package: `wisp_orm`
 - Date: 2026-12-22
-- Status: steps 1 to 4 are built. See the plan at the end
+- Status: steps 1 to 5 are built. See the plan at the end
 
 ## Summary
 
@@ -257,7 +257,7 @@ struct Member: Encode, Decode { let id: Int; let displayName: String; let role: 
 
 let members = wisp_orm.Sql<Member>.of("""
     SELECT p.id, p.display_name, g.role FROM grants g JOIN people p ON p.id = g.person WHERE g.doc = ?
-    """, [.int(doc)], atMost: 500).fetch(db)?
+    """, [.int(doc)]).atMost(500).fetch(db)?
 ```
 
 This takes the same `db`, which may be what `sql.withTransaction` passes to its block. Everything in the package and everything in `sql` can be mixed in one transaction.
@@ -328,7 +328,7 @@ impl<M: Model, Row: Decode> Bounded<M, Row> {
 
 - `each(db, size:)` goes by key, `size` at a time, on a `Query` that has no order. An order is an error, since it would be ignored.
 - `part(db, after:, size:)` on a `Query` gives a `Part<M, M>` with `items` and `next: Cursor<M>?`. It is the way to go on in any order. See below.
-- `page(db, number:, size:)` stays, since people want page numbers. It is an error if it would skip more than 10,000 rows, and so is `skipping`. The error names `part`. Elasticsearch draws its line at the same number.
+- `page(db, number:, size:)` stays, since people want page numbers, and has no end. An earlier version of this proposal refused to skip more than 10,000 rows. But PostgreSQL 17 skips those in 4 ms, and 100,000 of a million rows in about 90, so a list that works would have broken one day because its table grew. The last page of that million takes 0.9 s, which `part` avoids.
 
 ### Cursors
 
@@ -447,7 +447,7 @@ INSERT INTO `facts` (...) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE
 
 ### Projections and hand-written SQL
 
-`Sql<Row>.of(text, params, atMost:)` sends the text with `LIMIT n + 1` on a line of its own. A text that has its own `LIMIT`, or ends in a semicolon, is a syntax error and not a silent change. I tried both on SQLite, as well as a text that ends in a comment, which works. Columns are matched by name after they arrive. When `Row` can be listed, they are compared even if no row came back, so a test on an empty table finds a wrong name.
+`Sql<Row>.of(text, params)` has `fetchAll`, which sends the text as it is, and `atMost(n).fetch`, which sends it with `LIMIT n + 1` on a line of its own. A text that has its own `LIMIT`, or ends in a semicolon, is a syntax error and not a silent change. I tried both on SQLite, as well as a text that ends in a comment, which works. Columns are matched by name after they arrive. They are compared even if no row came back, so a test on an empty table finds a wrong name. That includes fields that are optional or have a default, which would otherwise be nil or the default without a word. Two columns with the name of one field are an error.
 
 ### Input
 
@@ -501,7 +501,7 @@ This table is the contract. A test with `Meter` holds each line. `n` is the numb
 | --- | --- | --- |
 | `find`, `first`, `exists`, `count`, `sum` | 1 | 1 |
 | `limit(k).fetch` | 1 | k |
-| `atMost(k).fetch`, `Sql.fetch` | 1 | k + 1 |
+| `atMost(k).fetch`, also of `Sql` | 1 | k + 1 |
 | `page` | 2 | size |
 | `part` | 1 | size + 1 |
 | `each`, for N rows found | N / size, rounded down, + 1 | size |
@@ -524,7 +524,7 @@ This table is the contract. A test with `Meter` holds each line. `n` is the numb
 
 **Not promised**
 
-- How long a statement takes. `count` and `page` read every matching row. A filter without an index reads the table, and so does `contains` even with one. `OFFSET` reads what it skips, up to 10,000.
+- How long a statement takes. `count` and `page` read every matching row. A filter without an index reads the table, and so does `contains` even with one. `OFFSET` reads what it skips.
 - What happens inside `Sql`, `Filter.raw` and `Change.sql`.
 
 **What can still be done wrong**
@@ -547,7 +547,7 @@ The version becomes 0.2.0. Most changes are compile errors, which is the intent.
 | `conflict: ["name"]` becomes a `Key` | `queue.finch:66`, `timetable.finch:69` |
 | `load` needs `atMost` | Only tests |
 | **Silent:** `neither` and `differs` now find rows with null | Only tests use them |
-| **At run time:** no `delete` without a filter, no order with `each`, no deep `page` | Nobody in this workspace |
+| **At run time:** no `delete` without a filter, no order with `each` | Nobody in this workspace |
 | **Schema:** `references` makes an index | Databases that ran the migration keep what they have. New ones get the index. Say so in the release notes, and add an index by migration where it is missing |
 
 `folio` uses only `wisp_queue`, and needs no change. The tables of `wisp_queue` do not change.
@@ -673,7 +673,7 @@ Where a claim comes from a page I read, it is linked. The last paragraph lists w
 
 1. **Is a required bound right?** Settled: no. There is `fetchAll`.
 2. **Should strings stay beside typed columns?** I recommend removing them. Two ways to write a filter are not thin.
-3. **Is 10,000 the right end for `page`**, and should it be possible to set it?
+3. **Should `page` have an end?** Settled: no. See "Going through many rows".
 4. **Should `Input` be here or in a package of its own?** It is the only part about clients rather than databases. It needs `Column` and the reader of rows, so I put it here.
 5. **Does `Meter` belong here or in `sql`?** It works with any SQL.
 6. **Can `save` do without its second look?** Finch's MySQL driver sets `CLIENT_FOUND_ROWS`, so `update` counts matching rows on all three databases. The look is only needed for a model that has nothing but a key.
@@ -695,8 +695,8 @@ Each step can be merged alone, with everything passing. The first two are worth 
 | 1 (done) | **Fix what is wrong today**, without new API: `set` through a dictionary and only new pairs, `insertAll` in two groups, nulls in `having` and `neither`, errors for a limit or order that `each`, `after`, `exists` and `sum` would ignore | A test for each row of the table above. `set` with 20,000 pairs, counted with `MockSqlDb` |
 | 2 (done) | **Guard `upsert` on MySQL** against other unique indexes | `tests/databases.finch`: a table with two unique indexes. It failed before |
 | 3 (done) | **`Meter`**, and the table of costs as tests | Each line of the table that exists already, for 0, 1, 500 and 501 records. The others come with their steps |
-| 4 (done, but `skipping` and deep `page` are still allowed) | **`Bounded`**: `limit`, `atMost`, `only`. `Cursor` and `part`. `Query.fetch` becomes `fetchAll`. End of `page` and `skipping`. `everyRow` | Existing tests, changed. A `compile_fail` example in the README for `fetch` without a bound. `only` with a wrong name sends nothing |
-| 5 | **`Sql<Row>`** | A join and a `UNION ALL` on all three databases, its own `LIMIT`, no rows with a wrong column |
+| 4 (done) | **`Bounded`**: `limit`, `atMost`, `only`. `Cursor` and `part`. `Query.fetch` becomes `fetchAll`. `everyRow` | Existing tests, changed. A `compile_fail` example in the README for `fetch` without a bound. `only` with a wrong name sends nothing |
+| 5 (done) | **`Sql<Row>`** | A join and a `UNION ALL` on all three databases, its own `LIMIT`, no rows with a wrong column |
 | 6 | **`Key`, `Id` and typed columns**, first beside the strings. Then move `wisp_queue` and the starter, then remove the strings | Every existing test in its new form. A wrong name and a wrong kind send nothing. Tests of `wisp_queue` on all three databases |
 | 7 | **`keep`, `upsertAll`, `raised`, `lowered`, `Change.sql`** | Older, tied, equal and newer rows in both directions. Four tasks that write one row at once, 1,000 times. Two equal keys in one list |
 | 8 | **`Input` and secret columns**. Secret columns wait until `mem.Secret` is on Finch's main branch, as described in its `docs/log-privacy.md`, with the endpoints of the guide in the README | A field that may not be set, null, a wrong type, nothing sent. A secret column is in no reply, and `save` keeps it. `only` without `revealing` sends nothing. A `compile_fail` example of a model with a `mem.Secret` |

@@ -1,0 +1,55 @@
+struct Led: Decode, Equatable, Debug {
+    let title: String
+    let leaderName: String?
+}
+
+struct Counted: Decode, Equatable, Debug {
+    let name: String
+    let walks: Int = -1
+}
+
+let ledWalks = "SELECT w.title, p.name AS leader_name FROM walks w LEFT JOIN people p ON p.id = w.leader_id"
+
+@Test
+func joinsAndGroupsAreReadByName() {
+    club { db, _, _ in
+        let marsh = Sql<Led>.of(ledWalks + " WHERE w.title = ?", [.text("Marsh")])
+            .atMost(1)
+            .fetch(db)?
+        #expect(marsh == [Led(title: "Marsh", leaderName: .some("Ada"))])
+        let all = Sql<Led>.of(ledWalks + " ORDER BY w.id")
+        #expect((all.fetchAll(db)?).last == .some(Led(title: "Hill", leaderName: nil)))
+        #expect((all.atMost(4).fetch(db)?) == (all.fetchAll(db)?) && all.atMost(3).fetch(db).isErr)
+        let counted = Sql<Counted>.of("SELECT count(w.id) AS walks, p.name FROM people p LEFT JOIN walks w ON w.leader_id = p.id GROUP BY p.id ORDER BY p.id")
+        #expect((counted.fetchAll(db)?).map { each in each.walks } == [2, 1, 0])
+        return .ok(())
+    }
+}
+
+@Test
+func aLimitIsAddedOrRefusedButNeverChanged() {
+    club { db, _, _ in
+        let people = "SELECT id, name FROM people"
+        let found = { (text: String) -> Int in Sql<Person>.of(text).atMost(5).fetch(db).map { rows in rows.count }.unwrapOr(-1) }
+        #expect(found(people + " -- all of them") == 3 && found(people + " UNION ALL " + people + " WHERE id = 1") == 4)
+        #expect(found("SELECT * FROM (" + people + " LIMIT 2) AS some") == 2)
+        #expect(found(people + " LIMIT 1") == -1 && found(people + ";") == -1)
+        #expect((Sql<Person>.of(people + " LIMIT 1").fetchAll(db)?).count == 1)
+        return .ok(())
+    }
+}
+
+// Without this, a leader's name that was not found would be nobody.
+@Test
+func aWrongColumnIsFoundWithoutAnyRow() {
+    club { db, _, _ in
+        let none = " WHERE 1 = 0"
+        #expect((Sql<Led>.of(ledWalks + none).fetchAll(db)?).isEmpty)
+        let wrong = Sql<Led>.of("SELECT title, 1 AS leader_nmae FROM walks" + none)
+        #expect(wrong.fetchAll(db) == .err(.columnNotFound("leader_name")) && wrong.atMost(1).fetch(db).isErr)
+        #expect(Sql<Counted>.of("SELECT name FROM people").fetchAll(db) == .err(.columnNotFound("walks")))
+        let twice = Sql<Person>.of("SELECT p.id, p.name, w.id FROM people p JOIN walks w ON w.leader_id = p.id")
+        #expect(twice.fetchAll(db).isErr && Sql<Int>.of("SELECT 1").fetchAll(db).isErr)
+        return .ok(())
+    }
+}
