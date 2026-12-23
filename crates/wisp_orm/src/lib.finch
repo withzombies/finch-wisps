@@ -12,7 +12,7 @@
 // }
 //
 // let wren = Bird(name: "Wren", weight: .some(9.5)).insert(db)?
-// let light = Bird.query().filter("weight", .less, 20.0).sorted(by: "name").fetch(db)?
+// let light = Bird.query().filter("weight", .less, 20.0).sorted(by: "name").limit(50).fetch(db)?
 // ```
 //
 // `db` is anything that implements `sql.SqlExecutor`: a connection, a pool, or

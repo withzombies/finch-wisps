@@ -14,8 +14,6 @@ struct Plan: Equatable, Debug {
     let table: String
     let filters: [Filter] = []
     let orders: [Order] = []
-    let limit: Int? = nil
-    let offset: Int = 0
 }
 
 impl Plan {
@@ -27,7 +25,7 @@ impl Plan {
         return .ok(())
     }
 
-    func writeEnd(to statement: Statement, _ columns: [String]) -> Result<Void, sql.SqlError> {
+    func writeOrder(to statement: Statement, _ columns: [String]) -> Result<Void, sql.SqlError> {
         for (index, order) in self.orders.enumerated() {
             known(order.column, self.table, columns)?
             statement.add(if index == 0 { " ORDER BY " } else { ", " })
@@ -36,13 +34,6 @@ impl Plan {
                 .name(order.column)
             if order.descending { statement.add(" DESC") }
         }
-        if let limit = self.limit {
-            _ = statement.add(f" LIMIT {limit.max(0)}")
-        } else if self.offset > 0 && statement.dialect != .postgres {
-            // Only PostgreSQL takes an offset alone.
-            _ = statement.add(" LIMIT 9223372036854775807")
-        }
-        if self.offset > 0 { statement.add(f" OFFSET {self.offset}") }
         return .ok(())
     }
 }
@@ -93,16 +84,12 @@ impl<M: Model> Query<M> {
         self.copy(plan: self.plan.copy(orders: self.plan.orders.appending(Order(column: column, descending: descending))))
     }
 
-    pub func limit(_ count: Int) -> Query<M> { self.copy(plan: self.plan.copy(limit: .some(count))) }
-
-    pub func skipping(_ count: Int) -> Query<M> { self.copy(plan: self.plan.copy(offset: count.max(0))) }
-
     /// One column of these rows, for `filter(_:within:)`.
     pub func selecting(_ column: String) -> Selection {
         Selection(column: column, plan: self.plan, columns: M.columns().unwrapOr([]))
     }
 
-    /// The SQL that `fetch` sends, with `?` for each value.
+    /// The SQL that `fetchAll` sends, with `?` for each value.
     pub func text(_ dialect: sql.SqlDialect) -> Result<String, sql.SqlError> {
         self.select(dialect).map { statement in statement.text() }
     }
@@ -115,7 +102,7 @@ impl<M: Model> Query<M> {
             .add(" FROM ")
             .name(self.plan.table)
         self.plan.writeFilters(to: statement, columns)?
-        self.plan.writeEnd(to: statement, columns)?
+        self.plan.writeOrder(to: statement, columns)?
         return .ok(statement)
     }
 

@@ -29,7 +29,10 @@ impl Change {
 }
 
 impl<M: Model> Query<M> {
-    pub func fetch<DB: sql.SqlExecutor>(_ db: DB) -> Result<[M], sql.SqlError> {
+    /// Every row, however many there are, all in memory at once. That is right for
+    /// a table that stays small. For others there are `limit` and `atMost`, or
+    /// `each` to go through all of them.
+    pub func fetchAll<DB: sql.SqlExecutor>(_ db: DB) -> Result<[M], sql.SqlError> {
         readAll((self.select(db.dialect())?).query(db)?)
     }
 
@@ -39,7 +42,7 @@ impl<M: Model> Query<M> {
         return ordered.limit(1).fetch(db).map { found in found.first }
     }
 
-    /// How many rows match, whatever the limit.
+    /// How many rows match.
     pub func count<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, sql.SqlError> {
         self.compute(db, "COUNT(*)").andThen { value in
             if case let .int(count) = value {
@@ -50,9 +53,8 @@ impl<M: Model> Query<M> {
         }
     }
 
-    /// Whether any row matches. Like the sums below, it cannot have a limit.
+    /// Whether any row matches.
     pub func exists<DB: sql.SqlExecutor>(_ db: DB) -> Result<Bool, sql.SqlError> {
-        self.refuseLimits("exists")?
         let columns = M.columns()?
         let statement = Statement.over(db.dialect())
             .add("SELECT 1 FROM ")
@@ -68,9 +70,8 @@ impl<M: Model> Query<M> {
     pub func most<DB: sql.SqlExecutor>(_ db: DB, _ column: String) -> Result<sql.SqlValue, sql.SqlError> { self.over(db, "MAX", column) }
 
     /// One page of rows. It counts them all, which takes a while for a very long
-    /// table. `after` does not. The query cannot have a limit of its own.
+    /// table. `after` does not.
     pub func page<DB: sql.SqlExecutor>(_ db: DB, number: Int, size: Int = 20) -> Result<Page<M>, sql.SqlError> {
-        self.refuseLimits("page")?
         let size = size.max(1).min(1000)
         // Far enough for any table, and too little to overflow.
         let number = number.max(1).min(1_000_000_000)
@@ -83,7 +84,7 @@ impl<M: Model> Query<M> {
 
     /// The next rows by key. Unlike pages, they stay right while rows are added
     /// and deleted, and the last ones come as fast as the first. The query cannot
-    /// have an order or a limit of its own.
+    /// have an order of its own.
     pub func after<DB: sql.SqlExecutor, V: sql.ToSqlValue>(_ db: DB, _ key: V, limit: Int) -> Result<[M], sql.SqlError> {
         self.refuseOrder("after")?
         return self.filter(M.key(), .more, key)
@@ -94,13 +95,13 @@ impl<M: Model> Query<M> {
 
     /// Go through any number of rows in order of their keys, `size` at a time.
     /// `body` may change or delete the rows it is given. The query cannot have an
-    /// order or a limit of its own.
+    /// order of its own.
     pub func each<DB: sql.SqlExecutor>(_ db: DB, size: Int = 500, _ body: ([M]) -> Result<Void, sql.SqlError>) -> Result<Void, sql.SqlError> {
         self.refuseOrder("each")?
-        let ordered = self.sorted(by: M.key()).limit(size.max(1))
+        let ordered = self.sorted(by: M.key())
         var next = ordered
         while true {
-            let batch = next.fetch(db)?
+            let batch = next.limit(size.max(1)).fetch(db)?
             guard let last = batch.last else { return .ok(()) }
             // Before `body`, which may delete it.
             let key = keyOf(last)?
@@ -112,7 +113,6 @@ impl<M: Model> Query<M> {
 
     /// Change these rows without reading them. Answers with how many.
     pub func update<DB: sql.SqlExecutor>(_ db: DB, _ changes: [Change]) -> Result<Int, sql.SqlError> {
-        self.refuseLimits("update")?
         if changes.isEmpty { return .ok(0) }
         let columns = M.columns()?
         let statement = Statement.over(db.dialect())
@@ -142,7 +142,6 @@ impl<M: Model> Query<M> {
 
     /// Delete these rows, which are all of them if nothing was filtered.
     pub func delete<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, sql.SqlError> {
-        self.refuseLimits("delete")?
         let statement = Statement.over(db.dialect())
             .add("DELETE FROM ")
             .name(self.plan.table)
@@ -150,23 +149,13 @@ impl<M: Model> Query<M> {
         return statement.execute(db).map { outcome in outcome.rowsAffected }
     }
 
-    // Leaving them out would answer another question than was asked, or change
-    // more rows.
-    func refuseLimits(_ what: String) -> Result<Void, sql.SqlError> {
-        if self.plan.limit.isSome || self.plan.offset > 0 {
-            .err(.syntax(f"{what} cannot have a limit"))
-        } else {
-            .ok(())
-        }
-    }
-
+    // Ignoring it would answer another question than was asked.
     func refuseOrder(_ what: String) -> Result<Void, sql.SqlError> {
         if !self.plan.orders.isEmpty { return .err(.syntax(f"{what} goes by key and cannot have another order")) }
-        return self.refuseLimits(what)
+        return .ok(())
     }
 
     func over<DB: sql.SqlExecutor>(_ db: DB, _ function: String, _ column: String) -> Result<sql.SqlValue, sql.SqlError> {
-        self.refuseLimits(function)?
         known(column, self.plan.table, M.columns()?)?
         return self.compute(db, function + "(" + db.dialect().quoteIdentifier(column) + ")")
     }

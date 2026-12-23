@@ -1,0 +1,53 @@
+// A query that says how many rows it may answer with.
+
+import sql
+
+/// Made by `limit` or `atMost`, and ready to be fetched. Narrow the query down
+/// and sort it before. Nothing that a limit would confuse can be done with it:
+/// counting, changing, or using it inside another query.
+pub struct Bounded<M: Model>: Equatable, Debug {
+    let query: Query<M>
+    let count: Int
+    let offset: Int = 0
+    /// Whether more than `count` rows are an error.
+    let isStrict: Bool
+}
+
+impl<M: Model> Query<M> {
+    /// The first `count` rows. Others are left out without a word.
+    pub func limit(_ count: Int) -> Bounded<M> { Bounded(query: self, count: count.max(0), isStrict: false) }
+
+    /// Every row, or an error if there are more than `count`. Use it when leaving
+    /// some out would be a mistake.
+    pub func atMost(_ count: Int) -> Bounded<M> {
+        // Few enough to add one.
+        Bounded(query: self, count: count.max(0).min(1_000_000_000_000), isStrict: true)
+    }
+}
+
+impl<M: Model> Bounded<M> {
+    /// Leave out the first `count` rows. The database still reads them, so use
+    /// `after` or `each` to go through a long table.
+    pub func skipping(_ count: Int) -> Bounded<M> { self.copy(offset: count.max(0)) }
+
+    pub func fetch<DB: sql.SqlExecutor>(_ db: DB) -> Result<[M], sql.SqlError> {
+        let result = (self.select(db.dialect())?).query(db)?
+        if self.isStrict && result.rows.count > self.count {
+            return .err(.syntax(f"atMost({self.count}) found more rows of {M.table()} than that"))
+        }
+        return readAll(result)
+    }
+
+    /// The SQL that `fetch` sends, with `?` for each value.
+    pub func text(_ dialect: sql.SqlDialect) -> Result<String, sql.SqlError> {
+        self.select(dialect).map { statement in statement.text() }
+    }
+
+    func select(_ dialect: sql.SqlDialect) -> Result<Statement, sql.SqlError> {
+        let statement = self.query.select(dialect)?
+        // One more shows whether there are too many.
+        statement.add(f" LIMIT {if self.isStrict { self.count + 1 } else { self.count }}")
+        if self.offset > 0 { statement.add(f" OFFSET {self.offset}") }
+        return .ok(statement)
+    }
+}

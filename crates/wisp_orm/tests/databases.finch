@@ -136,14 +136,14 @@ func questions<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let all = Bird.query()
         .filter("common_name", among: ["Finch", "Owl", "Wren"])
         .sorted(by: "common_name")
-    #expect(names(all.filter("weight", .less, 15.0).fetch(db)?) == "Wren")
-    #expect(names(all.filter("is_wild", false).fetch(db)?) == "Owl")
-    #expect(names(all.filter(either: [wisp_orm.Filter.on("is_wild", false), wisp_orm.Filter.on("weight", .atLeast, 15.0)]).fetch(db)?) == "Finch Owl")
-    #expect(names(all.filter(.neither([wisp_orm.Filter.on("common_name", "Owl")])).fetch(db)?) == "Finch Wren")
-    #expect(names(all.filter("common_name", .contains, "in").fetch(db)?) == "Finch" && names(all.filter("common_name", .contains, "%").fetch(db)?) == "")
+    #expect(names(all.filter("weight", .less, 15.0).fetchAll(db)?) == "Wren")
+    #expect(names(all.filter("is_wild", false).fetchAll(db)?) == "Owl")
+    #expect(names(all.filter(either: [wisp_orm.Filter.on("is_wild", false), wisp_orm.Filter.on("weight", .atLeast, 15.0)]).fetchAll(db)?) == "Finch Owl")
+    #expect(names(all.filter(.neither([wisp_orm.Filter.on("common_name", "Owl")])).fetchAll(db)?) == "Finch Wren")
+    #expect(names(all.filter("common_name", .contains, "in").fetchAll(db)?) == "Finch" && names(all.filter("common_name", .contains, "%").fetchAll(db)?) == "")
     #expect((Bird.query().filter("common_name", .contains, "\\ é").count(db)?) == 1)
-    #expect(names(all.filter(.raw("length(common_name) = ?", [.int(3)])).fetch(db)?) == "Owl")
-    #expect(names(all.skipping(1).fetch(db)?) == "Owl Wren" && names(all.limit(1).skipping(1).fetch(db)?) == "Owl")
+    #expect(names(all.filter(.raw("length(common_name) = ?", [.int(3)])).fetchAll(db)?) == "Owl")
+    #expect(names(all.atMost(3).fetch(db)?) == "Finch Owl Wren" && all.atMost(2).fetch(db).isErr && names(all.limit(1).skipping(1).fetch(db)?) == "Owl")
     let page = all.page(db, number: 2, size: 2)?
     #expect(names(page.items) == "Wren" && page.total == 3)
     #expect((all.update(db, [wisp_orm.Change.add("sightings", 2)])?) == 3 && (all.exists(db)?))
@@ -158,19 +158,19 @@ func related<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let birds = Bird.query()
         .filter("common_name", among: ["Finch", "Owl", "Wren"])
         .sorted(by: "common_name")
-        .fetch(db)?
+        .fetchAll(db)?
     _ = wisp_orm.insertAll(db, [Nest(birdId: birds[0].id, place: "oak"), Nest(birdId: birds[0].id, place: "elm"), Nest(birdId: birds[2].id, place: "ivy")])?
     let nests = wisp_orm.HasMany<Bird, Nest>.by("bird_id")
     let found = nests.load(db, for: birds)?
     #expect(birds.map { bird in found.of(bird).map { nest in nest.place }.join("+") } == ["oak+elm", "", "ivy"])
-    #expect(names(Bird.query().filter(nests.having(Nest.query().filter("place", "ivy"))).fetch(db)?) == "Wren")
+    #expect(names(Bird.query().filter(nests.having(Nest.query().filter("place", "ivy"))).fetchAll(db)?) == "Wren")
     let homeless = Bird.query()
         .filter(.neither([nests.having(Nest.query()), wisp_orm.Filter.on("weight", .less, 1.0)]))
-    #expect(names(homeless.filter("common_name", "Owl").fetch(db)?) == "Owl")
+    #expect(names(homeless.filter("common_name", "Owl").fetchAll(db)?) == "Owl")
     let owners = wisp_orm.BelongsTo<Nest, Bird>.by("bird_id").load(db, for: found.of(birds[2]))?
     #expect(owners.of(found.of(birds[2])[0]) == .some(birds[2]))
     let seen = wisp_orm.ManyToMany<Person, Bird>.through("wisp_sightings", "person_id", "bird_id")
-    let people = Person.query().fetch(db)?
+    let people = Person.query().fetchAll(db)?
     seen.attach(db, people[0], birds)?
     seen.attach(db, people[0], [birds[1]])?
     #expect(names((seen.load(db, for: people, from: Bird.query().sorted(by: "common_name", descending: true))?).of(people[0])) == "Wren Owl Finch")
@@ -212,12 +212,12 @@ func rings<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     // Both rows are in the way.
     #expect(isTaken(Ring(code: "b", bird: .some("Wren"), note: "bad").upsert(db, conflict: ["code"])))
     // A number that is taken, with a new code.
-    let ids = Ring.query().sorted(by: "code").fetch(db)?
+    let ids = Ring.query().sorted(by: "code").fetchAll(db)?
     #expect(isTaken(Ring(id: ids[0].id, code: "d", bird: nil, note: "bad").upsert(db, conflict: ["code"])))
     // No value is never the same as another.
     Ring(code: "e", bird: nil).upsert(db, conflict: ["bird"])?
     #expect(isTaken(Ring(code: "e", bird: nil, note: "bad").upsert(db, conflict: ["bird"])))
-    let left = Ring.query().sorted(by: "code").fetch(db)?
+    let left = Ring.query().sorted(by: "code").fetchAll(db)?
     #expect(left.map { ring in ring.code + ring.note } == ["anew", "b", "e"])
     #expect(left.map { ring in ring.bird ?? "-" } == ["Wren", "Owl", "-"])
     costs(db)?

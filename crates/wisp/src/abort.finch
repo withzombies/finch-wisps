@@ -106,7 +106,7 @@ impl AbortError for http.HttpError {
     func abort() -> Abort { Abort.badRequest(f"malformed request: {self}") }
 }
 
-/// So that `Bird.query().fetch(db).orAbort()?` works. What the database said is
+/// So that `Bird.query().limit(50).fetch(db).orAbort()?` works. What the database said is
 /// kept from clients, since it names tables and values.
 impl AbortError for sql.SqlError {
     func abort() -> Abort {

@@ -27,7 +27,7 @@ func main() -> Result<Void, sql.SqlError> {
 
     let wren = Bird(name: "Wren", weight: .some(9.5)).insert(db)?
     wren.copy(weight: .some(9.0)).save(db)?
-    let light = Bird.query().filter("weight", .less, 20.0).sorted(by: "name").fetch(db)?
+    let light = Bird.query().filter("weight", .less, 20.0).sorted(by: "name").limit(50).fetch(db)?
     print(f"{light.count} light birds, the first with id {wren.id}")
     return .ok(())
 }
@@ -45,13 +45,16 @@ Each method answers with a new query, so one can be shared and narrowed in sever
 | Choose among values | `.filter("id", among: ids)` |
 | Accept one of several conditions | `.filter(either: [Filter.on("wild", true), Filter.on("weight", .more, 50.0)])` |
 | Apply an optional search field | `.when(search) { query, text in query.filter("name", .contains, text) }` |
+| Read the first rows | `.limit(50).fetch(db)` |
+| Read all, or get an error if there are too many | `.atMost(1_000).fetch(db)` |
+| Read all, however many | `.fetchAll(db)` |
 | Get one page and the total | `.page(db, number: 2, size: 20)` |
 | Go on after a key, however long the table | `.after(db, lastId, limit: 50)` |
 | Work through a whole table | `.each(db, size: 500) { birds in ... }` |
 | Change rows without reading them | `.update(db, [Change.add("sightings", 1)])` |
 | Use SQL that is missing here | `.filter(.raw("length(name) > ?", [.int(3)]))` |
 
-`page`, `after`, `each`, `exists` and the sums answer with an error if the query has a limit, and `after` and `each` also if it has an order, instead of ignoring it. `.neither` finds every row for which its conditions do not hold, so a bird without a weight is among those that are not light. Comparing with null by `.less` and the like is an error.
+`fetchAll` holds every row in memory at once, so keep it for tables that stay small. `limit` and `atMost` come last: they give a `Bounded`, which can only leave out rows with `skipping` and be fetched. Counting or deleting with a limit does not compile. `after` and `each` go by key, and answer with an error if the query has another order. `.neither` finds every row for which its conditions do not hold, so a bird without a weight is among those that are not light. Comparing with null by `.less` and the like is an error.
 
 For SQL of your own, `readAll(db.query(text, params: values)?)` reads each row into a struct.
 

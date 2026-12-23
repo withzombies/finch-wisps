@@ -33,7 +33,7 @@ func club(_ test: (sqlite.SqliteDb, [Person], [Walk]) -> Result<Void, sql.SqlErr
         _ = Migrator.new([Migration.new("club", tables)]).run(db)?
         _ = insertAll(db, [Person(name: "Ada"), Person(name: "Lin"), Person(name: "Kay")])?
         _ = insertAll(db, [Walk(leaderId: .some(1), title: "Marsh"), Walk(leaderId: .some(1), title: "Coast"), Walk(leaderId: .some(2), title: "Wood"), Walk(leaderId: nil, title: "Hill")])?
-        return test(db, Person.query().sorted(by: "id").fetch(db)?, Walk.query().sorted(by: "id").fetch(db)?)
+        return test(db, Person.query().sorted(by: "id").fetchAll(db)?, Walk.query().sorted(by: "id").fetchAll(db)?)
     }
     #expect(done == .ok(()))
 }
@@ -48,10 +48,9 @@ func oneToMany() {
         #expect(people.map { person in titles(found.of(person)) } == ["Marsh Coast", "Wood", ""])
         let some = led().load(db, for: people, from: Walk.query().filter("title", .contains, "o").sorted(by: "title"))?
         #expect(people.map { person in titles(some.of(person)) } == ["Coast", "Wood", ""])
-        #expect(titles((led().query(for: people[0])?).sorted(by: "title").fetch(db)?) == "Coast Marsh")
+        #expect(titles((led().query(for: people[0])?).sorted(by: "title").fetchAll(db)?) == "Coast Marsh")
         let owners = leader().load(db, for: walks)?
         #expect(walks.map { walk in owners.of(walk)?.name ?? "nobody" } == ["Ada", "Ada", "Lin", "nobody"])
-        #expect(led().load(db, for: people, from: Walk.query().limit(1)).isErr)
         return .ok(())
     }
 }
@@ -60,14 +59,14 @@ func oneToMany() {
 func findingByWhatIsRelated() {
     club { db, _, _ in
         let leaders = Person.query().filter(led().having(Walk.query().filter("title", "Wood")))
-        #expect(called(leaders.fetch(db)?) == "Lin")
-        #expect(titles(Walk.query().filter(leader().among(Person.query().filter("name", "Ada"))).sorted(by: "id").fetch(db)?) == "Marsh Coast")
-        #expect(called(Person.query().filter(.neither([led().having(Walk.query().filter(.compare("leader_id", .differs, .nullValue)))])).fetch(db)?) == "Kay")
+        #expect(called(leaders.fetchAll(db)?) == "Lin")
+        #expect(titles(Walk.query().filter(leader().among(Person.query().filter("name", "Ada"))).sorted(by: "id").fetchAll(db)?) == "Marsh Coast")
+        #expect(called(Person.query().filter(.neither([led().having(Walk.query().filter(.compare("leader_id", .differs, .nullValue)))])).fetchAll(db)?) == "Kay")
         // One walk has no leader, which says nothing about Kay.
-        #expect(called(Person.query().filter(.neither([led().having(Walk.query())])).fetch(db)?) == "Kay")
+        #expect(called(Person.query().filter(.neither([led().having(Walk.query())])).fetchAll(db)?) == "Kay")
         let notAda = Walk.query()
             .filter(.neither([leader().among(Person.query().filter("name", "Ada"))]))
-        #expect(titles(notAda.sorted(by: "id").fetch(db)?) == "Wood Hill")
+        #expect(titles(notAda.sorted(by: "id").fetchAll(db)?) == "Wood Hill")
         return .ok(())
     }
 }
@@ -95,9 +94,9 @@ func manyToMany() {
 func longListsAreLoadedInBatches() {
     club { db, _, _ in
         _ = insertAll(db, crowd(1200))?
-        let all = Person.query().fetch(db)?
+        let all = Person.query().fetchAll(db)?
         guests().attach(db, Walk(id: 1, leaderId: nil, title: ""), all)?
-        let walk = Walk.query().fetch(db)?
+        let walk = Walk.query().fetchAll(db)?
         #expect((guests().load(db, for: walk)?).of(walk[0]) == all)
         #expect((guests().reversed().load(db, for: all)?).of(all[1199]).count == 1)
         return .ok(())

@@ -36,7 +36,7 @@ func whatManyRecordsCost(_ count: Int, _ batches: Int, _ rounds: Int) {
         _ = Person.query().delete(db)?
         #expect(sent(db) { db in insertAll(db, crowd(count)).map { _ in () } } == batches)
         #expect(sent(db) { db in Person.query().each(db) { _ in .ok(()) } } == rounds)
-        let people = Person.query().fetch(db)?
+        let people = Person.query().fetchAll(db)?
         let led = people.map { person in Walk(leaderId: .some(person.id), title: "") }
         #expect(sent(db) { db in HasMany<Person, Walk>.by("leader_id").load(db, for: people).map { _ in () } } == batches)
         #expect(sent(db) { db in leader().load(db, for: led).map { _ in () } } == batches)

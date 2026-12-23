@@ -2,13 +2,13 @@
 
 - Package: `wisp_orm`
 - Date: 2026-12-22
-- Status: proposed, nothing of it is built
+- Status: steps 1 to 3 are built, and part of step 4. See the plan at the end
 
 ## Summary
 
 The next version of `wisp_orm` changes five things.
 
-1. **A query has a number before it can be fetched.** `Query` has no `fetch`. `.limit(50)` and `.atMost(1_000)` give a `Bounded`, which has. A `Cursor` says where a list goes on, in any order.
+1. **A query says how much it reads.** `.limit(50)` and `.atMost(1_000)` give a `Bounded`, which has `fetch`. To read everything, write `fetchAll`. A `Cursor` says where a list goes on, in any order.
 2. **Columns are typed values.** `Bird.weight().below(20.0)` replaces `"weight", .less, 20.0`. The compiler refuses a wrong name, a wrong type and a column of another model.
 3. **Keys may have several columns**, and an upsert may keep the row that is there: `keep: .greatest(stamp, node)`.
 4. **One struct is the row, the value and, where that is safe, the reply.** `only<BirdLine>()` reads fewer columns, `Sql<Member>` reads hand-written SQL, `Input<Bird>` takes what a client may set, and a secret column is not part of the model, so it cannot become JSON. No case needs a mapping written by hand.
@@ -100,11 +100,13 @@ let all = light.atMost(1_000).fetch(db)?   // all, or an error if there are more
 light.each(db, size: 500) { birds in ... }?   // any number, in batches
 ```
 
-`limit` cuts and `atMost` refuses. Choose `atMost` when leaving rows out would be a mistake. Without either there is no `fetch`:
+`limit` cuts and `atMost` refuses. Choose `atMost` when leaving rows out would be a mistake. Without either there is no `fetch`, only `fetchAll`, which reads every row:
 
 ```text
 error[E0358]: type `Query<Bird>` has no method `fetch(_:)`
 ```
+
+An earlier version of this proposal had no way to read everything. That was too strict: many tables stay small. The name says what it does, and is easy to find in review.
 
 A `Bounded` in turn has no `update`, `delete`, `each`, `count` or `selecting`. Today those are runtime errors, or are silently wrong.
 
@@ -313,7 +315,7 @@ impl<M: Model, Row: Decode> Bounded<M, Row> {
 }
 ```
 
-`atMost(n)` sends `LIMIT n + 1` and answers `.unexpectedRowCount` if it gets that many. It never holds more than `n + 1` rows.
+`atMost(n)` sends `LIMIT n + 1` and answers with an error if it gets that many. It is a `.syntax` that names the table and the number, since the text of `.unexpectedRowCount` is "expected exactly one row". It never holds more than `n + 1` rows.
 
 `only` lists the fields of `Other` the way models are listed today. One that is no column of `M` gives `.columnNotFound("birds.nmae")` before anything is sent. A field of `Other` that is a required enum cannot be listed (`cells.finch:187`), and the error says to give it a default.
 
@@ -513,7 +515,7 @@ This table is the contract. A test with `Meter` holds each line. `n` is the numb
 - No property or method of a record sends anything. Only functions that take a database do.
 - No statement of the package joins two to-many relations, so results never multiply.
 - Work in memory is linear in the rows held plus the records given. A dictionary, never a search, matches children to parents.
-- Every function that answers with a list of rows was given a number by the caller.
+- Every function that answers with a list of rows was given a number by the caller, except `fetchAll`.
 
 **Not promised**
 
@@ -536,7 +538,7 @@ The version becomes 0.2.0. Most changes are compile errors, which is the intent.
 | --- | --- |
 | `key()` is required | Every model: `Entry` and `Beat` in `wisp_queue`, `Sighting` in the starter |
 | Strings become columns | Every filter, order and change. In `wisp_queue` that is `queue.finch` and `timetable.finch` |
-| `fetch` needs a bound | `wisp_queue` and the starter already call `limit` before every `fetch`, so nothing |
+| `fetch` without a bound becomes `fetchAll`, and `limit` comes after filters and orders | `wisp_queue` and the starter already call `limit` last before every `fetch`, so nothing |
 | `conflict: ["name"]` becomes a `Key` | `queue.finch:66`, `timetable.finch:69` |
 | `load` needs `atMost` | Only tests |
 | **Silent:** `neither` and `differs` now find rows with null | Only tests use them |
@@ -664,7 +666,7 @@ Where a claim comes from a page I read, it is linked. The last paragraph lists w
 
 ## Unresolved questions
 
-1. **Is a required bound right?** It is the change people will notice most. The alternative is a `fetchAll` that is easy to search for. I recommend the bound.
+1. **Is a required bound right?** Settled: no. There is `fetchAll`.
 2. **Should strings stay beside typed columns?** I recommend removing them. Two ways to write a filter are not thin.
 3. **Is 10,000 the right end for `page`**, and should it be possible to set it?
 4. **Should `Input` be here or in a package of its own?** It is the only part about clients rather than databases. It needs `Column` and the reader of rows, so I put it here.
@@ -688,7 +690,7 @@ Each step can be merged alone, with everything passing. The first two are worth 
 | 1 (done) | **Fix what is wrong today**, without new API: `set` through a dictionary and only new pairs, `insertAll` in two groups, nulls in `having` and `neither`, errors for a limit or order that `each`, `after`, `exists` and `sum` would ignore | A test for each row of the table above. `set` with 20,000 pairs, counted with `MockSqlDb` |
 | 2 (done) | **Guard `upsert` on MySQL** against other unique indexes | `tests/databases.finch`: a table with two unique indexes. It failed before |
 | 3 (done) | **`Meter`**, and the table of costs as tests | Each line of the table that exists already, for 0, 1, 500 and 501 records. The others come with their steps |
-| 4 | **`Bounded`**: `limit`, `atMost`, `only`. `Cursor` and `part`. Remove `Query.fetch`. End of `page` and `skipping`. `everyRow` | Existing tests, changed. A `compile_fail` example in the README for `fetch` without a bound. `only` with a wrong name sends nothing |
+| 4 (`limit`, `atMost` and `fetchAll` are done) | **`Bounded`**: `limit`, `atMost`, `only`. `Cursor` and `part`. `Query.fetch` becomes `fetchAll`. End of `page` and `skipping`. `everyRow` | Existing tests, changed. A `compile_fail` example in the README for `fetch` without a bound. `only` with a wrong name sends nothing |
 | 5 | **`Sql<Row>`** | A join and a `UNION ALL` on all three databases, its own `LIMIT`, no rows with a wrong column |
 | 6 | **`Key`, `Id` and typed columns**, first beside the strings. Then move `wisp_queue` and the starter, then remove the strings | Every existing test in its new form. A wrong name and a wrong kind send nothing. Tests of `wisp_queue` on all three databases |
 | 7 | **`keep`, `upsertAll`, `raised`, `lowered`, `Change.sql`** | Older, tied, equal and newer rows in both directions. Four tasks that write one row at once, 1,000 times. Two equal keys in one list |

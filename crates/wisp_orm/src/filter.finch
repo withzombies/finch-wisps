@@ -97,9 +97,6 @@ func write(_ filter: Filter, to statement: Statement, _ table: String, _ columns
         case let .within(column, selection) => {
             known(column, table, columns)?
             known(selection.column, selection.plan.table, selection.columns)?
-            if selection.plan.limit.isSome || selection.plan.offset > 0 {
-                return .err(.syntax("a selection cannot have a limit, because MySQL refuses it"))
-            }
             statement.name(table)
                 .add(".")
                 .name(column)

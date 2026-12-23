@@ -86,16 +86,16 @@ func anUpsertKeepsTheKey() {
 func filtersCombine() {
     aviary { db in
         let all = Bird.query().sorted(by: "common_name")
-        #expect(names(all.filter("weight", .less, 15.0).fetch(db)?) == "Wren")
-        #expect(names(all.filter("weight", .atMost, 15.0).fetch(db)?) == "Finch Wren")
-        #expect(names(all.filter(.compare("weight", .equals, .nullValue)).fetch(db)?) == "Owl")
-        #expect(names(all.filter(.compare("weight", .differs, .nullValue)).fetch(db)?) == "Finch Wren")
-        #expect(names(all.filter("common_name", among: ["Owl", "Wren", "Emu"]).fetch(db)?) == "Owl Wren")
-        #expect(names(all.filter("id", among: [1].filter { n in n > 1 }).fetch(db)?) == "")
-        #expect(names(all.filter(either: [Filter.on("is_wild", false), Filter.on("weight", .more, 10.0)]).fetch(db)?) == "Finch Owl")
-        #expect(names(all.filter(.neither([Filter.on("id", 1), Filter.on("id", 2)])).fetch(db)?) == "Owl")
-        #expect(names(all.filter(.raw("length(common_name) = ?", [.int(3)])).filter("is_wild", false).fetch(db)?) == "Owl")
-        #expect(names(all.filter("id", within: all.filter("is_wild", true).selecting("id")).fetch(db)?) == "Finch Wren")
+        #expect(names(all.filter("weight", .less, 15.0).fetchAll(db)?) == "Wren")
+        #expect(names(all.filter("weight", .atMost, 15.0).fetchAll(db)?) == "Finch Wren")
+        #expect(names(all.filter(.compare("weight", .equals, .nullValue)).fetchAll(db)?) == "Owl")
+        #expect(names(all.filter(.compare("weight", .differs, .nullValue)).fetchAll(db)?) == "Finch Wren")
+        #expect(names(all.filter("common_name", among: ["Owl", "Wren", "Emu"]).fetchAll(db)?) == "Owl Wren")
+        #expect(names(all.filter("id", among: [1].filter { n in n > 1 }).fetchAll(db)?) == "")
+        #expect(names(all.filter(either: [Filter.on("is_wild", false), Filter.on("weight", .more, 10.0)]).fetchAll(db)?) == "Finch Owl")
+        #expect(names(all.filter(.neither([Filter.on("id", 1), Filter.on("id", 2)])).fetchAll(db)?) == "Owl")
+        #expect(names(all.filter(.raw("length(common_name) = ?", [.int(3)])).filter("is_wild", false).fetchAll(db)?) == "Owl")
+        #expect(names(all.filter("id", within: all.filter("is_wild", true).selecting("id")).fetchAll(db)?) == "Finch Wren")
         #expect((all.filter(either: []).count(db)?) == 0 && (all.filter(.every([])).count(db)?) == 3 && (all.filter(.neither([])).count(db)?) == 3)
         return .ok(())
     }
@@ -109,12 +109,12 @@ func searchedTextMeansItself() {
             Bird.query()
                 .filter("common_name", comparison, text)
                 .sorted(by: "id")
-                .fetch(db).map { birds in names(birds) }
+                .fetchAll(db).map { birds in names(birds) }
         }
         #expect(found(.contains, "0%") == .ok("100% wild!") && found(.contains, "_") == .ok("") && found(.endsWith, "d!") == .ok("100% wild!"))
         #expect(found(.startsWith, "%") == .ok("") && found(.startsWith, "Fi") == .ok("Finch"))
         #expect(found(.equals, "' OR 1=1 --") == .ok(""))
-        #expect(Bird.query().filter("common_name", .contains, 3).fetch(db).isErr)
+        #expect(Bird.query().filter("common_name", .contains, 3).fetchAll(db).isErr)
         return .ok(())
     }
 }
@@ -126,7 +126,7 @@ func aNameThatIsNoColumnIsAnError() {
         #expect(Bird.query().filter("nmae", "x").count(db) == wrong)
         #expect(Bird.query().filter(either: [.neither([Filter.on("nmae", 1)])]).delete(db) == wrong)
         #expect(Bird.query().update(db, [Change.set("nmae", 1)]) == wrong)
-        #expect(Bird.query().sorted(by: "nmae").fetch(db).isErr && Bird.query().sum(db, "nmae").isErr)
+        #expect(Bird.query().sorted(by: "nmae").fetchAll(db).isErr && Bird.query().sum(db, "nmae").isErr)
         #expect(Bird.query().filter("id", within: Bird.query().selecting("nmae")).count(db) == wrong)
         #expect((Bird.query().count(db)?) == 3)
         return .ok(())
@@ -139,7 +139,6 @@ func changesInPlace() {
         #expect((Bird.query().filter("is_wild", true).update(db, [Change.add("weight", 1.0), Change.set("songs", "[\"new\"]")])?) == 2)
         #expect((Bird.query().sum(db, "weight")?) == .float(26.0) && (Bird.query().most(db, "id")?) == .int(3))
         #expect((Bird.find(db, 1)?)?.songs == .some(["new"]))
-        #expect(Bird.query().limit(1).delete(db).isErr && Bird.query().skipping(1).update(db, [Change.set("id", 9)]).isErr)
         #expect((Bird.query().filter("weight", .more, 0.0).delete(db)?) == 2 && (Bird.query().exists(db)?))
         return .ok(())
     }
@@ -164,7 +163,7 @@ func pagesCoverEveryRowOnce() {
         #expect(number == 13 && seen.count == 1233)
         #expect((Bird.query().page(db, number: 0, size: 0)?).items.count == 1)
         #expect((Bird.query().page(db, number: 9_223_372_036_854_775_807)?).items.isEmpty)
-        #expect((Bird.query().skipping(1230).fetch(db)?).count == 3)
+        #expect((Bird.query().limit(100).skipping(1230).fetch(db)?).count == 3)
         #expect((Bird.query().filter("is_wild", true).after(db, 2, limit: 2)?).map { bird in bird.id } == [4, 5])
         return .ok(())
     }
@@ -206,11 +205,13 @@ func eachDatabaseGetsItsOwnWords() {
     let query = Bird.query()
         .filter("id", 7)
         .sorted(by: "id", descending: true)
-        .skipping(5)
     let columns = #""id", "common_name", "is_wild", "weight", "songs", "plumage""#
-    #expect(query.text(.postgres) == .ok("SELECT " + columns + #" FROM "birds" WHERE "birds"."id" = ? ORDER BY "birds"."id" DESC OFFSET 5"#))
+    let all = "SELECT " + columns + #" FROM "birds" WHERE "birds"."id" = ? ORDER BY "birds"."id" DESC"#
+    #expect(query.text(.postgres) == .ok(all))
+    #expect(query.limit(9).skipping(5).text(.postgres) == .ok(all + " LIMIT 9 OFFSET 5"))
+    #expect(query.atMost(9).text(.postgres) == .ok(all + " LIMIT 10"))
     let quoted = columns.replacing("\"", with: "`")
-    #expect(query.text(.mysql) == .ok(f"SELECT {quoted} FROM `birds` WHERE `birds`.`id` = ? ORDER BY `birds`.`id` DESC LIMIT 9223372036854775807 OFFSET 5"))
+    #expect(query.text(.mysql) == .ok(f"SELECT {quoted} FROM `birds` WHERE `birds`.`id` = ? ORDER BY `birds`.`id` DESC"))
 }
 
 @Test
@@ -226,13 +227,9 @@ func postgresAndMySqlInserts() {
 }
 
 @Test
-func aLimitOrOrderIsNeverDropped() {
+func anOrderIsNeverDropped() {
     aviary { db in
         let nothing = { (_: [Bird]) -> Result<Void, sql.SqlError> in .ok(()) }
-        for query in [Bird.query().limit(1), Bird.query().skipping(1)] {
-            #expect(query.each(db, nothing).isErr && query.after(db, 0, limit: 5).isErr && query.page(db, number: 1).isErr)
-            #expect(query.exists(db).isErr && query.sum(db, "id").isErr && query.least(db, "id").isErr && query.most(db, "id").isErr)
-        }
         let sorted = Bird.query().sorted(by: "common_name")
         #expect(sorted.each(db, nothing).isErr && sorted.after(db, 0, limit: 5).isErr && (sorted.exists(db)?))
         return .ok(())
@@ -243,11 +240,11 @@ func aLimitOrOrderIsNeverDropped() {
 func whatHasNoValueIsNotHidden() {
     aviary { db in
         // Owl has no weight, so it is not a light bird.
-        #expect(names(Bird.query().filter(.neither([Filter.on("weight", .less, 10.0)])).sorted(by: "id").fetch(db)?) == "Finch Owl")
+        #expect(names(Bird.query().filter(.neither([Filter.on("weight", .less, 10.0)])).sorted(by: "id").fetchAll(db)?) == "Finch Owl")
         for comparison in [Comparison.less, .atMost, .more, .atLeast] {
-            #expect(Bird.query().filter("weight", comparison, sql.SqlValue.nullValue).fetch(db).isErr)
+            #expect(Bird.query().filter("weight", comparison, sql.SqlValue.nullValue).fetchAll(db).isErr)
         }
-        #expect(names(Bird.query().filter("weight", sql.SqlValue.nullValue).fetch(db)?) == "Owl")
+        #expect(names(Bird.query().filter("weight", sql.SqlValue.nullValue).fetchAll(db)?) == "Owl")
         return .ok(())
     }
 }
@@ -299,4 +296,18 @@ func mySqlSaysWhenAnotherIndexWasInTheWay() {
         case .err(.constraint(_)) => true
         case _ => false
     })
+}
+
+// `limit` leaves rows out, `atMost` never does.
+@Test
+func tooManyRowsAreCutOrRefused() {
+    aviary { db in
+        let all = Bird.query().sorted(by: "id")
+        #expect(names(all.limit(2).fetch(db)?) == "Finch Wren" && names(all.limit(2).skipping(2).fetch(db)?) == "Owl")
+        #expect(names(all.atMost(3).fetch(db)?) == "Finch Wren Owl" && names(all.atMost(2).skipping(1).fetch(db)?) == "Wren Owl")
+        #expect(all.atMost(2).fetch(db) == .err(.syntax("atMost(2) found more rows of birds than that")))
+        #expect((all.limit(-1).fetch(db)?).isEmpty && all.atMost(-1).fetch(db).isErr)
+        #expect((all.atMost(9_223_372_036_854_775_807).fetch(db)?).count == 3)
+        return .ok(())
+    }
 }

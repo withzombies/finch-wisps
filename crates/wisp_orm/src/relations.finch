@@ -39,13 +39,12 @@ impl<One: Model, Many: Model> HasMany<One, Many> {
         self.load(db, for: ones, from: Query<Many>.all())
     }
 
-    /// Only those that `query` finds too, in its order. It cannot have a limit.
+    /// Only those that `query` finds too, in its order.
     pub func load<DB: sql.SqlExecutor>(_ db: DB, for ones: [One], from query: Query<Many>) -> Result<Related<One, Many>, sql.SqlError> {
-        query.refuseLimits("loading related records")?
         var byKey: [String: [Many]] = [:]
         let picker = Picker(column: self.foreignKey)
         for keys in inBatches(distinct(keysOf(ones)?)) {
-            for each in query.settled().filter(.among(self.foreignKey, keys)).fetch(db)? {
+            for each in query.settled().filter(.among(self.foreignKey, keys)).fetchAll(db)? {
                 let key = (value(by: picker, in: each)?).description()
                 byKey[key] = (byKey[key] ?? []).appending(each)
             }
@@ -83,7 +82,7 @@ impl<Many: Model, One: Model> BelongsTo<Many, One> {
         var byKey: [String: One] = [:]
         let picker = Picker(column: One.key())
         for some in inBatches(keys) {
-            for one in Query<One>.all().filter(.among(One.key(), some)).fetch(db)? {
+            for one in Query<One>.all().filter(.among(One.key(), some)).fetchAll(db)? {
                 byKey[(value(by: picker, in: one)?).description()] = one
             }
         }
@@ -115,9 +114,8 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
         self.load(db, for: lefts, from: Query<Right>.all())
     }
 
-    /// Only those that `query` finds too, in its order. It cannot have a limit.
+    /// Only those that `query` finds too, in its order.
     pub func load<DB: sql.SqlExecutor>(_ db: DB, for lefts: [Left], from query: Query<Right>) -> Result<Related<Left, Right>, sql.SqlError> {
-        query.refuseLimits("loading related records")?
         var byKey: [String: [Right]] = [:]
         let picker = Picker(column: Right.key())
         // One query for all the pairs of a record, so that its own come in order.
@@ -129,7 +127,7 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
             }
             let paired = Plan(table: self.table, filters: [.among(self.left, keys)])
             let chosen = Selection(column: self.right, plan: paired, columns: [self.left, self.right])
-            for right in query.settled().filter(Right.key(), within: chosen).fetch(db)? {
+            for right in query.settled().filter(Right.key(), within: chosen).fetchAll(db)? {
                 for left in holders[(value(by: picker, in: right)?).description()] ?? [] {
                     byKey[left] = (byKey[left] ?? []).appending(right)
                 }
