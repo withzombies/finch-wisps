@@ -1,0 +1,98 @@
+import json
+import sql
+
+// Goes through `query` in parts, as a client would, and compares with all of it.
+func walk<DB: sql.SqlExecutor>(_ db: DB, _ query: Query<Bird>, _ size: Int) -> Result<Bool, sql.SqlError> {
+    var found: [Bird] = []
+    var sent: String? = nil
+    while true {
+        guard let cursor = query.cursor(sent).ok() else { return .ok(false) }
+        let part = query.part(db, after: cursor, size: size)?
+        found = found.appending(contentsOf: part.items)
+        guard let next = part.next else { break }
+        if part.items.count != size { return .ok(false) }
+        sent = .some(next.text())
+    }
+    return .ok(found == (query.settled().fetchAll(db)?))
+}
+
+// Many are equal in every way but the key, and some have no weight.
+func crowded(_ count: Int) -> [Bird] {
+    var birds: [Bird] = []
+    for n in 0..<count {
+        let weight: Float64? = if n % 5 == 0 { nil } else { .some(Float64(n % 3) / 3.0) }
+        birds = birds.appending(Bird(commonName: f"b{(n * 7) % count}", isWild: n % 2 == 0, weight: weight))
+    }
+    return birds
+}
+
+@Test
+func partsAreTheWholeListInAnyOrder() {
+    aviary { db in
+        _ = insertAll(db, crowded(60))?
+        for first in [false, true] {
+            for second in [false, true] {
+                let byWeight = Bird.query().sorted(by: "weight", descending: first)
+                let mixed = byWeight.sorted(by: "is_wild", descending: second)
+                for size in [1, 2, 7, 62, 63, 64] {
+                    #expect((walk(db, byWeight, size)?) && (walk(db, mixed, size)?))
+                    #expect((walk(db, mixed.sorted(by: "id", descending: true), size)?))
+                }
+                #expect((walk(db, Bird.query().sorted(by: "common_name", descending: first), 10)?))
+                #expect((walk(db, mixed.filter(either: [Filter.on("id", .less, 20), Filter.on("is_wild", true)]), 4)?))
+            }
+        }
+        #expect((walk(db, Bird.query(), 10)?) && (walk(db, Bird.query().filter("id", 99_999), 10)?))
+        return .ok(())
+    }
+}
+
+@Test
+func whatChangesMeanwhileMovesNothing() {
+    aviary { db in
+        let byName = Bird.query().sorted(by: "common_name")
+        let first = byName.part(db, after: nil, size: 2)?
+        #expect(names(first.items) == "Finch Owl")
+        // One before the place, and the very row that the cursor stands on.
+        _ = Bird(commonName: "Emu").insert(db)?
+        _ = first.items[1].delete(db)?
+        let second = byName.part(db, after: first.next, size: 2)?
+        #expect(names(second.items) == "Wren" && second.next.isNone)
+        return .ok(())
+    }
+}
+
+@Test
+func onlyACursorOfThisListIsTaken() {
+    aviary { db in
+        let byName = Bird.query().sorted(by: "common_name")
+        guard let next = (byName.part(db, after: nil, size: 1)?).next else { return .err(.unexpectedRowCount(0)) }
+        #expect(byName.cursor(nil) == .ok(nil) && byName.cursor(.some(next.text())) == .ok(.some(next)))
+        let others = [Bird.query(), Bird.query().sorted(by: "common_name", descending: true), byName.sorted(by: "weight")]
+        for other in others {
+            #expect(other.cursor(.some(next.text())).isErr && other.part(db, after: .some(next)).isErr)
+        }
+        for text in ["", "x", "%%%", "bm8", next.text() + "A", next.text().dropLast(1)] {
+            #expect(byName.cursor(.some(text)).isErr)
+        }
+        let plan = byName.settled().plan
+        #expect(byName.cursor(seal([.text("a"), .nullValue], plan).ok()).isErr && byName.cursor(seal([.text("a")], plan).ok()).isErr)
+        // Values are only ever values.
+        let hostile = byName.cursor(seal([.text("' OR 1=1 --"), .int(0)], plan).ok()).unwrapOr(nil)
+        #expect(hostile.isSome && names((byName.part(db, after: hostile)?).items) == "Finch Owl Wren")
+        #expect(Bird.query().sorted(by: "nmae").part(db, after: nil).isErr)
+        return .ok(())
+    }
+}
+
+@Test
+func aPartIsJson() {
+    club { db, _, _ in
+        let part = Person.query().part(db, after: nil, size: 2)?
+        let text = part.next?.text() ?? ""
+        #expect(json.encode(part) == .ok(#"{"items":[{"id":1,"name":"Ada"},{"id":2,"name":"Lin"}],"next":""# + text + #""}"#))
+        let last = Person.query().part(db, after: part.next)?
+        #expect(json.encode(last) == .ok(#"{"items":[{"id":3,"name":"Kay"}],"next":null}"#))
+        return .ok(())
+    }
+}

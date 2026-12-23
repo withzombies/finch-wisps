@@ -49,6 +49,7 @@ Each method answers with a new query, so one can be shared and narrowed in sever
 | Read all, or get an error if there are too many | `.atMost(1_000).fetch(db)` |
 | Read all, however many | `.fetchAll(db)` |
 | Get one page and the total | `.page(db, number: 2, size: 20)` |
+| Go on where a list stopped, in any order | `.part(db, after: cursor, size: 50)` |
 | Go on after a key, however long the table | `.after(db, lastId, limit: 50)` |
 | Work through a whole table | `.each(db, size: 500) { birds in ... }` |
 | Change rows without reading them | `.update(db, [Change.add("sightings", 1)])` |
@@ -60,6 +61,23 @@ Each method answers with a new query, so one can be shared and narrowed in sever
 For SQL of your own, `readAll(db.query(text, params: values)?)` reads each row into a struct.
 
 Values are always sent apart from the SQL. A column that the model does not have is an error, so a sort order from a client cannot do harm. Only the text of `.raw` is taken as it is.
+
+## Lists that go on
+
+`page` counts every row, and the database reads all the pages before the one you ask for. `part` does neither, so it suits long lists and endless scrolling:
+
+```finch,ignore
+let birds = Bird.query().sorted(by: "name")
+let from = birds.cursor(req.query("after")).mapError { e in Abort.badRequest(f"{e}") }?
+let part = birds.part(db, after: from, size: 50).orAbort()?
+return wisp.json(part)      // {"items": [...], "next": "eyJv..."}
+```
+
+`next` is a text that the client sends back as it is, and null at the end. `cursor` refuses a text that is damaged or belongs to another order. Rows that are added or deleted meanwhile do not move the others. The order may mix directions and have columns that can be null.
+
+- Make an index on the columns of the order, in the same directions, with the key last. Without it, each part sorts every row.
+- A cursor holds the sorted values of one row, and anyone can read them. So do not sort by something secret.
+- It is no permission either. Give the query the same filters each time.
 
 ## Relations
 

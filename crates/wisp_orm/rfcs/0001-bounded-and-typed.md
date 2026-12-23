@@ -2,7 +2,7 @@
 
 - Package: `wisp_orm`
 - Date: 2026-12-22
-- Status: steps 1 to 3 are built, and part of step 4. See the plan at the end
+- Status: steps 1 to 3 are built, and most of step 4. See the plan at the end
 
 ## Summary
 
@@ -113,14 +113,13 @@ A `Bounded` in turn has no `update`, `delete`, `each`, `count` or `selecting`. T
 ### Going on where a list stopped
 
 ```finch,ignore
-let birds = Bird.query().sorted(by: Bird.commonName().descending()).limit(50)
-let first = birds.part(db)?                       // first.rows, first.next
-let second = birds.part(db, after: first.next)?   // nil starts at the beginning
+let birds = Bird.query().sorted(by: Bird.commonName().descending())
+let first = birds.part(db, after: nil, size: 50)?          // first.items, first.next
+let second = birds.part(db, after: first.next, size: 50)?
 
 // In a handler
-let from = req.query("after").map { text in wisp_orm.Cursor<Bird>.parse(text) }
-let part = birds.part(db, after: from).orAbort()?
-return wisp.json(BirdList(birds: part.rows, next: part.next?.text()))
+let from = birds.cursor(req.query("after")).mapError { e in Abort.badRequest(f"{e}") }?
+return wisp.json(birds.part(db, after: from, size: 50).orAbort()?)
 ```
 
 `next` is nil at the end. The cursor is a short text, so it can go to a browser and come back. Nothing stays open in between. Rows that are added or deleted meanwhile do not shift the rest, and page 1,000 costs what page 1 does.
@@ -324,23 +323,23 @@ impl<M: Model, Row: Decode> Bounded<M, Row> {
 ### Going through many rows
 
 - `each(db, size:)` goes by key, `size` at a time, on a `Query` that has no order. An order is an error, since it would be ignored.
-- `part(db, after:)` on a `Bounded` made with `limit` gives a `Part<M, Row>` with `rows` and `next: Cursor<M>?`. It is the only way to go on. See below.
+- `part(db, after:, size:)` on a `Query` gives a `Part<M>` with `items` and `next: Cursor<M>?`. It is the way to go on in any order. See below.
 - `page(db, number:, size:)` stays, since people want page numbers. It is an error if it would skip more than 10,000 rows, and so is `skipping`. The error names `part`. Elasticsearch draws its line at the same number.
 
 ### Cursors
 
 ```finch,ignore
-pub struct Cursor<M>: Equatable, Debug { let token: String }   // parse(_:) and text()
-pub struct Part<M, Row> { pub let rows: [Row]; pub let next: Cursor<M>? }
+pub struct Cursor<M: Model>: Equatable, Debug { let token: String }   // text(), and a text in JSON
+pub struct Part<M: Model>: Encode { pub let items: [M]; pub let next: Cursor<M>? }
 ```
 
-- **It holds** the sort columns with their directions, and the values of the last row, as base64url of JSON. The key is added to every order, so no two rows are tied and none is skipped or sent twice.
-- **A cursor of another model does not compile.** One for another order, or text that is no cursor, is an error before anything is sent.
-- **An order by an `OptionalColumn` is refused by `part`**, since databases put nulls in different places. Sorting by it with `fetch` is fine.
-- **`part` reads `limit + 1` rows**, to know whether there is a next one. With `only`, sort columns that `Row` lacks are read as well and dropped.
+- **It holds** the values of the last row that the list is sorted by, as base64url of JSON, and a digest of the table and the order. The names themselves are not in it. The key is added to every order, so no two rows are tied and none is skipped or sent twice.
+- **A cursor of another model does not compile.** For a text from a client, `query.cursor(text)` answers with a `BadCursor` if it is damaged or belongs to another order. That is the client's mistake and not the database's, so it is an error of its own.
+- **Columns that may be null are allowed.** PostgreSQL sorts null as the greatest value and the others as the least, so the branches below depend on the database. A column that may be null gets one more branch. An earlier version of this proposal refused such columns.
+- **`part` reads `size + 1` rows**, to know whether there is a next one.
 - **It is not secret, and not a permission.** Anyone can decode it, so do not sort by what the reader may not see. Anyone can make one, but its values are only parameters, and the filters of the query still apply. The caller has to give the same filters again.
-- `skipping` and `atMost` cannot be used with `part`. A row whose sort value changes between two parts can be seen twice or missed, as with any method that keeps nothing open.
-- `each` uses the same statements, by key only, because `body` may change what another order would sort by.
+- It belongs to `Query` and not to `Bounded`, as `page` does, so `skipping` and `atMost` cannot be mixed with it. A row whose sort value changes between two parts can be seen twice or missed, as with any method that keeps nothing open.
+- `each` goes by key only, because `body` may change what another order would sort by.
 
 **The usual condition is a trap.** `weight <= ? AND (weight < ? OR (name > ? ...))` is right, but an index only finds the start of the rows with that weight. The database then reads all rows of that weight again for each part. With many ties, going through the list is quadratic. So there is one short branch for each sort column, and an index finds the start of each:
 
@@ -360,6 +359,8 @@ This is one text for all three databases, and directions may be mixed. Measured 
 | Rows read for 4, of 20,003: PostgreSQL 17 | 1,719 | 9 |
 | The same, reads of the index: MySQL 8.4 | 1,719 | 12 |
 | All of 10,000 / 20,000 / 40,000 rows, 50 at a time: SQLite | 7 / 27 / 83 ms | 7 / 14 / 26 ms |
+
+As built, all of 10,000 / 20,000 / 40,000 rows, 50 at a time, with four different weights and a fifth without one: SQLite 31 / 57 / 113 ms, PostgreSQL 17 163 / 327 / 645 ms, MySQL 8.4 190 / 409 / 846 ms.
 
 Without an index that begins with the sort columns, each part still sorts every matching row. The library cannot see that, so the documentation of `part` names the index to make. To read all of something in such an order, use `each` and sort in memory, or `atMost`. A loop over `part` would sort everything again each time.
 
@@ -498,7 +499,7 @@ This table is the contract. A test with `Meter` holds each line. `n` is the numb
 | `limit(k).fetch` | 1 | k |
 | `atMost(k).fetch`, `Sql.fetch` | 1 | k + 1 |
 | `page` | 2 | size |
-| `part` | 1 | limit + 1 |
+| `part` | 1 | size + 1 |
 | `each`, for N rows found | N / size, rounded down, + 1 | size |
 | `insert`, `delete`, `update` | 1 | 1 or 0 |
 | `save` | 1, or 2 when the database reports no change | 0 |
@@ -690,7 +691,7 @@ Each step can be merged alone, with everything passing. The first two are worth 
 | 1 (done) | **Fix what is wrong today**, without new API: `set` through a dictionary and only new pairs, `insertAll` in two groups, nulls in `having` and `neither`, errors for a limit or order that `each`, `after`, `exists` and `sum` would ignore | A test for each row of the table above. `set` with 20,000 pairs, counted with `MockSqlDb` |
 | 2 (done) | **Guard `upsert` on MySQL** against other unique indexes | `tests/databases.finch`: a table with two unique indexes. It failed before |
 | 3 (done) | **`Meter`**, and the table of costs as tests | Each line of the table that exists already, for 0, 1, 500 and 501 records. The others come with their steps |
-| 4 (`limit`, `atMost`, `fetchAll` and `everyRow` are done) | **`Bounded`**: `limit`, `atMost`, `only`. `Cursor` and `part`. `Query.fetch` becomes `fetchAll`. End of `page` and `skipping`. `everyRow` | Existing tests, changed. A `compile_fail` example in the README for `fetch` without a bound. `only` with a wrong name sends nothing |
+| 4 (all but `only`, the end of `skipping`, and deep `page` are done) | **`Bounded`**: `limit`, `atMost`, `only`. `Cursor` and `part`. `Query.fetch` becomes `fetchAll`. End of `page` and `skipping`. `everyRow` | Existing tests, changed. A `compile_fail` example in the README for `fetch` without a bound. `only` with a wrong name sends nothing |
 | 5 | **`Sql<Row>`** | A join and a `UNION ALL` on all three databases, its own `LIMIT`, no rows with a wrong column |
 | 6 | **`Key`, `Id` and typed columns**, first beside the strings. Then move `wisp_queue` and the starter, then remove the strings | Every existing test in its new form. A wrong name and a wrong kind send nothing. Tests of `wisp_queue` on all three databases |
 | 7 | **`keep`, `upsertAll`, `raised`, `lowered`, `Change.sql`** | Older, tied, equal and newer rows in both directions. Four tasks that write one row at once, 1,000 times. Two equal keys in one list |

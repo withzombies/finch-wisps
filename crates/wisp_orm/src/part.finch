@@ -1,0 +1,178 @@
+// Going on where a list stopped, in any order. The last row of one part says
+// where the next begins, so nothing stays open in between, and the thousandth
+// part comes as fast as the first.
+//
+// ```finch,ignore
+// let birds = Bird.query().sorted(by: "name")
+// let from = birds.cursor(req.query("after")).mapError { e in Abort.badRequest(f"{e}") }?
+// let part = birds.part(db, after: from, size: 50).orAbort()?
+// return wisp.json(part)      // {"items": [...], "next": "WyJ..."}
+// ```
+
+import encoding
+import hash
+import json
+import sql
+
+/// Some rows, and where to go on.
+pub struct Part<M: Model>: Encode {
+    pub let items: [M]
+    /// Nil when there are no more.
+    pub let next: Cursor<M>?
+}
+
+/// A place in a list, right after one of its rows. In JSON it is a text, which
+/// a client can send back for `Query.cursor`.
+///
+/// Anyone can read the values in it that the list is sorted by, and can make one
+/// up. It is no permission: the filters of the query still apply.
+pub struct Cursor<M: Model>: Equatable, Debug {
+    let token: String
+}
+
+impl<M: Model> Cursor<M> {
+    pub func text() -> String { self.token }
+}
+
+impl<M: Model> Encode for Cursor<M> {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> { self.token.encode(to: encoder) }
+}
+
+/// The text is no cursor, or one of a list in another order.
+pub struct BadCursor: Equatable, Debug {}
+
+impl Display for BadCursor {
+    func description() -> String { "that is no place in this list" }
+}
+
+impl<M: Model> Query<M> {
+    /// The cursor that a client sent back, or nil if it sent none.
+    pub func cursor(_ text: String?) -> Result<Cursor<M>?, BadCursor> {
+        guard let text else { return .ok(nil) }
+        if self.settled().open(text).isNone { return .err(BadCursor()) }
+        return .ok(.some(Cursor(token: text)))
+    }
+
+    /// The next rows in the order of this query, from the beginning if `after` is
+    /// nil. The query needs the same order and filters each time. A row that is
+    /// added or deleted does not move the others. One whose place in the order
+    /// changes meanwhile can come twice or not at all.
+    ///
+    /// This is only fast with an index on the columns of the order, in the same
+    /// directions, and the key last. Otherwise each part sorts all the rows.
+    pub func part<DB: sql.SqlExecutor>(_ db: DB, after cursor: Cursor<M>?, size: Int = 20) -> Result<Part<M>, sql.SqlError> {
+        let size = size.max(1).min(1000)
+        let ordered = self.settled()
+        let last = cursor.andThen { cursor in ordered.open(cursor.token) }
+        if cursor.isSome && last.isNone { return .err(.syntax("this cursor belongs to another order")) }
+        // One more shows whether there is a next part.
+        let result = (ordered.selectPart(db.dialect(), last, size + 1)?).query(db)?
+        let items: [M] = readAll(result)?
+        if items.count <= size { return .ok(Part(items: items, next: nil)) }
+        var values: [sql.SqlValue] = []
+        for order in ordered.plan.orders { values = values.appending(result.rows[size - 1].get(order.column)?) }
+        return .ok(Part(items: items.slice(0..<size), next: .some(Cursor(token: seal(values, ordered.plan)?))))
+    }
+
+    // `a > ? OR (a = ? AND b > ?)` would be shorter. But an index then only finds
+    // the first row with that `a`, and every part reads all of them again. So
+    // each step is a query of its own, for which an index finds the start.
+    func selectPart(_ dialect: sql.SqlDialect, _ last: [sql.SqlValue]?, _ limit: Int) -> Result<Statement, sql.SqlError> {
+        guard let last else { return .ok((self.select(dialect)?).add(f" LIMIT {limit}")) }
+        let steps = following(self.plan.orders, last, M.key(), dialect)
+        let statement = Statement.over(dialect)
+        for (index, step) in steps.enumerated() {
+            let some = self.filter(.every(step)).select(dialect)?
+            statement.add(if index > 0 { " UNION ALL " } else { "" }).add("SELECT * FROM (")
+            statement.add(some.text()).add(f" LIMIT {limit}) AS part{index}")
+            statement.params = statement.params.appending(contentsOf: some.params)
+        }
+        for (index, order) in self.plan.orders.enumerated() {
+            statement.add(if index == 0 { " ORDER BY " } else { ", " })
+                .name(order.column)
+                .add(if order.descending { " DESC" } else { "" })
+        }
+        return .ok(statement.add(f" LIMIT {limit}"))
+    }
+
+    // What `seal` made, unless it was for something else.
+    func open(_ token: String) -> [sql.SqlValue]? {
+        guard let bytes = encoding.decodeBase64UrlNoPad(token).ok() else { return nil }
+        guard let text = sql.decodeUtf8(bytes) else { return nil }
+        let read: Result<Place, JsonError> = json.decode(text)
+        guard let place = read.ok() else { return nil }
+        if place.order != orderMark(self.plan) || place.at.count != self.plan.orders.count { return nil }
+        // Every row has a key.
+        for (index, order) in self.plan.orders.enumerated() {
+            if case .none = place.at[index], order.column == M.key() { return nil }
+        }
+        return .some(place.at.map { spot in
+            match spot {
+                case .none => .nullValue
+                case let .flag(flag) => .bool(flag)
+                case let .whole(number) => .int(number)
+                case let .real(number) => .float(number)
+                case let .text(text) => .text(text)
+            }
+        })
+    }
+}
+
+// Conditions that together find each row after the one with these values, and
+// none of them twice. First come those that share the most with it.
+func following(_ orders: [Order], _ last: [sql.SqlValue], _ key: String, _ dialect: sql.SqlDialect) -> [[Filter]] {
+    var steps: [[Filter]] = []
+    for reach in 0..<orders.count {
+        let at = orders.count - 1 - reach
+        let same = orders.slice(0..<at)
+            .enumerated()
+            .map { pair in Filter.compare(pair.1.column, .equals, last[pair.0]) }
+        let (column, value) = (orders[at].column, last[at])
+        // PostgreSQL takes null for the greatest value, the others for the least.
+        let nullsFirst = (dialect == .postgres) == orders[at].descending
+        if !value.isNull() {
+            steps = steps.appending(same.appending(.compare(column, if orders[at].descending { .less } else { .more }, value)))
+            if !nullsFirst && column != key { steps = steps.appending(same.appending(.compare(column, .equals, .nullValue))) }
+        } else if nullsFirst {
+            steps = steps.appending(same.appending(.compare(column, .differs, .nullValue)))
+        }
+    }
+    return steps
+}
+
+// One value of a cursor.
+enum Spot: Encode, Decode {
+    case none
+    case flag(Bool)
+    case whole(Int)
+    case real(Float64)
+    case text(String)
+}
+
+struct Place: Encode, Decode {
+    let order: String
+    let at: [Spot]
+}
+
+// Says for which table and order a cursor is, without telling clients any names.
+func orderMark(_ plan: Plan) -> String {
+    let orders = plan.orders.map { order in order.column + (if order.descending { " DESC" } else { "" }) }
+    return hash.sha256Hex((plan.table + "\n" + orders.join("\n")).utf8.toArray()).prefix(12)
+}
+
+func seal(_ values: [sql.SqlValue], _ plan: Plan) -> Result<String, sql.SqlError> {
+    var spots: [Spot] = []
+    for value in values {
+        spots = spots.appending(match value {
+            case .nullValue => .none
+            case let .bool(flag) => .flag(flag)
+            case let .int(number) => .whole(number)
+            case let .float(number) => .real(number)
+            case let .text(text) => .text(text)
+            case .blob(_) => { return .err(.typeMismatch(plan.table, "an order without binary columns")) }
+        })
+    }
+    return json.encode(Place(order: orderMark(plan), at: spots))
+        .map { text in encoding.encodeBase64UrlNoPad(text.utf8.toArray()) }
+        .mapError { e in sql.SqlError.decode(f"cannot make a cursor: {e}") }
+}

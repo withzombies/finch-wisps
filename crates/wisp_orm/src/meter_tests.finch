@@ -19,6 +19,9 @@ func whatOneRecordCosts() {
         #expect(sent(db) { db in Bird.query().sum(db, "weight").map { _ in () } } == 1)
         #expect(sent(db) { db in Bird.query().limit(2).fetch(db).map { _ in () } } == 1)
         #expect(sent(db) { db in Bird.query().page(db, number: 1).map { _ in () } } == 2)
+        let byWeight = Bird.query().sorted(by: "weight")
+        let start = byWeight.part(db, after: nil, size: 1)?
+        #expect(start.next.isSome && sent(db) { db in byWeight.part(db, after: start.next).map { _ in () } } == 1)
         #expect(sent(db) { db in Bird(commonName: "Emu").insert(db).map { _ in () } } == 1)
         #expect(sent(db) { db in wren.save(db) } == 1)
         #expect(sent(db) { db in wren.upsert(db, conflict: ["common_name"]) } == 1)

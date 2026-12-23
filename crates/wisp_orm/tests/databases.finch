@@ -181,6 +181,44 @@ func related<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     return .ok(())
 }
 
+// Whether going through `query` in parts finds what one fetch does.
+func walks<M: wisp_orm.Model & Equatable, DB: sql.SqlExecutor>(_ db: DB, _ query: wisp_orm.Query<M>, _ size: Int) -> Result<Bool, sql.SqlError> {
+    var found: [M] = []
+    var next: wisp_orm.Cursor<M>? = nil
+    while true {
+        let part = query.part(db, after: next, size: size)?
+        found = found.appending(contentsOf: part.items)
+        next = part.next
+        if next.isNone { break }
+    }
+    return .ok(found == (query.sorted(by: "id").fetchAll(db)?))
+}
+
+// Each database sorts text and nulls in its own way.
+func parts<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let weights: [Float64?] = [nil, .some(0.1), .some(0.1 + 0.2), .some(-1.0 / 3.0), nil, .some(0.1), .some(1.0e300)]
+    let birds = weights.enumerated().map { pair in Bird(commonName: f"part {pair.0}", isWild: pair.0 % 2 == 0, weight: pair.1) }
+    _ = wisp_orm.insertAll(db, birds)?
+    let ours = Bird.query().filter("common_name", .startsWith, "part ")
+    guard let one = ours.first(db)? else { return .err(.unexpectedRowCount(0)) }
+    let places = ["ivy", "Ivy", "ivy ", "", "écorce", "ecorce", "Ecorce", "a_b", "a b", "🐦", "ivy", "Z", "'"]
+    _ = wisp_orm.insertAll(db, places.map { place in Nest(birdId: one.id, place: place) })?
+    let nests = Nest.query().filter("bird_id", one.id)
+    for size in [1, 2, 5] {
+        for first in [false, true] {
+            #expect((walks(db, nests.sorted(by: "place", descending: first), size)?))
+            for second in [false, true] {
+                let byWeight = ours.sorted(by: "weight", descending: first)
+                #expect((walks(db, byWeight.sorted(by: "is_wild", descending: second), size)?))
+                let byKind = ours.sorted(by: "is_wild", descending: first)
+                #expect((walks(db, byKind.sorted(by: "weight", descending: second), size)?))
+            }
+        }
+    }
+    // The nests go with their bird.
+    return ours.delete(db).map { count in #expect(count == 7) }
+}
+
 func isTaken<T>(_ result: Result<T, sql.SqlError>) -> Bool {
     match result {
         case .err(.constraint(_)) => true
@@ -282,6 +320,7 @@ func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError
     }
     #expect(count.read() == 2)
     rows(db)?
+    parts(db)?
     questions(db)?
     related(db)?
     while !(migrator().rollBack(db)?).isEmpty {}
