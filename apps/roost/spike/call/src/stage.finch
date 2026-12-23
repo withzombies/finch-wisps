@@ -1,0 +1,200 @@
+// Who is shown and heard. Only rules, without tasks or clocks, so that tests can
+// say what time it is. Times are in milliseconds.
+
+/// Somebody has to speak this long before everybody sees them large.
+let COUGH = 300
+/// Nobody is taken off the large place sooner than this, unless they are quiet.
+let LEAST_SHOWN = 2000
+/// How many people are heard at once.
+let VOICES = 3
+
+func putting(_ value: Int?, at place: Int, in list: [Int?]) -> [Int?] {
+    var out = list
+    out[place] = value
+    return out
+}
+
+struct Stage: Equatable, Debug {
+    /// In the order they came.
+    let people: [Int] = []
+    /// Since when somebody has been speaking.
+    let speaking: [Int: Int] = [:]
+    /// Those who were on the large place, the newest first.
+    let recent: [Int] = []
+    let shownSince: Int = 0
+    /// Each keeps its number while they speak, so that nobody is heard from a
+    /// different place in the middle of a word.
+    let voices: [Int?] = []
+}
+
+impl Stage {
+    func joined(_ id: Int) -> Stage { self.copy(people: self.people.appending(id)) }
+
+    func left(_ id: Int) -> Stage {
+        self.copy(
+            people: self.people.filter { each in each != id },
+            speaking: self.speaking.removing(id),
+            recent: self.recent.filter { each in each != id },
+            voices: self.voices.map { each in if each == .some(id) { nil } else { each } }
+        )
+    }
+
+    /// Somebody makes a sound. Called again every now and then while they do.
+    func heard(_ id: Int, at now: Int) -> Stage {
+        guard self.people.contains(id) else { return self }
+        var next = self
+        if self.speaking[id].isNone { next = next.copy(speaking: next.speaking.inserting(now, forKey: id)) }
+        return next.giving(id).choosing(at: now)
+    }
+
+    func quiet(_ id: Int, at now: Int) -> Stage { self.copy(speaking: self.speaking.removing(id)).choosing(at: now) }
+
+    /// A place among the voices, if one is free or its owner is quiet. The one who
+    /// has been quiet is not known, so the first such place is taken.
+    func giving(_ id: Int) -> Stage {
+        if self.voices.contains(.some(id)) { return self }
+        if self.voices.count < VOICES { return self.copy(voices: self.voices.appending(.some(id))) }
+        for n in 0..<VOICES {
+            let isFree = if let owner = self.voices[n] { self.speaking[owner].isNone } else { true }
+            if isFree { return self.copy(voices: putting(.some(id), at: n, in: self.voices)) }
+        }
+        return self
+    }
+
+    /// The newest speaker who has spoken for long enough. Two who talk at the same
+    /// time do not alternate: only somebody who began later than the one who is
+    /// shown can take the place while that one still speaks.
+    func choosing(at now: Int) -> Stage {
+        let current = self.recent.first
+        var best: (Int, Int)? = nil
+        for (id, since) in self.speaking {
+            if now - since < COUGH || self.recent.first == .some(id) { continue }
+            if case let .some((_, other)) = best, other >= since { continue }
+            best = .some((id, since))
+        }
+        guard case let .some((id, since)) = best else { return self }
+        if let holder = current, self.speaking[holder].isSome {
+            if now - self.shownSince < LEAST_SHOWN || since <= self.shownSince { return self }
+        }
+        return self.copy(recent: [id].appending(contentsOf: self.recent.filter { each in each != id }), shownSince: now)
+    }
+
+    /// What one person sees: the large place first. Whoever was already there stays
+    /// where they were, so that faces do not jump about. Nobody sees themselves.
+    func seen(by viewer: Int, places: Int, before: [Int?]) -> [Int?] {
+        let others = self.recent.appending(contentsOf: self.people.filter { each in !self.recent.contains(each) }).filter { each in each != viewer }
+        guard let large = others.first, places > 0 else { return (0..<places).stream().toArray().map { _ in nil } }
+        let shown = others.prefix(places)
+        let small = (1..<places).stream().toArray()
+        var out: [Int?] = small.map { n in
+            guard let old = (if n < before.count { before[n] } else { nil }) else { return nil }
+            return if old != large && shown.contains(old) { .some(old) } else { nil }
+        }
+        var waiting = shown.filter { each in each != large && !out.contains(.some(each)) }
+        for n in 0..<out.count {
+            if out[n].isSome { continue }
+            guard let next = waiting.first else { break }
+            out = putting(.some(next), at: n, in: out)
+            waiting = waiting.dropFirst()
+        }
+        let first: [Int?] = [.some(large)]
+        return first.appending(contentsOf: out)
+    }
+
+    func audible(to listener: Int) -> [Int?] { self.voices.map { each in if each == .some(listener) { nil } else { each } } }
+}
+
+/// The sizes a camera comes in, the best first, and the bits a second each may take.
+let LARGE = 1_500_000
+let MIDDLE = 500_000
+let SMALL = 150_000
+
+/// What fits on a line: a size for each place, or "" for none. The voices come first,
+/// then a small picture for everybody in the order of the places, then a better one
+/// for the large place.
+func divided(_ rate: Int, _ places: Int) -> [String] {
+    let left = rate - VOICES * 50_000
+    let count = (left / SMALL).max(0).min(places)
+    var sizes = (0..<places).stream().toArray().map { n in if n < count { "q" } else { "" } }
+    if count == places && places > 0 {
+        let spare = left - (count - 1) * SMALL
+        let large = if spare >= LARGE { "f" } else if spare >= MIDDLE { "h" } else { "q" }
+        sizes = [large].appending(contentsOf: sizes.dropFirst())
+    }
+    return sizes
+}
+
+func rate(of size: String) -> Int {
+    match size {
+        case "f" => LARGE
+        case "h" => MIDDLE
+        case "q" => SMALL
+        case _ => 0
+    }
+}
+
+func room(_ count: Int) -> Stage { (1...count).stream().toArray().reduce(Stage()) { stage, id in stage.joined(id) } }
+
+@Test
+func aCoughDoesNotTakeTheScreen() {
+    let cough = room(3)
+        .heard(1, at: 0)
+        .heard(1, at: 400)
+        .quiet(1, at: 2000)
+        .heard(2, at: 3000)
+        .heard(2, at: 3200)
+        .quiet(2, at: 3250)
+    #expect(cough.recent == [1])
+    #expect(cough.heard(3, at: 5000).heard(3, at: 5300).recent == [3, 1])
+}
+
+@Test
+func twoWhoTalkAtOnceDoNotAlternate() {
+    var stage = room(3).heard(1, at: 0).heard(1, at: 300)
+    #expect(stage.recent == [1])
+    var changes = 0
+    for n in 4..<200 {
+        let next = stage.heard(1, at: n * 100).heard(2, at: n * 100)
+        if next.recent != stage.recent { changes += 1 }
+        stage = next
+    }
+    #expect(changes == 1 && stage.recent == [2, 1])
+}
+
+@Test
+func whoeverIsShownStaysInPlace() {
+    let stage = room(6).heard(4, at: 0).heard(4, at: 300)
+    let first = stage.seen(by: 1, places: 4, before: [])
+    #expect(first == [.some(4), .some(2), .some(3), .some(5)])
+    // The new speaker comes from a small place, and the old one takes it.
+    let later = stage.quiet(4, at: 400)
+        .heard(3, at: 500)
+        .heard(3, at: 900)
+    #expect(later.seen(by: 1, places: 4, before: first) == [.some(3), .some(2), .some(4), .some(5)])
+    #expect(later.seen(by: 3, places: 4, before: [])[0] == .some(4))
+    #expect(room(1).seen(by: 1, places: 3, before: []) == [nil, nil, nil])
+    #expect(room(2).seen(by: 1, places: 3, before: []) == [.some(2), nil, nil])
+    #expect(later.left(3).seen(by: 1, places: 4, before: first) == [.some(4), .some(2), .some(6), .some(5)])
+}
+
+@Test
+func threeAreHeardAndKeepTheirPlaces() {
+    let stage = room(5)
+        .heard(1, at: 0)
+        .heard(2, at: 0)
+        .heard(3, at: 0)
+        .heard(4, at: 0)
+    #expect(stage.voices == [.some(1), .some(2), .some(3)])
+    #expect(stage.quiet(2, at: 10).heard(4, at: 20).voices == [.some(1), .some(4), .some(3)])
+    #expect(stage.audible(to: 2) == [.some(1), nil, .some(3)])
+    #expect(stage.left(1).heard(5, at: 30).voices == [.some(5), .some(2), .some(3)])
+}
+
+@Test
+func soundOutlivesPictures() {
+    #expect(divided(100_000, 4) == ["", "", "", ""])
+    #expect(divided(320_000, 4) == ["q", "", "", ""])
+    #expect(divided(800_000, 4) == ["q", "q", "q", "q"])
+    #expect(divided(1_100_000, 4) == ["h", "q", "q", "q"])
+    #expect(divided(5_000_000, 4) == ["f", "q", "q", "q"])
+}

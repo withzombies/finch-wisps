@@ -1,23 +1,75 @@
-<!doctype html><video autoplay playsinline></video>
+<!doctype html><title>call</title><body></body>
 <script>
-const video = document.querySelector("video");
-const gather = (pc) => new Promise((done) => { if (pc.iceGatheringState === "complete") done(); pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && done(); });
-const connect = async (pc, path) => {
+// A page of the test. Its camera is a drawing with 24 black or white fields: who it is
+// (4 bits) and the time (20 bits, in ms), so that a viewer knows whom it sees and how
+// late. Its microphone is a tone of its own, on while it speaks.
+const FIELDS = 24, WIDE = 1280, HIGH = 720, WIDTH = Math.floor(WIDE / FIELDS);
+const gather = (pc) => new Promise((done) => { const look = () => pc.iceGatheringState === "complete" && done(); pc.onicegatheringstatechange = look; look(); });
+
+const camera = (me) => {
+  const canvas = Object.assign(document.createElement("canvas"), { width: WIDE, height: HIGH }), g = canvas.getContext("2d");
+  let n = 0;
+  setInterval(() => {
+    g.fillStyle = `hsl(${me * 36} 60% 50%)`; g.fillRect(0, 0, WIDE, HIGH);
+    // Something that moves, so that pictures are not free.
+    for (let i = 0; i < 40; i++) { g.fillStyle = `hsl(${(i * 47 + n * 5) % 360} 70% 60%)`; g.fillRect((i * 131 + n * 9) % WIDE, 200 + (i * 71 + n * 4) % 500, 60, 40); }
+    const code = me * 2 ** 20 + Date.now() % 2 ** 20;
+    for (let i = 0; i < FIELDS; i++) { g.fillStyle = Math.floor(code / 2 ** i) % 2 ? "#fff" : "#000"; g.fillRect(i * WIDTH, 0, WIDTH, 120); }
+    n++;
+  }, 50);
+  return canvas.captureStream(20).getVideoTracks()[0];
+};
+
+const microphone = (me) => {
+  const sound = new AudioContext(), tone = new OscillatorNode(sound, { frequency: 300 + me * 100 }), gain = new GainNode(sound, { gain: 0 }), out = sound.createMediaStreamDestination();
+  tone.connect(gain).connect(out); tone.start();
+  window.speak = (on) => { gain.gain.value = on ? 0.3 : 0; };
+  return out.stream.getAudioTracks()[0];
+};
+
+// Every picture that a place shows: [when, who, how late].
+const watch = (video, log) => {
+  const small = Object.assign(document.createElement("canvas"), { width: FIELDS * 4, height: 1 }), g = small.getContext("2d", { willReadFrequently: true });
+  const look = () => {
+    const w = video.videoWidth, h = video.videoHeight;
+    g.drawImage(video, 0, h * 0.03, w * FIELDS * WIDTH / WIDE, h * 0.1, 0, 0, FIELDS * 4, 1);
+    const seen = g.getImageData(0, 0, FIELDS * 4, 1).data;
+    let code = 0; for (let i = 0; i < FIELDS; i++) if (seen[(i * 4 + 2) * 4 + 1] > 127) code += 2 ** i;
+    const now = Date.now(), late = (now % 2 ** 20 - code % 2 ** 20 + 2 ** 20) % 2 ** 20;
+    log.push([now, Math.floor(code / 2 ** 20), late, w]);
+    video.requestVideoFrameCallback(look);
+  };
+  video.requestVideoFrameCallback(look);
+};
+
+window.join = async (me, places) => {
+  const pc = window.pc = new RTCPeerConnection();
+  const stream = new MediaStream();
+  pc.addTransceiver(microphone(me), { direction: "sendonly", streams: [stream] });
+  pc.addTransceiver(camera(me), { direction: "sendonly", streams: [stream], sendEncodings: [
+    { rid: "q", scaleResolutionDownBy: 4, maxBitrate: 150000 }, { rid: "h", scaleResolutionDownBy: 2, maxBitrate: 500000 }, { rid: "f", maxBitrate: 1500000 }] });
+  window.logs = []; window.tracks = [];
+  for (let n = 0; n < places; n++) pc.addTransceiver("video", { direction: "recvonly" });
+  for (let n = 0; n < 3; n++) pc.addTransceiver("audio", { direction: "recvonly" });
+  pc.ontrack = ({ track }) => {
+    const media = Object.assign(document.createElement(track.kind), { autoplay: true, playsInline: true, muted: track.kind === "video", width: 320 });
+    media.srcObject = new MediaStream([track]); document.body.append(media);
+    if (track.kind === "video") { const log = []; logs.push(log); watch(media, log); }
+  };
   await pc.setLocalDescription(await pc.createOffer()); await gather(pc);
-  const reply = await fetch(path, { method: "POST", body: pc.localDescription.sdp }); const sdp = await reply.text();
+  const reply = await fetch("/join", { method: "POST", body: pc.localDescription.sdp }), sdp = await reply.text();
   if (!reply.ok) throw new Error(sdp);
   await pc.setRemoteDescription({ type: "answer", sdp });
+  await new Promise((done, fail) => { const look = () => pc.connectionState === "connected" ? done() : pc.connectionState === "failed" && fail(new Error("no connection")); pc.onconnectionstatechange = look; look(); });
 };
-window.start = async (sends) => {
-  const pc = window.pc = new RTCPeerConnection();
-  if (sends) {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: { width: 1280, height: 720 } });
-    for (const track of stream.getTracks()) track.kind === "video" && sends === "layers" ? pc.addTransceiver(track, { direction: "sendonly", streams: [stream], sendEncodings: [{ rid: "q", scaleResolutionDownBy: 4 }, { rid: "h", scaleResolutionDownBy: 2 }, { rid: "f" }] }) : pc.addTrack(track, stream);
-  } else {
-    pc.addTransceiver("audio", { direction: "recvonly" }); pc.addTransceiver("video", { direction: "recvonly" });
-    const stream = new MediaStream(); video.srcObject = stream; pc.ontrack = (e) => stream.addTrack(e.track);
+
+window.numbers = async () => {
+  const out = { video: [], audio: { packets: 0, lost: 0, samples: 0, concealed: 0, energy: 0 }, sent: {} };
+  for (const s of (await pc.getStats()).values()) {
+    if (s.type === "inbound-rtp" && s.kind === "video") out.video.push({ decoded: s.framesDecoded, lost: s.packetsLost, freezes: s.freezeCount, frozen: s.totalFreezesDuration, plis: s.pliCount, nacks: s.nackCount });
+    if (s.type === "inbound-rtp" && s.kind === "audio") { const a = out.audio; a.packets += s.packetsReceived; a.lost += s.packetsLost; a.samples += s.totalSamplesReceived ?? 0; a.concealed += (s.concealedSamples ?? 0) - (s.silentConcealedSamples ?? 0); a.energy += s.totalAudioEnergy; }
+    if (s.type === "outbound-rtp" && s.kind === "video") out.sent[s.rid] = { wide: s.frameWidth, fps: s.framesPerSecond, whole: s.keyFramesEncoded, why: s.qualityLimitationReason };
   }
-  await connect(pc, sends ? "/send" : "/watch");
+  return out;
 };
-window.numbers = async () => { const out = {}; for (const s of (await window.pc.getStats()).values()) if (s.type === "inbound-rtp") out[s.kind] = { packets: s.packetsReceived, lost: s.packetsLost, decoded: s.framesDecoded, width: s.frameWidth, audio: s.totalAudioEnergy, freezes: s.freezeCount }; return out; };
 </script>

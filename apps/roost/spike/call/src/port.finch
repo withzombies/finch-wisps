@@ -1,0 +1,52 @@
+// The one UDP port that everybody uses. The first packets of a connection carry the
+// name that its answer gave to the page. After that its address is enough.
+
+import io
+import sync
+
+class Port {
+    let socket: io.UdpSocket
+    let address: String
+    let names: sync.ConcurrentMap<String, Inbox<Work>>
+}
+
+impl Port {
+    static func open(_ address: String) -> Result<Port, io.IOError> {
+        let socket = io.UdpSocket.bind(address)?
+        let here = socket.localAddress()?
+        return .ok(Port(socket: socket, address: here.description(), names: sync.ConcurrentMap.new()))
+    }
+
+    // Until the socket closes.
+    func run() {
+        var known: [String: Inbox<Work>] = [:]
+        while true {
+            // Strangers can send anything, for example a packet that is too large. Only
+            // the end of the socket ends this.
+            let packet = match self.socket.receive(maxBytes: 2000) {
+                case let .ok(one) => one
+                case .err(.closed) => { return }
+                case .err(_) => { continue }
+            }
+            let source = packet.source.description()
+            if let name = nameOfCheck(packet.bytes), let box = self.names.get(name) { known[source] = box }
+            guard let box = known[source] else { continue }
+            if !box.push(.packet(packet.bytes, source)) && box.isClosed() { known = known.removing(source) }
+        }
+    }
+}
+
+/// The receiver's name in a connectivity check (STUN, RFC 8489), where the attribute
+/// USERNAME is `receiver:sender`. Nil for any other packet.
+func nameOfCheck(_ bytes: [UInt8]) -> String? {
+    if bytes.count < 24 || bytes[0] > 1 || bytes[4] != 0x21 || bytes[5] != 0x12 || bytes[6] != 0xA4 || bytes[7] != 0x42 { return nil }
+    var at = 20
+    while at + 4 <= bytes.count {
+        let kind = Int(bytes[at]) * 256 + Int(bytes[at + 1])
+        let size = Int(bytes[at + 2]) * 256 + Int(bytes[at + 3])
+        if at + 4 + size > bytes.count { return nil }
+        if kind == 6 { return String.fromUtf8Lossy(bytes.slice((at + 4)..<(at + 4 + size))).split(separator: ":").first }
+        at += 4 + (size + 3) / 4 * 4
+    }
+    return nil
+}

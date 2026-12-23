@@ -10,6 +10,8 @@ crate = "roost_rtc"
 path = "rtc"
 send_types = ["Frame"]
 exports = [
-    "Peer::open", "Peer::accept", "Peer::receive", "Peer::tick", "Peer::next", "Peer::wait_ms", "Peer::packet",
-    "Peer::destination", "Peer::frame", "Peer::forward", "Peer::ask_picture", "Frame::size", "Frame::is_video", "Frame::layer",
+    "Peer::open", "Peer::name", "Peer::accept", "Peer::receive", "Peer::tick", "Peer::next", "Peer::wait_ms",
+    "Peer::packet", "Peer::destination", "Peer::frame", "Peer::asked", "Peer::estimate", "Peer::picture_places",
+    "Peer::set_rates", "Peer::aim", "Peer::clear", "Peer::forward", "Peer::ask_picture",
+    "Frame::is_video", "Frame::layer", "Frame::is_whole", "Frame::follows", "Frame::quietness",
 ]

@@ -1,0 +1,322 @@
+// One person's connection: a task that alone owns its `Peer`.
+//
+// It has two sides. As a source it passes its own microphone and camera on to those
+// who asked for them. As a viewer it asks the people whom the room shows. A viewer
+// lets go of the last person only when the first whole picture of the next one has
+// arrived, so a change never leaves the place empty.
+
+import io
+import ip
+import rtc
+
+enum Work {
+    case packet([UInt8], String)
+    /// From somebody, for a place of this page.
+    case frame(rtc.Frame, Int, Int)
+    /// What the room wants this page to see and hear.
+    case show([Seat?], [Seat?])
+    /// Somebody wants this person's camera or microphone, or no longer does.
+    case follow(Follower)
+    case unfollow(Int, Bool, Int)
+    /// A viewer cannot go on without a whole picture.
+    case picture(Int, Int)
+    /// The server stops.
+    case stop
+}
+
+/// A place on somebody's page that shows or plays this person.
+struct Follower {
+    let viewer: Int
+    let box: Inbox<Work>
+    let isVideo: Bool
+    let place: Int
+    /// The best size that the viewer has room for.
+    let most: String
+    /// The size it gets now, and "" before the first.
+    let now: String = ""
+}
+
+/// Whom a place shows, and who will replace them.
+struct Shown {
+    let now: Seat? = nil
+    let next: Seat? = nil
+    let since: Int = 0
+}
+
+/// Whole pictures are large, so they are asked for at most this often.
+let BETWEEN_PICTURES = 300
+/// How long a page may take to connect after it got its answer.
+let TO_CONNECT = 15_000
+/// Quiet for this long means that somebody has stopped speaking.
+let PAUSE = 800
+/// Speech is louder than this, in decibels below the loudest possible.
+let SPEECH = 50
+
+class Connection {
+    let id: Int
+    let peer: rtc.Peer
+    let box: Inbox<Work>
+    let socket: io.UdpSocket
+    let room: Room
+    var followers: [Follower] = []
+    var pictures: [Shown] = []
+    var voices: [Shown] = []
+    var sizes: [String] = []
+    var estimate: Int = 1_500_000
+    // By size: when it last came, when a whole one was last asked for, and whether
+    // one is still wanted.
+    var came: [String: Int] = [:]
+    var asked: [String: Int] = [:]
+    var wanted: [String: Bool] = [:]
+    var loudAt: Int = 0
+    var toldAt: Int = 0
+    var isConnected: Bool = false
+    var toldPlaces: Int = 0
+}
+
+impl Connection {
+    func run() -> Result<Void, String> {
+        let began = millis()
+        while true {
+            guard self.settle()? else { return .ok(()) }
+            let ready = self.box.next(within: Int(self.peer.waitMs()).max(1))
+            self.peer.tick()?
+            if !self.isConnected && millis() - began > TO_CONNECT { return .err("it never connected") }
+            guard self.settle()? else { return .ok(()) }
+            for work in ready {
+                self.take(work)?
+                guard self.settle()? else { return .ok(()) }
+            }
+            self.askAgain()
+            self.listen()
+        }
+        return .ok(())
+    }
+
+    func take(_ work: Work) -> Result<Void, String> {
+        match work {
+            case let .packet(bytes, source) => { self.peer.receive(source, bytes)? }
+            case let .frame(frame, source, place) => { self.show(frame, source, place)? }
+            case let .show(pictures, voices) => { self.arrange(pictures, voices) }
+            case let .follow(one) => { self.follow(one) }
+            case .stop => { return .err("the server stops") }
+            case let .unfollow(viewer, isVideo, place) => { self.followers = self.followers.filter { each in !each.isAt(viewer, isVideo, place) } }
+            case let .picture(viewer, place) => { for each in self.followers { if each.isAt(viewer, true, place) { self.want(self.best(each.most, millis())) } } }
+        }
+        return .ok(())
+    }
+
+    // After every change, everything that `Peer` has to say. False when it is over.
+    func settle() -> Result<Bool, String> {
+        while true {
+            match self.peer.next()? {
+                case 1 => { if let to = ip.SocketAddress.parse(self.peer.destination()).ok() { _ = self.socket.send(self.peer.packet(), to: to) } }
+                case 2 => { if let frame = self.peer.frame() { self.pass(frame) } }
+                case 3 => { self.complain(Int(self.peer.asked())) }
+                case 4 => { self.isConnected = true }
+                case 5 => { return .ok(false) }
+                case 6 => {
+                    self.estimate = Int(self.peer.estimate())
+                    self.fit()
+                }
+                case _ => {
+                    // The library says that it is connected before it names the places.
+                    let places = Int(self.peer.picturePlaces())
+                    if self.isConnected && places != self.toldPlaces {
+                        self.toldPlaces = places
+                        self.room.ready(self.id, places: places)
+                    }
+                    return .ok(true)
+                }
+            }
+        }
+        return .ok(true)
+    }
+
+    // ---- As a source
+
+    func pass(_ frame: rtc.Frame) {
+        let now = millis()
+        if !frame.isVideo() {
+            if Int(frame.quietness()) < SPEECH {
+                self.loudAt = now
+                if now - self.toldAt >= 100 {
+                    self.toldAt = now
+                    self.room.heard(self.id)
+                }
+            }
+            for each in self.followers { if !each.isVideo { _ = each.box.push(.frame(frame, self.id, each.place)) } }
+            return
+        }
+        let size = frame.layer()
+        self.came[size] = now
+        if frame.isWhole() {
+            self.wanted[size] = false
+        } else if !frame.follows() {
+            self.want(size)
+        }
+        for n in 0..<self.followers.count {
+            let each = self.followers[n]
+            guard each.isVideo, each.most != "" else { continue }
+            let best = self.best(each.most, now)
+            if best != each.now {
+                // The size before goes on until the new one can begin.
+                if size == best && frame.isWhole() {
+                    self.followers[n] = each.copy(now: best)
+                } else {
+                    if size == best { self.want(best) }
+                    if size != each.now { continue }
+                }
+            }
+            if size == self.followers[n].now && !each.box.push(.frame(frame, self.id, each.place), limit: MOST_PICTURES) {
+                // The next ones build on what is missing now, so it begins again.
+                self.followers[n] = each.copy(now: "-")
+            }
+        }
+    }
+
+    /// The best size not above `most` that the page sends at the moment. A page stops
+    /// sending the large ones when its own line is slow.
+    func best(_ most: String, _ now: Int) -> String {
+        if self.came[""].isSome { return "" }
+        let sizes = match most { case "f" => ["f", "h", "q"] case "h" => ["h", "q"] case _ => ["q"] }
+        return sizes.first(where: { each in now - (self.came[each] ?? 0) < 500 }) ?? "q"
+    }
+
+    func follow(_ one: Follower) {
+        let before = self.followers.first(where: { each in each.isAt(one.viewer, one.isVideo, one.place) })
+        self.followers = self.followers.filter { each in !each.isAt(one.viewer, one.isVideo, one.place) }.appending(one.copy(now: before?.now ?? ""))
+        if one.isVideo && one.most != "" { self.want(self.best(one.most, millis())) }
+    }
+
+    func want(_ size: String) {
+        self.wanted[size] = true
+        self.askAgain()
+    }
+
+    func askAgain() {
+        let now = millis()
+        for (size, isWanted) in self.wanted {
+            if isWanted && now - (self.asked[size] ?? 0) >= BETWEEN_PICTURES {
+                self.asked[size] = now
+                self.peer.askPicture(size)
+            }
+        }
+    }
+
+    func listen() {
+        if self.loudAt > 0 && millis() - self.loudAt > PAUSE {
+            self.loudAt = 0
+            self.room.quiet(self.id)
+        }
+    }
+
+    // ---- As a viewer
+
+    func arrange(_ pictures: [Seat?], _ voices: [Seat?]) {
+        self.pictures = self.moved(self.pictures, pictures, isVideo: true)
+        self.voices = self.moved(self.voices, voices, isVideo: false)
+        self.fit()
+    }
+
+    func moved(_ before: [Shown], _ seats: [Seat?], isVideo: Bool) -> [Shown] {
+        var out: [Shown] = []
+        for place in 0..<seats.count {
+            let old = if place < before.count { before[place] } else { Shown() }
+            guard let seat = seats[place] else {
+                self.release(old.now, isVideo, place)
+                self.release(old.next, isVideo, place)
+                self.peer.clear(isVideo, place)
+                out = out.appending(Shown())
+                continue
+            }
+            if old.next?.id == .some(seat.id) || (old.next.isNone && old.now?.id == .some(seat.id)) {
+                out = out.appending(old)
+                continue
+            }
+            self.release(old.next, isVideo, place)
+            self.peer.aim(isVideo, place, seat.id)
+            // Back to the one who is still there.
+            if old.now?.id == .some(seat.id) {
+                out = out.appending(old.copy(next: nil))
+                continue
+            }
+            _ = seat.box.push(.follow(Follower(viewer: self.id, box: self.box, isVideo: isVideo, place: place, most: if isVideo {
+                self.size(place)
+            } else {
+                ""
+            })))
+            out = out.appending(old.copy(next: .some(seat), since: millis()))
+        }
+        return out
+    }
+
+    func size(_ place: Int) -> String { if place < self.sizes.count { self.sizes[place] } else { "q" } }
+
+    func release(_ seat: Seat?, _ isVideo: Bool, _ place: Int) { if let one = seat { _ = one.box.push(.unfollow(self.id, isVideo, place)) } }
+
+    func show(_ frame: rtc.Frame, _ source: Int, _ place: Int) -> Result<Void, String> {
+        let isVideo = frame.isVideo()
+        let result = self.peer.forward(place, source, frame)?
+        if result != 2 { return .ok(()) }
+        let list = if isVideo { self.pictures } else { self.voices }
+        guard place < list.count, let next = list[place].next, next.id == source else { return .ok(()) }
+        self.release(list[place].now, isVideo, place)
+        if isVideo {
+            if place == 0 { print(f"switch {self.id} to {source} after {millis() - list[place].since} ms") }
+            self.pictures[place] = Shown(now: .some(next))
+        } else {
+            self.voices[place] = Shown(now: .some(next))
+        }
+        return .ok(())
+    }
+
+    /// Choose the sizes that this line can carry.
+    func fit() {
+        let places = self.pictures.count
+        // A better size needs some room to spare, or it would come and go.
+        let next = divided(self.estimate, places)
+        let careful = divided(self.estimate * 4 / 5, places)
+        var sizes: [String] = []
+        for n in 0..<places {
+            let isBetter = n >= self.sizes.count || rate(of: next[n]) > rate(of: self.sizes[n])
+            sizes = sizes.appending(if isBetter {
+                if n < self.sizes.count && rate(of: careful[n]) < rate(of: self.sizes[n]) {
+                    self.sizes[n]
+                } else {
+                    careful[n]
+                }
+            } else {
+                next[n]
+            })
+        }
+        if sizes == self.sizes { return }
+        self.sizes = sizes
+        print(f"sizes {self.id} {sizes.join("/")} at {self.estimate / 1000} kbit/s")
+        let least = sizes.reduce(150_000) { sum, each in sum + rate(of: each) }
+        self.peer.setRates(least, 150_000 + LARGE + places * SMALL)
+        for place in 0..<places {
+            for seat in [self.pictures[place].now, self.pictures[place].next] {
+                guard let one = seat else { continue }
+                _ = one.box.push(.follow(Follower(viewer: self.id, box: self.box, isVideo: true, place: place, most: sizes[place])))
+            }
+        }
+    }
+
+    func complain(_ place: Int) { if place < self.pictures.count, let seat = self.pictures[place].now { _ = seat.box.push(.picture(self.id, place)) } }
+
+    func leave() {
+        for place in 0..<self.pictures.count {
+            self.release(self.pictures[place].now, true, place)
+            self.release(self.pictures[place].next, true, place)
+        }
+        for place in 0..<self.voices.count {
+            self.release(self.voices[place].now, false, place)
+            self.release(self.voices[place].next, false, place)
+        }
+    }
+}
+
+impl Follower {
+    func isAt(_ viewer: Int, _ isVideo: Bool, _ place: Int) -> Bool { self.viewer == viewer && self.isVideo == isVideo && self.place == place }
+}

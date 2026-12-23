@@ -1,137 +1,80 @@
-// One tab sends its camera, any number watch. A task for each connection owns
-// its `Peer`. The sound and pictures themselves never enter Finch, only handles.
+// The hard part of Roost: everybody sends one camera and one microphone, and sees
+// whoever speaks. `call [address for http] [address for media]`
 
+import datetime
 import fs
-import io
-import ip
 import process
 import rtc
 import wisp
 
-enum Work {
-    case packet([UInt8], String)
-    case frame(rtc.Frame)
-    case picture
-}
-
 struct Joining {
     let offer: String
-    let sends: Bool
     let answer: wisp.Outbox<Result<String, String>>
 }
 
-// Who watches, and who sends.
-actor Room {
-    // The size of the camera that everybody gets.
-    let layer: String
-    var seen: [String: Int] = [:]
-    var watchers: [Int: Inbox<Work>] = [:]
-    var sender: Inbox<Work>? = nil
-    var count: Int = 0
-}
+func millis() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }
 
-impl Room {
-    func enter(_ box: Inbox<Work>, sends: Bool) -> Int {
-        self.count += 1
-        if sends {
-            self.sender = .some(box)
-        } else {
-            self.watchers[self.count] = box
-        }
-        return self.count
-    }
-    func leave(_ id: Int) { self.watchers = self.watchers.removing(id) }
-    func all(but id: Int) -> [Inbox<Work>] { self.watchers.filter { key, _ in key != id }.values() }
-    func wants(_ layer: String) -> Bool {
-        self.seen[layer] = (self.seen[layer] ?? 0) + 1
-        if layer != "" && self.seen[layer] == .some(100) { print(f"100 pictures of size {layer}") }
-        return layer == "" || layer == self.layer
-    }
-    func askPicture() { if let sender = self.sender { sender.push(.picture) } }
-}
-
-func connection(_ room: Room, _ joining: Joining) {
-    let result = talk(room, joining)
+func connection(_ room: Room, _ port: Port, _ joining: Joining) {
+    let result = talk(room, port, joining)
     _ = joining.answer.push(.err(result.err() ?? "over"))
-    if let e = result.err() { print("connection ended: " + e) }
+    print("left: " + (result.err() ?? "over"))
 }
 
-func talk(_ room: Room, _ joining: Joining) -> Result<Void, String> {
-    let socket = io.UdpSocket.bind("127.0.0.1:0").mapError { e in f"{e}" }?
-    let here = socket.localAddress().mapError { e in f"{e}" }?
-    let peer = rtc.Peer.open(here.description())?
+func talk(_ room: Room, _ port: Port, _ joining: Joining) -> Result<Void, String> {
+    let peer = rtc.Peer.open(port.address)?
     let answer = peer.accept(joining.offer)?
     let box = Inbox<Work>.new()
-    let id = room.enter(box, sends: joining.sends)
+    let name = peer.name()
+    let id = room.enter(box)
+    let one = Connection(id: id, peer: peer, box: box, socket: port.socket, room: room)
+    _ = port.names.set(name, box)
     _ = joining.answer.push(.ok(answer))
+    let ended = one.run()
+    _ = port.names.remove(name)
+    box.close()
+    one.leave()
+    room.leave(id)
+    return ended
+}
+
+func main() -> Result<Void, String> {
+    let args = process.args()
+    let place = if args.count > 1 { args[1] } else { "127.0.0.1:8099" }
+    let port = Port.open(if args.count > 2 { args[2] } else { "127.0.0.1:0" }).mapError { e in f"{e}" }?
+    let room = Room()
+    let doors = Inbox<Joining>.new()
+    let page = fs.readString("page.html").unwrapOr("no page")
+    let routes = wisp.Routes.new()
+        .get("/") { _ in wisp.html(page) }
+        .get("/size") { _ in
+            let (inside, coming) = room.size()
+            return wisp.text(f"{inside} inside, {coming} coming")
+        }
+        .post("/join") { req in
+            let answer = wisp.Outbox<Result<String, String>>.new(limit: 2)
+            if !doors.push(Joining(offer: req.text()?, answer: answer), limit: 100) { return .err(wisp.Abort.unavailable("too many at once")) }
+            let said = answer.next()?.first ?? .err("no answer")
+            return wisp.text(said.mapError { e in wisp.Abort.badRequest(e) }?)
+        }
     var ended: Result<Void, String> = .ok(())
     withScope { scope in
+        scope.spawn { port.run() }
         scope.spawn {
-            while let packet = socket.receive(maxBytes: 2000)
-                .ok() { box.push(.packet(packet.bytes, packet.source.description())) }
+            admit(room, port, doors)
+            port.socket.close()
         }
-        ended = drive(peer, box, socket, room, id)
-        room.leave(id)
-        socket.close()
+        print("ready")
+        ended = wisp.Kernel.new(routes)
+            .ok()!
+            .run(on: place).mapError { e in f"{e}" }
+        doors.close()
     }
     return ended
 }
 
-func drive(_ peer: rtc.Peer, _ box: Inbox<Work>, _ socket: io.UdpSocket, _ room: Room, _ id: Int) -> Result<Void, String> {
-    while true {
-        guard settle(peer, socket, room, id)? else { return .ok(()) }
-        let ready = box.next(within: Int(peer.waitMs()).max(1))
-        peer.tick()?
-        guard settle(peer, socket, room, id)? else { return .ok(()) }
-        for work in ready {
-            match work {
-                case let .packet(bytes, source) => { peer.receive(source, bytes)? }
-                case let .frame(frame) => { _ = peer.forward(frame)? }
-                case .picture => { peer.askPicture() }
-            }
-            guard settle(peer, socket, room, id)? else { return .ok(()) }
-        }
-    }
-    return .ok(())
-}
-
-// After every change, everything that `Peer` has to say. False when it is over.
-func settle(_ peer: rtc.Peer, _ socket: io.UdpSocket, _ room: Room, _ id: Int) -> Result<Bool, String> {
-    while true {
-        match peer.next()? {
-            case 1 => {
-                guard let to = ip.SocketAddress.parse(peer.destination())
-                    .ok() else { return .err("address") }
-                _ = socket.send(peer.packet(), to: to)
-            }
-            case 2 => { if let frame = peer.frame(), room.wants(frame.layer()) { for other in room.all(but: id) { other.push(.frame(frame)) } } }
-            case 3 => { room.askPicture() }
-            case 4 => { print(f"{id} connected") }
-            case 5 => { return .ok(false) }
-            case _ => { return .ok(true) }
-        }
-    }
-    return .ok(true)
-}
-
-func main() {
-    let room = Room(layer: process.args().last ?? "f")
-    let doors = wisp.Outbox<Joining>.new(limit: 100)
-    let page = fs.readString("page.html").unwrapOr("no page")
-    let join = { (req: wisp.Request, sends: Bool) -> wisp.Reply in
-        let answer = wisp.Outbox<Result<String, String>>.new(limit: 2)
-        _ = doors.push(Joining(offer: req.text()?, sends: sends, answer: answer))
-        let said = answer.next()?.first ?? .err("no answer")
-        return wisp.text(said.mapError { e in wisp.Abort.badRequest(e) }?)
-    }
-    let routes = wisp.Routes.new()
-        .get("/") { _ in wisp.html(page) }
-        .post("/send") { req in join(req, true) }
-        .post("/watch") { req in join(req, false) }
+func admit(_ room: Room, _ port: Port, _ doors: Inbox<Joining>) {
     withScope { scope in
-        scope.spawn { withScope { inner in while let batch = doors.next() { for one in batch { inner.spawn { connection(room, one) } } } } }
-        print("ready")
-        _ = wisp.Kernel.new(routes).ok()!.run(on: "127.0.0.1:8099")
-        doors.close()
+        while !doors.isClosed() { for one in doors.next(within: 200) { scope.spawn { connection(room, port, one) } } }
+        room.stop()
     }
 }
