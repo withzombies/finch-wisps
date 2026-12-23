@@ -60,6 +60,9 @@ class Page {
   async enter() { await this.press("Join now"); }
   see(...names) { return this.watch(names).catch((error) => { error.pages = [this]; throw error; }); }
   watch(names) { return until(`${this.name} sees ${names}`, async () => { const seen = (await this.tiles()).filter(([, moves]) => moves).map(([n]) => n); return names.every((n) => seen.includes(n)); }); }
+  // How many packets of others' sound come in this time. Somebody muted sends none, not
+  // even of silence.
+  async sound(ms = 600) { const count = () => this.run(`call.link.peer.getStats().then((all) => { let sum = 0; for (const one of all.values()) if (one.type === "inbound-rtp" && one.kind === "audio") sum += one.packetsReceived; return sum; })`); const before = await count(); await sleep(ms); return await count() - before; }
   large() { return this.tiles().then((all) => all.find(([, , large]) => large)?.[0]); }
 }
 
@@ -159,6 +162,9 @@ const scenarios = {
     await bob.press("Messages"); await until("the words", async () => (await bob.text("#words")).includes("<b>Hello</b>"));
     await bob.press("Raise your hand"); await until("a hand", async () => (await ada.text(".hands")).includes("Bob"));
     if (pictures) await ada.run.picture(`${pictures}/chat.png`);
+    // It stays up when the connection breaks.
+    await bob.run("call.link.socket.close()"); await until("away", async () => (await ada.text(".hands")) === ""); await until("the hand again", async () => (await ada.text(".hands")).includes("Bob"));
+    await until("Bob knows it", () => bob.run(`document.querySelector('[aria-label="Raise your hand"]:not(:disabled)')?.getAttribute("aria-pressed") === "true"`));
     await bob.press("Raise your hand"); await until("no hand", async () => (await ada.text(".hands")) === "");
     return [ada, bob];
   },
@@ -306,6 +312,59 @@ const scenarios = {
       if (pictures) await ada.run.picture(`${pictures}/knock-${width}.png`);
     }
     return all;
+  },
+  "a muted page is not heard, whatever it does": async () => {
+    const [ada, bob] = await meet("Ada", "Bob"); await until("Bob is heard", async () => (await ada.sound()) > 10);
+    const meddle = () => bob.run("setInterval(() => { for (const t of call.own.getAudioTracks()) t.enabled = true; }, 20)");
+    await meddle(); await ada.choose("Bob", "Mute"); await until("silence", async () => (await ada.sound()) === 0); same("still silent", await ada.sound(1500), 0);
+    await bob.run("call.link.socket.close()"); await until("back again", async () => (await bob.text(".notice")).includes("muted you")); await ada.see("Bob"); same("silent after coming back", await ada.sound(1500), 0);
+    await bob.press("Microphone"); await until("Bob is heard again", async () => (await ada.sound()) > 10);
+    return [ada, bob];
+  },
+  "a camera that is off sends nothing": async () => {
+    const ada = await Page.open(site, "Ada"); await ada.openRoom("Dark"); const on = (kind) => ada.run(`call.own.getTracks().find((t) => t.kind === "${kind}")?.enabled`);
+    await ada.press("Camera"); await until("off in front of the room", async () => (await on("video")) === false); await ada.press("Microphone"); await until("silent as well", async () => (await on("audio")) === false);
+    await ada.enter(); await until("inside", async () => (await ada.text()).includes("Nobody else is here")); same("both stay off", [await on("video"), await on("audio")], [false, false]);
+    await ada.press("Camera"); await until("on", async () => (await on("video")) === true); await ada.press("Camera"); await until("off inside", async () => (await on("video")) === false);
+    return [ada];
+  },
+  "sound and pictures that fail begin anew": async () => {
+    const [ada, bob] = await meet("Ada", "Bob");
+    await bob.run(`(() => { window.first = call.link.peer; Object.defineProperty(first, "connectionState", { get: () => "failed" }); first.onconnectionstatechange(); })()`);
+    await until("another connection", () => bob.run(`call.link.peer && call.link.peer !== first && call.link.peer.connectionState === "connected"`)); await bob.see("Ada"); await ada.see("Bob");
+    return [ada, bob];
+  },
+  "whoever waits gets no connection": async () => {
+    const ada = await Page.open(site, "Ada"), link = await ada.openRoom("Board", false); await ada.enter(); const eve = await Page.open(link, "Eve"); await eve.enter(); await until("Eve waits", async () => (await eve.text()).includes("asked to let you in"));
+    const answers = await eve.run(`(async () => { let count = 0; const { heard } = call; call.heard = function (link, message) { if (message.case === "answer") count++; return heard.call(this, link, message); };
+      const peer = new RTCPeerConnection(); peer.addTransceiver("audio"); await peer.setLocalDescription(await peer.createOffer()); call.send({ case: "offer", data: { sdp: peer.localDescription.sdp } }); await new Promise((d) => setTimeout(d, 1200)); peer.close(); return count; })()`);
+    same("answers", answers, 0); same("Ada is alone", (await ada.tiles()).length, 1);
+    return [ada, eve];
+  },
+  "a host who is away presses nothing in vain": async () => {
+    const [ada, bob] = await meet("Ada", "Bob"); await ada.press("More about Bob");
+    await ada.run("(() => { call.link.delay = 2500; call.link.socket.close(); })()"); const isOff = (what) => ada.run(`[...document.querySelectorAll(".choices button")].find((b) => b.textContent === "${what}")?.disabled`);
+    await until("both are off", async () => (await isOff("Mute")) && (await isOff("Remove")));
+    await ada.press("Remove"); await until("Bob is out", async () => (await bob.text()).includes("removed you"));
+    return [ada, bob];
+  },
+  "a server that cannot be reached": async () => {
+    const ada = await Page.open(site, "Ada"); await ada.openRoom("Weekly"); await ada.press("Home"); await until("home", async () => (await ada.text(".rooms")).includes("Weekly"));
+    await ada.run("(() => { const { send } = XMLHttpRequest.prototype; window.mend = () => { XMLHttpRequest.prototype.send = send; }; XMLHttpRequest.prototype.send = function () { setTimeout(() => this.dispatchEvent(new Event('error'))); }; })()");
+    await ada.run(`document.querySelector(".rooms a").click()`); await until("a word about it", async () => (await ada.text()).includes("The server cannot be reached")); await ada.press("Try again"); await sleep(200); same("still", (await ada.text()).includes("cannot be reached"), true);
+    await ada.run("mend()"); await ada.press("Try again"); await until("the lobby", async () => (await ada.text("h1")) === "Weekly");
+    return [ada];
+  },
+  "a browser that holds back the sound": async () => {
+    const ada = await Page.open(site, "Ada"), link = await ada.openRoom("Quiet"); await ada.enter(); const bob = await Page.open(link, "Bob");
+    await bob.run("(() => { const { play } = HTMLMediaElement.prototype; window.held = 0; Audio.prototype.play = function () { return this instanceof HTMLAudioElement && !window.pressed ? (held++, Promise.reject(new DOMException('no', 'NotAllowedError'))) : play.call(this); }; })()");
+    const isTold = async () => (await bob.text(".notice")).includes("holds back the sound");
+    await bob.enter(); await until("a button", isTold); const held = await bob.run("held");
+    // A press that did not help is not the end of it.
+    await bob.press("Your browser holds back the sound. Press here to hear the others."); await until("it was tried", async () => (await bob.run("held")) > held); await until("still a button", isTold);
+    await bob.run("window.pressed = true"); await bob.press("Your browser holds back the sound. Press here to hear the others.");
+    await until("it plays", () => bob.run("call.link.sounds.length > 0 && call.link.sounds.every((s) => !s.paused)")); await until("no more to say", async () => (await bob.text(".notice")) === "");
+    return [ada, bob];
   },
   "a remark does not hide what is wrong": async () => {
     const [ada, bob] = await meet("Ada", "Bob"); await bob.press("Leave the room");

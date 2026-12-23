@@ -17,7 +17,9 @@ import wisp_sessions
 
 /// `folder` holds the page and its files. Say `overHttps` if browsers reach the server
 /// that way. They give cameras only to such pages, and to those of their own computer.
-pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overHttps: Bool) -> Result<wisp.Kernel, StartError> {
+/// The server itself speaks no HTTPS, so then a proxy stands before it. Without
+/// `proxies`, everybody has the proxy's address and shares one allowance of sign-ins.
+pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overHttps: Bool, proxies: security.TrustedProxies? = nil) -> Result<wisp.Kernel, StartError> {
     let page = fs.readString(folder + "/index.html").mapError { e in StartError.files(e) }?
     let files = delivery.StaticFiles.open(folder, at: "/assets").mapError { e in StartError.files(e) }?
     let kept = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(store.db))
@@ -48,8 +50,9 @@ pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overH
         .feature(.microphone, .sameOrigin)
         .feature(.displayCapture, .sameOrigin)
     let kernel = wisp.Kernel.new(observe.Health.new().attached(to: routes)).mapError { e in StartError.routes(e) }?
-    return .ok(kernel.use(observe.RequestId.new())
-            .use(observe.AccessLog.new())
+    let logged = kernel.use(observe.RequestId.new()).use(observe.AccessLog.new())
+    let outside = if let proxies = proxies { logged.use(proxies) } else { logged }
+    return .ok(outside
             .use(if overHttps { headers.servedOverHttps() } else { headers })
             .use(delivery.Compress.new())
             .use(delivery.ETag.new())

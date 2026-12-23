@@ -98,6 +98,7 @@ impl<H: Host & Send> Connection<H> {
             case let .err(reason) => .failed(reason)
         }
         self.leave()
+        self.hush()
         if !self.isConnected { _ = self.gate.coming.add(-1) }
         self.host.left(self.line, ending)
     }
@@ -130,7 +131,8 @@ impl<H: Host & Send> Connection<H> {
             case let .follow(one) => { self.follow(one) }
             case let .silence(isSilent) => {
                 self.isSilenced = isSilent
-                self.loudAt = 0
+                // Otherwise somebody who has just spoken would never be reported as quiet.
+                if isSilent { self.hush() }
             }
             case .hangUp => { self.isOver = true }
             case let .unfollow(viewer, isVideo, place) => { self.followers = self.followers.filter { each in !each.isAt(viewer, isVideo, place) } }
@@ -279,10 +281,14 @@ impl<H: Host & Send> Connection<H> {
     }
 
     func listen() {
-        if self.loudAt > 0 && millis() - self.loudAt > PAUSE {
-            self.loudAt = 0
-            self.host.quiet(self.line)
-        }
+        if millis() - self.loudAt > PAUSE { self.hush() }
+    }
+
+    // Whoever was reported as speaking is also reported as quiet, however it ends.
+    func hush() {
+        if self.loudAt == 0 { return }
+        self.loudAt = 0
+        self.host.quiet(self.line)
     }
 
     // ---- As a viewer

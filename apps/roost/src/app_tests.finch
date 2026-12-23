@@ -16,10 +16,10 @@ struct Visitor {
     let cookie: String = ""
 }
 
-func site() -> Site {
+func site(overHttps: Bool = false) -> Site {
     let store = storage.Store.open(":memory:").ok()!
     let hall = live.Hall.open("127.0.0.1:0", keeping: store).ok()!
-    return Site(kernel: kernel(store, hall, folder: "apps/roost/client/public", overHttps: false).ok()!, store: store)
+    return Site(kernel: kernel(store, hall, folder: "apps/roost/client/public", overHttps: overHttps).ok()!, store: store)
 }
 
 impl Visitor {
@@ -111,6 +111,7 @@ func aRoomRemembersWhatItsHostSaid() {
     #expect(store.standing(shut, bob) == .ok(.welcome) && store.standing(open, bob) == .ok(.stranger))
     // Its answers go with the room.
     #expect(store.closeRoom(shut.code, of: f"{ada.id}") == .ok(true))
+    #expect(store.standing(shut, bob) == .ok(.stranger))
 }
 
 @Test
@@ -124,4 +125,22 @@ func nobodyGetsInWithoutAnAccountOrFromAnotherSite() {
         .withHeader("Origin", "http://evil.example")
         .withHeader("Cookie", ada.cookie)
     #expect(site.kernel.handle(foreign).status == 403)
+}
+
+@Test
+func overHttpsTheCookieNeverTravelsWithoutIt() {
+    for isSecure in [true, false] {
+        let site = site(overHttps: isSecure)
+        let reply = Visitor(site: site).ask(.post, "/api/accounts", "{\"name\":\"ada\",\"shown\":\"Ada\",\"password\":\"correct horse\"}")
+        let cookie = reply.headers.get("Set-Cookie") ?? ""
+        #expect(reply.status == 201 && cookie.contains("HttpOnly") && cookie.contains("Secure") == isSecure)
+        #expect(reply.headers.get("Strict-Transport-Security").isSome == isSecure)
+    }
+}
+
+@Test
+func passwordsCannotBeTriedForEver() {
+    let nobody = Visitor(site: site())
+    for _ in 0..<200 { #expect(nobody.ask(.post, "/api/session", "{}").status == 422) }
+    #expect(nobody.ask(.post, "/api/session", "{}").status == 429)
 }

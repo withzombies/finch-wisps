@@ -185,3 +185,37 @@ func anOldConnectionSaysNothingForTheNewOne() {
     room.end(new)
     #expect(!room.isHere(second) && room.size() == 0)
 }
+
+@Test
+func aMuteCanBeLiftedAtTheDoor() {
+    let room = Room.new()
+    let bob = news()
+    _ = guest(room, "Ada", .host)
+    _ = guest(room, "Bob")
+    room.mute(2)
+    room.remove("Bob")
+    _ = guest(room, "Bob")
+    room.devices(2, microphone: true, camera: true)
+    room.admit("Bob", isWelcome: true)
+    room.leave(2)
+    _ = guest(room, "Bob", news: .some(bob))
+    #expect(!(bob.next() ?? []).contains(.muted))
+}
+
+@Test
+func whoeverIsLetInNeedsRoom() {
+    let room = Room.new()
+    let eve = news()
+    for n in 0..<MOST_PEOPLE { _ = guest(room, f"{n}") }
+    _ = guest(room, "Eve", .stranger, news: .some(eve))
+    room.admit("Eve", isWelcome: true)
+    #expect(room.size() == MOST_PEOPLE && (eve.next() ?? []).last == .some(.refused(reason: "this room is full")))
+}
+
+@Test
+func aPagesNameWorksOnlyForItsAccount() {
+    let room = Room.new()
+    _ = guest(room, "Bob")
+    let mallory = room.enter(caller("Mallory").copy(page: "Bob"), microphone: true, camera: true, news: news())
+    #expect(mallory.ok()?.id == .some(2) && room.names() == ["Bob", "Mallory"])
+}

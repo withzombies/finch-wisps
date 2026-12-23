@@ -228,12 +228,10 @@ impl Room {
 
     func devices(_ id: Int, microphone: Bool, camera: Bool) {
         if let waiting = self.knocking[id] { self.knocking[id] = waiting.copy(person: waiting.person.copy(microphone: microphone, camera: camera)) }
+        // Its owner has turned it on again, after a host turned it off. Also at the door.
+        if microphone, let page = self.everybody()[id]?.page, let known = self.known[page], known.isMuted { self.known[page] = known.copy(isMuted: false) }
         guard let guest = self.guests[id] else { return }
-        if microphone {
-            // Its owner has turned it on again, after a host turned it off.
-            if let known = self.known[guest.page], known.isMuted { self.known[guest.page] = known.copy(isMuted: false) }
-            if let line = guest.line { line.silence(false) }
-        }
+        if microphone, let line = guest.line { line.silence(false) }
         self.change(guest.person.copy(microphone: microphone, camera: camera))
         if !microphone { self.silence(self.guests[id] ?? guest) }
         if camera != guest.person.camera { self.arrange() }

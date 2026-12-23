@@ -359,6 +359,11 @@ heard news model =
 
                           else
                             Cmd.none
+                        , if isMyHandUp model.people then
+                            command "send" (Protocol.hand True)
+
+                          else
+                            Cmd.none
                         , command "send" (Protocol.devices (using model)), command "send" (Protocol.share model.isSharing) ]
                     )
 
@@ -533,11 +538,15 @@ viewInside link model =
             Room.tiles model.people
 
         tile =
-            viewTile { isHost = Room.isHost model.people, menu = model.menu }
+            viewTile { isHost = Room.isHost model.people, menu = model.menu, isAway = isAway }
+
+        -- What is pressed now would reach nobody.
+        isAway =
+            link == Broken
     in
     div [ classList [ ( "room", True ), ( "talking", model.isChatOpen ) ] ]
         [ viewNotice link model
-        , div [ class "corner" ] [ viewKnocks model.people.knocks, viewHands model.people ]
+        , div [ class "corner" ] [ viewKnocks isAway model.people.knocks, viewHands model.people ]
         , p [ class "hidden", attribute "role" "status" ] [ text (String.join " " (List.map (\knock -> knock.name ++ " wants to come in.") model.people.knocks)) ]
         , main_ [ id "place", Attr.tabindex -1, attribute "aria-label" "The call", classList [ ( "stage", True ), ( "alone", large == Nothing ) ] ]
             [ case large of
@@ -557,7 +566,7 @@ viewInside link model =
             [ microphoneButton model
             , cameraButton model
             , toggle { icon = "screen", name = "Show your screen", isOn = model.isSharing, isWarning = False, isDisabled = not model.canShare } SharePressed
-            , toggle { icon = "hand", name = "Raise your hand", isOn = isMyHandUp model.people, isWarning = False, isDisabled = False } HandPressed
+            , toggle { icon = "hand", name = "Raise your hand", isOn = isMyHandUp model.people, isWarning = False, isDisabled = isAway } HandPressed
             , div [ class "with-count" ]
                 [ toggle { icon = "chat", name = "Messages", isOn = model.isChatOpen, isWarning = False, isDisabled = False } ChatPressed
                 , if model.unread > 0 then
@@ -593,8 +602,8 @@ viewNotice link model =
         ]
 
 
-viewKnocks : List Knock -> Html Msg
-viewKnocks knocks =
+viewKnocks : Bool -> List Knock -> Html Msg
+viewKnocks isAway knocks =
     if List.isEmpty knocks then
         text ""
 
@@ -604,16 +613,16 @@ viewKnocks knocks =
                 (\knock ->
                     li []
                         [ span [] [ text knock.name, span [ class "quiet" ] [ text (" (" ++ knock.login ++ ")") ], text " wants to come in" ]
-                        , button [ class "primary", onClick (AdmitPressed True knock.id), attribute "aria-label" ("Let in " ++ knock.name) ] [ text "Let in" ]
-                        , button [ class "secondary", onClick (AdmitPressed False knock.id), attribute "aria-label" ("Refuse " ++ knock.name) ] [ text "Refuse" ]
+                        , button [ class "primary", onClick (AdmitPressed True knock.id), disabled isAway, attribute "aria-label" ("Let in " ++ knock.name) ] [ text "Let in" ]
+                        , button [ class "secondary", onClick (AdmitPressed False knock.id), disabled isAway, attribute "aria-label" ("Refuse " ++ knock.name) ] [ text "Refuse" ]
                         ]
                 )
                 knocks
             )
 
 
-viewTile : { isHost : Bool, menu : Maybe Int } -> Tile -> Html Msg
-viewTile { isHost, menu } tile =
+viewTile : { isHost : Bool, menu : Maybe Int, isAway : Bool } -> Tile -> Html Msg
+viewTile { isHost, menu, isAway } tile =
     div [ classList [ ( "tile", True ), ( "speaking", tile.isSpeaking ), ( "mine", tile.isMe ), ( "sharing", tile.person.isSharing && not tile.isMe ) ], attribute "data-person" (String.fromInt tile.person.id) ]
         [ case tile.place of
             Just place ->
@@ -648,21 +657,21 @@ viewTile { isHost, menu } tile =
                 text ""
             ]
         , if isHost && not tile.isMe && not tile.person.isHost then
-            viewMenu (menu == Just tile.person.id) tile.person
+            viewMenu isAway (menu == Just tile.person.id) tile.person
 
           else
             text ""
         ]
 
 
-viewMenu : Bool -> Protocol.Person -> Html Msg
-viewMenu isOpen person =
+viewMenu : Bool -> Bool -> Protocol.Person -> Html Msg
+viewMenu isAway isOpen person =
     div [ classList [ ( "menu", True ), ( "open", isOpen ) ] ]
         [ button [ class "round", onClick (MenuPressed person.id), attribute "aria-label" ("More about " ++ person.name), attribute "aria-expanded" (if isOpen then "true" else "false") ] [ Icon.view "more" ]
         , if isOpen then
             div [ class "choices" ]
-                [ button [ onClick (MutePressed person.id), disabled (not person.microphone) ] [ text "Mute" ]
-                , button [ onClick (RemovePressed person.id) ] [ text "Remove" ]
+                [ button [ onClick (MutePressed person.id), disabled (isAway || not person.microphone) ] [ text "Mute" ]
+                , button [ onClick (RemovePressed person.id), disabled isAway ] [ text "Remove" ]
                 ]
 
           else

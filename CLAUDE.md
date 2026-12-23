@@ -67,7 +67,7 @@ Each server lists all the others. The secret comes from that file or from `FOLIO
 
 Without a mail server, letters are saved in `./folio.sqlite-mail/` for a month and the log says so. `--mail-settings file.toml` or `FOLIO_MAIL_*` variables name a server, as listed at the top of `mail_settings.finch`. A mail server also needs `FOLIO_PUBLIC_ADDRESS`, which the links in letters start with. Behind a proxy, pass `--trusted-proxies`.
 
-To run `roost`: `apps/roost/client/build.sh`, then `finch run -p roost` for http://127.0.0.1:8090/. Its tests with browsers are at the end of its `PLAN.md`.
+To run `roost`: `apps/roost/client/build.sh`, then `finch run -p roost` for http://127.0.0.1:8090/. Its tests with browsers are at the end of its `PLAN.md`. Browsers give cameras only over HTTPS or to `localhost`, so for others put a proxy before it and pass `--https --trusted-proxies <its address>`. The Rust part of `wisp_rtc` has a test of its own: `cargo test` in `crates/wisp_rtc/rust`.
 
 Client tests of `folio`:
 

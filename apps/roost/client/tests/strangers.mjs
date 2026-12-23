@@ -88,6 +88,28 @@ const scenarios = {
     bob.say("say", { text: "from now" }); await until("Bob", () => ada.heard("said").length > 0);
     check("the old one spoke", ada.heard("said").length === 1 && ada.heard("said")[0].text === "from now"); check("Bob was thrown out", bob.isOpen && ada.heard("left").length === 1);
   },
+  "whoever was sent away is remembered": async () => {
+    const a = await account("Ada"), code = await room(a, false), e = await account("Eve"), ada = await enter(a, code), eve = await enter(e, code), knock = ada.heard("knocks").at(-1).people[0];
+    ada.say("admit", { id: knock.id, isWelcome: true }); await until("inside", () => eve.heard("welcome").length > 0);
+    const people = async (Cookie) => (await (await fetch(`${site}/api/rooms/${code}`, { headers: { Cookie } })).json()).people; check("a guest counts heads", await people(e) === 0 && await people(a) === 2);
+    ada.say("remove", { id: knock.id }); await until("out", () => !eve.isOpen); ada.socket.close(); await until("empty", () => !ada.isOpen); await sleep(300); check("somebody is left", await people(a) === 0);
+    // The room has been forgotten, and only the database knows.
+    const again = await enter(e, code); check(`got ${again.news[0].case}`, again.news[0].case === "waiting"); again.socket.close();
+  },
+  "words that are too long": async () => {
+    const a = await account("Ada"), code = await room(a), ada = await enter(a, code), bob = await enter(await account("Bob"), code);
+    bob.say("say", { text: "x".repeat(3001) }); bob.say("say", { text: "   " }); bob.say("say", { text: "名".repeat(1000) }); await until("the longest", () => ada.heard("said").length > 0); await sleep(200);
+    check("more than that", ada.heard("said").length === 1 && ada.heard("said")[0].text.length === 1000); for (const one of [ada, bob]) one.socket.close();
+  },
+  "guessing behind a proxy": async () => {
+    const second = spawn("target/release/roost", ["--at", "127.0.0.1:8195", "--media", "127.0.0.1:7195", "--database", ":memory:", "--https", "--trusted-proxies", "127.0.0.1"], { stdio: "ignore" }), there = "http://127.0.0.1:8195";
+    try {
+      while (!(await fetch(there).then((r) => r.ok, () => false))) await sleep(50);
+      const guess = async (from) => (await fetch(`${there}/api/session`, { method: "POST", headers: { Origin: "https://127.0.0.1:8195", "X-Forwarded-For": from, "X-Forwarded-Proto": "https", "Content-Type": "application/json" }, body: "{}" })).status;
+      const all = []; for (let n = 0; n < 201; n++) all.push(await guess("203.0.113.7")); check(`the first got ${all[0]}, the last ${all.at(-1)}`, all[0] === 422 && all.at(-1) === 429);
+      const other = await guess("203.0.113.8"); check(`somebody else got ${other}`, other === 422);
+    } finally { second.kill("SIGKILL"); }
+  },
   "many who knock": async () => {
     const a = await account("Ada"), code = await room(a, false), ada = await enter(a, code), m = await account("Mallory");
     const all = await Promise.all(Array.from({ length: 80 }, () => enter(m, code)));

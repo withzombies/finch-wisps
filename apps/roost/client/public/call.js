@@ -178,11 +178,14 @@ class Call {
   hear(link, track) {
     const sound = new Audio(); sound.srcObject = new MediaStream([track]);
     (link.sounds ??= []).push(sound);
-    sound.play().catch(() => this.say({ silent: true }));
+    this.play(sound);
   }
 
+  // Anything but a refusal has other causes, such as a connection that has just ended.
+  play(sound) { sound.play().catch((e) => { if (e.name === "NotAllowedError") this.say({ silent: true }); }); }
+
   // After a press of a button browsers allow sound.
-  allowSound() { for (const sound of this.link?.sounds ?? []) sound.play().catch(() => {}); }
+  allowSound() { for (const sound of this.link?.sounds ?? []) this.play(sound); }
 
   hangUp(link) {
     link.peer?.close(); link.peer = null;

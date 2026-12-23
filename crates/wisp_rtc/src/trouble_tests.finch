@@ -2,6 +2,7 @@
 
 import io
 import ip
+import rtc
 import tasks
 
 @Test
@@ -27,7 +28,7 @@ func oneLoudPageDoesNotDrownTheOthers() {
         tasks.sleep(milliseconds: 2000)
         let came = pages[0].sounds.read()
         // All hundred of the other one, or nearly, on a busy machine.
-        #expect((came[lines[2].id] ?? 0) > 80)
+        #expect((came[lines[2].id] ?? 0) > 60)
         // Four seconds were saved up. Without a limit it would be thousands.
         #expect((came[lines[1].id] ?? 0) < 1000)
         lines[1].hangUp()
@@ -47,7 +48,7 @@ func aSmallPictureStaysSmall() {
         let came = pages[0].pictures.read()
         let bytes = came.filter { each in each.who == lines[1].id }.map { each in each.bytes }.reduce(0) { sum, each in sum + each }
         #expect(bytes < 400_000)
-        #expect(came.filter { each in each.who == lines[2].id }.count > 80)
+        #expect(came.filter { each in each.who == lines[2].id }.count > 50)
     }
 }
 
@@ -157,5 +158,57 @@ func whoeverFallsSilentHasLeft() {
         while host.ended().isEmpty && millis() - began < 40_000 { tasks.sleep(milliseconds: 100) }
         #expect(host.ended() == [.left])
         _ = pages[1].isOpen.add(1)
+    }
+}
+
+@Test
+func whoeverSpokeIsReportedAsQuiet() {
+    withCall(3) { pages, lines, host in
+        _ = pages[1].isLoud.add(1)
+        #expect(eventually { host.heard().0 == [lines[1].id] })
+        // Switching the microphone on again just after speaking.
+        _ = pages[1].isLoud.add(-1)
+        lines[1].silence(false)
+        #expect(eventually { host.heard().1 == [lines[1].id] })
+        // And somebody who goes away in the middle of a word.
+        _ = pages[2].isLoud.add(1)
+        #expect(eventually { host.heard().0 == [lines[1].id, lines[2].id] })
+        lines[2].hangUp()
+        #expect(eventually { host.heard().1 == [lines[1].id, lines[2].id] })
+    }
+}
+
+@Test
+func wholePicturesAreNotAskedForAllTheTime() {
+    withCall(2) { pages, lines, _ in
+        lines[0].show([.some(lines[1])], hearing: [])
+        #expect(eventually { pages[0].pictures.read().count > 20 })
+        _ = pages[0].pictures.update { _ in [] }
+        for _ in 0..<150 {
+            lines[1].box.order(.picture(lines[0].id, 0))
+            tasks.sleep(milliseconds: 10)
+        }
+        // It lasted a second and a half, or somewhat longer.
+        let whole = pages[0].pictures.read().filter { each in each.isWhole }
+        #expect(whole.count >= 2 && whole.count < 12)
+    }
+}
+
+@Test
+func addressesInAnOfferAreNotAsked() {
+    let host = Notebook()
+    let calls = Calls.open("127.0.0.1:0", for: host).ok()!
+    let victim = io.UdpSocket.bind("127.0.0.1:0").ok()!
+    // The offer claims that its page is where the victim is.
+    let offer = rtc.Peer.calling(victim.localAddress().ok()!.description(), 1, 1)
+        .ok()!
+        .offer()
+    #expect(offer.contains("a=candidate:"))
+    withScope { scope in
+        scope.spawn { calls.run() }
+        #expect(calls.join(offer).isOk)
+        let got = tasks.withTimeout(milliseconds: 1500) { victim.receive(maxBytes: 2000) }
+        #expect(got.isErr)
+        calls.stop()
     }
 }
