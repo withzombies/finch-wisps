@@ -255,7 +255,28 @@ func takeBack<DB: sql.SqlExecutor>(_ db: DB, _ migration: Migration, _ steps: [S
 
 func perform<DB: sql.SqlExecutor>(_ db: DB, _ steps: [Step]) -> Result<Void, sql.SqlError> {
     for step in steps {
+        if case let .dropColumn(table, column) = step { free(db, table, column)? }
         for statement in step.statements(db.dialect()) { _ = statement.execute(db)? }
     }
+    return .ok(())
+}
+
+// SQLite does not drop a column that has an index, nor MySQL one with a foreign
+// key. The others drop these along with it, so the same step works everywhere.
+func free<DB: sql.SqlExecutor>(_ db: DB, _ table: String, _ column: String) -> Result<Void, sql.SqlError> {
+    let (text, drop) = match db.dialect() {
+        case .postgres => { return .ok(()) }
+        // Not those that a table was made with, which cannot be dropped.
+        case .sqlite => (
+            "SELECT l.name FROM pragma_index_list(?) AS l WHERE l.origin = 'c' AND NOT EXISTS (SELECT 1 FROM pragma_index_info(l.name) AS i WHERE i.name IS NOT ?)",
+            "DROP INDEX "
+        )
+        case .mysql => (
+            "SELECT constraint_name FROM information_schema.key_column_usage WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ? AND referenced_table_name IS NOT NULL",
+            "ALTER TABLE " + db.dialect().quoteIdentifier(table) + " DROP FOREIGN KEY "
+        )
+    }
+    let found = db.query(text, params: [.text(table), .text(column)])?
+    for row in found.rows { _ = Statement.over(db.dialect()).add(drop).name(row.textAt(0)?).execute(db)? }
     return .ok(())
 }

@@ -298,7 +298,7 @@ pub enum Filter<M>: Equatable, Debug {
 }
 ```
 
-- `Named` holds what both can do. `differs` and `to` are on each type, since they mean something else where a value may be missing. No comparison takes nil.
+- `Named` holds what both can do. `to` is on each type, since only one of them takes nil. `differs` finds rows without a value too, written as `(c <> ? OR c IS NULL)`. For a column that has none, MySQL makes the same plan of that as of `c <> ?`. No comparison takes nil.
 - `OptionalColumn` adds `isMissing` and `isPresent`, and its `to` accepts nil.
 - A column of `String` adds `contains`, `startsWith` and `endsWith`, optional or not. One of a number adds `plus`, and only such a column can be given to `sum`. A number type of your own joins with `impl wisp_orm.Amount for Cents {}`. It has to be saved as a number: adding to JSON is refused, since SQLite takes a record for 0 and the number was lost.
 - `within` takes a `Selection<V>`, one column of the rows that another query finds. The two columns must have the same type.
@@ -311,7 +311,7 @@ pub enum Filter<M>: Equatable, Debug {
 
 The check refuses only what is saved in another way. An enum is saved as text, so a column of it may be declared as `Column<Bird, String>` and searched. A struct that is written as an integer fits an integer field. Numbers of two sorts and Booleans fit each other, since databases compare and add them up. Nulls are not compared: a type may read null as a value of its own, and nothing tells it from an optional. The price is that two different enums look the same, and that a list or a dictionary has no kind and is not compared.
 
-**Names from a client**, such as a sort order: `Bird.order(named: text, descending: true)` gives an `Order<Bird>?`, which is nil for a name that is no column. An optional is enough, since there is only one thing that can be wrong.
+**Names from a client**, such as a sort order: `Bird.order(named: text, among: [Bird.name().ascending()])` gives an `Order<Bird>?`, which is nil for a name that is not listed. The first version took any column of the model. But a cursor holds the values that a list is sorted by, so a client could read a column that is not shown.
 
 ### Bounded queries
 
@@ -515,7 +515,7 @@ SELECT "bird_id", COUNT(*) FROM "nests" WHERE "nests"."bird_id" IN (?, ?, ?) GRO
 
 ### Indexes
 
-- `NewColumn.references(...)` in a migration makes an index on that column, unless a key or an index of the table begins with it. MySQL, Rails and Django do this already. `.references(..., indexed: false)` turns it off. The index has a name of its own, so a later step can still add one on the same column. SQLite refuses to drop a column that has an index, so `dropColumn` drops this one first.
+- `NewColumn.references(...)` in a migration makes an index on that column, unless a key or an index of the table begins with it. MySQL, Rails and Django do this already. `.references(..., indexed: false)` turns it off. The index has a name of its own, so a later step can still add one on the same column. SQLite refuses to drop a column that has an index, and MySQL one with a foreign key. So `dropColumn` first asks the catalog for them and drops them, as PostgreSQL does by itself.
 - `nests.check(db)` asks the catalog whether some index begins with the foreign key, and is an error if not. Call it in a test after the migrations have run. It is one statement, and sees indexes made by hand.
 
 ### What each operation costs
@@ -592,7 +592,7 @@ The version becomes 0.2.0. Most changes are compile errors, which is the intent.
 
 - **Columns are declared by hand**, one line each. Without macros or key paths there is no way around it. A model with 20 columns that are all filtered has 20 more lines.
 - **`Bird.weight()` has parentheses**, because Finch has no static constants.
-- **Two column types** have to be learned. Nothing says which one is needed. A `Column` on a field that may be null works, but its `differs` leaves out the rows without a value.
+- **Two column types** have to be learned. Nothing says which one is needed. A `Column` on a field that may be null finds the same rows, but cannot be set to nil.
 - **Some statements take a few microseconds longer to prepare.** The fields of the struct are listed once more, for the kinds. A `SELECT` with three filters takes 22 microseconds as before, a `find` 31 instead of 29, and a `count` 15 instead of 9, on SQLite in memory. Until each statement made only one `Shape`, a `SELECT` took 11 more.
 - **Every program that uses the package has to be changed.** There are few now, so the time is right.
 - **Numbers invite guessing.** Some people will write `atMost(1_000_000)` everywhere. That is still better than no number, since it stops a program before its memory runs out.

@@ -25,11 +25,14 @@ pub trait Model: Encode & Decode {
     /// Every row, to be narrowed down.
     static func query() -> Query<Self> { Query<Self>.all() }
 
-    /// The order by a column that a client named, or nil if there is none.
-    static func order(named name: String, descending: Bool = false) -> Order<Self>? {
-        // Without columns, the query says why.
-        if case let .ok(columns) = Self.columns(), !columns.contains(name) { return nil }
-        return .some(Order(ref: Ref(name: name), isDescending: descending))
+    /// The one of these orders whose column a client named, as `commonName` or
+    /// `common_name`, or nil. `reversed` turns it round.
+    ///
+    /// List only what the client may see. An order tells something about a column
+    /// that is not shown, and a cursor even holds its values.
+    static func order(named name: String, among orders: [Order<Self>], reversed: Bool = false) -> Order<Self>? {
+        guard let order = orders.first(where: { order in order.ref.name == columnName(name) }) else { return nil }
+        return .some(if reversed { order.copy(isDescending: !order.isDescending) } else { order })
     }
 
     static func find<DB: sql.SqlExecutor>(_ db: DB, _ key: Self.Id) -> Result<Self?, sql.SqlError> {

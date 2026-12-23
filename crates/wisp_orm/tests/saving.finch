@@ -285,15 +285,24 @@ func indexes<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     #expect(plain.check(db).isOk == (db.dialect() == .mysql) && plain.reversed().check(db).isOk)
     #expect(wisp_orm.ManyToMany<Tag, Tag>.through("wisp_tags", "next_id", "id").check(db).isOk)
     #expect(wisp_orm.ManyToMany<Tag, Tag>.through("wisp_tags", "id", "next_id").check(db).isOk)
-    _ = db.execute("DROP TABLE wisp_more", params: [])?
-    let undone = wisp_orm.Step.dropColumn("wisp_tags", "next_id")
-    let back = wisp_orm.Migrator.new(more.appending(wisp_orm.Migration.new("back", [undone])))
-        .run(db)
-    if db.dialect() == .mysql {
-        print(f"MySQL: {back!r}")
-    } else {
-        #expect(back.isOk)
-    }
+    // Whatever only this column has goes with it: a foreign key to another table or
+    // to its own, the index of a reference, and those that a step or a rename left.
+    let gone = wisp_orm.Migration.new("gone", [
+        .rename("wisp_more", to: "wisp_other"), .addIndex("wisp_other", wisp_orm.Index(columns: ["plain"], isUnique: true)),
+        .dropColumn("wisp_other", "tag_id"), .dropColumn("wisp_other", "plain"), .rename("wisp_other", to: "wisp_more"), .dropColumn("wisp_tags", "next_id")
+    ])
+    #expect(wisp_orm.Migrator.new(more.appending(gone)).run(db) == .ok(["gone"]))
+    #expect(db.query("SELECT id FROM wisp_more", params: []).isOk)
+    for name in ["tag_id", "plain"] { #expect(db.query(f"SELECT wisp_more.{name} FROM wisp_more", params: []).isErr) }
+    // Taking a step back does the same.
+    let link = wisp_orm.Migration.new("link", [.addColumn("wisp_more", column("tag_id", .integer).optional().references("wisp_tags"))])
+    let linked = wisp_orm.Migrator.new(more.appending(contentsOf: [gone, link]))
+    #expect(linked.run(db) == .ok(["link"]) && linked.rollBack(db) == .ok(["link"]))
+    #expect(linked.run(db) == .ok(["link"]))
+    // Other tables point at this one.
+    #expect(db.execute("DROP TABLE wisp_more", params: []).isOk)
+    let needed = wisp_orm.Migration.new("needed", [.dropColumn("wisp_tags", "id")])
+    #expect(wisp_orm.Migrator.new([needed]).run(db).isErr && (Tag.query().count(db)?) == 1200)
     return .ok(())
 }
 

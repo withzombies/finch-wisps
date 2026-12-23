@@ -38,10 +38,6 @@ impl<M, V: Encode & Decode> Column<M, V> {
     /// `name` is the one in the database, such as `common_name`.
     pub static func named(_ name: String) -> Column<M, V> { Column(ref: Ref(name: name, kind: kindOf<V>())) }
 
-    /// Rows with another value. If the field may be null after all, those without
-    /// one are left out, as SQL does.
-    pub func differs(_ value: V) -> Filter<M> { compare(self.ref, .differs, value) }
-
     pub func to(_ value: V) -> Change<M> { Change(ref: self.ref, value: cellOf(value)) }
 }
 
@@ -51,14 +47,11 @@ impl<M, V: Encode & Decode> OptionalColumn<M, V> {
     pub func isMissing() -> Filter<M> { .test(Test(condition: .compare(self.ref, .equals, .nullValue))) }
     pub func isPresent() -> Filter<M> { .test(Test(condition: .compare(self.ref, .differs, .nullValue))) }
 
-    /// Rows with another value or none.
-    pub func differs(_ value: V) -> Filter<M> { .neither([compare(self.ref, .equals, value)]) }
-
     pub func to(_ value: V?) -> Change<M> { Change(ref: self.ref, value: cellOf(value)) }
 }
 
-/// What both kinds of column can do. None of these comparisons finds a row
-/// without a value.
+/// What both kinds of column can do. Of these comparisons only `differs` finds a
+/// row without a value.
 pub trait Named {
     associatedtype Owner
     associatedtype Base: Encode & Decode
@@ -70,10 +63,14 @@ pub trait Named {
     func isOptional() -> Bool { false }
 
     func equals(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .equals, value) }
-    func below(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .less, value) }
-    func atMost(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .atMost, value) }
-    func above(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .more, value) }
-    func atLeast(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .atLeast, value) }
+
+    /// Rows with another value or none.
+    func differs(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .differs, value) }
+
+    func below(_ value: Self.Base) -> Filter<Self.Owner> { rank(self.base().ref, .less, value) }
+    func atMost(_ value: Self.Base) -> Filter<Self.Owner> { rank(self.base().ref, .atMost, value) }
+    func above(_ value: Self.Base) -> Filter<Self.Owner> { rank(self.base().ref, .more, value) }
+    func atLeast(_ value: Self.Base) -> Filter<Self.Owner> { rank(self.base().ref, .atLeast, value) }
 
     /// Rows with one of these values.
     func among(_ values: [Self.Base]) -> Filter<Self.Owner> {
@@ -95,8 +92,8 @@ pub trait Named {
 
     /// Set it to this unless what is there is greater. A row without a value gets
     /// this one. With `lowered`, the lesser one stays.
-    func raised(to value: Self.Base) -> Change<Self.Owner> { Change(ref: self.base().ref, value: cellOf(value), how: .raise) }
-    func lowered(to value: Self.Base) -> Change<Self.Owner> { Change(ref: self.base().ref, value: cellOf(value), how: .lower) }
+    func raised(to value: Self.Base) -> Change<Self.Owner> { Change(ref: self.base().ref, value: rankedCell(value), how: .raise) }
+    func lowered(to value: Self.Base) -> Change<Self.Owner> { Change(ref: self.base().ref, value: rankedCell(value), how: .lower) }
 
     /// Set it to what this SQL gives, with `?` for each value, as in
     /// `Bird.name().sql("UPPER(name)")`. Never put anything from a client in the text.
@@ -180,6 +177,42 @@ func compare<M, V: Encode>(_ ref: Ref, _ comparison: Comparison, _ value: V) -> 
         case let .ok(cell) => .test(Test(condition: .compare(ref, comparison, cell)))
         case let .err(error) => .test(Test(condition: .broken(error)))
     }
+}
+
+// `compare` where it matters which of two is greater.
+func rank<M, V: Encode>(_ ref: Ref, _ comparison: Comparison, _ value: V) -> Filter<M> {
+    match rankedCell(value) {
+        case let .ok(cell) => .test(Test(condition: .compare(ref, comparison, cell)))
+        case let .err(error) => .test(Test(condition: .broken(error)))
+    }
+}
+
+// Databases compare JSON as text, in which 9 is greater than 10. An enum has no
+// size that this could get wrong.
+func rankedCell<V: Encode>(_ value: V) -> Result<sql.SqlValue, sql.SqlError> {
+    let cell = cellOf(value)?
+    if hasNumbersInJson(value, cell) {
+        return .err(.typeMismatch("a comparison by size", "a value that is saved as a number, and not JSON with numbers in it"))
+    }
+    return .ok(cell)
+}
+
+func hasNumbersInJson<V: Encode>(_ value: V, _ cell: sql.SqlValue) -> Bool {
+    guard case let .text(json) = cell, plainCell(value).isNone, !json.hasPrefix("{\"case\":") else { return false }
+    var isQuoted = false
+    var isEscaped = false
+    for byte in json.utf8.toArray() {
+        if isEscaped {
+            isEscaped = false
+        } else if byte == 92 {
+            isEscaped = true
+        } else if byte == 34 {
+            isQuoted = !isQuoted
+        } else if !isQuoted && byte >= 48 && byte <= 57 {
+            return true
+        }
+    }
+    return false
 }
 
 // The same as in a row, so that an enum is found by how it was saved.

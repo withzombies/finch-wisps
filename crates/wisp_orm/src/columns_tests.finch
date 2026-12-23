@@ -128,6 +128,10 @@ func anotherValueOrNone() {
         #expect((eggs(db, Egg.tip().differs(Cents(value: 5)))?) == [1, 3])
         #expect((eggs(db, Egg.tip().differs(Cents(value: 6)))?) == [1, 2, 3])
         #expect((eggs(db, .neither([Egg.tip().differs(Cents(value: 5))]))?) == [2])
+        // Also where the column is not declared as one that may be null.
+        let plain = Column<Egg, Cents>.named("tip")
+        #expect((eggs(db, plain.differs(Cents(value: 5)))?) == [1, 3] && (eggs(db, .neither([plain.differs(Cents(value: 5))]))?) == [2])
+        #expect((eggs(db, .every([Egg.id().above(1), .either([plain.differs(Cents(value: 5)), Egg.id().equals(2)])]))?) == [2, 3])
         // To leave out those without one, say so.
         #expect((eggs(db, .every([Egg.tip().differs(Cents(value: 6)), Egg.tip().isPresent()]))?) == [2])
         return .ok(())
@@ -143,13 +147,15 @@ func aClientMayNameTheOrder() {
                 .sorted(by: order)
                 .fetchAll(db).map { found in found.map { egg in egg.id } }
         }
-        #expect((ids(Egg.order(named: "price"))?) == [1, 3, 2] && (ids(Egg.order(named: "price", descending: true))?) == [2, 3, 1])
-        for name in ["", "nmae", "Price", "price DESC", "price; DROP TABLE eggs", "eggs.price", "\"price\""] {
-            #expect(Egg.order(named: name).isNone)
+        let orders = [Egg.price().ascending(), Egg.id().descending()]
+        #expect((ids(Egg.order(named: "price", among: orders))?) == [1, 3, 2])
+        #expect((ids(Egg.order(named: "price", among: orders, reversed: true))?) == [2, 3, 1])
+        #expect((ids(Egg.order(named: "id", among: orders))?) == [3, 2, 1] && (ids(Egg.order(named: "id", among: orders, reversed: true))?) == [1, 2, 3])
+        // `size` is a column, but not one that was offered.
+        for name in ["", "nmae", "size", "price DESC", "price; DROP TABLE eggs", "eggs.price", "\"price\""] {
+            #expect(Egg.order(named: name, among: orders).isNone)
         }
-        // This model cannot list its columns, and the query says why.
-        guard let order = Ringed.order(named: "id") else { return .err(.closed) }
-        #expect(f"{Ringed.query().sorted(by: order).fetchAll(db).err()!r}".contains("write columns() by hand"))
+        #expect(Bird.order(named: "commonName", among: [Bird.commonName().ascending()]) == Bird.order(named: "common_name", among: [Bird.commonName().ascending()]))
         return .ok(())
     }
 }
@@ -283,4 +289,53 @@ func nothingIsAddedToARecord() {
         #expect(meter.count() == 0 && (Bill.query().filter(fee.equals(Fee(value: 9))).count(db)?) == 2)
         return .ok(())
     }
+}
+
+struct Weight: Encode, Decode, Equatable, Debug { let grams: Int }
+struct Label: Encode, Decode, Equatable, Debug { let text: String }
+
+struct Parcel: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let weight: Weight
+    let label: Label
+    let note: String = ""
+}
+
+impl Parcel {
+    static func id() -> Column<Parcel, Int> { Column.named("id") }
+    static func weight() -> Column<Parcel, Weight> { Column.named("weight") }
+    static func label() -> Column<Parcel, Label> { Column.named("label") }
+    static func note() -> Column<Parcel, String> { Column.named("note") }
+}
+
+impl Model for Parcel {
+    static func table() -> String { "parcels" }
+    static func key() -> Key<Parcel, Int> { Key.generated(Parcel.id()) }
+}
+
+// As JSON, 9 grams would be more than 10. Text in JSON is in its right order.
+@Test
+func jsonWithNumbersIsNotComparedBySize() {
+    let done = sqlite.inMemory().andThen { db in
+        _ = db.execBatch("CREATE TABLE parcels (id INTEGER PRIMARY KEY, weight TEXT, label TEXT, note TEXT)")?
+        _ = insertAll(db, [
+            Parcel(weight: Weight(grams: 9), label: Label(text: "a \"1\""), note: "{1}"), Parcel(weight: Weight(grams: 10), label: Label(text: "b"), note: "{2}")
+        ])?
+        let meter = Meter<sqlite.SqliteDb>.over(db)
+        let all = Parcel.query()
+        let nine = Weight(grams: 9)
+        for filter in [Parcel.weight().above(nine), Parcel.weight().below(nine), Parcel.weight().atLeast(nine), Parcel.weight().atMost(nine)] {
+            #expect(all.filter(filter).count(meter).isErr)
+        }
+        #expect(all.keyed(1).update(meter, [Parcel.weight().raised(to: nine)]).isErr && all.keyed(1).update(meter, [Parcel.weight().lowered(to: nine)]).isErr)
+        #expect(meter.count() == 0 && all.most(db, Parcel.weight()).isErr && all.least(db, Parcel.weight()).isErr)
+        // Whether it is the same does not depend on that.
+        #expect((all.filter(Parcel.weight().equals(nine)).count(db)?) == 1 && (all.filter(Parcel.weight().among([nine])).count(db)?) == 1)
+        #expect((all.filter(Parcel.weight().differs(nine)).count(db)?) == 1)
+        #expect((all.filter(Parcel.label().above(Label(text: "a \"1\""))).count(db)?) == 1 && (all.most(db, Parcel.label())?) == .some(Label(text: "b")))
+        // Text that only looks like it.
+        #expect((all.filter(Parcel.note().above("{1}")).count(db)?) == 1 && (all.most(db, Parcel.note())?) == .some("{2}"))
+        return .ok(())
+    }
+    #expect(done == .ok(()))
 }

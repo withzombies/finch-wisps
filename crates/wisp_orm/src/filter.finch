@@ -79,13 +79,28 @@ func write(_ condition: Condition, to statement: Statement, _ shape: Shape) -> R
             if value.isNull() && comparison != .equals && comparison != .differs {
                 return .err(.typeMismatch(table + "." + ref.name, "a value to compare with"))
             }
+            // Null is another value too, wherever the column is declared to have one.
+            // For a column that has none, databases leave out the second half.
+            if comparison == .differs && !value.isNull() {
+                statement.add("(")
+                    .name(table)
+                    .add(".")
+                    .name(ref.name)
+                    .add(" <> ")
+                    .value(value)
+                    .add(" OR ")
+                    .name(table)
+                    .add(".")
+                    .name(ref.name)
+                    .add(" IS NULL)")
+                return .ok(())
+            }
             // The table's name keeps it apart from a selection's columns.
             statement.name(table).add(".").name(ref.name)
             match (comparison, value) {
                 case (.equals, .nullValue) => { statement.add(" IS NULL") }
                 case (.differs, .nullValue) => { statement.add(" IS NOT NULL") }
                 case (.equals, _) => { statement.add(" = ").value(value) }
-                case (.differs, _) => { statement.add(" <> ").value(value) }
                 case (.less, _) => { statement.add(" < ").value(value) }
                 case (.atMost, _) => { statement.add(" <= ").value(value) }
                 case (.more, _) => { statement.add(" > ").value(value) }

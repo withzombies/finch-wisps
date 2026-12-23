@@ -145,7 +145,12 @@ impl<M: Model> Query<M> {
         // PostgreSQL and MySQL sum integers as decimals, which arrive as text. As
         // JSON that is a number.
         let value: Result<V, DecodeError> = valueFrom(found)
-        if let value = value.ok() { return .ok(.some(value)) }
+        if let value = value.ok() {
+            if hasNumbersInJson(value, found) {
+                return .err(.typeMismatch(f"{function} of {M.table()}.{column.ref.name}", "values that are saved as numbers, and not JSON with numbers in it"))
+            }
+            return .ok(.some(value))
+        }
         return .err(.typeMismatch(f"{function} of {M.table()}.{column.ref.name}", kindOf<V>()))
     }
 

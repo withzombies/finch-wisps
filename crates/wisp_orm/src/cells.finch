@@ -150,12 +150,17 @@ impl RowWriter {
     }
 }
 
-func cell<T: Encode>(_ value: T) -> Result<sql.SqlValue, EncodeError> {
+// Nil for what is saved as JSON.
+func plainCell<T: Encode>(_ value: T) -> sql.SqlValue? {
     let inner = RowWriter(labels: Labels())
-    if value.encode(to: inner).isOk {
-        if let single = inner.single { return .ok(single) }
-        if inner.cells.count == 1 && inner.cells[0].column == "case" { return .ok(inner.cells[0].value) }
-    }
+    if value.encode(to: inner).isErr { return nil }
+    if let single = inner.single { return .some(single) }
+    if inner.cells.count == 1 && inner.cells[0].column == "case" { return .some(inner.cells[0].value) }
+    return nil
+}
+
+func cell<T: Encode>(_ value: T) -> Result<sql.SqlValue, EncodeError> {
+    if let plain = plainCell(value) { return .ok(plain) }
     return json.encode(value).map { text in sql.SqlValue.text(text) }.mapError { e in EncodeError.failed(f"{e}") }
 }
 

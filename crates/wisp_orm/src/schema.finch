@@ -100,8 +100,8 @@ pub enum Step: Equatable, Debug {
     case drop(String)
     case rename(String, to: String)
     case addColumn(String, NewColumn)
-    /// MySQL refuses this for a column that refers to another table, until its
-    /// foreign key is dropped with `run`.
+    /// What only this column has goes too: its foreign key, and indexes of nothing
+    /// else.
     case dropColumn(String, String)
     case renameColumn(String, String, to: String)
     case addIndex(String, Index)
@@ -175,10 +175,6 @@ impl Step {
                     .name(table)
                     .add(" DROP COLUMN ")
                     .name(column)
-                // The others drop the index of a reference with its column.
-                if dialect == .sqlite {
-                    return [Statement.over(dialect).add("DROP INDEX IF EXISTS ").name(referenceIndexName(table, column)), statement]
-                }
             }
             case let .renameColumn(table, old, new) => {
                 statement.add("ALTER TABLE ")

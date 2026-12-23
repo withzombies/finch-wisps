@@ -48,7 +48,7 @@ There is no mapping to write. The compiler makes `Encode` and `Decode`, and `wis
 
 ## Columns
 
-Declare the columns that you filter, sort or change, one line for each. The others need nothing. `bird.weight` is the value and `Bird.weight()` is the column. Use an `OptionalColumn` for a field that may be null. Nothing checks this. A plain `Column` there has no `isMissing` and cannot be set to nil, and its `differs` leaves out the rows without a value.
+Declare the columns that you filter, sort or change, one line for each. The others need nothing. `bird.weight` is the value and `Bird.weight()` is the column. Use an `OptionalColumn` for a field that may be null. A plain `Column` there finds the same rows, but has no `isMissing` and cannot be set to nil.
 
 A column knows its model and its type, so most mistakes do not compile:
 
@@ -69,7 +69,7 @@ The compiler cannot compare the declaration with the struct. That happens when a
 
 Types that are saved alike count as the same, so a column of an enum may be declared as `Column<Bird, String>` as well, to search in its text. Two different enums are both text, so there a mix-up is not noticed. The type of a list or a dictionary is not compared at all.
 
-A struct of your own is saved as JSON, and JSON is compared as text: `{"value":9}` comes after `{"value":10}`. For money and the like, write how it is saved, and then it can be compared, sorted and added up:
+A struct of your own is saved as JSON, and JSON is compared as text: `{"value":9}` comes after `{"value":10}`. So `above`, `raised`, `most` and the like are errors if there are numbers in it. `equals` works, and so does `sorted`, though in the order of the text. For money and the like, write how it is saved, and then it can be compared, sorted and added up:
 
 ```finch,ignore
 struct Cents: Equatable { let value: Int }
@@ -161,7 +161,7 @@ Each method answers with a new query, so one can be shared and narrowed in sever
 | Change or delete a whole table | `.everyRow().delete(db)` |
 | Use SQL that is missing here | `.filter(.raw("length(name) > ?", [.int(3)]))` |
 
-`fetchAll` holds every row in memory at once, so keep it for tables that stay small. `limit` and `atMost` come last: they give a `Bounded`, which can only leave out rows with `skipping` and be fetched. Counting or deleting with a limit does not compile. `update` and `delete` without a filter are errors unless you write `everyRow()`, so a forgotten filter cannot empty a table. `each` goes by key, and answers with an error if the query has another order. `.neither` finds every row for which its conditions do not hold, so a bird without a weight is among those that are not light. No comparison takes null, so ask for missing values with `isMissing`. `differs` on an optional column also finds the rows without a value.
+`fetchAll` holds every row in memory at once, so keep it for tables that stay small. `limit` and `atMost` come last: they give a `Bounded`, which can only leave out rows with `skipping` and be fetched. Counting or deleting with a limit does not compile. `update` and `delete` without a filter are errors unless you write `everyRow()`, so a forgotten filter cannot empty a table. `each` goes by key, and answers with an error if the query has another order. `.neither` finds every row for which its conditions do not hold, so a bird without a weight is among those that are not light. No comparison takes null, so ask for missing values with `isMissing`. `differs` also finds the rows without a value.
 
 `sum`, `least` and `most` answer with the type of the column, or nil if no row has a value. Adding to a struct that is saved as JSON is an error, and nothing is sent.
 
@@ -179,12 +179,15 @@ Columns are found by name, so use `AS` where one differs. A missing column is an
 
 Values are always sent apart from the SQL. Only the text of `.raw` is taken as it is.
 
-A client may choose the order by the name of a column. The answer is nil if the model has no such column. Any other column will do, so check the name yourself if some are secret:
+A client may choose an order by the name of its column, among those that you list. The answer is nil for any other name:
 
 ```finch,ignore
-let order = Bird.order(named: req.query("sort") ?? "name").orNotFound("sort order")?
+let order = Bird.order(named: req.query("sort") ?? "name", among: [Bird.name().ascending(), Bird.weight().descending()])
+    .orNotFound("sort order")?
 let birds = Bird.query().sorted(by: order).limit(50).fetch(db).orAbort()?
 ```
+
+`reversed: true` turns it round. List only columns that the client may see. An order tells something about a column that is not shown, and a cursor even holds its values.
 
 ## Only some columns
 
@@ -323,7 +326,7 @@ The same text sent an eleventh time is an error that names it. Without `repeats`
 
 ## Migrations
 
-A migration is a list of steps, and steps are values, so most can be taken back without writing how. A step that throws something away needs `undo`. The columns here are `NewColumn`s with plain names, because a migration describes the table as it was that day, and the struct may change later. `references` makes an index too, unless the key or an index of the new table begins with that column, or you say `indexed: false`. `run` is safe when several servers start at once. On SQLite and PostgreSQL a migration is made as a whole or not at all. MySQL cannot take back changes to tables. There a migration that fails is not recorded, but the steps before the failure stay and have to be undone by hand.
+A migration is a list of steps, and steps are values, so most can be taken back without writing how. A step that throws something away needs `undo`. The columns here are `NewColumn`s with plain names, because a migration describes the table as it was that day, and the struct may change later. `references` makes an index too, unless the key or an index of the new table begins with that column, or you say `indexed: false`. `dropColumn` takes the column's foreign key and its own index with it on every database. `run` is safe when several servers start at once. On SQLite and PostgreSQL a migration is made as a whole or not at all. MySQL cannot take back changes to tables. There a migration that fails is not recorded, but the steps before the failure stay and have to be undone by hand.
 
 ## In a wisp handler
 
@@ -334,7 +337,6 @@ A migration is a list of steps, and steps are values, so most can be taken back 
 - The tests always run against SQLite. `tests/databases.finch` says how to run the same checks against PostgreSQL and MySQL. They pass on PostgreSQL 17 and MySQL 8.4.
 - Without TLS, Finch's MySQL driver logs in with a password only on this machine, or if the server has seen that password since it started.
 - `upsert` never writes over a row that only another unique index brought up. That is a `.constraint` error, also on MySQL, which cannot be told the index.
-- MySQL does not drop a column that refers to another table. First drop its foreign key with a step such as `.run("ALTER TABLE nests DROP FOREIGN KEY nests_ibfk_1", [])`.
 - A relation needs a key of one column. For others, use `Sql`.
 - A key of four or more columns is written `Key<Seat, (Int, Int, String)>.of(a, b, c).and(d)`, and its value is `((a, b, c), d)`. `finch lint` warns of a tuple of three (L0004). `Key<Seat, (Int, Int)>.of(a, b).and(c)` avoids that.
 - A sum of integers that is too large for an `Int` is an error.
