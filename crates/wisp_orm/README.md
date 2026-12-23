@@ -8,27 +8,27 @@ import sqlite
 import wisp_orm
 
 struct Bird: Encode, Decode, Equatable {
-    let id: Int = 0
+    let id: wisp_orm.Uuid = .unset
     let name: String
     let weight: Float64? = nil
 }
 
 impl Bird {
-    static func id() -> wisp_orm.Column<Bird, Int> { wisp_orm.Column.named("id") }
+    static func id() -> wisp_orm.Column<Bird, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
     static func name() -> wisp_orm.Column<Bird, String> { wisp_orm.Column.named("name") }
     static func weight() -> wisp_orm.OptionalColumn<Bird, Float64> { wisp_orm.OptionalColumn.named("weight") }
 }
 
 impl wisp_orm.Model for Bird {
     static func table() -> String { "birds" }
-    static func key() -> wisp_orm.Key<Bird, Int> { wisp_orm.Key.generated(Bird.id()) }
+    static func key() -> wisp_orm.Key<Bird, wisp_orm.Uuid> { wisp_orm.Key.generated(Bird.id()) }
 }
 
 func main() -> Result<Void, sql.SqlError> {
     let db = sqlite.inMemory()?
     _ = wisp_orm.Migrator.new([
         wisp_orm.Migration.new("2026_12_21_birds", [
-            .create(wisp_orm.Table.new("birds").id().column("name", .string(100)).column(wisp_orm.NewColumn.of("weight", .real).optional()))
+            .create(wisp_orm.Table.new("birds").id(.uuid).column("name", .string(100)).column(wisp_orm.NewColumn.of("weight", .real).optional()))
         ])
     ]).run(db)?
 
@@ -93,7 +93,8 @@ A model has functions named `key`, `table`, `columns`, `query`, `order` and `fin
 
 | The key is | Write |
 | --- | --- |
-| A number that the database chooses | `Key.generated(Bird.id())`, and give the field a default of 0 |
+| A UUID | `Key.generated(Bird.id())`, a field `let id: wisp_orm.Uuid = .unset`, and `.id(.uuid)` in the table |
+| A number that the database counts up | `Key.generated(Bird.id())`, a field `let id: Int = 0`, and `.id(.counted)` in the table |
 | A value of your own | `Key.of(Beat.name())` |
 | Two or three columns together | `Key.of(Grant.document(), Grant.person())` |
 
@@ -106,7 +107,15 @@ impl wisp_orm.Model for Grant {
 let grant = Grant.find(db, ("letter", 7))?
 ```
 
-`insert` leaves out a generated key that is 0 and answers with the record as saved. In any other key, 0 is a value like the rest. `save` is an error if no row has the key, and `delete` then answers with false. Numbers, text, dates and times can be keys. An enum or struct of your own needs one more line:
+**Take a UUID unless there is a reason not to.** It can stand in an address without telling how many rows there are or what the next one is called, and any server can make one before anything is saved. A counted number is smaller, and suits rows that nobody outside sees and whose order matters, such as jobs in a queue.
+
+- `insert`, `insertAll` and `upsert` give a record that is `.unset` a new UUID. A record that has one keeps it, so `Uuid.fresh()?` lets you know the id first.
+- They are of version 7, which begins with the time. So sorting by the key gives the order in which rows were made, except within one millisecond, and whoever sees an id can tell when it was made. It names a row and is no secret.
+- A column that points at one is `.column(NewColumn.of("bird_id", .uuid).references("birds"))`, and its field a `wisp_orm.Uuid`. Only a key is made up: `.unset` anywhere else is null, which such a column refuses.
+- `Uuid.parse(text)` reads one from an address, and is nil if it is none. In JSON it is the usual text.
+- Every database stores the 36 letters. PostgreSQL has a type of its own for this, which takes less room, but it refuses the text that the driver sends.
+
+`insert` leaves out a counted key that is 0 and answers with the record as saved. In any other key, 0 is a value like the rest. `save` is an error if no row has the key, and `delete` then answers with false. Numbers, text, dates, times and UUIDs can be keys. An enum or struct of your own needs one more line:
 
 ```finch,ignore
 impl wisp_orm.KeyValue for Size {

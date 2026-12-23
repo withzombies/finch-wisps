@@ -10,7 +10,6 @@
 
 import datetime
 import sql
-import uuid
 import wisp
 import wisp.auth
 import wisp_orm
@@ -40,9 +39,7 @@ impl<DB: sql.SqlExecutor & Send> DatabaseSessions<DB> {
 
 impl<DB: sql.SqlExecutor & Send> auth.SessionStore for DatabaseSessions<DB> {
     func create(_ key: String, _ session: auth.Session, now: Int) -> Result<Void, wisp.Abort> {
-        let id = uuid.v7().mapError { _ in wisp.Abort.internal("no randomness for the id of a session") }?
         let row = SessionRow(
-            id: f"{id}",
             token: key,
             userId: session.userId,
             owner: session.userId.map(ownerOf),

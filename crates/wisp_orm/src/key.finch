@@ -13,7 +13,8 @@ pub struct Key<M, K>: Equatable, Debug {
 }
 
 impl<M, K> Key<M, K> {
-    /// The database chooses the key of a new row, which has 0 until it is saved.
+    /// A new row gets its key when it is inserted. Until then a number is 0 and a
+    /// `Uuid` is `.unset`. The database counts numbers up, and a UUID is made here.
     pub static func generated<C: Named>(_ column: C) -> Key<M, K> where C.Owner == M, C.Base == K {
         Key(refs: [column.base().ref], isGenerated: true)
     }

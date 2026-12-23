@@ -111,7 +111,7 @@ impl Grant {
 func migrator() -> wisp_orm.Migrator {
     let of = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.NewColumn in wisp_orm.NewColumn.of(name, kind) }
     let birds = wisp_orm.Table.new("wisp_birds")
-        .id()
+        .id(.counted)
         .column(of("common_name", .string(100)))
         .column(of("is_wild", .boolean).defaults(to: true))
         .column(of("weight", .real).optional())
@@ -119,7 +119,7 @@ func migrator() -> wisp_orm.Migrator {
         .column(of("plumage", .string(40)).defaults(to: "it's \\ \"plain\""))
         .unique(["common_name"])
     let nests = wisp_orm.Table.new("wisp_nests")
-        .id()
+        .id(.counted)
         .column(of("bird_id", .integer).references("wisp_birds", onDelete: .cascade))
         .column(of("spot", .string(50)))
         .index(["bird_id"])
@@ -129,7 +129,7 @@ func migrator() -> wisp_orm.Migrator {
         .key(["person_id", "bird_id"])
     let index = wisp_orm.Index(columns: ["sightings"])
     return wisp_orm.Migrator.new([
-        wisp_orm.Migration.new("1", [.create(birds), .create(nests), .create(wisp_orm.Table.new("wisp_people").id().column(of("name", .text))), .create(pairs)]),
+        wisp_orm.Migration.new("1", [.create(birds), .create(nests), .create(wisp_orm.Table.new("wisp_people").id(.counted).column(of("name", .text))), .create(pairs)]),
         wisp_orm.Migration.new("2", [
             .addColumn("wisp_birds", of("sightings", .integer).defaults(to: 0)), .renameColumn("wisp_nests", "spot", to: "place"),
             .addIndex("wisp_birds", index), .dropIndex("wisp_birds", index), .rename("wisp_people", to: "wisp_persons"), .rename("wisp_persons", to: "wisp_people")
@@ -314,7 +314,7 @@ func isTaken<T>(_ result: Result<T, sql.SqlError>) -> Bool {
 func rings<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let of = { (name: String) -> wisp_orm.NewColumn in wisp_orm.NewColumn.of(name, .string(50)) }
     let table = wisp_orm.Table.new("wisp_rings")
-        .id()
+        .id(.counted)
         .column(of("code"))
         .column(of("bird").optional())
         .column(of("note"))
@@ -435,7 +435,7 @@ func startUp<DB: sql.SqlExecutor>(_ db: DB) -> Int {
 
 // A migration that fails is not taken for one that was made.
 func failing<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
-    let table = wisp_orm.Table.new("wisp_persons").id()
+    let table = wisp_orm.Table.new("wisp_persons").id(.counted)
     let bad = wisp_orm.Migrator.new([wisp_orm.Migration.new("bad", [.create(table), .run("INSERT INTO wisp_nowhere VALUES (?)", [.int(1)])])])
     #expect(bad.run(db).isErr)
     let status = bad.status(db)?

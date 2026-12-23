@@ -39,8 +39,8 @@ func guests() -> ManyToMany<Walk, Person> { ManyToMany<Walk, Person>.through("gu
 func club(_ test: (sqlite.SqliteDb, [Person], [Walk]) -> Result<Void, sql.SqlError>) {
     let done = sqlite.inMemory().andThen { db in
         let tables: [Step] = [
-            .create(Table.new("people").id().column("name", .text)),
-            .create(Table.new("walks").id().column(NewColumn.of("leader_id", .integer).optional()).column("title", .text)),
+            .create(Table.new("people").id(.counted).column("name", .text)),
+            .create(Table.new("walks").id(.counted).column(NewColumn.of("leader_id", .integer).optional()).column("title", .text)),
             .create(Table.new("guests").column("walk_id", .integer).column("person_id", .integer).key(["walk_id", "person_id"]))
         ]
         _ = Migrator.new([Migration.new("club", tables)]).run(db)?

@@ -90,7 +90,7 @@ func migrator() -> wisp_orm.Migrator {
         .column("node", .string(40))
         .key(["kind", "name"])
     let tags = wisp_orm.Table.new("wisp_tags")
-        .id()
+        .id(.counted)
         .column(column("code", .string(40)).optional())
         .column("label", .string(40))
         .column("uses", .integer)
@@ -98,7 +98,7 @@ func migrator() -> wisp_orm.Migrator {
         .unique(["code"])
         .unique(["label"])
     let used = wisp_orm.Table.new("wisp_uses")
-        .id()
+        .id(.counted)
         .column(column("tag_id", .integer).optional().references("wisp_tags", onDelete: .cascade))
         .column("place", .string(40))
     let pairs = wisp_orm.Table.new("wisp_tag_uses")
@@ -275,7 +275,7 @@ func indexes<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let more = [
         wisp_orm.Migration.new("saving", []),
         wisp_orm.Migration.new("more", [
-            .create(wisp_orm.Table.new("wisp_more").id().column(column("tag_id", .integer).references("wisp_tags")).column(column("plain", .integer).references("wisp_tags", indexed: false))),
+            .create(wisp_orm.Table.new("wisp_more").id(.counted).column(column("tag_id", .integer).references("wisp_tags")).column(column("plain", .integer).references("wisp_tags", indexed: false))),
             .addIndex("wisp_more", wisp_orm.Index(columns: ["tag_id"]))
         ]),
         wisp_orm.Migration.new("added", [.addColumn("wisp_tags", column("next_id", .integer).optional().references("wisp_tags"))])

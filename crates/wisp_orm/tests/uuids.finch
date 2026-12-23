@@ -1,0 +1,195 @@
+// Rows named by a UUID, on every database. How to start PostgreSQL and MySQL is at
+// the top of `databases.finch`.
+
+import fs
+import mysql
+import postgres
+import process
+import sql
+import sqlite
+import strings
+import tempfile
+import wisp_orm
+
+struct Flock: Encode, Decode, Equatable, Debug {
+    let id: wisp_orm.Uuid = .unset
+    let name: String
+    let size: Int = 0
+}
+
+struct Member: Encode, Decode, Equatable, Debug {
+    let id: wisp_orm.Uuid = .unset
+    let flockId: wisp_orm.Uuid
+    let friendId: wisp_orm.Uuid? = nil
+}
+
+impl wisp_orm.Model for Flock {
+    static func table() -> String { "wisp_flocks" }
+    static func key() -> wisp_orm.Key<Flock, wisp_orm.Uuid> { wisp_orm.Key.generated(Flock.id()) }
+}
+
+impl Flock {
+    static func id() -> wisp_orm.Column<Flock, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
+    static func name() -> wisp_orm.Column<Flock, String> { wisp_orm.Column.named("name") }
+    static func byName() -> wisp_orm.Key<Flock, String> { wisp_orm.Key.of(Flock.name()) }
+}
+
+impl wisp_orm.Model for Member {
+    static func table() -> String { "wisp_members" }
+    static func key() -> wisp_orm.Key<Member, wisp_orm.Uuid> { wisp_orm.Key.generated(Member.id()) }
+}
+
+impl Member {
+    static func id() -> wisp_orm.Column<Member, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
+    static func flockId() -> wisp_orm.Column<Member, wisp_orm.Uuid> { wisp_orm.Column.named("flock_id") }
+    static func friendId() -> wisp_orm.OptionalColumn<Member, wisp_orm.Uuid> { wisp_orm.OptionalColumn.named("friend_id") }
+}
+
+func migrator() -> wisp_orm.Migrator {
+    let of = { (name: String) -> wisp_orm.NewColumn in wisp_orm.NewColumn.of(name, .uuid) }
+    let flocks = wisp_orm.Table.new("wisp_flocks")
+        .id(.uuid)
+        .column("name", .string(50))
+        .column("size", .integer)
+        .unique(["name"])
+    let members = wisp_orm.Table.new("wisp_members")
+        .id(.uuid)
+        .column(of("flock_id").references("wisp_flocks", onDelete: .cascade))
+    let visits = wisp_orm.Table.new("wisp_visits")
+        .column(of("flock_id").references("wisp_flocks"))
+        .column(of("member_id").references("wisp_members"))
+        .key(["flock_id", "member_id"])
+    return wisp_orm.Migrator.new([
+        wisp_orm.Migration.new("1", [
+            .create(flocks), .create(members), .create(visits),
+            // Points at its own table, and comes later.
+            .addColumn("wisp_members", of("friend_id").optional().references("wisp_members", onDelete: .clear))
+        ])
+    ])
+}
+
+func rows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let sent = Flock(name: "north")
+    let north = sent.insert(db)?
+    #expect(north.id != .unset && north == sent.copy(id: north.id))
+    #expect((Flock.find(db, north.id)?) == .some(north) && (Flock.find(db, .unset)?).isNone && (Flock.find(db, wisp_orm.Uuid.fresh()?)?).isNone)
+    // However a client writes it.
+    #expect((Flock.find(db, wisp_orm.Uuid.parse(f"{north.id}".uppercased()) ?? .unset)?) == .some(north))
+    north.copy(size: 2).save(db)?
+    #expect(sent.save(db) == .err(.unexpectedRowCount(0)) && sent.delete(db) == .ok(false))
+    let own = wisp_orm.Uuid.fresh()?
+    #expect((wisp_orm.insertAll(db, [Flock(name: "south"), Flock(id: own, name: "east"), Flock(name: "west")])?) == 3)
+    let all = Flock.query()
+        .sorted(by: Flock.id().ascending())
+        .fetchAll(db)?
+    #expect(all.count == 4 && !all.contains(where: { flock in flock.id == .unset }) && all.contains(Flock(id: own, name: "east")))
+    // Every database sorts them as text.
+    #expect(all.map { flock in f"{flock.id}" } == all.map { flock in f"{flock.id}" }.sorted())
+    #expect((Flock.query().filter(Flock.id().among([north.id, own])).count(db)?) == 2 && (Flock.query().filter(Flock.id().above(all[1].id)).count(db)?) == 2)
+    return .ok(())
+}
+
+// A row that is there keeps the id that others know it by.
+func again<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let north = Flock.query()
+        .filter(Flock.name().equals("north"))
+        .first(db)?
+    Flock(name: "north", size: 7).upsert(db, conflict: Flock.byName())?
+    #expect(!(Flock(name: "north", size: 8).insertUnlessTaken(db, conflict: Flock.byName())?))
+    wisp_orm.upsertAll(db, [Flock(name: "north", size: 9), Flock(name: "far", size: 1), Flock(name: "far", size: 2)], conflict: Flock.byName())?
+    #expect((Flock.query().filter(Flock.name().equals("north")).first(db)?) == north.map { flock in flock.copy(size: 9) })
+    #expect((Flock.query().filter(Flock.name().equals("far")).fetchAll(db)?).map { flock in flock.size } == [2])
+    Flock(name: "new").upsert(db, conflict: Flock.key())?
+    #expect((Flock.query().count(db)?) == 6)
+    return .ok(())
+}
+
+func related<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let flocks = Flock.query()
+        .sorted(by: Flock.name().ascending())
+        .limit(2)
+        .fetch(db)?
+    let first = Member(flockId: flocks[0].id).insert(db)?
+    _ = wisp_orm.insertAll(db, [Member(flockId: flocks[0].id, friendId: .some(first.id)), Member(flockId: flocks[1].id)])?
+    let members = wisp_orm.HasMany<Flock, Member>.by(Member.flockId())
+    let found = members.load(db, for: flocks)?
+    #expect(flocks.map { flock in found.of(flock).count } == [2, 1])
+    #expect((Member.query().filter(Member.friendId().equals(first.id)).count(db)?) == 1 && (Member.query().filter(Member.friendId().isMissing()).count(db)?) == 2)
+    let homes = wisp_orm.BelongsTo<Member, Flock>.by(Member.flockId()).load(db, for: [first])?
+    #expect(homes.of(first) == .some(flocks[0]))
+    let visits = wisp_orm.ManyToMany<Flock, Member>.through("wisp_visits", "flock_id", "member_id")
+    visits.attach(db, flocks[1], [first])?
+    #expect((visits.load(db, for: flocks)?).of(flocks[1]) == [first])
+    visits.set(db, flocks[1], [])?
+    #expect(match Member(flockId: wisp_orm.Uuid.fresh()?).insert(db) {
+        case .err(.constraint(_)) => true
+        case _ => false
+    })
+    // Its members go too, and nobody is their friend any more.
+    #expect((flocks[0].delete(db)?) && (Member.query().count(db)?) == 1)
+    return .ok(())
+}
+
+func parts<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    _ = wisp_orm.insertAll(db, [0, 1, 2, 3, 4, 5, 6, 7, 8].map { n in Flock(name: f"part {n}", size: n % 2) })?
+    let query = Flock.query().sorted(by: Flock.id().descending())
+    var ids: [wisp_orm.Uuid] = []
+    var next: wisp_orm.Cursor<Flock>? = nil
+    while true {
+        let part = query.part(db, after: next, size: 4)?
+        ids = ids.appending(contentsOf: part.items.map { flock in flock.id })
+        next = part.next
+        if next.isNone { break }
+    }
+    #expect(ids.count == (query.count(db)?) && ids == (query.fetchAll(db)?).map { flock in flock.id })
+    return .ok(())
+}
+
+func clear<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for table in ["wisp_visits", "wisp_members", "wisp_flocks", "wisp_migrations"] {
+        _ = db.execute(f"DROP TABLE IF EXISTS {table}", params: [])?
+    }
+    return .ok(())
+}
+
+func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    clear(db)?
+    _ = migrator().run(db)?
+    rows(db)?
+    again(db)?
+    related(db)?
+    parts(db)?
+    return clear(db)
+}
+
+func port(_ name: String) -> Int? {
+    guard let text = process.envVar(name) else { return nil }
+    return strings.parseInt(text).ok()
+}
+
+@Test
+func uuidsOnSqlite() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(sqlite.openPool(folder.path() + "/db.sqlite", maxConnections: 4).andThen { pool in contract(pool) } == .ok(()))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+@Test
+func uuidsOnPostgres() {
+    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
+    let pool = postgres.PostgresPool.create(config, maxConnections: 4)
+    #expect(contract(pool) == .ok(()))
+    pool.close()
+}
+
+@Test
+func uuidsOnMySql() {
+    guard let port = port("WISP_MYSQL_PORT") else { return }
+    let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
+    let pool = mysql.MySqlPool.create(config, maxConnections: 4)
+    #expect(contract(pool) == .ok(()))
+    pool.close()
+}

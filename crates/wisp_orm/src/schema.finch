@@ -15,7 +15,18 @@ pub enum Kind: Equatable, Debug {
     case text
     /// Text of at most this many characters. SQLite does not hold anyone to it.
     case string(Int)
+    /// A `Uuid`, and what points at one.
+    case uuid
     case bytes
+}
+
+/// What names the rows of a table. The field needs the type that fits, `Uuid` or `Int`.
+pub enum IdKind: Equatable, Debug {
+    /// Says nothing about how many rows there are, and can be made before the row is
+    /// saved, on any server.
+    case uuid
+    /// 1, 2, 3 and so on, given by the database.
+    case counted
 }
 
 pub enum OnDelete: Equatable, Debug {
@@ -71,7 +82,7 @@ pub struct Index: Equatable, Debug {
     pub let isUnique: Bool = false
 }
 
-/// `Table.new("nests").id().column(NewColumn.of("bird_id", .integer).references("birds"))`
+/// `Table.new("nests").id(.uuid).column(NewColumn.of("bird_id", .uuid).references("birds"))`
 pub struct Table: Equatable, Debug {
     pub let name: String
     pub let columns: [NewColumn] = []
@@ -82,7 +93,15 @@ pub struct Table: Equatable, Debug {
 
 impl Table {
     pub static func new(_ name: String) -> Table { Table(name: name) }
-    pub func id(_ name: String = "id") -> Table { self.column(NewColumn.of(name, .id)) }
+
+    /// The key. Its model says `Key.generated(Bird.id())` for both kinds.
+    pub func id(_ kind: IdKind, _ name: String = "id") -> Table {
+        match kind {
+            case .counted => self.column(NewColumn.of(name, .id))
+            case .uuid => self.column(NewColumn.of(name, .uuid)).key([name])
+        }
+    }
+
     pub func column(_ column: NewColumn) -> Table { self.copy(columns: self.columns.appending(column)) }
     pub func column(_ name: String, _ kind: Kind) -> Table { self.column(NewColumn.of(name, kind)) }
     pub func key(_ columns: [String]) -> Table { self.copy(keys: columns) }
@@ -274,6 +293,11 @@ func typeName(_ kind: Kind, _ dialect: sql.SqlDialect) -> String {
         case (.text, _) => "TEXT"
         case (.string(_), .sqlite) => "TEXT"
         case (.string(let size), _) => f"VARCHAR({size})"
+        // Compared by byte, which is exact and fast. PostgreSQL has a type for these,
+        // but the driver sends every text as `text`, and that type refuses it.
+        case (.uuid, .sqlite) => "TEXT"
+        case (.uuid, .postgres) => "VARCHAR(36) COLLATE \"C\""
+        case (.uuid, .mysql) => "CHAR(36) CHARACTER SET ascii COLLATE ascii_bin"
         case (.bytes, .sqlite) => "BLOB"
         case (.bytes, .postgres) => "BYTEA"
         case (.bytes, .mysql) => "LONGBLOB"

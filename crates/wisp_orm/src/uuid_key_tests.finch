@@ -1,0 +1,77 @@
+// What a UUID is in JSON and in a row. tests/uuids.finch has it on every database.
+
+struct Chick: Encode, Decode, Equatable, Debug {
+    let id: Uuid = .unset
+    let nestId: Uuid
+    let twinId: Uuid? = nil
+}
+
+impl Model for Chick {
+    static func table() -> String { "chicks" }
+    static func key() -> Key<Chick, Uuid> { Key.generated(Chick.id()) }
+}
+
+impl Chick {
+    static func id() -> Column<Chick, Uuid> { Column.named("id") }
+    static func nestId() -> Column<Chick, Uuid> { Column.named("nest_id") }
+    static func twinId() -> OptionalColumn<Chick, Uuid> { OptionalColumn.named("twin_id") }
+}
+
+let written = "01a2a464-1a27-77ae-8ef0-b7e9f2f821eb"
+
+@Test
+func aUuidIsItsText() {
+    let id = Uuid.parse(written.uppercased())
+    #expect(id.isSome && f"{id ?? .unset}" == written && Uuid.parse("7").isNone && Uuid.parse("").isNone)
+    let chick = Chick(nestId: id ?? .unset)
+    #expect(json.encode(chick) == .ok(f"{{\"id\":null,\"nestId\":\"{written}\",\"twinId\":null}}"))
+    let back: Result<Chick, JsonError> = json.decode(f"{{\"nestId\":\"{written}\"}}")
+    #expect(back == .ok(chick))
+    for wrong in ["null", "7", "\"7\"", "\"\""] {
+        let read: Result<Chick, JsonError> = json.decode(f"{{\"nestId\":{wrong}}}")
+        #expect(read.isErr)
+    }
+}
+
+@Test
+func aFieldThatIsAUuidNeedsNoListOfColumns() {
+    #expect(Chick.columns() == .ok(["id", "nest_id", "twin_id"]) && kindOf<Uuid>() == "text")
+}
+
+@Test
+func newOnesDifferAndGrow() {
+    guard let first = Uuid.fresh().ok() else {
+        #expect(false)
+        return
+    }
+    tasks.sleep(milliseconds: 3)
+    #expect(Uuid.fresh().map { next in f"{next}" > f"{first}" } == .ok(true))
+}
+
+func chicks(_ db: sqlite.SqliteDb) -> Result<Void, sql.SqlError> {
+    let table = Table.new("chicks")
+        .id(.uuid)
+        .column("nest_id", .uuid)
+        .column(NewColumn.of("twin_id", .uuid).optional())
+    _ = Migrator.new([Migration.new("1", [.create(table)])]).run(db)?
+    // Only a key is made up. Forgetting any other is an error, and no row of zeros.
+    #expect(match Chick(nestId: .unset).insert(db) {
+        case .err(.constraint(_)) => true
+        case _ => false
+    })
+    let chick = Chick(nestId: Uuid.fresh()?).insert(db)?
+    #expect(chick.id != .unset && Chick.find(db, chick.id) == .ok(.some(chick)) && Chick.find(db, .unset) == .ok(nil))
+    #expect(Chick(nestId: chick.nestId).save(db) == .err(.unexpectedRowCount(0)))
+    // One that was made before is kept.
+    let own = Uuid.fresh()?
+    #expect((Chick(id: own, nestId: chick.nestId).insert(db)?).id == own)
+    #expect((Chick(nestId: chick.nestId).insert(db, with: [Chick.twinId().to(.some(own))])?).twinId == .some(own))
+    let sent = Input<Chick>.read(f"{{\"nestId\":\"{own}\"}}")
+        .take(Chick.nestId())
+        .record()
+    #expect(sent.map { chick in chick.id } == .ok(.unset))
+    return .ok(())
+}
+
+@Test
+func onlyTheKeyIsMadeUp() { #expect(sqlite.inMemory().andThen { db in chicks(db) } == .ok(())) }

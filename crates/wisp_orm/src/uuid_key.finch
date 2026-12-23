@@ -1,0 +1,70 @@
+// A UUID as the key of a row, or in any other column.
+//
+// ```finch,ignore
+// struct Bird: Encode, Decode {
+//     let id: Uuid = .unset
+//     let name: String
+// }
+//
+// let wren = Bird(name: "Wren").insert(db)?      // wren.id is set now
+// ```
+//
+// The standard library's `uuid.Uuid` can be neither encoded nor the default of a
+// field, and only its own package could change that.
+
+import sql
+import uuid
+
+/// A UUID. In JSON and in every database it is the usual text, in small letters.
+pub enum Uuid: Equatable, Hashable, Debug {
+    /// None yet. A key made with `Key.generated` gets one when its row is inserted.
+    /// Anywhere else it is null, which a column refuses unless it is optional.
+    case unset
+    case of(uuid.Uuid)
+}
+
+impl Uuid {
+    /// A new one, of version 7. It begins with the time, so newer rows come last in
+    /// an index, though those of one millisecond come in any order. Whoever sees it
+    /// can tell when it was made. It is an id and no secret.
+    pub static func fresh() -> Result<Uuid, sql.SqlError> {
+        uuid.v7().map { made in Uuid.of(made) }.mapError { e in sql.SqlError.server(f"cannot make a UUID: {e}") }
+    }
+
+    /// Nil if the text is no UUID, as in
+    /// `let id = wisp_orm.Uuid.parse(req.param("id") ?? "").orNotFound("bird")?`.
+    pub static func parse(_ text: String) -> Uuid? { uuid.Uuid.parse(text).ok().map { read in Uuid.of(read) } }
+}
+
+impl Display for Uuid {
+    func description() -> String {
+        match self {
+            case .unset => "unset"
+            case let .of(known) => known.description()
+        }
+    }
+}
+
+impl Encode for Uuid {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        match self {
+            case .unset => encoder.null()
+            case let .of(known) => encoder.string(known.description())
+        }
+    }
+}
+
+impl Decode for Uuid {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Uuid, DecodeError> {
+        let text = decoder.string()?
+        guard let read = Uuid.parse(text) else { return .err(.invalidValue("a UUID")) }
+        return .ok(read)
+    }
+}
+
+impl KeyValue for Uuid {
+    func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
+}
+
+// Something that every type which checks for a UUID can read.
+let someUuid = "00000000-0000-0000-0000-000000000000"

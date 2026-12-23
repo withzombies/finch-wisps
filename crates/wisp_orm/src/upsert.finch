@@ -35,7 +35,7 @@ pub func upsertAll<M: Model, DB: sql.SqlExecutor, K>(_ db: DB, _ records: [M], c
 }
 
 func insertNew<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ own: [Change<M>], _ conflict: [String]) -> Result<Bool, sql.SqlError> {
-    let row = withoutBlankKey(adding(own, to: cells(record)?)?, M.key())
+    let row = withoutBlankKey(keyed(adding(own, to: cells(record)?)?, M.key())?, M.key())
     checkConflict(M.table(), row, conflict)?
     let statement = Statement.over(db.dialect())
     writeInsert(statement, M.table(), [row])
@@ -195,7 +195,7 @@ impl<M: Model> Clash<M> {
 
 // Whether the record was saved.
 func upsertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ own: [Change<M>], _ clash: Clash<M>) -> Result<Bool, sql.SqlError> {
-    let row = withoutBlankKey(adding(own, to: cells(record)?)?, M.key())
+    let row = withoutBlankKey(keyed(adding(own, to: cells(record)?)?, M.key())?, M.key())
     clash.check(row)?
     let statement = Statement.over(db.dialect())
     writeInsert(statement, M.table(), [row])
@@ -214,7 +214,7 @@ func upsertMany<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M], _ clash
     var rounds: [Int: [[Cell]]] = [:]
     for record in records {
         labels.next = 0
-        let full = cells(record, labels)?
+        let full = keyed(cells(record, labels)?, M.key())?
         let row = withoutBlankKey(full, M.key())
         if rounds.isEmpty { clash.check(row)? }
         checkConflict(clash.table, row, clash.conflict)?

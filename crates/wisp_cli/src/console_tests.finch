@@ -34,7 +34,7 @@ func aCommandIsChosenByName() {
 @Test
 func migrationsAreMadeAndUndone() {
     let db = office().ok()!
-    let table = wisp_orm.Table.new("birds").id()
+    let table = wisp_orm.Table.new("birds").id(.counted)
     let migrator = wisp_orm.Migrator.new([wisp_orm.Migration.new("1_birds", [.create(table)], undo: [.drop("birds")])])
     let console = Console.new("t").database(migrator) { .ok(db) }
     #expect(migrationTable(migrator.status(db).unwrapOr([])) == "1_birds  waiting")

@@ -2,7 +2,7 @@
 //
 // ```finch,ignore
 // let migrations = [
-//     Migration.new("2026_12_21_birds", [.create(Table.new("birds").id().column("name", .string(100)))]),
+//     Migration.new("2026_12_21_birds", [.create(Table.new("birds").id(.uuid).column("name", .string(100)))]),
 //     Migration.new("2026_12_22_weights", [.addColumn("birds", NewColumn.of("weight", .real).optional())]),
 // ]
 // _ = Migrator.new(migrations).run(db)?

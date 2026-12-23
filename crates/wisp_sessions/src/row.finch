@@ -5,8 +5,8 @@ import wisp_orm
 
 // Times are seconds since 1970.
 struct SessionRow: Encode, Decode, Equatable, Debug {
-    // A UUID that grows with time. It names the session and lets nobody in.
-    let id: String
+    // Names the session and lets nobody in.
+    let id: wisp_orm.Uuid = .unset
     // A hash of the secret in the browser's cookie.
     let token: String
     let userId: String? = nil
@@ -22,11 +22,11 @@ struct SessionRow: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for SessionRow {
     static func table() -> String { "wisp_sessions" }
-    static func key() -> wisp_orm.Key<SessionRow, String> { wisp_orm.Key.of(SessionRow.id()) }
+    static func key() -> wisp_orm.Key<SessionRow, wisp_orm.Uuid> { wisp_orm.Key.generated(SessionRow.id()) }
 }
 
 impl SessionRow {
-    static func id() -> wisp_orm.Column<SessionRow, String> { wisp_orm.Column.named("id") }
+    static func id() -> wisp_orm.Column<SessionRow, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
     static func token() -> wisp_orm.Column<SessionRow, String> { wisp_orm.Column.named("token") }
     static func owner() -> wisp_orm.OptionalColumn<SessionRow, String> { wisp_orm.OptionalColumn.named("owner") }
     static func data() -> wisp_orm.Column<SessionRow, [String: String]> { wisp_orm.Column.named("data") }
@@ -39,7 +39,7 @@ func ownerOf(_ userId: String) -> String { hash.sha256Hex(userId.utf8.toArray())
 /// Makes the table.
 pub func migration() -> wisp_orm.Migration {
     let table = wisp_orm.Table.new("wisp_sessions")
-        .column("id", .string(36))
+        .id(.uuid)
         .column("token", .string(64))
         .column(wisp_orm.NewColumn.of("user_id", .text).optional())
         .column(wisp_orm.NewColumn.of("owner", .string(64)).optional())
@@ -47,7 +47,6 @@ pub func migration() -> wisp_orm.Migration {
         .column("revision", .integer)
         .column("created_at", .integer)
         .column("expires_at", .integer)
-        .key(["id"])
         .unique(["token"])
         .index(["owner"])
         .index(["expires_at"])

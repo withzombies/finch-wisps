@@ -4,20 +4,20 @@
 //
 // ```finch,ignore
 // struct Bird: Encode, Decode, Equatable {
-//     let id: Int = 0
+//     let id: Uuid = .unset
 //     let name: String
 //     let weight: Float64? = nil
 // }
 //
 // impl Bird {
-//     static func id() -> Column<Bird, Int> { Column.named("id") }
+//     static func id() -> Column<Bird, Uuid> { Column.named("id") }
 //     static func name() -> Column<Bird, String> { Column.named("name") }
 //     static func weight() -> OptionalColumn<Bird, Float64> { OptionalColumn.named("weight") }
 // }
 //
 // impl Model for Bird {
 //     static func table() -> String { "birds" }
-//     static func key() -> Key<Bird, Int> { Key.generated(Bird.id()) }
+//     static func key() -> Key<Bird, Uuid> { Key.generated(Bird.id()) }
 // }
 //
 // let wren = Bird(name: "Wren", weight: .some(9.5)).insert(db)?

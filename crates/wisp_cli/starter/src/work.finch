@@ -1,11 +1,12 @@
 // What is done after the reply was sent.
 
 import sql
+import wisp_orm
 import wisp_queue
 import wisp_sessions
 
 pub enum Work: Encode, Decode, Equatable, Debug {
-    case announce(sighting: Int)
+    case announce(sighting: wisp_orm.Uuid)
     case count
     case sweepSessions
 }

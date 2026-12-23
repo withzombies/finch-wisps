@@ -79,7 +79,7 @@ pub func install<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 pub func migration() -> wisp_orm.Migration {
     let column = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.NewColumn in wisp_orm.NewColumn.of(name, kind) }
     let jobs = wisp_orm.Table.new("wisp_jobs")
-        .id()
+        .id(.counted)
         .column(column("queue", .string(60)))
         .column(column("body", .text))
         .column(column("attempts", .integer).defaults(to: 0))

@@ -305,6 +305,8 @@ class FieldNames {
 
 struct FieldLister {
     let names: FieldNames
+    // What stands in for a text.
+    let text: String = ""
 }
 
 impl FieldNames {
@@ -329,7 +331,7 @@ func columnsOf<T: Decode>() -> Result<[String], sql.SqlError> {
 impl Decoder for FieldLister {
     func record(_ name: String) -> Result<FieldLister, DecodeError> { .ok(self) }
     func integer() -> Result<Int, DecodeError> { .ok(0) }
-    func string() -> Result<String, DecodeError> { .ok("") }
+    func string() -> Result<String, DecodeError> { .ok(self.text) }
     func boolean() -> Result<Bool, DecodeError> { .ok(false) }
     func float() -> Result<Float64, DecodeError> { .ok(0.0) }
     func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
@@ -340,8 +342,10 @@ impl RecordDecoder for FieldLister {
         let column = columnName(name)
         self.names.columns = self.names.columns.appending(column)
         if self.names.isAskingKinds { self.names.kinds[column] = kindOf<T>() }
-        let plain: Result<T, DecodeError> = T.decode(from: FieldLister(names: FieldNames()))
-        if let value = plain.ok() { return .ok(.present(value)) }
+        for text in ["", someUuid] {
+            let plain: Result<T, DecodeError> = T.decode(from: FieldLister(names: FieldNames(), text: text))
+            if let value = plain.ok() { return .ok(.present(value)) }
+        }
         for text in ["[]", "{}"] {
             let nested: Result<T, JsonError> = json.decode(text)
             if let value = nested.ok() { return .ok(.present(value)) }

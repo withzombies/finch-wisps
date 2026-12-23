@@ -8,14 +8,14 @@ func birdTableSteps() -> [Step] {
     [
         .create(
             Table.new(birds)
-                .id()
+                .id(.counted)
                 .column("name", .string(100))
                 .column(NewColumn.of("note", .string(40)).defaults(to: "it's \\ new"))
                 .column(NewColumn.of("wild", .boolean).defaults(to: true))
                 .column(NewColumn.of("weight", .real).optional())
                 .unique(["name"])
         ),
-        .create(Table.new("nests").id().column(NewColumn.of("bird_id", .integer).references(birds, onDelete: .cascade)).index(["bird_id"]))
+        .create(Table.new("nests").id(.counted).column(NewColumn.of("bird_id", .integer).references(birds, onDelete: .cascade)).index(["bird_id"]))
     ]
 }
 
@@ -69,7 +69,7 @@ func migrationsAreMadeOnceAndTakenBackByRun() {
 @Test
 func aMigrationThatFailsLeavesNothing() {
     let done = sqlite.inMemory().andThen { db in
-        let bad = Migration.new("3-bad", [.create(Table.new("eggs").id()), .run("INSERT INTO nowhere VALUES (?)", [.int(1)])])
+        let bad = Migration.new("3-bad", [.create(Table.new("eggs").id(.counted)), .run("INSERT INTO nowhere VALUES (?)", [.int(1)])])
         #expect(Migrator.new(plan().appending(bad)).run(db).isErr)
         #expect(text(db, "SELECT name FROM sqlite_master WHERE name = 'eggs'") == "")
         #expect(states(Migrator.new(plan()).status(db)?) == [.made(1), .made(1)])

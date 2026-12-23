@@ -73,7 +73,7 @@ pub trait SessionStore: Send {
 
 | Column | Type | |
 | --- | --- | --- |
-| `id` | `string(36)` | A UUID that grows with time (version 7), the primary key. It names a session without giving away anything that lets somebody in |
+| `id` | `uuid` | A UUID that grows with time (version 7), the primary key. It names a session without giving away anything that lets somebody in |
 | `token` | `string(64)` | SHA-256 of the cookie's value, unique. The secret stays 32 random bytes, since a UUID has at most 122 random bits |
 | `user_id` | `text`, may be null | |
 | `owner` | `string(64)`, may be null | SHA-256 of `user_id`, indexed, for `deleteAll`. MySQL compares text without regard to capitals, so `deleteAll` for `wren` ended the sessions of `Wren` too |

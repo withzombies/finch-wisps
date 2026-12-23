@@ -11,10 +11,10 @@ pub trait Model: Encode & Decode {
 
     static func table() -> String
 
-    /// The columns that name a row, as in `Key.of(Beat.name())`. For a number that
-    /// the database chooses, give the field a default of 0 and answer with
-    /// `Key.generated(Bird.id())`. `insert` then leaves out a 0, and answers with
-    /// the record as saved.
+    /// The columns that name a row, as in `Key.of(Beat.name())`. For a key that a
+    /// new row is given, answer with `Key.generated(Bird.id())`, and give the field a
+    /// default: `.unset` for a `Uuid`, or 0 for a number that the database counts up.
+    /// `insert` answers with the record as saved.
     static func key() -> Key<Self, Self.Id>
 
     /// Every column. This works by itself unless a field without a default is an
@@ -99,18 +99,18 @@ let maxValues = 30_000
 /// have a key already go first, so that the database does not give theirs away.
 pub func insertAll<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M]) -> Result<Int, sql.SqlError> {
     let labels = Labels()
-    var keyed: [[Cell]] = []
+    var named: [[Cell]] = []
     var blank: [[Cell]] = []
     for record in records {
-        let row = cells(record, labels)?
+        let row = keyed(cells(record, labels)?, M.key())?
         let sent = withoutBlankKey(row, M.key())
         if sent.count == row.count {
-            keyed = keyed.appending(sent)
+            named = named.appending(sent)
         } else {
             blank = blank.appending(sent)
         }
     }
-    return .ok((insertRows(db, M.table(), keyed, plainly)?) + (insertRows(db, M.table(), blank, plainly)?))
+    return .ok((insertRows(db, M.table(), named, plainly)?) + (insertRows(db, M.table(), blank, plainly)?))
 }
 
 func plainly(_ statement: Statement, _ columns: [String]) {}
@@ -136,7 +136,17 @@ func insertRows<DB: sql.SqlExecutor>(
     return .ok(total)
 }
 
-// Only a key that the database chooses can be blank. In any other, 0 is a value.
+// Gives a new row its UUID, if it should have one and has none. Unlike a number, it
+// is made here, so that it works the same on every database.
+func keyed<M: Model>(_ row: [Cell], _ key: Key<M, M.Id>) -> Result<[Cell], sql.SqlError> {
+    if !key.isGenerated || key.refs[0].kind != "text" { return .ok(row) }
+    let name = key.refs[0].name
+    if !row.contains(where: { cell in cell.column == name && cell.value == .nullValue }) { return .ok(row) }
+    let made = cellOf(Uuid.fresh()?)?
+    return .ok(row.map { cell in if cell.column == name { cell.copy(value: made) } else { cell } })
+}
+
+// Only a key that the database counts up can be blank. In any other, 0 is a value.
 func withoutBlankKey<M: Model>(_ row: [Cell], _ key: Key<M, M.Id>) -> [Cell] {
     if !key.isGenerated { return row }
     let name = key.refs[0].name
@@ -160,13 +170,14 @@ func writeInsert(_ statement: Statement, _ table: String, _ rows: [[Cell]]) {
 }
 
 func insertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ own: [Change<M>]) -> Result<M, sql.SqlError> {
-    let row = adding(own, to: cells(record)?)?
+    let given = adding(own, to: cells(record)?)?
+    let row = keyed(given, M.key())?
     let sent = withoutBlankKey(row, M.key())
     let statement = Statement.over(db.dialect())
     writeInsert(statement, M.table(), [sent])
     if sent.count == row.count {
         _ = statement.execute(db)?
-        return if own.isEmpty { .ok(record) } else { readCells(row) }
+        return if own.isEmpty && row == given { .ok(record) } else { readCells(row) }
     }
     let name = M.key().refs[0].name
     let key: sql.SqlValue = if db.dialect() == .postgres {
