@@ -2,7 +2,7 @@
 // they were put out, or to keep its owner from using it.
 
 import folio.mail
-import folio.web
+import folio.admission
 import http
 import wisp.security
 
@@ -94,7 +94,7 @@ func ofTwoBrowsersThatSignEachOtherOutOneStays() {
             guard let person = site.store.person(named: f"user{n}").unwrapOr(nil) else { continue }
             for _ in 0..<14 {
                 let start = { () in
-                    Browser(kernel: site.kernel, cookie: web.sessionCookie + "=" + site.store.startSession(for: person).unwrapOr(""))
+                    Browser(kernel: site.kernel, cookie: admission.sessionCookie + "=" + site.store.startSession(for: person).unwrapOr(""))
                 }
                 let one = start()
                 let two = start()

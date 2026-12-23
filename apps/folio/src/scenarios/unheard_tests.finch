@@ -1,9 +1,9 @@
 // What a server says about things that only another one knows.
 
 import folio
+import folio.admission
 import folio.live
 import folio.storage
-import folio.web
 
 @Test
 func aServerSaysWhenItMayHearLater() {
@@ -15,7 +15,7 @@ func aServerSaysWhenItMayHearLater() {
     #expect(south.store.isUnheard(session: token) == .ok(true) && south.store.isUnheard(session: "made up") == .ok(false))
     #expect(south.store.isUnheard(id, by: ada.id) == .ok(true))
     let assets = folio.Assets(page: "", script: "", editor: "", style: "")
-    let browser = Browser(kernel: must(folio.app(live.Library.over(south.store), store: south.store, assets: assets, secure: false).ok()), cookie: web.sessionCookie + "=" + token)
+    let browser = Browser(kernel: must(folio.app(live.Library.over(south.store), store: south.store, assets: assets, secure: false).ok()), cookie: admission.sessionCookie + "=" + token)
     #expect(browser.get("/api/me").status == 503 && browser.get(f"/api/documents/{id}/sharing").status == 503)
     exchange(north, south)
     #expect(browser.get("/api/me").status == 200 && browser.get(f"/api/documents/{id}/sharing").status == 200)

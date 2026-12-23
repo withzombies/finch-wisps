@@ -1,9 +1,8 @@
 // For pages that work without a connection. They ask for a site name ahead of
 // time, and later hand over edits that a closed page never sent.
 
-import folio.live
+import folio.admission
 import folio.model
-import folio.storage
 import wisp
 import wisp_crdt
 
@@ -12,34 +11,13 @@ struct Unsent: Encode, Decode {
     let operations: [wisp_crdt.Operation]
 }
 
-func unsentApi(_ routes: wisp.Routes, _ library: live.Library, _ store: storage.Store) -> wisp.Routes {
+func unsentApi(_ routes: wisp.Routes, _ doors: admission.Doors) -> wisp.Routes {
     return routes
-        .post("/identity", needs(.viewer, store) { _, doc in
-            return wisp.json(store.newIdentity(for: doc.person).orAbort()?)
-        })
-        .post("/unsent", needs(.commenter, store) { req, doc in
+        .post("/identity", doors.reader { _, doc in wisp.json(doc.newIdentity()?) })
+        .post("/unsent", doors.commenter { req, doc in
             let unsent: Unsent = req.json()?
             // More than anyone has pages, and few enough to check.
             if unsent.identities.count > 200 { return .err(wisp.Abort.badRequest("too many sites")) }
-            for each in unsent.identities {
-                if !store.owns(each, doc.person) { return .err(wisp.Abort.forbidden("unknown identity")) }
-            }
-            for op in unsent.operations {
-                if live.weight(op.change) > live.maxEditBytes * 2 { return .err(wisp.Abort.badRequest("that change is too large")) }
-            }
-            let sites = unsent.identities.map { each in each.site }
-            return wisp.json((library.document(doc.id).orAbort()?).deliver(unsent.operations, as: sites, from: doc.person).orAbort()?)
+            return wisp.json(doc.deliver(unsent.operations, as: unsent.identities)?)
         })
-}
-
-impl wisp.AbortError for live.EditError {
-    func abort() -> wisp.Abort {
-        let reason = live.describe(self)
-        return match self {
-            case let .unsaved(e) => e.abort()
-            case .forbidden => wisp.Abort.forbidden(reason)
-            case .notPresent => wisp.Abort.conflict(reason)
-            case .refused(_) => wisp.Abort.conflict(reason)
-        }
-    }
 }

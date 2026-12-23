@@ -1,10 +1,9 @@
 // Uploading and showing pictures, and downloading a document as a file.
 
+import folio.admission
 import folio.exports
-import folio.live
 import folio.model
 import folio.storage
-import hash
 import http
 import wisp
 import wisp.traffic
@@ -24,40 +23,21 @@ func uploaded(_ image: storage.StoredImage) -> wisp.Reply {
 
 /// Routes below `/api`. The group they join knows who is calling and refuses
 /// requests from other sites.
-pub func contentApi(_ routes: wisp.Routes, _ library: live.Library, _ store: storage.Store) -> wisp.Routes {
+pub func contentApi(_ routes: wisp.Routes, _ doors: admission.Doors) -> wisp.Routes {
     // Enough to paste a long illustrated report, and too few to fill a disk.
     let uploads = traffic.Throttle.new(limit: 200, windowMs: 3_600_000)
     // A document full of pictures takes real work to put together.
     let exporting = traffic.Throttle.new(limit: 120, windowMs: 3_600_000)
     return routes
-        .post("/documents/{id}/images", needs(.commenter, store) { req, doc in
-            let most = if doc.role.includes(.editor) {
-                storage.maxImagesPerDocument
-            } else {
-                storage.maxSuggestedImages
-            }
+        .post("/documents/{id}/images", doors.commenter { req, doc in
             // One that belongs here but was lost with another server is welcome back.
-            let name = hash.sha256Hex(req.raw.body)
-            if store.isAttached(name, to: doc.id).orAbort()? && (store.images.read(name).orAbort()?).isNone {
-                return uploaded(store.images.write(req.raw.body).orAbort()?)
-            }
-            uploads.use(doc.person.id, now: model.now())?
-            if (store.images(of: doc.id).orAbort()?).count >= most {
-                return .err(wisp.Abort.conflict(f"this document already has {most} pictures"))
-            }
-            let image = store.images.write(req.raw.body).orAbort()?
-            store.attach(image, to: doc.id, by: doc.person).orAbort()?
-            return uploaded(image)
+            if let image = doc.restore(req.raw.body)? { return uploaded(image) }
+            uploads.use(doc.reading.person.id, now: model.now())?
+            return uploaded(doc.add(req.raw.body)?)
         })
-        .get("/documents/{id}/images/{hash}", needs(.viewer, store) { req, doc in
+        .get("/documents/{id}/images/{hash}", doors.reader { req, doc in
             let hash = req.param("hash") ?? ""
-            // Knowing a picture's name is not enough: it must belong here.
-            if !model.isHash(hash) || !store.isAttached(hash, to: doc.id)
-                .orAbort()? { return .err(wisp.Abort.notFound("image")) }
-            guard let data = store.images.read(hash).orAbort()?, let shape = model.imageShape(data) else {
-                store.images.expect([hash])
-                return .err(wisp.Abort.unavailable("that picture has not reached this server yet"))
-            }
+            let (data, shape) = doc.picture(hash)?
             return .ok(http.Response.bytes(200, data, contentType: shape.format.contentType())
                     .withHeader("X-Content-Type-Options", "nosniff")
                     .withHeader("Content-Security-Policy", "default-src 'none'; sandbox")
@@ -65,42 +45,19 @@ pub func contentApi(_ routes: wisp.Routes, _ library: live.Library, _ store: sto
                     .withHeader("Cache-Control", "private, max-age=31536000, immutable")
                     .withHeader("ETag", f"\"{hash}\""))
         })
-        .get("/documents/{id}/export/{format}", needs(.viewer, store) { req, doc in
+        .get("/documents/{id}/export/{format}", doors.reader { req, doc in
             exporting.use(doc.person.id, now: model.now())?
             guard let format = exports.ExportFormat.named(req.param("format") ?? "") else { return .err(wisp.Abort.notFound("format")) }
             // Only a Word document has a place for comments, and not every reader
             // of it should get them.
             let hasRemarks = format == .docx && req.query("comments") != .some("no")
-            let shown = (library.document(doc.id).orAbort()?).shown(remarks: hasRemarks)
+            let shown = doc.shown(remarks: hasRemarks)?
             let blocks = shown.blocks()
-            let pictures = exports.picturesIn(blocks, allowed: store.images(of: doc.id).orAbort()?, from: store.images)
-                .orAbort()?
-            let title = store.title(of: doc.id).orAbort()? ?? "Untitled"
+            let pictures = doc.pictures(in: blocks)?
+            let title = doc.title()? ?? "Untitled"
             let file = exports.export(exports.Draft(title: title, blocks: blocks, pictures: pictures, remarks: shown.remarks), as: format)
                 .orAbort()?
             return .ok(http.Response.bytes(200, file.data, contentType: file.contentType)
                     .withHeader("Content-Disposition", exports.attachment(file.name)))
         })
-}
-
-impl wisp.AbortError for storage.ImageError {
-    func abort() -> wisp.Abort {
-        let cause = self
-        return match self {
-            case .unknownFormat => wisp.Abort.status(415, "that file is not a PNG, JPEG, GIF or WebP picture")
-            case .tooLarge => wisp.Abort.status(413, f"pictures can be up to {storage.maxImageBytes / 1_048_576} MB")
-            case .tooManyPixels => wisp.Abort.status(413, "that picture has too many pixels, make it smaller first")
-            case .storage(_) => wisp.Abort.internal(f"picture storage failed: {cause!r}")
-        }
-    }
-}
-
-impl wisp.AbortError for exports.ExportError {
-    func abort() -> wisp.Abort {
-        match self {
-            case .tooLarge => wisp.Abort.status(413, "this document is too large to put in one file")
-            case let .failed(reason) => wisp.Abort.internal("export failed: " + reason)
-            case let .images(e) => e.abort()
-        }
-    }
 }

@@ -1,0 +1,107 @@
+// The only way from a request to a document or an account. Handlers are not given
+// the store, so one that forgets to ask who is calling has nothing to work with
+// and does not compile:
+//
+// ```finch,ignore
+// .put("/documents/{id}/link", doors.owner { req, doc in ... doc.setLink(role) ... })
+// .get("/me", doors.signedIn { _, me in wisp.json(me.person) })
+// ```
+//
+// What each may do is in `documents.finch` and `accounts.finch`. Nothing outside
+// this folder can make a `Readable`, `Commentable`, `Owned` or `Myself`, as they
+// have private fields. Keep it that way, and never hand out what is behind them.
+
+import folio.live
+import folio.mail
+import folio.model
+import folio.storage
+import wisp
+
+pub let sessionCookie = "folio_session"
+
+// What is behind the doors.
+struct Rooms {
+    let library: live.Library
+    let store: storage.Store
+    let registrar: mail.Registrar
+    let historians: live.Historians
+}
+
+pub struct Doors { let rooms: Rooms }
+
+impl Doors {
+    pub static func over(_ library: live.Library, _ store: storage.Store, _ registrar: mail.Registrar) -> Doors {
+        Doors(rooms: Rooms(library: library, store: store, registrar: registrar, historians: live.Historians.over(library)))
+    }
+
+    /// Answer whoever may read the document `{id}`.
+    pub func reader<T>(
+        _ answer: ((wisp.Request, Readable) -> Result<T, wisp.Abort>) & Send
+    ) -> ((wisp.Request) -> Result<T, wisp.Abort>) & Send {
+        let rooms = self.rooms
+        return { req in answer(req, opened(req, rooms, .viewer)?) }
+    }
+
+    /// Answer whoever may comment on the document `{id}` and suggest changes.
+    pub func commenter(_ answer: ((wisp.Request, Commentable) -> wisp.Reply) & Send) -> wisp.Handler {
+        let rooms = self.rooms
+        return { req in answer(req, Commentable(reading: opened(req, rooms, .commenter)?, rooms: rooms)) }
+    }
+
+    /// Answer the owner of the document `{id}`.
+    pub func owner(_ answer: ((wisp.Request, Owned) -> wisp.Reply) & Send) -> wisp.Handler {
+        let rooms = self.rooms
+        return { req in answer(req, Owned(reading: opened(req, rooms, .owner)?, rooms: rooms)) }
+    }
+
+    /// Answer somebody who is signed in.
+    pub func signedIn(_ answer: ((wisp.Request, Myself) -> wisp.Reply) & Send) -> wisp.Handler {
+        let rooms = self.rooms
+        return { req in answer(req, Myself(person: caller(req)?, rooms: rooms)) }
+    }
+}
+
+/// Finds out who is calling. It lets strangers through, since signing in is
+/// itself a request.
+pub struct SignedIn { let store: storage.Store }
+
+impl SignedIn {
+    pub static func new(_ store: storage.Store) -> SignedIn { SignedIn(store: store) }
+}
+
+impl wisp.Middleware for SignedIn {
+    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
+        guard let token = req.cookie(sessionCookie) else { return next.call(req) }
+        guard let person = self.store.person(forSession: token).orAbort()? else {
+            if self.store.isUnheard(session: token)
+                .orAbort()? { return next.call(req.withLocal("unheard", "session")) }
+            return next.call(req)
+        }
+        let principal = wisp.Principal(id: person.id, name: person.name)
+        return next.call(req.withPrincipal(principal).withLocal("display", person.display))
+    }
+
+    func name() -> String { "signed-in" }
+}
+
+func caller(_ req: wisp.Request) -> Result<model.Person, wisp.Abort> {
+    if req.local("unheard").isSome { return .err(wisp.Abort.unavailable("this server has not heard of your sign-in yet. Try again in a moment, or sign in again")) }
+    let principal = req.user()?
+    return .ok(model.Person(id: principal.id, name: principal.name, display: req.local("display") ?? principal.name))
+}
+
+// The document in the path, if the caller's role includes `least`. One that the
+// caller may not see looks the same as one that is missing. A server that may
+// yet hear of it from another says so instead.
+func opened(_ req: wisp.Request, _ rooms: Rooms, _ least: model.Role) -> Result<Readable, wisp.Abort> {
+    let person = caller(req)?
+    let id = req.param("id") ?? ""
+    guard let role = rooms.store.role(of: person.id, in: id).orAbort()? else {
+        if rooms.store.isUnheard(id, by: person.id).orAbort()? {
+            return .err(wisp.Abort.unavailable("this server has not heard of that document yet, or it does not exist"))
+        }
+        return .err(wisp.Abort.notFound("document"))
+    }
+    if !role.includes(least) { return .err(wisp.Abort.forbidden()) }
+    return .ok(Readable(id: id, person: person, role: role, rooms: rooms))
+}

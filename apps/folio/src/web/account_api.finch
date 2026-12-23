@@ -2,8 +2,7 @@
 // in the body of a request and never in its path, which would be logged.
 
 import crypto
-import folio.live
-import folio.mail
+import folio.admission
 import folio.model
 import folio.storage
 import wisp
@@ -11,18 +10,13 @@ import wisp_mail
 
 /// What these handlers share.
 pub struct Desk {
-    let library: live.Library
-    let store: storage.Store
-    let registrar: mail.Registrar
+    let doors: admission.Doors
     let limits: Limits
-    let caretaker: mail.Caretaker
     let secure: Bool
 }
 
 impl Desk {
-    pub static func new(_ library: live.Library, _ store: storage.Store, _ caretaker: mail.Caretaker, secure: Bool) -> Desk {
-        Desk(library: library, store: store, registrar: caretaker.registrar, limits: Limits.new(), caretaker: caretaker, secure: secure)
-    }
+    pub static func new(_ doors: admission.Doors, secure: Bool) -> Desk { Desk(doors: doors, limits: Limits.new(), secure: secure) }
 }
 
 pub struct Account: Encode, Decode, Equatable, Debug {
@@ -71,55 +65,43 @@ struct Named: Encode, Decode {
 }
 
 pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
+    let doors = desk.doors
     return routes
-        .get("/account", signedIn { _, person in wisp.json(account(person, desk)?) })
-        .put("/account", signedIn { req, person in
+        .get("/account", doors.signedIn { _, me in account(me) })
+        .put("/account", doors.signedIn { req, me in
             let form: Names = req.json()?
-            desk.limits.changes.use(person.id, now: model.now())?
-            let renamed = desk.store.rename(person, name: form.name, display: form.display)
-                .orAbort()?
-            desk.library.rename(renamed)
-            return wisp.json(account(renamed, desk)?)
+            desk.limits.changes.use(me.person.id, now: model.now())?
+            return account(me.rename(name: form.name, display: form.display)?)
         })
-        .post("/account/password", signedIn { req, person in
+        .post("/account/password", doors.signedIn { req, me in
             let form: NewPassword = req.json()?
             if !storage.isStrong(form.password) { return .err(storage.AccountError.weakPassword.abort()) }
-            let seal = prove(person, form.current, req, desk)?
-            let session = desk.registrar.changePassword(of: person, hashed: hashed(form.password)?, proven: seal)
-                .orAbort()?
-            tell(person, "The password was changed", desk)
-            return onlyHere(person, session, desk)
+            let seal = prove(me, form.current, req, desk.limits)?
+            // Everything else is signed out by this. Give this browser the session that counts.
+            return signIn(me.person, me.changePassword(hashed: hashed(form.password)?, proven: seal)?, desk.secure)
         })
-        .post("/account/sign-out-others", signedIn { req, person in
+        .post("/account/sign-out-others", doors.signedIn { req, me in
             // Without a limit, since whoever is in another browser could use it up.
-            let session = desk.registrar.signOutOthers(person, session: req.cookie(sessionCookie) ?? "")
-                .orAbort()?
-            return onlyHere(person, session, desk)
+            signIn(me.person, me.signOutOthers(session: req.cookie(admission.sessionCookie) ?? "")?, desk.secure)
         })
-        .post("/account/email", signedIn { req, person in
+        .post("/account/email", doors.signedIn { req, me in
             let form: NewEmail = req.json()?
             let address = form.address.trimmed()
             if address.isEmpty {
-                let seal = prove(person, form.password, req, desk)?
-                if let previous = desk.registrar.removeEmail(of: person.id, proven: seal).orAbort()? {
-                    farewell(person, at: previous, "This address was removed", desk)
-                }
+                me.removeEmail(proven: prove(me, form.password, req, desk.limits)?)?
             } else {
                 let checked = mailable(address)?
                 // Before any mail, since an address can be used to reset a password.
-                let seal = prove(person, form.password, req, desk)?
-                desk.limits.letter(req, "confirm", by: person, to: checked)?
-                askToConfirm(person, checked, seal, desk)?
+                let seal = prove(me, form.password, req, desk.limits)?
+                desk.limits.letter(req, "confirm", by: me.person, to: checked)?
+                me.askToConfirm(checked.address(), proven: seal)?
             }
-            return wisp.json(account(person, desk)?)
+            return account(me)
         })
         .post("/email/confirm") { req in
             let form: Token = req.json()?
             desk.limits.links.use(req)?
-            let done = desk.registrar.confirm(form.token).orAbort()?
-            if let previous = done.previous, previous != done.address {
-                farewell(done.person, at: previous, "Mail now goes to another address", desk)
-            }
+            let done = doors.confirm(form.token)?
             return wisp.json(Named(name: done.person.name, address: done.address))
         }
         .post("/password/forgot") { req in
@@ -128,10 +110,7 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             // Nothing from here on may depend on whether an account has it.
             desk.limits.letters.use(req)?
             desk.limits.lettersTo.use("reset " + address.key(), now: model.now())?
-            // The account is looked up when the letter is written. The request
-            // takes as long for an address without one.
-            hasRoom(desk)?
-            desk.store.later(.reset(address: address.address())).orAbort()?
+            doors.forgot(address.address())?
             return wisp.noContent()
         }
         .post("/password/reset") { req in
@@ -139,70 +118,57 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             if !storage.isStrong(form.password) { return .err(storage.AccountError.weakPassword.abort()) }
             desk.limits.links.use(req)?
             // Hashing is slow, so look at the link first. It is checked again below.
-            _ = desk.registrar.resettable(form.token).orAbort()?
-            let restored = desk.registrar.reset(form.token, hashed: hashed(form.password)?)
-                .orAbort()?
-            let person = restored.person
-            if let displaced = restored.displaced { farewell(person, at: displaced, "An earlier address was used to choose a new password, and is the address of the account again", desk) }
-            desk.library.disconnect(person.id)
+            doors.checkReset(form.token)?
+            let person = doors.reset(form.token, hashed: hashed(form.password)?)?
             desk.limits.signedIn(req, person.name)
-            tell(person, "The password was changed", desk)
             return wisp.json(Named(name: person.name))
         }
         .post("/invitations/look") { req in
             let form: Token = req.json()?
             desk.limits.links.use(req)?
-            return wisp.json(desk.registrar.offer(form.token).orAbort()?)
+            return wisp.json(doors.offer(form.token)?)
         }
-        .post("/invitations/accept", signedIn { req, person in
+        .post("/invitations/accept", doors.signedIn { req, me in
             let form: Token = req.json()?
             desk.limits.links.use(req)?
-            let (offer, inviter) = desk.registrar.accept(form.token, as: person).orAbort()?
-            (desk.library.document(offer.document).orAbort()?).recheck()
-            if let inviter, inviter.id != person.id {
-                desk.store.note(offer.document, inviter, "shared", person.display).orAbort()?
-            }
-            return wisp.json(offer)
+            return wisp.json(me.accept(invitation: form.token)?)
         })
-        .get("/documents/{id}/invitations", needs(.owner, desk.store) { _, doc in
-            return wisp.json(desk.registrar.invitations(to: doc.id).orAbort()?)
-        })
-        .post("/documents/{id}/invitations", needs(.owner, desk.store) { req, doc in
+        .get("/documents/{id}/invitations", doors.owner { _, doc in wisp.json(doc.invitations()?) })
+        .post("/documents/{id}/invitations", doors.owner { req, doc in
             let form: Invite = req.json()?
             if form.role == .owner { return .err(wisp.Abort.badRequest("a document has one owner")) }
             let address = mailable(form.address.trimmed())?
-            desk.limits.letter(req, "invite", by: doc.person, to: address)?
-            hasRoom(desk)?
-            if !(desk.registrar.invite(address.address(), to: doc.id, as: form.role, by: doc.person).orAbort()?) {
+            desk.limits.letter(req, "invite", by: doc.reading.person, to: address)?
+            if !(doc.invite(address.address(), as: form.role)?) {
                 return .err(wisp.Abort.conflict("too many invitations are open, withdraw one first"))
             }
-            return wisp.json(desk.registrar.invitations(to: doc.id).orAbort()?)
+            return wisp.json(doc.invitations()?)
         })
-        .delete("/documents/{id}/invitations/{invitation}", needs(.owner, desk.store) { req, doc in
-            desk.registrar.withdraw(req.param("invitation") ?? "", from: doc.id).orAbort()?
-            return wisp.json(desk.registrar.invitations(to: doc.id).orAbort()?)
+        .delete("/documents/{id}/invitations/{invitation}", doors.owner { req, doc in
+            doc.withdraw(req.param("invitation") ?? "")?
+            return wisp.json(doc.invitations()?)
         })
 }
 
-func account(_ person: model.Person, _ desk: Desk) -> Result<Account, wisp.Abort> {
-    .ok(Account(
-        person: person,
-        email: desk.registrar.email(of: person.id).orAbort()?,
-        pending: desk.registrar.pending(of: person.id).orAbort()?,
-        former: (desk.registrar.former(of: person.id).orAbort()?).map { each in each.address }
+func account(_ me: admission.Myself) -> wisp.Reply {
+    wisp.json(Account(
+        person: me.person,
+        email: me.email()?,
+        pending: me.pending()?,
+        former: (me.former()?).map { each in each.address }
     ))
 }
 
 // The current password, before a change that could lock its owner out. Someone
 // may have found an open browser. Answers with the seal that went with it.
-func prove(_ person: model.Person, _ password: String, _ req: wisp.Request, _ desk: Desk) -> Result<String, wisp.Abort> {
-    desk.limits.signIns.use(req)?
+func prove(_ me: admission.Myself, _ password: String, _ req: wisp.Request, _ limits: Limits) -> Result<String, wisp.Abort> {
+    limits.signIns.use(req)?
     // By account, since a name can be changed. Apart from signing in, which
     // strangers can try as well.
-    desk.limits.proofs.use(person.id, now: model.now())?
-    match desk.store.provenPassword(of: person.id, password) {
+    limits.proofs.use(me.person.id, now: model.now())?
+    match me.prove(password) {
         case let .ok(seal) => {
-            desk.limits.proofs.reset(person.id)
+            limits.proofs.reset(me.person.id)
             return .ok(seal)
         }
         // Not a 401, which would tell the page that the session is over.
@@ -215,52 +181,6 @@ func hashed(_ password: String) -> Result<String, wisp.Abort> {
     crypto.hashPassword(password).mapError { _ in wisp.Abort.internal("cannot hash a password") }
 }
 
-func askToConfirm(_ person: model.Person, _ address: wisp_mail.Address, _ seal: String, _ desk: Desk) -> Result<Void, wisp.Abort> {
-    hasRoom(desk)?
-    return desk.registrar.askToConfirm(address.address(), for: person, proven: seal).orAbort()
-}
-
-// Everything else is signed out by now. Give this browser the session that counts,
-// and end the open connections, which come back only with a valid one.
-func onlyHere(_ person: model.Person, _ session: String, _ desk: Desk) -> wisp.Reply {
-    desk.library.disconnect(person.id)
-    return signIn(person, session, desk.secure)
-}
-
-func tell(_ person: model.Person, _ change: String, _ desk: Desk) {
-    guard let found = desk.registrar.email(of: person.id).ok(), let address = found else { return }
-    tell(person, at: address, change, desk)
-}
-
-// The change has been made, so trouble with the letter must not turn it into a failure.
-func tell(_ person: model.Person, at address: String, _ change: String, _ desk: Desk) {
-    _ = desk.store.later(.notice(account: person.id, address: address, change: change))
-}
-
-// To an address that the account no longer has.
-func farewell(_ person: model.Person, at address: String, _ change: String, _ desk: Desk) {
-    _ = desk.store.later(.farewell(account: person.id, address: address, change: change))
-}
-
-impl wisp.AbortError for mail.TicketError {
-    func abort() -> wisp.Abort {
-        match self {
-            case .expired => wisp.Abort.status(410, "this link has been used, was withdrawn or is too old")
-            case .addressTaken => wisp.Abort.conflict("this address belongs to another account of yours. Sign in with that one, or reset its password")
-            case .outdated => wisp.Abort.conflict("this account was changed somewhere else a moment ago. Load the page again")
-            case let .store(e) => e.abort()
-        }
-    }
-}
-
 func mailable(_ text: String) -> Result<wisp_mail.Address, wisp.Abort> {
     wisp_mail.Address.new(text).mapError { _ in wisp.Abort.badRequest("that is not a mail address we can send to") }
-}
-
-func hasRoom(_ desk: Desk) -> Result<Void, wisp.Abort> {
-    if desk.store.hasRoomForMail().orAbort()? {
-        .ok(())
-    } else {
-        .err(wisp.Abort.unavailable("too much mail is waiting, try again later"))
-    }
 }

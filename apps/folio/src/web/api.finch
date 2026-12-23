@@ -1,33 +1,10 @@
 // The JSON API for everything but live editing.
 
-import folio.live
+import folio.admission
 import folio.model
 import folio.storage
 import wisp
 import wisp_mail
-
-pub let sessionCookie = "folio_session"
-
-/// Finds out who is calling. It lets strangers through, since signing in is
-/// itself a request. Handlers that need a person ask with `caller`.
-pub struct SignedIn {
-    pub let store: storage.Store
-}
-
-impl wisp.Middleware for SignedIn {
-    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        guard let token = req.cookie(sessionCookie) else { return next.call(req) }
-        guard let person = self.store.person(forSession: token).orAbort()? else {
-            if self.store.isUnheard(session: token)
-                .orAbort()? { return next.call(req.withLocal("unheard", "session")) }
-            return next.call(req)
-        }
-        let principal = wisp.Principal(id: person.id, name: person.name)
-        return next.call(req.withPrincipal(principal).withLocal("display", person.display))
-    }
-
-    func name() -> String { "signed-in" }
-}
 
 struct SignUp: Decode {
     let name: String
@@ -58,7 +35,8 @@ pub struct Sharing: Encode, Decode, Equatable, Debug {
     pub let members: [storage.Member]
 }
 
-pub func api(_ routes: wisp.Routes, _ library: live.Library, _ store: storage.Store, _ desk: Desk) -> wisp.Routes {
+pub func api(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
+    let doors = desk.doors
     return routes
         .post("/signup") { req in
             let form: SignUp = req.json()?
@@ -69,101 +47,51 @@ pub func api(_ routes: wisp.Routes, _ library: live.Library, _ store: storage.St
                 .some(mailable(typed)?)
             }
             desk.limits.signUps.use(req)?
-            let person = store.signUp(name: form.name, display: form.display, password: form.password)
-                .orAbort()?
+            let me = doors.signUp(name: form.name, display: form.display, password: form.password)?
             // The account exists by now. Mail that cannot go out can be asked for again.
-            if let address, desk.limits.letter(req, "confirm", by: person, to: address).isOk {
-                _ = askToConfirm(person, address, store.seal(of: person.id).orAbort()?, desk)
+            if let address, desk.limits.letter(req, "confirm", by: me.person, to: address).isOk {
+                _ = me.askToConfirm(address.address(), proven: me.seal()?)
             }
-            return signIn(person, store.startSession(for: person).orAbort()?, desk.secure)
+            return signIn(me.person, me.startSession()?, desk.secure)
         }
         .post("/login") { req in
             let form: SignIn = req.json()?
             desk.limits.signIn(req, form.name)?
-            let (person, seal) = store.provenLogin(name: form.name, password: form.password)
-                .orAbort()?
+            let (person, session) = doors.signIn(name: form.name, password: form.password)?
             desk.limits.signedIn(req, form.name)
-            return signIn(person, store.startSession(for: person, seal: seal).orAbort()?, desk.secure)
+            return signIn(person, session, desk.secure)
         }
         .post("/logout") { req in
-            if let token = req.cookie(sessionCookie) { store.endSession(token).orAbort()? }
-            return wisp.withCookie(wisp.noContent(), wisp.Cookie.expired(sessionCookie))
+            if let token = req.cookie(admission.sessionCookie) { doors.signOut(session: token)? }
+            return wisp.withCookie(wisp.noContent(), wisp.Cookie.expired(admission.sessionCookie))
         }
-        .get("/me", signedIn { _, person in wisp.json(person) })
-        .get("/documents", signedIn { _, person in wisp.json(store.documents(for: person.id).orAbort()?) })
-        .post("/documents", signedIn { req, person in
+        .get("/me", doors.signedIn { _, me in wisp.json(me.person) })
+        .get("/documents", doors.signedIn { _, me in wisp.json(me.documents()?) })
+        .post("/documents", doors.signedIn { req, me in
             let form: NewDocument = req.json()?
-            let title = form.title.trimmed().prefix(200)
-            let id = store.createDocument(title: if title.isEmpty { "Untitled" } else { title }, owner: person)
-                .orAbort()?
-            store.note(id, person, "created", title).orAbort()?
+            let id = me.createDocument(title: form.title.trimmed().prefix(200))?
             return wisp.created(Created(id: id), location: f"/d/{id}")
         })
-        .get("/documents/{id}/sharing", needs(.viewer, store) { _, doc in
-            return wisp.json(sharing(doc.id, doc.role, store)?)
-        })
-        .put("/documents/{id}/sharing", needs(.owner, store) { req, doc in
+        .get("/documents/{id}/sharing", doors.reader { _, doc in sharing(doc) })
+        .put("/documents/{id}/sharing", doors.owner { req, doc in
             let form: Share = req.json()?
             if form.role == .some(.owner) { return .err(wisp.Abort.badRequest("a document has one owner")) }
-            guard let other = store.person(named: form.name).orAbort()? else {
-                return .err(wisp.Abort.notFound("person"))
-            }
-            if other.id == doc.person.id { return .err(wisp.Abort.badRequest("you already own this document")) }
-            store.share(doc.id, with: other, as: form.role).orAbort()?
-            let kind = if form.role.isSome { "shared" } else { "unshared" }
-            return changed(doc.id, doc.person, kind, other.display, library, store)
+            doc.share(with: form.name, as: form.role)?
+            return sharing(doc.reading)
         })
-        .put("/documents/{id}/link", needs(.owner, store) { req, doc in
+        .put("/documents/{id}/link", doors.owner { req, doc in
             let form: Link = req.json()?
             if form.role == .some(.owner) { return .err(wisp.Abort.badRequest("a link cannot make owners")) }
-            store.setLink(doc.id, to: form.role).orAbort()?
-            let detail = if let open = form.role { open.name() } else { "" }
-            return changed(doc.id, doc.person, "link", detail, library, store)
+            doc.setLink(form.role)?
+            return sharing(doc.reading)
         })
-        .group("/documents/{id}") { inner in historyApi(inner, library, store) }
-        .group("/documents/{id}") { inner in unsentApi(inner, library, store) }
+        .group("/documents/{id}") { inner in historyApi(inner, doors) }
+        .group("/documents/{id}") { inner in unsentApi(inner, doors) }
 }
 
 func signIn(_ person: model.Person, _ token: String, _ secure: Bool) -> wisp.Reply {
-    let cookie = wisp.Cookie(name: sessionCookie, value: token, maxAgeSeconds: .some(storage.sessionSeconds), secure: secure)
+    let cookie = wisp.Cookie(name: admission.sessionCookie, value: token, maxAgeSeconds: .some(storage.sessionSeconds), secure: secure)
     return wisp.withCookie(wisp.json(person), cookie)
 }
 
-func changed(
-    _ id: String,
-    _ person: model.Person,
-    _ kind: String,
-    _ detail: String,
-    _ library: live.Library,
-    _ store: storage.Store
-) -> wisp.Reply {
-    // Before anything that can fail, or someone could keep access they lost.
-    (library.document(id).orAbort()?).recheck()
-    store.note(id, person, kind, detail).orAbort()?
-    return wisp.json(sharing(id, .owner, store)?)
-}
-
-func sharing(_ id: String, _ role: model.Role, _ store: storage.Store) -> Result<Sharing, wisp.Abort> {
-    let members = store.members(of: id).orAbort()?
-    return .ok(Sharing(role: role, link: store.link(of: id).orAbort()?, members: members))
-}
-
-impl wisp.AbortError for storage.StoreError {
-    func abort() -> wisp.Abort {
-        let cause = self
-        return wisp.Abort.internal(f"storage failed: {cause!r}")
-    }
-}
-
-impl wisp.AbortError for storage.AccountError {
-    func abort() -> wisp.Abort {
-        match self {
-            case .badName => wisp.Abort.badRequest("use 2 to 32 lower-case letters, digits, dots or dashes")
-            case .weakPassword => wisp.Abort.badRequest("use a password of at least 10 characters")
-            case .nameTaken => wisp.Abort.conflict("that name is taken")
-            case .sharedName => wisp.Abort.conflict("two people share this name and password, so sign in with your full name, which ends in ~ and part of your account's id")
-            case .wrongLogin => wisp.Abort.unauthorized("wrong name or password")
-            case let .store(e) => e.abort()
-        }
-    }
-}
+func sharing(_ doc: admission.Readable) -> wisp.Reply { wisp.json(Sharing(role: doc.role, link: doc.link()?, members: doc.members()?)) }

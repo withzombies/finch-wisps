@@ -127,7 +127,8 @@ The folders of `apps/folio/src` are modules. Each may import only those above it
 | `exports` | Files to download |
 | `mail` | Letters, the `Registrar` and the `Caretaker` |
 | `live` | Open documents, sessions, the socket's messages, `Library`, links to other nodes |
-| `web` | The HTTP API, and which status each error becomes |
+| `admission` | The only way from a request to a document or an account, and which status each error becomes |
+| `web` | The HTTP API |
 | the root | `app` and `routes` in `lib.finch`, `Folio` in `serving.finch`, commands |
 | `scenarios` | Tests of several modules together, with the simulated cluster |
 
@@ -141,7 +142,7 @@ The folders of `apps/folio/src` are modules. Each may import only those above it
 - **`Text.apply` trusts its input; `Text.admit` does not.** Anything straight from a browser must go through `admit`, which also stops numbers that would overflow and trap.
 - **No message may pass 8 MiB**, or the socket drops it. A long history is sent as several `edit` messages before the `welcome`, and larger incoming edits are refused.
 - **`docket.finch` keeps the verdicts of a document up to date by page**, since judging the whole log for each letter of a suggestion was slow. It must agree with `verdicts.finch`, which `judgingByPageAgreesWithTheRule` checks. Set `docket` to nil when the log or the access changes in any other way than by new edits at its end.
-- **A route about one document says who may use it**, with `needs(.owner, store) { req, doc in ... }` from `doors.finch`, and one for people who are signed in with `signedIn { req, person in ... }`. `access_tests.finch` goes through the server's own list of routes, so a new one has to be added there with its least role.
+- **A handler cannot forget to ask who is calling.** `web` is given `admission.Doors` and never a `Store`, `Library` or `Registrar`. `doors.reader`, `commenter` and `owner` let the caller in and hand the handler a `Readable`, `Commentable` or `Owned`, which has only what that role may do; `signedIn` hands it `Myself`. Without one of these there is nothing to call, so the code does not compile. Keep their fields private, add a new operation to the narrowest of them, and never let one hand out what is behind it. `access_tests.finch` goes through the server's own list of routes as well, so a new one has to be added there with its least role.
 - **`permits` in `access.finch` decides every change.** The client hides what a role may not do, but only the server's answer counts.
 - **`Library` finds or opens a `Document`.** Its actor `Shelf` holds one `Place` for each, and the `Place` does the slow loading, so opening one long document holds up nobody else.
 - **`Document` is an actor** that checks, saves, then broadcasts in one turn. Broadcasting only pushes to outboxes. An editor that falls too far behind is disconnected and catches up when it returns.

@@ -1,5 +1,6 @@
 // The routes: a page per document, its assets and its socket.
 
+import folio.admission
 import folio.live
 import folio.mail
 import folio.storage
@@ -62,7 +63,8 @@ pub func app(_ library: live.Library, store: storage.Store, assets: Assets, secu
 
 /// `secure` marks cookies for HTTPS only. Set it whenever a proxy adds TLS.
 pub func routes(_ library: live.Library, store: storage.Store, assets: Assets, secure: Bool, caretaker: mail.Caretaker) -> wisp.Routes {
-    let desk = web.Desk.new(library, store, caretaker, secure: secure)
+    let doors = admission.Doors.over(library, store, caretaker.registrar)
+    let desk = web.Desk.new(doors, secure: secure)
     // New files make a new worker, which is how browsers learn of them.
     let digest = hash.sha256Hex((assets.page + assets.script + assets.editor + assets.style).utf8.toArray())
     let worker = assets.worker.replacing("VERSION", with: digest.prefix(16))
@@ -84,21 +86,19 @@ pub func routes(_ library: live.Library, store: storage.Store, assets: Assets, s
         .group("/api") { inner in
             let known = inner.use(delivery.CacheControl.noStore())
                 .use(traffic.SameOrigin.new())
-                .use(web.SignedIn(store: store))
-            return web.contentApi(web.api(known, library, store, desk), library, store)
+                .use(admission.SignedIn.new(store))
+            return web.contentApi(web.api(known, desk), doors)
         }
         .group("/api") { inner in
             let guarded = inner.use(delivery.CacheControl.noStore())
                 .use(traffic.SameOrigin.new())
                 .use(traffic.BodyLimit.kilobytes(16))
-            return web.accountApi(guarded.use(web.SignedIn(store: store)), desk)
+            return web.accountApi(guarded.use(admission.SignedIn.new(store)), desk)
         }
         .group("/d/{id}") { inner in
-            inner.use(web.SignedIn(store: store)).socket("/socket", web.needs(.viewer, store) { req, doc in
-                let document = library.document(doc.id).orAbort()?
-                return .ok(websocket.accept(req.raw) { channel in
-                    live.converse(channel, on: document, store: store, person: doc.person, session: req.cookie(web.sessionCookie) ?? "")
-                })
+            inner.use(admission.SignedIn.new(store)).socket("/socket", doors.reader { req, doc in
+                let converse = doc.converse(session: req.cookie(admission.sessionCookie) ?? "")?
+                return .ok(websocket.accept(req.raw) { channel in converse(channel) })
             })
         }
 }

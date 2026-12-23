@@ -1,0 +1,72 @@
+// Which status each error of the other parts becomes.
+
+import folio.exports
+import folio.live
+import folio.mail
+import folio.storage
+import wisp
+
+impl wisp.AbortError for storage.StoreError {
+    func abort() -> wisp.Abort {
+        let cause = self
+        return wisp.Abort.internal(f"storage failed: {cause!r}")
+    }
+}
+
+impl wisp.AbortError for storage.AccountError {
+    func abort() -> wisp.Abort {
+        match self {
+            case .badName => wisp.Abort.badRequest("use 2 to 32 lower-case letters, digits, dots or dashes")
+            case .weakPassword => wisp.Abort.badRequest("use a password of at least 10 characters")
+            case .nameTaken => wisp.Abort.conflict("that name is taken")
+            case .sharedName => wisp.Abort.conflict("two people share this name and password, so sign in with your full name, which ends in ~ and part of your account's id")
+            case .wrongLogin => wisp.Abort.unauthorized("wrong name or password")
+            case let .store(e) => e.abort()
+        }
+    }
+}
+
+impl wisp.AbortError for mail.TicketError {
+    func abort() -> wisp.Abort {
+        match self {
+            case .expired => wisp.Abort.status(410, "this link has been used, was withdrawn or is too old")
+            case .addressTaken => wisp.Abort.conflict("this address belongs to another account of yours. Sign in with that one, or reset its password")
+            case .outdated => wisp.Abort.conflict("this account was changed somewhere else a moment ago. Load the page again")
+            case let .store(e) => e.abort()
+        }
+    }
+}
+
+impl wisp.AbortError for storage.ImageError {
+    func abort() -> wisp.Abort {
+        let cause = self
+        return match self {
+            case .unknownFormat => wisp.Abort.status(415, "that file is not a PNG, JPEG, GIF or WebP picture")
+            case .tooLarge => wisp.Abort.status(413, f"pictures can be up to {storage.maxImageBytes / 1_048_576} MB")
+            case .tooManyPixels => wisp.Abort.status(413, "that picture has too many pixels, make it smaller first")
+            case .storage(_) => wisp.Abort.internal(f"picture storage failed: {cause!r}")
+        }
+    }
+}
+
+impl wisp.AbortError for exports.ExportError {
+    func abort() -> wisp.Abort {
+        match self {
+            case .tooLarge => wisp.Abort.status(413, "this document is too large to put in one file")
+            case let .failed(reason) => wisp.Abort.internal("export failed: " + reason)
+            case let .images(e) => e.abort()
+        }
+    }
+}
+
+impl wisp.AbortError for live.EditError {
+    func abort() -> wisp.Abort {
+        let reason = live.describe(self)
+        return match self {
+            case let .unsaved(e) => e.abort()
+            case .forbidden => wisp.Abort.forbidden(reason)
+            case .notPresent => wisp.Abort.conflict(reason)
+            case .refused(_) => wisp.Abort.conflict(reason)
+        }
+    }
+}

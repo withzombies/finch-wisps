@@ -1,0 +1,151 @@
+// What people do with their own accounts, and what anybody may do. Changes tell
+// the account's address about it, and end the sessions that should end.
+
+import folio.mail
+import folio.model
+import folio.storage
+import wisp
+
+/// The account of whoever is calling.
+pub struct Myself {
+    pub let person: model.Person
+    let rooms: Rooms
+}
+
+impl Myself {
+    pub func documents() -> Result<[storage.Listing], wisp.Abort> { self.rooms.store.documents(for: self.person.id).orAbort() }
+
+    pub func createDocument(title: String) -> Result<String, wisp.Abort> {
+        let id = self.rooms.store.createDocument(title: if title.isEmpty { "Untitled" } else { title }, owner: self.person)
+            .orAbort()?
+        self.rooms.store.note(id, self.person, "created", title).orAbort()?
+        return .ok(id)
+    }
+
+    pub func startSession() -> Result<String, wisp.Abort> { self.rooms.store.startSession(for: self.person).orAbort() }
+
+    pub func rename(name: String, display: String) -> Result<Myself, wisp.Abort> {
+        let renamed = self.rooms.store.rename(self.person, name: name, display: display).orAbort()?
+        self.rooms.library.rename(renamed)
+        return .ok(self.copy(person: renamed))
+    }
+
+    pub func email() -> Result<String?, wisp.Abort> { self.rooms.registrar.email(of: self.person.id).orAbort() }
+
+    pub func pending() -> Result<String?, wisp.Abort> { self.rooms.registrar.pending(of: self.person.id).orAbort() }
+
+    pub func former() -> Result<[mail.FormerAddress], wisp.Abort> { self.rooms.registrar.former(of: self.person.id).orAbort() }
+
+    /// The seal that goes with the right password, for the changes below.
+    pub func prove(_ password: String) -> Result<String, storage.AccountError> {
+        self.rooms.store.provenPassword(of: self.person.id, password)
+    }
+
+    /// The seal of the account as it is, for one that was made a moment ago.
+    pub func seal() -> Result<String, wisp.Abort> { self.rooms.store.seal(of: self.person.id).orAbort() }
+
+    /// Queue a letter that asks to confirm `address`.
+    pub func askToConfirm(_ address: String, proven seal: String) -> Result<Void, wisp.Abort> {
+        hasRoom(self.rooms)?
+        return self.rooms.registrar.askToConfirm(address, for: self.person, proven: seal).orAbort()
+    }
+
+    pub func removeEmail(proven seal: String) -> Result<Void, wisp.Abort> {
+        if let previous = self.rooms.registrar.removeEmail(of: self.person.id, proven: seal).orAbort()? {
+            farewell(self.person, at: previous, "This address was removed", self.rooms)
+        }
+        return .ok(())
+    }
+
+    /// Ends every session, and answers with the only one that counts now.
+    pub func changePassword(hashed: String, proven seal: String) -> Result<String, wisp.Abort> {
+        let session = self.rooms.registrar.changePassword(of: self.person, hashed: hashed, proven: seal)
+            .orAbort()?
+        tell(self.person, "The password was changed", self.rooms)
+        self.rooms.library.disconnect(self.person.id)
+        return .ok(session)
+    }
+
+    /// Ends every session, and answers with the only one that counts now.
+    pub func signOutOthers(session: String) -> Result<String, wisp.Abort> {
+        let session = self.rooms.registrar.signOutOthers(self.person, session: session).orAbort()?
+        self.rooms.library.disconnect(self.person.id)
+        return .ok(session)
+    }
+
+    pub func accept(invitation token: String) -> Result<mail.Offer, wisp.Abort> {
+        let (offer, inviter) = self.rooms.registrar.accept(token, as: self.person).orAbort()?
+        (self.rooms.library.document(offer.document).orAbort()?).recheck()
+        if let inviter, inviter.id != self.person.id {
+            self.rooms.store.note(offer.document, inviter, "shared", self.person.display).orAbort()?
+        }
+        return .ok(offer)
+    }
+}
+
+// Open to everyone. Whoever calls these has proved something else: a password, a
+// session or a link from a letter.
+impl Doors {
+    pub func signUp(name: String, display: String, password: String) -> Result<Myself, wisp.Abort> {
+        .ok(Myself(person: self.rooms.store.signUp(name: name, display: display, password: password).orAbort()?, rooms: self.rooms))
+    }
+
+    /// Whose password it is, and a new session.
+    pub func signIn(name: String, password: String) -> Result<(model.Person, String), wisp.Abort> {
+        let (person, seal) = self.rooms.store.provenLogin(name: name, password: password).orAbort()?
+        return .ok((person, self.rooms.store.startSession(for: person, seal: seal).orAbort()?))
+    }
+
+    pub func signOut(session: String) -> Result<Void, wisp.Abort> { self.rooms.store.endSession(session).orAbort() }
+
+    /// The address of a letter's link now belongs to its account.
+    pub func confirm(_ token: String) -> Result<mail.Confirmed, wisp.Abort> {
+        let done = self.rooms.registrar.confirm(token).orAbort()?
+        if let previous = done.previous, previous != done.address {
+            farewell(done.person, at: previous, "Mail now goes to another address", self.rooms)
+        }
+        return .ok(done)
+    }
+
+    /// Queue a letter with a link to choose a new password. The account is looked
+    /// up when the letter is written, so this takes as long for an address without one.
+    pub func forgot(_ address: String) -> Result<Void, wisp.Abort> {
+        hasRoom(self.rooms)?
+        return self.rooms.store.later(.reset(address: address)).orAbort()
+    }
+
+    /// Whether a link to choose a new password still works.
+    pub func checkReset(_ token: String) -> Result<Void, wisp.Abort> { self.rooms.registrar.resettable(token).orAbort().map { _ in () } }
+
+    /// Choose a new password, which ends every session.
+    pub func reset(_ token: String, hashed: String) -> Result<model.Person, wisp.Abort> {
+        let restored = self.rooms.registrar.reset(token, hashed: hashed).orAbort()?
+        let person = restored.person
+        if let displaced = restored.displaced { farewell(person, at: displaced, "An earlier address was used to choose a new password, and is the address of the account again", self.rooms) }
+        self.rooms.library.disconnect(person.id)
+        tell(person, "The password was changed", self.rooms)
+        return .ok(person)
+    }
+
+    /// What an invitation is for.
+    pub func offer(_ token: String) -> Result<mail.Offer, wisp.Abort> { self.rooms.registrar.offer(token).orAbort() }
+}
+
+func tell(_ person: model.Person, _ change: String, _ rooms: Rooms) {
+    guard let found = rooms.registrar.email(of: person.id).ok(), let address = found else { return }
+    // The change has been made, so trouble with the letter must not turn it into a failure.
+    _ = rooms.store.later(.notice(account: person.id, address: address, change: change))
+}
+
+// To an address that the account no longer has.
+func farewell(_ person: model.Person, at address: String, _ change: String, _ rooms: Rooms) {
+    _ = rooms.store.later(.farewell(account: person.id, address: address, change: change))
+}
+
+func hasRoom(_ rooms: Rooms) -> Result<Void, wisp.Abort> {
+    if rooms.store.hasRoomForMail().orAbort()? {
+        .ok(())
+    } else {
+        .err(wisp.Abort.unavailable("too much mail is waiting, try again later"))
+    }
+}

@@ -1,0 +1,162 @@
+// A document as somebody may use it who has been let in. What is on `Readable`
+// is open to everyone who may see the document, so think before adding to it.
+
+import folio.exports
+import folio.live
+import folio.mail
+import folio.model
+import folio.past
+import folio.storage
+import hash
+import websocket
+import wisp
+import wisp_crdt
+
+/// A document that the caller may read.
+pub struct Readable {
+    pub let id: String
+    pub let person: model.Person
+    pub let role: model.Role
+    let rooms: Rooms
+}
+
+impl Readable {
+    func document() -> Result<live.Document, wisp.Abort> { self.rooms.library.document(self.id).orAbort() }
+
+    pub func title() -> Result<String?, wisp.Abort> { self.rooms.store.title(of: self.id).orAbort() }
+
+    pub func members() -> Result<[storage.Member], wisp.Abort> { self.rooms.store.members(of: self.id).orAbort() }
+
+    /// What whoever has the link may do.
+    pub func link() -> Result<model.Role?, wisp.Abort> { self.rooms.store.link(of: self.id).orAbort() }
+
+    pub func shown(remarks: Bool) -> Result<model.Shown, wisp.Abort> { .ok((self.document()?).shown(remarks: remarks)) }
+
+    pub func history() -> Result<past.History, wisp.Abort> { .ok((self.document()?).history()) }
+
+    pub func events() -> Result<[past.Event], wisp.Abort> { self.rooms.store.events(of: self.id).orAbort() }
+
+    pub func compare(_ version: wisp_crdt.Version, with base: wisp_crdt.Version?) -> Result<past.Comparison, wisp.Abort> {
+        let historian = self.rooms.historians.historian(of: self.id).orAbort()?
+        return .ok(historian.compare(version, with: base))
+    }
+
+    /// A picture of this document. Knowing its name is not enough: it must belong here.
+    pub func picture(_ hash: String) -> Result<([UInt8], model.ImageShape), wisp.Abort> {
+        let store = self.rooms.store
+        if !model.isHash(hash) || !store.isAttached(hash, to: self.id)
+            .orAbort()? { return .err(wisp.Abort.notFound("image")) }
+        guard let data = store.images.read(hash).orAbort()?, let shape = model.imageShape(data) else {
+            store.images.expect([hash])
+            return .err(wisp.Abort.unavailable("that picture has not reached this server yet"))
+        }
+        return .ok((data, shape))
+    }
+
+    /// Those of its pictures that stand in `blocks`.
+    pub func pictures(in blocks: [model.Block]) -> Result<[String: exports.Picture], wisp.Abort> {
+        let own = self.rooms.store.images(of: self.id).orAbort()?
+        return exports.picturesIn(blocks, allowed: own, from: self.rooms.store.images).orAbort()
+    }
+
+    /// A site name for a page that may lose its connection.
+    pub func newIdentity() -> Result<model.Identity, wisp.Abort> { self.rooms.store.newIdentity(for: self.person).orAbort() }
+
+    /// Write and read together, until either side ends it. What each may change
+    /// is up to their role at that moment, see access.finch.
+    pub func converse(session: String) -> Result<(websocket.Connection) -> Result<Void, websocket.WebSocketError>, wisp.Abort> {
+        let document = self.document()?
+        let (store, person) = (self.rooms.store, self.person)
+        return .ok({ channel in live.converse(channel, on: document, store: store, person: person, session: session) })
+    }
+}
+
+/// A document that the caller may comment on.
+pub struct Commentable {
+    pub let reading: Readable
+    let rooms: Rooms
+}
+
+impl Commentable {
+    /// Take edits that a closed page never sent, made under these identities.
+    pub func deliver(_ operations: [wisp_crdt.Operation], as identities: [model.Identity]) -> Result<live.Delivered, wisp.Abort> {
+        let person = self.reading.person
+        for each in identities {
+            if !self.rooms.store.owns(each, person) { return .err(wisp.Abort.forbidden("unknown identity")) }
+        }
+        for op in operations {
+            if live.weight(op.change) > live.maxEditBytes * 2 { return .err(wisp.Abort.badRequest("that change is too large")) }
+        }
+        let sites = identities.map { each in each.site }
+        return (self.reading.document()?).deliver(operations, as: sites, from: person).orAbort()
+    }
+
+    /// Put back a picture that belongs here but was lost with another server.
+    /// Nil if this is not one.
+    pub func restore(_ data: [UInt8]) -> Result<storage.StoredImage?, wisp.Abort> {
+        let store = self.rooms.store
+        let name = hash.sha256Hex(data)
+        if !store.isAttached(name, to: self.reading.id)
+            .orAbort()? || (store.images.read(name).orAbort()?).isSome { return .ok(nil) }
+        return .ok(.some(store.images.write(data).orAbort()?))
+    }
+
+    /// Add a picture. Editors keep half of the places for themselves.
+    pub func add(_ data: [UInt8]) -> Result<storage.StoredImage, wisp.Abort> {
+        let (store, id) = (self.rooms.store, self.reading.id)
+        let most = if self.reading.role.includes(.editor) {
+            storage.maxImagesPerDocument
+        } else {
+            storage.maxSuggestedImages
+        }
+        if (store.images(of: id).orAbort()?).count >= most {
+            return .err(wisp.Abort.conflict(f"this document already has {most} pictures"))
+        }
+        let image = store.images.write(data).orAbort()?
+        store.attach(image, to: id, by: self.reading.person).orAbort()?
+        return .ok(image)
+    }
+}
+
+/// A document that belongs to the caller.
+pub struct Owned {
+    pub let reading: Readable
+    let rooms: Rooms
+}
+
+impl Owned {
+    /// Give somebody else a role, or take it away with nil.
+    pub func share(with name: String, as role: model.Role?) -> Result<Void, wisp.Abort> {
+        let (store, id) = (self.rooms.store, self.reading.id)
+        guard let other = store.person(named: name)
+            .orAbort()? else { return .err(wisp.Abort.notFound("person")) }
+        if other.id == self.reading.person.id { return .err(wisp.Abort.badRequest("you already own this document")) }
+        store.share(id, with: other, as: role).orAbort()?
+        return self.changed(if role.isSome { "shared" } else { "unshared" }, other.display)
+    }
+
+    /// What whoever has the link may do, or nil for nothing.
+    pub func setLink(_ role: model.Role?) -> Result<Void, wisp.Abort> {
+        self.rooms.store.setLink(self.reading.id, to: role).orAbort()?
+        return self.changed("link", if let open = role { open.name() } else { "" })
+    }
+
+    func changed(_ kind: String, _ detail: String) -> Result<Void, wisp.Abort> {
+        // Before anything that can fail, or someone could keep access they lost.
+        (self.reading.document()?).recheck()
+        return self.rooms.store.note(self.reading.id, self.reading.person, kind, detail).orAbort()
+    }
+
+    pub func invitations() -> Result<[mail.OpenInvitation], wisp.Abort> { self.rooms.registrar.invitations(to: self.reading.id).orAbort() }
+
+    /// Queue a letter. False if too many invitations are open.
+    pub func invite(_ address: String, as role: model.Role) -> Result<Bool, wisp.Abort> {
+        hasRoom(self.rooms)?
+        return self.rooms.registrar.invite(address, to: self.reading.id, as: role, by: self.reading.person)
+            .orAbort()
+    }
+
+    pub func withdraw(_ invitation: String) -> Result<Void, wisp.Abort> {
+        self.rooms.registrar.withdraw(invitation, from: self.reading.id).orAbort()
+    }
+}
