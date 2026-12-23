@@ -1,0 +1,34 @@
+// Names and titles that others see.
+
+import wisp_input
+
+/// Between one and `most` characters that can be seen. Whatever is written here stands
+/// on the pages of others, where it must not be empty, turn the text around it, or be
+/// a kilobyte of accents on one letter.
+func shownWords(most: Int) -> wisp_input.Rule<String> {
+    { text in
+        let words = text.trimmed()
+        if words.isEmpty { return .err(wisp_input.Problem.of("required", "is required")) }
+        // The longest characters in use, such as a family, take 25 bytes.
+        if words.count > most || words.utf8.count > most * 12 + 25 { return .err(wisp_input.Problem.of("length", f"must have at most {most} characters")) }
+        let signs = words.scalars.toArray().map { each in each.value() }
+        if signs.contains(where: { n in isHarmful(n) }) || signs.allSatisfy({ n in isUnseen(n) }) { return .err(wisp_input.Problem.of("signs", "has signs that cannot be seen")) }
+        return .ok(words)
+    }
+}
+
+/// Control characters, ends of lines, and what changes the direction of writing.
+func isHarmful(_ n: Int) -> Bool { n < 32 || (n >= 0x7F && n < 0xA0) || (n >= 0x2028 && n <= 0x202E) || (n >= 0x2066 && n <= 0x2069) || n == 0x200E || n == 0x200F || n == 0x61C || n == 0xFEFF }
+
+/// Persian and some emoji need the joiners 200C and 200D, but nothing consists of them
+/// alone.
+func isUnseen(_ n: Int) -> Bool { n == 32 || n == 0xA0 || n == 0xAD || (n >= 0x300 && n <= 0x36F) || n == 0x115F || n == 0x1160 || n == 0x17B4 || n == 0x17B5 || n == 0x180E || (n >= 0x2000 && n <= 0x200D) || n == 0x202F || (n >= 0x205F && n <= 0x2064) || n == 0x2800 || n == 0x3000 || n == 0x3164 || (n >= 0xFE00 && n <= 0xFE0F) || n == 0xFFA0 || (n >= 0xE0000 && n <= 0xE0FFF) }
+
+@Test
+func namesCanBeSeen() {
+    let rule = shownWords(most: 40)
+    for good in ["Ada", " Ada ", "名名名", "Zoë", "محمد", "می\u{200C}خواهم", "👩\u{200D}👩\u{200D}👧\u{200D}👦", "O'Neil-Smith (she)"] { #expect(rule(good).isOk) }
+    #expect(rule(" Ada ") == .ok("Ada"))
+    let accents = "e" + (0..<500).stream().map { _ in "\u{301}" }.toArray().join("")
+    for bad in ["", "  ", "\u{200B}", "\u{3164}", "\u{200D}\u{200D}", "Ada\u{202E}nimda", "A\nB", "A\u{2028}B", accents, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] { #expect(rule(bad).isErr) }
+}

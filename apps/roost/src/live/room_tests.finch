@@ -7,7 +7,7 @@ func news() -> wisp.Outbox<ToPage> { wisp.Outbox<ToPage>.new(limit: 500) }
 
 func caller(_ name: String, _ standing: model.Standing = .welcome) -> Caller { Caller(account: name, login: name.lowercased(), name: name, page: name, standing: standing) }
 
-func guest(_ room: Room, _ name: String, _ standing: model.Standing = .welcome, news: wisp.Outbox<ToPage>? = nil) -> Result<Int, EntryError> { room.enter(caller(name, standing), microphone: true, camera: true, news: news ?? wisp.Outbox<ToPage>.new(limit: 500)) }
+func guest(_ room: Room, _ name: String, _ standing: model.Standing = .welcome, news: wisp.Outbox<ToPage>? = nil) -> Result<Int, EntryError> { room.enter(caller(name, standing), microphone: true, camera: true, news: news ?? wisp.Outbox<ToPage>.new(limit: 500)).map { ticket in ticket.id } }
 
 @Test
 func aPageThatComesBackReplacesItself() {
@@ -163,4 +163,25 @@ func nobodyEntersAClosedRoom() {
     _ = guest(room, "Ada", .host)
     room.close(.some("over"))
     #expect(guest(room, "Bob") == .err(.closed) && room.size() == 0)
+}
+
+@Test
+func anOldConnectionSaysNothingForTheNewOne() {
+    let room = Room.new()
+    let bob = caller("Bob")
+    let old = room.enter(bob, microphone: true, camera: true, news: news()).ok()!
+    let new = room.enter(bob, microphone: true, camera: true, news: news()).ok()!
+    #expect(old.id == new.id && !room.isHere(old) && room.isHere(new))
+    room.end(old)
+    room.end(old, .some("you have signed out"))
+    #expect(room.names() == ["Bob"])
+    // The same in front of the door.
+    let eve = caller("Eve", .stranger)
+    let first = room.enter(eve, microphone: true, camera: true, news: news()).ok()!
+    let second = room.enter(eve, microphone: true, camera: true, news: news()).ok()!
+    room.end(first)
+    #expect(room.isHere(second))
+    room.end(second)
+    room.end(new)
+    #expect(!room.isHere(second) && room.size() == 0)
 }

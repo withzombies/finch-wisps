@@ -119,18 +119,17 @@ answer decoder response =
 
         Http.BadStatus_ { statusCode } text ->
             Decode.decodeString (Decode.at [ "error", "fields" ] (Decode.list problem)) text
-                |> Result.map (\fields -> Err { status = statusCode, about = "", fields = Dict.fromList (List.reverse fields) })
-                |> Result.withDefault
-                    (Err
-                        (general statusCode
-                            (if statusCode == 429 then
-                                "Too many tries. Please wait a minute."
+                |> Result.withDefault []
+                |> (\fields ->
+                        if not (List.isEmpty fields) then
+                            Err { status = statusCode, about = "", fields = Dict.fromList (List.reverse fields) }
 
-                             else
-                                "That did not work. Please try again."
-                            )
-                        )
-                    )
+                        else if statusCode == 429 then
+                            Err (general statusCode "Too many tries. Please wait a minute.")
+
+                        else
+                            Err (general statusCode "That did not work. Please try again.")
+                   )
 
         _ ->
             Err (general 0 "The server cannot be reached.")

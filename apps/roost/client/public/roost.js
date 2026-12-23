@@ -22,8 +22,18 @@ customElements.define("roost-video", class extends HTMLElement {
 
 const app = Elm.Main.init({ flags: { origin: location.origin } });
 
+// Two soft notes: somebody is at the door, and the host may be looking elsewhere.
+function chime() {
+  const sound = chime.sound ??= new AudioContext(), begin = sound.currentTime;
+  for (const [n, tone] of [660, 880].entries()) {
+    const note = new OscillatorNode(sound, { frequency: tone }), gain = new GainNode(sound, { gain: 0 }), at = begin + n * 0.18;
+    gain.gain.linearRampToValueAtTime(0.12, at + 0.02); gain.gain.setValueAtTime(0.12, at + 0.02); gain.gain.exponentialRampToValueAtTime(0.001, at + 0.5);
+    note.connect(gain).connect(sound.destination); note.start(at); note.stop(at + 0.5);
+  }
+}
+
 const commands = {
-  preview: () => call.preview(),
+  preview: (wanted) => call.preview(wanted),
   join: (value) => call.join(value),
   share: (isOn) => call.share(isOn),
   send: (value) => call.send(value),
@@ -31,7 +41,11 @@ const commands = {
   camera: (isOn) => call.set("video", isOn),
   leave: () => call.release(),
   allowSound: () => call.allowSound(),
-  copy: (text) => navigator.clipboard?.writeText(text),
+  // Pages without https have no clipboard, and a browser may refuse.
+  copy: async (text) => { const isDone = await (navigator.clipboard?.writeText(text) ?? Promise.reject()).then(() => true, () => false); app.ports.fromCall.send({ copied: isDone }); },
+  // Elm draws first.
+  focus: (id) => requestAnimationFrame(() => document.getElementById(id)?.focus()),
+  chime,
   bottom: (id) => requestAnimationFrame(() => { const list = document.getElementById(id); if (list) list.scrollTop = list.scrollHeight; }),
 };
 app.ports.toCall.subscribe(({ name, value }) => commands[name](value));

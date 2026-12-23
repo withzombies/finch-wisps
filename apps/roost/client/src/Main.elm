@@ -119,7 +119,8 @@ update msg model =
             ( model, Api.signOut SignedOut )
 
         ( SignedOut (Ok _), _ ) ->
-            ( { model | account = Nothing, page = SigningIn SignIn.init }, Cmd.none )
+            -- In the meantime somebody may have opened a room.
+            ( { model | account = Nothing, page = SigningIn SignIn.init }, Ports.command "leave" Encode.null )
 
         ( SignedOut (Err problems), _ ) ->
             failed problems model
@@ -137,7 +138,20 @@ update msg model =
                     ( { model | page = SigningIn next }, Cmd.map ForSignIn work )
 
         ( ForHome news, AtHome page ) ->
-            Home.update model.key news page |> Tuple.mapBoth (\next -> { model | page = AtHome next }) (Cmd.map ForHome)
+            let
+                ( next, work ) =
+                    Home.update model.key news page
+            in
+            case next.problems of
+                Just problems ->
+                    if problems.status == 401 then
+                        failed problems model
+
+                    else
+                        ( { model | page = AtHome next }, Cmd.map ForHome work )
+
+                Nothing ->
+                    ( { model | page = AtHome next }, Cmd.map ForHome work )
 
         ( ForMeeting news, InMeeting page ) ->
             Meeting.update news page |> Tuple.mapBoth (\next -> { model | page = InMeeting next }) (Cmd.map ForMeeting)
@@ -156,7 +170,7 @@ failed problems model =
 
       else
         { model | page = Unreachable problems.about }
-    , Cmd.none
+    , Ports.command "leave" Encode.null
     )
 
 
@@ -174,7 +188,7 @@ view model =
             { title = "Roost", body = [ viewHeader, Html.map ForHome (Home.view account page) ] }
 
         ( InMeeting page, _ ) ->
-            { title = page.room.title ++ " – Roost", body = [ Html.map ForMeeting (Meeting.view page) ] }
+            { title = Meeting.title page, body = [ Html.map ForMeeting (Meeting.view page) ] }
 
         ( Missing, _ ) ->
             { title = "No such room – Roost", body = [ viewCard "There is no such room" "Check the link, or open a new room." (a [ class "primary", href "/" ] [ text "Home" ]) ] }

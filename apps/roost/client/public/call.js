@@ -19,31 +19,51 @@ class Call {
     // Counts how often the page has let go of the devices. What the browser grants only
     // after that must not stay on.
     this.age = 0;
+    this.wanted = {}; this.choices = [];
     // The server knows by this that a page which comes back is the same one.
     this.page = [...crypto.getRandomValues(new Uint8Array(16))].map((n) => n.toString(16).padStart(2, "0")).join("");
   }
 
   // Ask for the devices. Without a camera or microphone one can still watch.
-  async preview() {
+  // `wanted` names a camera or microphone that somebody has picked.
+  async preview(wanted) {
     this.release(); const age = this.age;
-    const video = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } }, audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    Object.assign(this.wanted, wanted);
+    const pick = (kind) => this.wanted[kind] ? { deviceId: { ideal: this.wanted[kind] } } : {};
+    const video = { ...pick("video"), width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } }, audio = { ...pick("audio"), echoCancellation: true, noiseSuppression: true, autoGainControl: true };
     const ask = (wish) => navigator.mediaDevices.getUserMedia(wish).then((s) => s.getTracks(), (error) => error);
     let got = navigator.mediaDevices ? await ask({ audio, video }) : new Error("insecure"), why = null;
     if (!Array.isArray(got)) {
       why = got.name === "NotAllowedError" ? "blocked" : got.message === "insecure" ? "insecure" : "missing";
-      const each = why === "missing" ? await Promise.all([ask({ audio }), ask({ video })]) : [];
+      // One may be allowed though the other is not. But whoever has just said no must not
+      // be asked twice more.
+      const [hears, sees] = await Promise.all(["microphone", "camera"].map((name) => navigator.permissions.query({ name }).then((p) => p.state, () => "prompt")));
+      const may = (state, other) => why === "missing" || (why === "blocked" && (state === "granted" || (state === "prompt" && other === "denied")));
+      const each = await Promise.all([may(hears, sees) && ask({ audio }), may(sees, hears) && ask({ video })]);
       got = each.filter(Array.isArray).flat();
     }
     if (age !== this.age) { for (const track of got) track.stop(); return; }
     for (const track of got) {
       this.own.addTrack(track);
       // Somebody pulled the plug, or took the permission back.
-      track.addEventListener("ended", () => { this.own.removeTrack(track); this.told(track.kind + " ended"); });
+      track.addEventListener("ended", () => this.gone(track));
     }
     this.told(why);
+    // What there is to choose from comes later, and in some browsers never.
+    const all = await navigator.mediaDevices?.enumerateDevices().catch(() => []) ?? [];
+    if (age !== this.age) return;
+    this.choices = all.filter((one) => one.deviceId && one.label && (one.kind === "audioinput" || one.kind === "videoinput")).map((one) => ({ kind: one.kind === "audioinput" ? "audio" : "video", id: one.deviceId, name: one.label }));
+    this.told(this.why);
   }
 
-  told(why) { this.say({ devices: { microphone: this.own.getAudioTracks().length > 0, camera: this.own.getVideoTracks().length > 0, why } }); }
+  gone(track) { this.own.removeTrack(track); this.told(track.kind + " ended"); }
+
+  told(why) {
+    this.why = why;
+    const [sound] = this.own.getAudioTracks(), [picture] = this.own.getVideoTracks(), used = (track) => track?.getSettings().deviceId;
+    const choices = this.choices.map((one) => ({ ...one, isUsed: one.id === used(one.kind === "audio" ? sound : picture) }));
+    this.say({ devices: { microphone: !!sound, camera: !!picture, why, choices, canShare: !!navigator.mediaDevices?.getDisplayMedia } });
+  }
 
   // A track that is off sends silence or black, and the camera's light goes out where
   // the browser does that.

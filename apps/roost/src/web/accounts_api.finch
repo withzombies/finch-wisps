@@ -26,7 +26,7 @@ struct SignIn {
 func newAccount(_ f: wisp_input.Fields) -> NewAccount {
     NewAccount(
         name: f.text("name", accountName),
-        shown: f.text("shown", wisp_input.length(from: 1, to: 40)),
+        shown: f.text("shown", shownWords(most: 40)),
         // As it was typed, since spaces count.
         password: f.text("password") { text in
             if text.utf8.count > 1024 { return .err(wisp_input.Problem.of("length", "is too long")) }

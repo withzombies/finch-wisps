@@ -1,18 +1,18 @@
-module Meeting exposing (Model, Msg, init, subscriptions, update, view)
+module Meeting exposing (Model, Msg, init, subscriptions, title, update, view)
 
 {-| One room, from looking at oneself before going in until one has left.
 -}
 
 import Api
 import Form
-import Html exposing (Html, a, button, div, form, h1, h2, input, li, main_, node, ol, p, section, span, text, ul)
+import Html exposing (Html, a, button, div, form, h1, h2, input, label, li, main_, node, ol, option, p, section, select, span, text, ul)
 import Html.Attributes as Attr exposing (attribute, class, classList, disabled, href, id, type_, value)
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Icon
 import Json.Decode as Decode exposing (Value)
 import Json.Encode as Encode
 import Ports exposing (command)
-import Protocol exposing (FromCall(..), Knock, ToPage(..))
+import Protocol exposing (Choice, FromCall(..), Knock, ToPage(..))
 import Room exposing (Room, Tile)
 
 
@@ -22,6 +22,8 @@ type alias Model =
     , wants : { microphone : Bool, camera : Bool }
     , has : { microphone : Bool, camera : Bool }
     , trouble : Maybe String
+    , choices : List Choice
+    , canShare : Bool
 
     -- Until the browser has answered, nothing can be said about the devices.
     , isAsking : Bool
@@ -57,6 +59,8 @@ type Link
 
 type Msg
     = EnterPressed
+    | LookPressed
+    | Picked String String
     | MicrophonePressed
     | CameraPressed
     | SharePressed
@@ -86,6 +90,8 @@ init origin room =
       , wants = { microphone = True, camera = True }
       , has = { microphone = False, camera = False }
       , trouble = Nothing
+      , choices = []
+      , canShare = False
       , isAsking = True
       , needsPress = False
       , isSharing = False
@@ -101,6 +107,18 @@ init origin room =
     )
 
 
+{-| Also says that somebody is at the door, for a host who looks at another tab.
+-}
+title : Model -> String
+title model =
+    case List.length model.people.knocks of
+        0 ->
+            model.room.title ++ " – Roost"
+
+        count ->
+            "(" ++ String.fromInt count ++ " waiting) " ++ model.room.title ++ " – Roost"
+
+
 
 -- What happens
 
@@ -110,10 +128,16 @@ update msg model =
     case msg of
         EnterPressed ->
             if model.place == Gone then
-                ( { model | place = Outside { problem = "" }, isAsking = True, people = Room.empty }, command "preview" Encode.null )
+                ( { model | place = Outside { problem = "" }, isAsking = True, people = Room.empty, remark = "" }, Cmd.batch [ command "preview" Encode.null, focus ] )
 
             else
-                ( { model | place = Inside Opening, people = Room.empty, isChatOpen = False, unread = 0, menu = Nothing, remark = "" }, join model )
+                ( { model | place = Inside Opening, people = Room.empty, isChatOpen = False, unread = 0, menu = Nothing, remark = "" }, Cmd.batch [ join model, focus ] )
+
+        LookPressed ->
+            ( { model | isAsking = True }, Cmd.batch [ command "preview" Encode.null, focus ] )
+
+        Picked kind which ->
+            ( { model | isAsking = True }, command "preview" (Encode.object [ ( kind, Encode.string which ) ]) )
 
         MicrophonePressed ->
             setDevices (Protocol.microphone (not model.wants.microphone) model.wants) { model | remark = "" }
@@ -141,13 +165,13 @@ update msg model =
                 ( { model | draft = "" }, command "send" (Protocol.say model.draft) )
 
         CopyPressed ->
-            ( { model | remark = "The link is copied." }, command "copy" (Encode.string model.link) )
+            ( model, command "copy" (Encode.string model.link) )
 
         SoundPressed ->
             ( { model | needsPress = False }, command "allowSound" Encode.null )
 
         LeavePressed ->
-            ( { model | place = Gone, has = { microphone = False, camera = False }, isSharing = False }, command "leave" Encode.null )
+            ( { model | place = Gone, has = { microphone = False, camera = False }, isSharing = False, remark = "" }, Cmd.batch [ command "leave" Encode.null, focus ] )
 
         MenuPressed id ->
             ( { model
@@ -219,12 +243,36 @@ setDevices wants model =
 heard : FromCall -> Model -> ( Model, Cmd Msg )
 heard news model =
     case news of
-        Devices { microphone, camera, why } ->
+        Devices { microphone, camera, why, choices, canShare } ->
             if model.place == Gone then
                 ( model, Cmd.none )
 
             else
-                setDevices model.wants { model | has = { microphone = microphone, camera = camera }, trouble = why, isAsking = False }
+                setDevices model.wants { model | has = { microphone = microphone, camera = camera }, trouble = why
+                        , choices = choices
+                        , canShare = canShare
+                        , isAsking = False
+
+                        -- What is wrong now matters more than what was said before.
+                        , remark =
+                            if why == Nothing then
+                                model.remark
+
+                            else
+                                ""
+                    }
+
+        Copied isDone ->
+            ( { model
+                | remark =
+                    if isDone then
+                        "The link is copied."
+
+                    else
+                        "Your browser does not let Roost copy. The link is " ++ model.link
+              }
+            , Cmd.none
+            )
 
         Silent ->
             ( { model | needsPress = True }, Cmd.none )
@@ -249,10 +297,24 @@ heard news model =
             )
 
         FromServer (Refused reason) ->
-            ( { model | place = Outside { problem = sentence reason }, isSharing = False }, command "camera" (Encode.bool model.wants.camera) )
+            ( { model | place = Outside { problem = sentence reason }, isSharing = False, people = Room.empty, remark = "" }
+            , Cmd.batch [ command "camera" (Encode.bool model.wants.camera), focus ]
+            )
 
         FromServer Protocol.Waiting ->
-            ( { model | place = Waiting }, Cmd.none )
+            -- Whoever was inside before has been removed while the connection was broken.
+            ( { model
+                | place = Waiting
+                , people = Room.empty
+                , remark =
+                    if model.place == Inside Broken then
+                        "The host has removed you from the room."
+
+                    else
+                        model.remark
+              }
+            , command "share" (Encode.bool False)
+            )
 
         FromServer Muted ->
             setDevices (Protocol.microphone False model.wants) { model | remark = "The host has muted you. You can turn your microphone on again." }
@@ -288,8 +350,25 @@ heard news model =
                     , Cmd.batch [ command "send" (Protocol.devices (using model)), command "send" (Protocol.share model.isSharing) ]
                     )
 
+                Knocks knocks ->
+                    ( next
+                    , if List.length knocks > List.length model.people.knocks then
+                        command "chime" Encode.null
+
+                      else
+                        Cmd.none
+                    )
+
                 _ ->
                     ( next, Cmd.none )
+
+
+{-| Where the keyboard goes when one page replaces another. Otherwise it would start again
+at the top, and a screen reader would say nothing.
+-}
+focus : Cmd msg
+focus =
+    command "focus" (Encode.string "place")
 
 
 isMyHandUp : Room -> Bool
@@ -311,11 +390,18 @@ view model =
     case model.place of
         Outside { problem } ->
             viewOutside model
-                [ button [ class "primary", disabled model.isAsking ] [ text "Join now" ], Form.problem problem ]
+                [ if problem == "You have signed out." then
+                    a [ class "primary", href model.link ] [ text "Sign in" ]
+
+                  else
+                    button [ class "primary", disabled model.isAsking ] [ text "Join now" ]
+                , Form.problem problem
+                ]
 
         Waiting ->
             viewOutside model
-                [ p [ class "waiting", attribute "role" "status" ] [ text "Your host has been asked to let you in. If nobody is there yet, just wait." ]
+                [ p [ attribute "role" "status" ] [ text model.remark ]
+                , p [ class "waiting", attribute "role" "status" ] [ text "Your host has been asked to let you in. If nobody is there yet, just wait." ]
                 , button [ class "secondary", type_ "button", onClick LeavePressed ] [ text "Do not wait" ]
                 ]
 
@@ -323,7 +409,7 @@ view model =
             viewInside link model
 
         Gone ->
-            main_ [ class "card" ]
+            main_ [ class "card", id "place", Attr.tabindex -1 ]
                 [ h1 [] [ text "You left the room" ]
                 , div [ class "row" ] [ button [ class "primary", onClick EnterPressed ] [ text "Join again" ], a [ class "secondary", href "/" ] [ text "Home" ] ]
                 ]
@@ -331,7 +417,7 @@ view model =
 
 viewOutside : Model -> List (Html Msg) -> Html Msg
 viewOutside model below =
-    main_ [ class "lobby" ]
+    main_ [ class "lobby", id "place", Attr.tabindex -1 ]
         [ div [ class "mirror" ]
             [ if (using model).camera then
                 node "roost-video" [ attribute "place" "me", class "mine" ] []
@@ -343,12 +429,37 @@ viewOutside model below =
         , form [ class "card", onSubmit EnterPressed ]
             (h1 [] [ text model.room.title ]
                 :: below
-                ++ [ p [ class "quiet" ] [ text (Maybe.withDefault "" (Maybe.map advice model.trouble)) ]
-                   , copyButton model
+                ++ [ p [ class "quiet" ] [ text (adviceFor model) ]
+                   , if model.trouble == Nothing || model.trouble == Just "insecure" || model.isAsking || model.place == Waiting then
+                        text ""
+
+                     else
+                        div [ class "row" ] [ button [ class "secondary", type_ "button", onClick LookPressed ] [ text "Look for them again" ] ]
+                   , viewChoices "video" "Camera" model
+                   , viewChoices "audio" "Microphone" model
+                   , div [ class "row" ] [ copyButton, a [ class "secondary", href "/" ] [ text "Home" ] ]
+                   , copyRemark model
                    , p [ class "quiet" ] [ text "The server passes on sound and pictures and could see them. It keeps none of them." ]
                    ]
             )
         ]
+
+
+{-| Only if there is something to choose. Once somebody waits or is inside, a change would
+end the connection.
+-}
+viewChoices : String -> String -> Model -> Html Msg
+viewChoices kind name model =
+    case ( List.filter (\one -> one.kind == kind) model.choices, model.place ) of
+        ( first :: second :: more, Outside _ ) ->
+            div [ class "field" ]
+                [ label [ Attr.for ("pick-" ++ kind) ] [ text name ]
+                , select [ id ("pick-" ++ kind), onInput (Picked kind), disabled model.isAsking ]
+                    (List.map (\one -> option [ value one.id, Attr.selected one.isUsed ] [ text one.name ]) (first :: second :: more))
+                ]
+
+        _ ->
+            text ""
 
 
 cameraText : Model -> String
@@ -363,11 +474,29 @@ cameraText model =
         "No camera."
 
 
+adviceFor : Model -> String
+adviceFor { trouble, has } =
+    case trouble of
+        Just "blocked" ->
+            if has.microphone then
+                "Your browser does not let Roost use your camera. You can allow it beside the address of this page, or in the settings of your computer. The others will hear you."
+
+            else if has.camera then
+                "Your browser does not let Roost use your microphone. You can allow it beside the address of this page, or in the settings of your computer. The others will see you."
+
+            else
+                "Your browser does not let Roost use your camera and microphone. You can allow it beside the address of this page. Until then you can join to watch and listen."
+
+        Just why ->
+            advice why
+
+        Nothing ->
+            ""
+
+
 advice : String -> String
 advice why =
     case why of
-        "blocked" ->
-            "Your browser does not let Roost use your camera and microphone. You can allow it beside the address of this page. Until then you can join to watch and listen."
 
         "insecure" ->
             "Browsers give cameras only to pages with https. You can join to watch and listen."
@@ -376,10 +505,10 @@ advice why =
             "A camera or microphone is missing, or another program uses it."
 
         "audio ended" ->
-            "Your microphone is gone. Plug it in and join again."
+            "Your microphone is gone. Plug it in, then leave and join again."
 
         "video ended" ->
-            "Your camera is gone. Plug it in and join again."
+            "Your camera is gone. Plug it in, then leave and join again."
 
         _ ->
             ""
@@ -396,13 +525,15 @@ viewInside link model =
     in
     div [ classList [ ( "room", True ), ( "talking", model.isChatOpen ) ] ]
         [ viewNotice link model
-        , main_ [ classList [ ( "stage", True ), ( "alone", large == Nothing ) ] ]
+        , div [ class "corner" ] [ viewKnocks model.people.knocks, viewHands model.people ]
+        , p [ class "hidden", attribute "role" "status" ] [ text (String.join " " (List.map (\knock -> knock.name ++ " wants to come in.") model.people.knocks)) ]
+        , main_ [ id "place", Attr.tabindex -1, attribute "aria-label" "The call", classList [ ( "stage", True ), ( "alone", large == Nothing ) ] ]
             [ case large of
                 Just one ->
                     div [ class "large" ] [ tile one ]
 
                 Nothing ->
-                    div [ class "large empty" ] [ p [] [ text "Nobody else is here yet." ], copyButton model ]
+                    div [ class "large empty" ] [ p [] [ text "Nobody else is here yet. Send them the link." ], copyButton ]
             , ul [ class "small", attribute "aria-label" "People" ] (List.map (\one -> li [] [ tile one ]) small)
             ]
         , if model.isChatOpen then
@@ -410,11 +541,10 @@ viewInside link model =
 
           else
             text ""
-        , div [ class "corner" ] [ viewKnocks model.people.knocks, viewHands model.people ]
         , div [ class "bar" ]
             [ microphoneButton model
             , cameraButton model
-            , toggle { icon = "screen", name = "Show your screen", isOn = model.isSharing, isWarning = False, isDisabled = False } SharePressed
+            , toggle { icon = "screen", name = "Show your screen", isOn = model.isSharing, isWarning = False, isDisabled = not model.canShare } SharePressed
             , toggle { icon = "hand", name = "Raise your hand", isOn = isMyHandUp model.people, isWarning = False, isDisabled = False } HandPressed
             , div [ class "with-count" ]
                 [ toggle { icon = "chat", name = "Messages", isOn = model.isChatOpen, isWarning = False, isDisabled = False } ChatPressed
@@ -447,7 +577,7 @@ viewNotice link model =
                     text model.remark
 
                 else
-                    text (Maybe.withDefault "" (Maybe.map advice model.trouble))
+                    text (adviceFor model)
         ]
 
 
@@ -515,7 +645,7 @@ viewTile { isHost, menu } tile =
 
 viewMenu : Bool -> Protocol.Person -> Html Msg
 viewMenu isOpen person =
-    div [ class "menu" ]
+    div [ classList [ ( "menu", True ), ( "open", isOpen ) ] ]
         [ button [ class "round", onClick (MenuPressed person.id), attribute "aria-label" ("More about " ++ person.name), attribute "aria-expanded" (if isOpen then "true" else "false") ] [ Icon.view "more" ]
         , if isOpen then
             div [ class "choices" ]
@@ -607,18 +737,20 @@ toggle { icon, name, isOn, isWarning, isDisabled } msg =
         [ Icon.view icon ]
 
 
-copyButton : Model -> Html Msg
-copyButton model =
-    div [ class "row" ]
-        [ button [ type_ "button", class "secondary", onClick CopyPressed ] [ Icon.view "copy", text "Copy the link" ]
-        , span [ class "quiet", attribute "role" "status" ]
-            [ text
-                (case model.place of
-                    Outside _ ->
-                        model.remark
+copyButton : Html Msg
+copyButton =
+    button [ type_ "button", class "secondary", onClick CopyPressed ] [ Icon.view "copy", text "Copy the link" ]
 
-                    _ ->
-                        ""
-                )
-            ]
+
+copyRemark : Model -> Html Msg
+copyRemark model =
+    p [ class "quiet", attribute "role" "status" ]
+        [ text
+            (case model.place of
+                Outside _ ->
+                    model.remark
+
+                _ ->
+                    ""
+            )
         ]

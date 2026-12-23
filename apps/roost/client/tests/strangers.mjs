@@ -2,6 +2,7 @@
 // root, after `finch build --release -p roost`. Add part of a name to run one alone.
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { request } from "node:http";
 
 const at = "127.0.0.1:8194", site = `http://${at}`, only = process.argv[2] ?? "", sleep = (ms) => new Promise((d) => setTimeout(d, ms));
 const server = spawn("target/release/roost", ["--at", at, "--media", "127.0.0.1:7194", "--database", ":memory:"], { stdio: ["ignore", "ignore", "pipe"] });
@@ -70,6 +71,23 @@ const scenarios = {
     socket.send(JSON.stringify({ case: "hello", data: { page: "0".repeat(32), microphone: true, camera: true } }));
     await until("an answer", () => news.length > 0); check(`got ${news[0].case}`, news[0].case === "refused");
   },
+  "a program that signs out and stays": async () => {
+    const a = await account("Ada"), code = await room(a), ada = await enter(a, code), b = await account("Bob");
+    // It answers nothing, not even the wish to close.
+    const socket = await new Promise((done) => request({ host: "127.0.0.1", port: 8194, path: `/m/${code}/socket`, headers: { Cookie: b, Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": 13, "Sec-WebSocket-Key": randomBytes(16).toString("base64") } }).on("upgrade", (_, socket) => done(socket)).end());
+    const say = (name, data) => { const text = Buffer.from(JSON.stringify({ case: name, data }).padEnd(200)); socket.write(Buffer.concat([Buffer.from([0x81, 0xfe, text.length >> 8, text.length & 255, 0, 0, 0, 0]), text])); };
+    socket.on("error", () => {}); socket.resume(); say("hello", { page: "b".repeat(32), microphone: true, camera: true });
+    await until("Bob", () => ada.heard("person").some((p) => p.person.name === "Bob"));
+    await fetch(`${site}/api/session`, { method: "DELETE", headers: { Origin: site, Cookie: b } });
+    await until("Bob is out", () => ada.heard("left").length === 1); say("say", { text: "still here" }); await sleep(300);
+    check("Bob was heard", ada.heard("said").length === 0); socket.destroy();
+  },
+  "an old connection that ends late": async () => {
+    const a = await account("Ada"), code = await room(a), ada = await enter(a, code), b = await account("Bob"), page = "c".repeat(32);
+    const old = await enter(b, code, page), bob = await enter(b, code, page); old.say("say", { text: "from before" }); await sleep(200); old.socket.close(); await sleep(500);
+    bob.say("say", { text: "from now" }); await until("Bob", () => ada.heard("said").length > 0);
+    check("the old one spoke", ada.heard("said").length === 1 && ada.heard("said")[0].text === "from now"); check("Bob was thrown out", bob.isOpen && ada.heard("left").length === 1);
+  },
   "many who knock": async () => {
     const a = await account("Ada"), code = await room(a, false), ada = await enter(a, code), m = await account("Mallory");
     const all = await Promise.all(Array.from({ length: 80 }, () => enter(m, code)));
@@ -99,4 +117,8 @@ for (const [name, scenario] of Object.entries(scenarios)) {
   try { const note = await scenario(); console.log(`ok   ${name}${note ? ": " + note : ""}`); } catch (error) { failed++; console.log(`FAIL ${name}: ${error.message}`); }
   if (server.exitCode !== null) { console.log("THE SERVER ENDED", log.slice(-1500)); process.exit(1); }
 }
-server.kill("SIGTERM"); process.exit(failed ? 1 : 0);
+// Whatever was done to it, it stops soon.
+const ending = Date.now(), ended = new Promise((done) => server.on("exit", done)); server.kill("SIGTERM");
+if (await Promise.race([ended, sleep(5000).then(() => "late")]) !== 0) { failed++; console.log("FAIL the server does not stop", log.slice(-500)); server.kill("SIGKILL"); }
+else console.log(`ok   the server stopped after ${Date.now() - ending} ms`);
+process.exit(failed ? 1 : 0);

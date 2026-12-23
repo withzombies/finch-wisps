@@ -3,7 +3,6 @@
 import roost.live
 import roost.storage
 import wisp
-import wisp_input
 
 struct RoomLine: Encode {
     let code: String
@@ -29,7 +28,7 @@ impl Rooms {
 
     func open(_ req: wisp.Request) -> wisp.Reply {
         let me = req.user()?
-        let given = req.read { f in NewRoom(title: f.text("title", wisp_input.length(from: 1, to: 80)), isOpen: f.flag("isOpen")) }?
+        let given = req.read { f in NewRoom(title: f.text("title", shownWords(most: 80)), isOpen: f.flag("isOpen")) }?
         match self.store.openRoom(for: me.id, title: given.title, isOpen: given.isOpen) {
             case let .ok(room) => wisp.json(self.line(room, me), status: 201)
             case let .err(.database(e)) => .err(e.abort())

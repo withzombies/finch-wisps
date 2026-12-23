@@ -15,6 +15,8 @@ const outside = isFirefox && Object.values(networkInterfaces()).flat().find((one
 let log = "";
 const serve = async (at, media, database) => {
   const server = spawn("target/debug/roost", ["--at", at, "--media", `${outside || "127.0.0.1"}:${media}`, "--database", database], { stdio: ["ignore", "ignore", "pipe"] });
+  // Also if a scenario fails before it could stop its own.
+  process.on("exit", () => server.kill("SIGKILL"));
   server.stderr.on("data", (d) => { log += d; });
   for (let n = 0; ; n++) { if (await fetch(`http://${at}/`).then((r) => r.ok, () => false)) return server; if (n > 100) throw new Error("the server did not start: " + log); await sleep(100); }
 };
@@ -217,6 +219,77 @@ const scenarios = {
     await ada.run(`fetch("/api/rooms/${code}", { method: "DELETE" }).then((r) => r.status)`);
     await until("Cleo hears of it", async () => (await cleo.text()).includes("The host has closed this room")); same("no more tries", await cleo.run("call.link === null"), true);
     return [ada, bob, cleo];
+  },
+  "the server's refusals are said in words": async () => {
+    const ada = await Page.open(site, "Ada");
+    await ada.run(`fetch("/api/session", { method: "DELETE" }).then((r) => r.status)`);
+    await ada.type("#title", "Late"); await ada.submit("#title"); await until("the door", async () => (await ada.text()).includes("Sign in to Roost"));
+    for (let n = 0; n < 11; n++) await ada.run(`fetch("/api/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "${ada.account}", password: "wrong horse" }) }).then((r) => r.status)`);
+    await ada.type("#name", ada.account); await ada.type("#password", "wrong horse"); await ada.submit("#name");
+    await until("a word about it", async () => (await ada.text()).includes("Too many tries"));
+    return [ada];
+  },
+  "a camera that is blocked leaves the microphone": async () => {
+    const ada = await Page.open(site, "Ada");
+    await ada.run(`(() => { const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices), query = navigator.permissions.query.bind(navigator.permissions);
+      window.isBlocked = true; navigator.mediaDevices.getUserMedia = (wish) => isBlocked && wish.video ? Promise.reject(new DOMException("no", "NotAllowedError")) : ask(wish);
+      navigator.permissions.query = (what) => isBlocked && what.name === "camera" ? Promise.resolve({ state: "denied" }) : query(what); })()`);
+    await ada.openRoom("Voices"); await until("advice", async () => (await ada.text()).includes("The others will hear you"));
+    const on = () => ada.run(`[...document.querySelectorAll(".mirror button")].map((b) => !b.disabled)`); same("microphone and camera", await on(), [true, false]);
+    // Allowed after all.
+    await ada.run("window.isBlocked = false"); await ada.press("Look for them again"); await until("both", async () => (await on()).every(Boolean)); same("no advice", (await ada.text()).includes("does not let"), false);
+    return [ada];
+  },
+  "signing out while a room opens": async () => {
+    const ada = await Page.open(site, "Ada"); await ada.openRoom("Slow"); await ada.press("Home"); await until("home", async () => (await ada.text(".rooms")).includes("Slow"));
+    await ada.run(`(() => { const send = XMLHttpRequest.prototype.send, open = XMLHttpRequest.prototype.open; XMLHttpRequest.prototype.open = function (how, ...rest) { this.how = how; open.call(this, how, ...rest); }; XMLHttpRequest.prototype.send = function (body) { setTimeout(() => send.call(this, body), this.how === "DELETE" ? 1500 : 0); }; })()`);
+    await ada.press("Sign out"); await ada.run(`document.querySelector(".rooms a").click()`); await until("the devices", () => ada.run("call.own.getTracks().length === 2"));
+    await until("signed out", async () => (await ada.text()).includes("Sign in to Roost")); await sleep(200); same("devices on", await ada.run("call.own.getTracks().length"), 0);
+    return [ada];
+  },
+  "a host notices and reaches everything in a small window": async () => {
+    const all = await meet("Ada", "Bob", "Cleo"), [ada, , cleo] = all, link = await ada.run("location.href");
+    same("the keyboard goes along", await ada.run("document.activeElement.id"), "place");
+    // Whoever was sent away has to knock. What a finger would hit has to be the button itself.
+    const hits = (name) => ada.run(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent.trim()) === ${JSON.stringify(name)}); if (!b) return "missing"; const r = b.getBoundingClientRect(), hit = [[.5, .5], [.1, .5], [.9, .5]].map(([x, y]) => document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)); return hit.every((h) => h === b || b.contains(h)); })()`);
+    // Without sound nobody changes places.
+    for (const page of all) await page.press("Microphone"); await sleep(1000);
+    const small = await ada.run(`document.querySelector(".small .menu button").getAttribute("aria-label")`);
+    for (const [width, height] of [[1280, 720], [800, 600], [390, 780]]) {
+      await ada.run.size(width, height); await sleep(200); await ada.press(small);
+      await until(`Mute and Remove at ${width}`, async () => (await hits("Mute")) === true && (await hits("Remove")) === true); same("in the small tile", await ada.run(`!!document.querySelector(".small .choices")`), true);
+      if (pictures) await ada.run.picture(`${pictures}/menu-${width}.png`);
+      await ada.press(small);
+    }
+    await ada.press("More about Cleo"); await ada.press("Remove"); await until("Cleo is out", async () => (await cleo.text()).includes("removed you")); await cleo.enter();
+    await until("a word in the title", async () => (await ada.run("document.title")).startsWith("(1 waiting)")); same("said aloud", await ada.run(`[...document.querySelectorAll('[role="status"]')].some((e) => e.textContent.includes("Cleo wants to come in."))`), true);
+    for (const [width, height] of [[1280, 720], [800, 600], [390, 780]]) {
+      await ada.run.size(width, height); await sleep(200);
+      for (const name of ["Let in Cleo", "Refuse Cleo", "Microphone", "Camera", "Show your screen", "Leave the room"]) same(`${name} at ${width}`, await hits(name), true);
+      if (pictures) await ada.run.picture(`${pictures}/knock-${width}.png`);
+    }
+    return all;
+  },
+  "a remark does not hide what is wrong": async () => {
+    const [ada, bob] = await meet("Ada", "Bob"); await bob.press("Leave the room");
+    await ada.run(`navigator.clipboard.writeText = () => Promise.reject(new Error("no"))`); await ada.press("Copy the link");
+    await until("the truth", async () => (await ada.text(".notice")).includes("does not let Roost copy. The link is http"));
+    await ada.run(`navigator.clipboard.writeText = () => Promise.resolve()`); await ada.press("Copy the link"); await until("copied", async () => (await ada.text(".notice")) === "The link is copied.");
+    await ada.run(`(() => { const t = call.own.getAudioTracks()[0]; t.stop(); call.gone(t); })()`);
+    await until("the microphone", async () => (await ada.text(".notice")).includes("Your microphone is gone"));
+    return [ada, bob];
+  },
+  "removed while away, with a screen shown": async () => {
+    const [ada, bob] = await meet("Ada", "Bob"); await bob.press("Show your screen"); await until("the screen", () => bob.run("!!call.screen"));
+    const id = await ada.run(`Number(document.querySelector(".large .tile").dataset.person)`);
+    await bob.run(`(() => { window.shown = call.screen; call.link.delay = 1500; call.link.socket.close(); })()`); await until("away", async () => (await ada.tiles()).length === 1);
+    await ada.run(`call.send({ case: "remove", data: { id: ${id} } })`);
+    await until("Bob is told", async () => (await bob.text()).includes("The host has removed you from the room")); await until("the screen is off", () => bob.run(`call.screen === null && shown.readyState === "ended"`));
+    await ada.press("Let in Bob"); await bob.see("Ada"); same("not shown again", await bob.run("call.screen === null"), true);
+    // Signing out elsewhere leads to the door, and from there back here.
+    await bob.run(`fetch("/api/session", { method: "DELETE" }).then((r) => r.status)`); await bob.press("Sign in"); await until("the door", async () => (await bob.text()).includes("Sign in to Roost"));
+    await bob.type("#name", bob.account); await bob.type("#password", "correct horse"); await bob.submit("#name"); await until("the lobby", async () => (await bob.text("h1")) === "Weekly");
+    return [ada, bob];
   },
   "a phone's screen has room for everything": async () => {
     const all = await meet("Ada", "Bob"), [ada] = all;

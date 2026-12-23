@@ -23,6 +23,7 @@ pub actor Room {
     var known: [String: Known] = [:]
     var isClosed: Bool = false
     var count: Int = 0
+    var visits: Int = 0
 }
 
 /// Who comes in, before the room has given a number.
@@ -34,6 +35,13 @@ pub struct Caller {
     let name: String
     let page: String
     let standing: model.Standing
+}
+
+/// What `enter` gives to one connection of a page. After the page has come back on a new
+/// connection, the old one may still go on for a minute, and must not act for it.
+pub struct Ticket: Equatable, Debug {
+    let id: Int
+    let visit: Int
 }
 
 struct Known {
@@ -51,6 +59,7 @@ struct Guest {
     let account: String
     let login: String
     let page: String
+    let visit: Int
     let news: wisp.Outbox<ToPage>
     let line: wisp_rtc.Line? = nil
     let places: Int = 0
@@ -72,13 +81,15 @@ impl Room {
     pub static func new() -> Room { Room() }
 
     /// Let a page in, or have it wait for a host. It is told which.
-    func enter(_ caller: Caller, microphone: Bool, camera: Bool, news: wisp.Outbox<ToPage>) -> Result<Int, EntryError> {
+    func enter(_ caller: Caller, microphone: Bool, camera: Bool, news: wisp.Outbox<ToPage>) -> Result<Ticket, EntryError> {
         if self.isClosed { return .err(.closed) }
         // The page made up its own name, and only the same account may use it again.
         for (id, old) in self.everybody() { if old.page == caller.page && old.account == caller.account { self.leave(id) } }
         let known = self.recognise(caller)
+        self.visits += 1
+        let ticket = Ticket(id: known.id, visit: self.visits)
         let person = Person(id: known.id, name: caller.name, microphone: microphone && !known.isMuted, camera: camera, isHost: caller.standing == .host)
-        let guest = Guest(person: person, account: caller.account, login: caller.login, page: caller.page, news: news)
+        let guest = Guest(person: person, account: caller.account, login: caller.login, page: caller.page, visit: ticket.visit, news: news)
         // Before the welcome, so that the page does not turn it on again.
         if known.isMuted { _ = news.push(.muted) }
         if caller.standing == .stranger || self.barred.contains(caller.account) {
@@ -88,11 +99,11 @@ impl Room {
             self.knocking[person.id] = guest
             _ = news.push(.waiting)
             self.tellHosts()
-            return .ok(person.id)
+            return .ok(ticket)
         }
         if self.guests.count >= MOST_PEOPLE { return .err(.full) }
         self.seat(guest)
-        return .ok(person.id)
+        return .ok(ticket)
     }
 
     func recognise(_ caller: Caller) -> Known {
@@ -114,6 +125,18 @@ impl Room {
         _ = guest.news.push(.welcome(you: id, people: self.guests.values().map { each in each.person }.sorted(by: { a, b in a.id < b.id })))
         if guest.person.isHost { _ = guest.news.push(.knocks(people: self.knocks())) }
         self.arrange()
+    }
+
+    func isHere(_ ticket: Ticket) -> Bool { self.everybody()[ticket.id]?.visit == .some(ticket.visit) }
+
+    /// This connection is over. If its page has a newer one, nothing happens.
+    func end(_ ticket: Ticket, _ reason: String? = nil) {
+        guard self.isHere(ticket), let guest = self.everybody()[ticket.id] else { return }
+        if let reason = reason {
+            self.sendAway(ticket.id, guest, reason)
+        } else {
+            self.leave(ticket.id)
+        }
     }
 
     func leave(_ id: Int) {

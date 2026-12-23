@@ -1,4 +1,4 @@
-module Protocol exposing (FromCall(..), Knock, Person, ToPage(..), admit, camera, devices, fromCall, hand, microphone, mute, remove, say, share)
+module Protocol exposing (Choice, FromCall(..), Knock, Person, ToPage(..), admit, camera, devices, fromCall, hand, microphone, mute, remove, say, share)
 
 {-| What the call tells the page, and what the page says to the server. The server's
 side is in src/live/messages.finch.
@@ -32,10 +32,17 @@ type ToPage
     | Refused String
 
 
+{-| A camera ("video") or microphone ("audio") that one may use.
+-}
+type alias Choice =
+    { kind : String, id : String, name : String, isUsed : Bool }
+
+
 type FromCall
     = FromServer ToPage
       -- Which devices there are, and why one is missing.
-    | Devices { microphone : Bool, camera : Bool, why : Maybe String }
+    | Devices { microphone : Bool, camera : Bool, why : Maybe String, choices : List Choice, canShare : Bool }
+    | Copied Bool
     | Connected
     | Lost
       -- The browser plays no sound before somebody presses something.
@@ -49,16 +56,24 @@ fromCall =
     Decode.oneOf
         [ Decode.field "message" (Decode.map FromServer toPage)
         , Decode.field "devices"
-            (Decode.map3 (\m c w -> Devices { microphone = m, camera = c, why = w })
+            (Decode.map5 (\m c w all s -> Devices { microphone = m, camera = c, why = w, choices = all, canShare = s })
                 (Decode.field "microphone" Decode.bool)
                 (Decode.field "camera" Decode.bool)
                 (Decode.field "why" (Decode.nullable Decode.string))
+                (Decode.field "choices" (Decode.list choice))
+                (Decode.field "canShare" Decode.bool)
             )
+        , Decode.field "copied" (Decode.map Copied Decode.bool)
         , Decode.field "connected" (Decode.succeed Connected)
         , Decode.field "lost" (Decode.succeed Lost)
         , Decode.field "silent" (Decode.succeed Silent)
         , Decode.field "sharing" (Decode.map Sharing Decode.bool)
         ]
+
+
+choice : Decoder Choice
+choice =
+    Decode.map4 Choice (Decode.field "kind" Decode.string) (Decode.field "id" Decode.string) (Decode.field "name" Decode.string) (Decode.field "isUsed" Decode.bool)
 
 
 toPage : Decoder ToPage

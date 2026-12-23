@@ -42,7 +42,7 @@ func greet(_ channel: websocket.Connection, _ who: Visitor, _ code: String, _ ha
     let room = hall.rooms.take(code)
     let news = wisp.Outbox<ToPage>.new(limit: MOST_NEWS)
     let result = match enter(room, who, code, hall, news, (page, microphone, camera)) {
-        case let .ok(seated) => Page(channel: channel, room: room, place: seated.place, hall: hall, id: seated.id, news: news, who: who).run()
+        case let .ok(seated) => Page(channel: channel, room: room, place: seated.place, hall: hall, ticket: seated.ticket, news: news, who: who).run()
         case let .err(reason) => refuse(channel, reason)
     }
     hall.rooms.give(code)
@@ -50,7 +50,7 @@ func greet(_ channel: websocket.Connection, _ who: Visitor, _ code: String, _ ha
 }
 
 struct Seated {
-    let id: Int
+    let ticket: Ticket
     let place: storage.Room
 }
 
@@ -65,7 +65,7 @@ func enter(_ room: Room, _ who: Visitor, _ code: String, _ hall: Hall, _ news: w
     let standing = store.standing(place, who.account).mapError { _ in trouble }?
     let caller = Caller(account: who.account, login: account.name, name: account.shown, page: hello.0, standing: standing)
     return match room.enter(caller, microphone: hello.1, camera: hello.2, news: news) {
-        case let .ok(id) => .ok(Seated(id: id, place: place))
+        case let .ok(ticket) => .ok(Seated(ticket: ticket, place: place))
         case .err(.full) => .err("this room is full")
         case .err(.closed) => .err("the host has closed this room")
     }
@@ -106,7 +106,7 @@ struct Page {
     let room: Room
     let place: storage.Room
     let hall: Hall
-    let id: Int
+    let ticket: Ticket
     let news: wisp.Outbox<ToPage>
     let who: Visitor
 }
@@ -116,17 +116,19 @@ impl Page {
         let sender = match self.channel.sender() {
             case let .ok(sender) => sender
             case let .err(e) => {
-                self.room.leave(self.id)
+                self.room.end(self.ticket)
                 return .err(e)
             }
         }
         let news = self.news
         let look = self.who.isStillThere
+        let room = self.room
+        let ticket = self.ticket
         let isOver = Atomic(0)
         par let delivered = deliver(news, to: sender)
-        par let looked = keepLooking(look, news, until: isOver)
+        par let looked = keepLooking(look, room, ticket, until: isOver)
         let result = self.listen()
-        self.room.leave(self.id)
+        self.room.end(self.ticket)
         self.news.close()
         _ = isOver.add(1)
         _ = delivered
@@ -149,15 +151,17 @@ impl Page {
     /// False when the conversation is over.
     func take(_ message: FromPage) -> Bool {
         let room = self.room
+        let id = self.ticket.id
+        if !room.isHere(self.ticket) { return false }
         match message {
             case let .offer(sdp) => { return self.connect(sdp) }
-            case let .devices(microphone, camera) => { room.devices(self.id, microphone: microphone, camera: camera) }
-            case let .share(isOn) => { room.share(self.id, isOn: isOn) }
-            case let .hand(isUp) => { room.hand(self.id, isUp: isUp) }
-            case let .say(text) => { if !text.trimmed().isEmpty && text.utf8.count <= MOST_TEXT { room.say(self.id, text.trimmed()) } }
-            case let .admit(id, isWelcome) => { if room.isHost(self.id) { self.admit(id, isWelcome) } }
-            case let .mute(id) => { if room.isHost(self.id) { room.mute(id) } }
-            case let .remove(id) => { if room.isHost(self.id) { self.remove(id) } }
+            case let .devices(microphone, camera) => { room.devices(id, microphone: microphone, camera: camera) }
+            case let .share(isOn) => { room.share(id, isOn: isOn) }
+            case let .hand(isUp) => { room.hand(id, isUp: isUp) }
+            case let .say(text) => { if !text.trimmed().isEmpty && text.utf8.count <= MOST_TEXT { room.say(id, text.trimmed()) } }
+            case let .admit(who, isWelcome) => { if room.isHost(id) { self.admit(who, isWelcome) } }
+            case let .mute(who) => { if room.isHost(id) { room.mute(who) } }
+            case let .remove(who) => { if room.isHost(id) { self.remove(who) } }
             case .hello(_, _, _) => { return false }
         }
         return true
@@ -165,8 +169,8 @@ impl Page {
 
     func connect(_ offer: String) -> Bool {
         // Whoever waits at the door has nothing to connect to.
-        if !self.room.isInside(self.id) { return false }
-        match self.hall.connect(offer, self.room, self.id) {
+        if !self.room.isInside(self.ticket.id) { return false }
+        match self.hall.connect(offer, self.room, self.ticket.id) {
             case let .ok(answer) => { return self.news.push(.answer(sdp: answer)) }
             case .err(_) => {
                 _ = self.news.push(.refused(reason: "your browser could not be connected"))
@@ -198,7 +202,7 @@ func read(_ channel: websocket.Connection) -> Result<FromPage?, websocket.WebSoc
 }
 
 // Whoever signs out, here or in another tab, also leaves the call.
-func keepLooking(_ isStillThere: (() -> Bool) & Send, _ news: wisp.Outbox<ToPage>, until isOver: Atomic<Int>) {
+func keepLooking(_ isStillThere: (() -> Bool) & Send, _ room: Room, _ ticket: Ticket, until isOver: Atomic<Int>) {
     var waited = 0
     while isOver.read() == 0 {
         tasks.sleep(milliseconds: 250)
@@ -206,8 +210,8 @@ func keepLooking(_ isStillThere: (() -> Bool) & Send, _ news: wisp.Outbox<ToPage
         if waited < BETWEEN_LOOKS { continue }
         waited = 0
         if isStillThere() { continue }
-        _ = news.push(.refused(reason: "you have signed out"))
-        news.close()
+        // Here and now, whatever the page does with the news of it.
+        room.end(ticket, .some("you have signed out"))
         return
     }
 }
