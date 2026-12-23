@@ -8,13 +8,13 @@ import json
 import sql
 
 /// One column of a row.
-pub struct Cell: Equatable, Debug {
-    pub let column: String
-    pub let value: sql.SqlValue
+struct Cell: Equatable, Debug {
+    let column: String
+    let value: sql.SqlValue
 }
 
 /// The cells of a record, in the order of its fields.
-pub func cells<T: Encode>(_ record: T) -> Result<[Cell], sql.SqlError> { cells(record, Labels()) }
+func cells<T: Encode>(_ record: T) -> Result<[Cell], sql.SqlError> { cells(record, Labels()) }
 
 // `labels` may be shared by records of one type, one after another.
 func cells<T: Encode>(_ record: T, _ labels: Labels) -> Result<[Cell], sql.SqlError> {
@@ -34,11 +34,11 @@ func unwritable(_ error: EncodeError) -> sql.SqlError {
 }
 
 /// Reads a record from a row. Columns that it has no field for are ignored.
-pub func read<T: Decode>(_ row: sql.SqlRow) -> Result<T, sql.SqlError> { read(row, Places(columns: row.columns)) }
+func read<T: Decode>(_ row: sql.SqlRow) -> Result<T, sql.SqlError> { read(row, Places(columns: row.columns)) }
 
 /// Reads a record from each row of a result. This is much faster than `read` for
 /// each, because it looks for the columns only once.
-pub func readAll<T: Decode>(_ result: sql.QueryResult) -> Result<[T], sql.SqlError> {
+func readAll<T: Decode>(_ result: sql.QueryResult) -> Result<[T], sql.SqlError> {
     let places = Places(columns: result.columns.map { column in column.name })
     var records: [T] = []
     for row in result.rows {
@@ -61,7 +61,7 @@ func read<T: Decode>(_ row: sql.SqlRow, _ places: Places) -> Result<T, sql.SqlEr
 }
 
 /// `commonName` is `common_name` in the database.
-pub func columnName(_ field: String) -> String {
+func columnName(_ field: String) -> String {
     var name = ""
     for scalar in field.scalars.toArray() {
         let letter = String.fromScalars([scalar])
