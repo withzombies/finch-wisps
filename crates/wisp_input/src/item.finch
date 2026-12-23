@@ -13,7 +13,7 @@ enum Sent {
 }
 
 /// One value: an entry of `Fields.list`, or a field.
-pub class Item {
+pub struct Item {
     let name: String
     let sent: Sent
     let notes: Notes

@@ -212,3 +212,11 @@ func addressesInAnOfferAreNotAsked() {
         calls.stop()
     }
 }
+
+@Test
+func packetsHaveRoomToWait() {
+    let calls = Calls.open("127.0.0.1:0", for: Notebook()).ok()!
+    // More than what a system gives to those who do not ask.
+    #expect(calls.roomForPackets().unwrapOr(0) > 100_000)
+    #expect((calls.droppedPackets() ?? 0) == 0)
+}

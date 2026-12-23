@@ -61,7 +61,7 @@ A client gets a code for programs and a message for people. Neither repeats what
   {"field":"address.zip","code":"type","message":"must be a whole number"}]}}
 ```
 
-Use `req.json<T>()` where programs send each other whole structs. It stops at the first problem, and cannot say where a value of the wrong type was.
+Use `req.json<T>()` where programs send each other whole structs. It stops at the first problem.
 
 ## Fields
 

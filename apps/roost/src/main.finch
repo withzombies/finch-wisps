@@ -1,6 +1,7 @@
 // The server. `--help` lists what it can be told.
 
 import cli
+import log
 import roost
 import roost.live
 import roost.storage
@@ -34,6 +35,7 @@ func main() -> Result<Void, String> {
     withScope { scope in
         scope.spawn { hall.run() }
         scope.spawn { sweep(store, until: isOver) }
+        scope.spawn { watch(hall, until: isOver) }
         print(f"Roost is at http://{args.string("at")}/")
         ended = kernel.run(on: args.string("at")).mapError { e in f"{e}" }
         hall.close()
@@ -46,6 +48,22 @@ func proxies(_ list: String) -> Result<security.TrustedProxies?, String> {
     let networks = list.split(separator: ",").map { each in each.trimmed() }.filter { each in !each.isEmpty }
     if networks.isEmpty { return .ok(nil) }
     return .ok(.some(security.TrustedProxies.networks(networks).mapError { e in "trusted proxies: " + e.description() }?))
+}
+
+/// Lost packets look like a bad line to everybody, so say when it is this machine.
+func watch(_ hall: live.Hall, until isOver: Atomic<Int>) {
+    let logger = log.consoleLogger(target: "media")
+    let room = hall.roomForPackets().unwrapOr(0)
+    var seconds = 0
+    var known = 0
+    while isOver.read() == 0 {
+        tasks.sleep(milliseconds: 1000)
+        seconds += 1
+        if seconds % 10 != 0 { continue }
+        guard let dropped = hall.droppedPackets() else { return }
+        if dropped > known { logger.warn("the system threw packets away that came while this program was busy. On Linux a larger net.core.rmem_max may help", attrs: [log.Attr.int("packets", dropped - known), log.Attr.int("room", room)]) }
+        known = dropped
+    }
 }
 
 /// Sessions that have ended are of no use to anyone, but stay in the database until

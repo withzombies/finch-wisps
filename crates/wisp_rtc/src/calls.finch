@@ -51,6 +51,14 @@ impl<H: Host & Send> Calls<H> {
         }
     }
 
+    /// How many bytes of packets the system keeps while the program is busy. We ask for
+    /// 4 MiB, and Linux gives no more than `net.core.rmem_max`.
+    pub func roomForPackets() -> Result<Int, io.IOError> { self.port.socket.receiveBufferSize() }
+
+    /// How many packets the system has thrown away since `open`, nearly always because
+    /// that room was full. Nil if it does not say, as on macOS.
+    pub func droppedPackets() -> Int? { self.port.socket.droppedPackets().ok() ?? nil }
+
     func admit() {
         withScope { scope in
             while !self.door.isClosed() { for one in self.door.next(within: 200) { scope.spawn { self.hold(one) } } }

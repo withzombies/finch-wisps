@@ -94,27 +94,42 @@ impl AbortError for Abort {
     func abort() -> Abort { self }
 }
 
-/// `json.decode` does not say where a value of the wrong type was, only what was
-/// expected there. Naming that as the field would send people looking for a field
-/// called "Int".
+/// Fields inside others are named as `req.read` names them, such as `address.zip` and
+/// `birds.0.name`.
 impl AbortError for JsonError {
     func abort() -> Abort {
         match self {
-            case let .missingKey(key) => Abort.field(key, "is required", code: "required")
-            case let .unknownKey(key) => Abort.field(key, "is not a known field", code: "unknown")
-            case let .duplicateKey(key) => Abort.field(key, "was sent twice", code: "repeated")
+            case let .missingKey(_) => Abort.field(placeOf(self), "is required", code: "required")
+            case let .unknownKey(_) => Abort.field(placeOf(self), "is not a known field", code: "unknown")
+            case let .duplicateKey(_) => Abort.field(placeOf(self), "was sent twice", code: "repeated")
             case let .invalidValue(expected) => {
                 let kinds = ["Int": "a whole number", "Float64": "a number", "String": "text", "Bool": "true or false", "Array": "a list"]
-                Abort.status(422, if let kind = kinds[expected] {
-                    f"a value in the request body has the wrong type, expected {kind}"
+                let problem = if let kind = kinds[expected] {
+                    f"must be {kind}"
                 } else {
-                    f"a value in the request body is not valid: {expected}"
-                })
+                    f"is not valid: {expected}"
+                }
+                let place = placeOf(self)
+                // The body as a whole has no name, nor has an error that a program made.
+                if place.isEmpty {
+                    Abort.status(422, "the request body " + problem)
+                } else {
+                    Abort.field(place, problem, code: "type")
+                }
             }
             case .invalidSyntax(_) => Abort.badRequest("request body is not valid JSON")
             case .ambiguousNull => Abort.internal("ambiguous null while encoding JSON")
         }
     }
+}
+
+func placeOf(_ error: JsonError) -> String {
+    error.path().steps.map { step in
+        match step {
+            case let .key(key) => key
+            case let .position(position) => f"{position}"
+        }
+    }.join(".")
 }
 
 /// Of `wisp_input`, and of `wisp_orm.Input`.
@@ -242,16 +257,21 @@ struct Nest: Decode {
 }
 
 @Test(arguments: [
-    (#"{"eggs":"x"}"#, "a whole number"), (#"{"eggs":null}"#, "a whole number"), (#"{"name":3}"#, "text"), (#"{"songs":3}"#, "a list"),
-    (#"{"inner":{"a":1}}"#, "true or false"), ("[]", "Nest")
+    (#"{"eggs":"x"}"#, "eggs", "a whole number"), (#"{"eggs":null}"#, "eggs", "a whole number"), (#"{"name":3}"#, "name", "text"), (#"{"songs":3}"#, "songs", "a list"),
+    (#"{"songs":[1,"x"]}"#, "songs.1", "a whole number"), (#"{"inner":{"a":1}}"#, "inner.a", "true or false"), (#"{"other":1}"#, "other", "not a known field"), ("[]", "", "Nest")
 ])
-func aWrongTypeIsNotTakenForAField(_ body: String, _ expected: String) {
+func aProblemInJsonNamesItsPlace(_ body: String, _ field: String, _ expected: String) {
     let read: Result<Nest, Abort> = Request.from(http.Request.post("/").withText(body)).json()
     guard let abort = read.err() else {
         #expect(false)
         return
     }
-    #expect(abort.status == 422 && abort.fields.isEmpty && abort.reason.contains(expected))
+    #expect(abort.status == 422 && abort.fields.map { each in each.field } == (if field.isEmpty {
+        []
+    } else {
+        [field]
+    }))
+    #expect((abort.fields.first?.message ?? abort.reason).contains(expected))
 }
 
 @Test

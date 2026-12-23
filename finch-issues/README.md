@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 10 and 12 to 16 are fixed**. 5 is as intended, 10 was added on 2026-12-22, and 11 to 16 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and 10 are fixed**, the last five of them in the toolchain of 2026-12-23 (finch-lang `c8ce9d2f`). 5 is as intended, 10 was added on 2026-12-22, and 11 to 16 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -15,11 +15,11 @@ Found while building this repository. Each has a small program here that shows i
 | 9 | Fixed |
 | 10 | Open |
 | 11 | Fixed. `wisp_mail` no longer has its own list of months |
-| 12 | Open |
-| 13 | Open |
-| 14 | Open |
-| 15 | Open. `wisp_input` works around it |
-| 16 | Open |
+| 12 | Fixed |
+| 13 | Fixed |
+| 14 | Fixed with `JsonError.path()`. `wisp` names the field |
+| 15 | Fixed. `Item` in `wisp_input` is a struct |
+| 16 | Fixed. A socket asks for 4 MiB, and all 3,000 packets arrive on macOS. `roost` logs dropped packets |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |

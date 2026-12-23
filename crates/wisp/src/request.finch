@@ -109,9 +109,8 @@ impl Request {
 
     pub func text() -> Result<String, Abort> { self.raw.bodyText().orAbort() }
 
-    /// Decode the JSON body. Unknown and missing fields become a 422 that
-    /// names the field. For a value of the wrong type it says what was expected,
-    /// but not where, since `json.decode` does not tell.
+    /// Decode the JSON body. The first thing wrong with it becomes a 422 that
+    /// names the field, such as `address.zip`. `read` finds everything at once.
     pub func json<T: Decode>() -> Result<T, Abort> {
         let text = self.text()?
         if text.trimmed().isEmpty { return .err(Abort.badRequest("request body is empty")) }

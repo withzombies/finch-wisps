@@ -148,7 +148,7 @@ The message never repeats what was sent.
 | `wisp` | `req.read`, `req.readForm`, `Abort.field`, `FieldError.code`. It depends on `wisp_input` |
 | `wisp_orm` | `take(column, rule)`. A rule is a plain function, so it does not need `wisp_input` |
 
-`req.json<T>()` stays, for programs that talk to each other and send whole structs. **It has to stop naming the type as the field.** Until the standard library gives the path, it answers "a value has the wrong type, an `Int` was expected" without a field.
+`req.json<T>()` stays, for programs that talk to each other and send whole structs. **It has to stop naming the type as the field.** Until the standard library gives the path, it answers "a value has the wrong type, an `Int` was expected" without a field. (Since 2026-12-23 it does, and `req.json` names the field.)
 
 ### What the standard library should do
 

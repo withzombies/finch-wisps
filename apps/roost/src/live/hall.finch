@@ -102,6 +102,10 @@ impl Hall {
     /// Until `close`. Give it a task of its own.
     pub func run() { self.calls.run() }
 
+    pub func roomForPackets() -> Result<Int, io.IOError> { self.calls.roomForPackets() }
+
+    pub func droppedPackets() -> Int? { self.calls.droppedPackets() }
+
     pub func close() {
         self.calls.stop()
         // The pages come back by themselves when there is a server again.
