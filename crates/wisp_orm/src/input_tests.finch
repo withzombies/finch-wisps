@@ -1,3 +1,12 @@
+// `commonName required, weight type`
+func said<T>(_ result: Result<T, wisp_input.Refused>) -> String {
+    match result {
+        case .ok(_) => "ok"
+        case .err(.unreadable(_)) => "unreadable"
+        case let .err(.fields(errors)) => errors.map { error in error.field + " " + error.code }.join(", ")
+    }
+}
+
 func sent(_ body: String) -> Input<Bird> { Input<Bird>.read(body).take(Bird.commonName()).take(Bird.weight()).take(Bird.plumage()) }
 
 @Test
@@ -9,17 +18,49 @@ func aNewRecordTakesWhatAClientMaySet() {
 }
 
 @Test(arguments: [
-    (#"{"commonName": "Wren", "id": 7}"#, JsonError.unknownKey("id")), (#"{"weight": 1}"#, JsonError.missingKey("commonName")),
-    (#"{"commonName": 7}"#, JsonError.invalidValue("commonName")), (#"{"commonName": null}"#, JsonError.invalidValue("commonName")),
-    (#"{"commonName": "a", "weight": "x"}"#, JsonError.invalidValue("weight")), (#"{"commonName": "a", "commonName": "b"}"#, JsonError.duplicateKey("commonName"))
+    (#"{"commonName": "Wren", "id": 7}"#, "id unknown"), (#"{"weight": 1}"#, "commonName required"), (#"{"commonName": 7}"#, "commonName type"),
+    (#"{"commonName": null}"#, "commonName required"), (#"{"commonName": "a", "commonName": "b"}"#, "commonName repeated"),
+    // All of them, and each once.
+    (#"{"commonName": 7, "weight": "x", "id": 7, "a": 1}"#, "commonName type, weight type, a unknown, id unknown"),
+    (#"{"weight": "x", "id": 7}"#, "weight type, id unknown, commonName required"),
+    ("", "unreadable"), ("[]", "unreadable"), ("{", "unreadable"), ("7", "unreadable")
 ])
-func whatIsWrongIsNamed(_ body: String, _ error: JsonError) {
-    #expect(sent(body).record() == .err(error))
+func everythingWrongIsNamed(_ body: String, _ expected: String) {
+    #expect(said(sent(body).record()) == expected)
+}
+
+struct Letter: Encode, Decode, Equatable, Debug {
+    let id: Uuid = .unset
+    let to: String
+    let from: Uuid
+    let pages: Int
+    let note: String? = nil
+}
+
+impl Model for Letter {
+    static func table() -> String { "letters" }
+    static func key() -> Key<Letter, Uuid> { Key.generated(Column<Letter, Uuid>.named("id")) }
 }
 
 @Test
-func notJsonIsAnError() {
-    for body in ["", "[]", "{", "7"] { #expect(sent(body).record().isErr && sent(body).changes().isErr) }
+func everyMissingFieldIsNamed() {
+    let read = { (body: String) in Input<Letter>.read(body).take(Column<Letter, String>.named("to")).take(Column<Letter, Int>.named("pages")) }
+    #expect(said(read("{}").record()) == "to required, from required, pages required")
+    #expect(said(read(#"{"pages": "x"}"#).record()) == "pages type, to required, from required")
+    #expect(said(read(#"{"to": "a", "pages": 1}"#).record(with: [Column<Letter, Uuid>.named("from").to(.unset)])) == "from type")
+    #expect(read(#"{"to": "a", "pages": 1}"#).record(with: [Column<Letter, Uuid>.named("from").to(Uuid.parse(someUuid) ?? .unset)]).isOk)
+}
+
+@Test
+func aRuleDecidesWhatIsSaved() {
+    let read = { (body: String) in
+        Input<Bird>.read(body)
+            .take(Bird.commonName(), wisp_input.length(from: 1, to: 5))
+            .take(Bird.weight(), { grams in if grams > 0.0 { .ok(grams) } else { .err(wisp_input.Problem.of("range", "must be more than 0")) } })
+    }
+    #expect(read(#"{"commonName": " Wren ", "weight": 9}"#).record() == .ok(Bird(commonName: "Wren", weight: .some(9.0))))
+    #expect(read(#"{"weight": null}"#).changes() == .ok([Bird.weight().to(nil)]))
+    #expect(said(read(#"{"commonName": " ", "weight": 0}"#).changes()) == "commonName required, weight range")
 }
 
 // Null clears a column and is not the same as saying nothing.
@@ -52,10 +93,10 @@ func nothingIsLostOnTheWay() {
         .take(Person.name())
         .record()
     #expect(large == .ok(Person(id: 9_007_199_254_740_993, name: "\u{e9}\"\\")))
-    #expect(Input<Person>.read(#"{"id": 1.5, "name": "a"}"#).take(Person.id()).take(Person.name()).record() == .err(.invalidValue("id")))
+    #expect(Input<Person>.read(#"{"id": 1.5, "name": "a"}"#).take(Person.id()).take(Person.name()).record().isErr)
 }
 
 @Test
 func aNewRecordCannotBeAddedTo() {
-    #expect(Input<Person>.read(#"{"name": "a"}"#).take(Person.name()).record(with: [Person.id().plus(1)]) == .err(.invalidValue("id")))
+    #expect(said(Input<Person>.read(#"{"name": "a"}"#).take(Person.name()).record(with: [Person.id().plus(1)])) == "id invalid")
 }

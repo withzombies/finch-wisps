@@ -1,0 +1,77 @@
+// Rules that most programs need. Any function of the right type is one too:
+//
+// ```finch,ignore
+// func postcode(_ text: String) -> Result<String, wisp_input.Problem> {
+//     let tidy = text.trimmed().uppercased()
+//     return if isPostcode(tidy) { .ok(tidy) } else { .err(wisp_input.Problem.of("postcode", "is not a postcode")) }
+// }
+//
+// f.text("postcode", postcode)
+// ```
+
+import regex
+import uri
+
+/// Without the spaces around it, and then of this many characters, as people count
+/// them. An empty one "is required" if `from` is more than 0.
+pub func length(from: Int, to: Int) -> Rule<String> {
+    { text in
+        let tidy = text.trimmed()
+        let count = tidy.count
+        if count >= from && count <= to { return .ok(tidy) }
+        if count == 0 { return .err(missing()) }
+        return .err(Problem.of("length", if from <= 1 {
+            f"must have at most {to} characters"
+        } else {
+            f"must have {from} to {to} characters"
+        }))
+    }
+}
+
+/// An address for mail, as far as its form tells. Only a letter shows whether it
+/// exists.
+pub func email() -> Rule<String> {
+    { text in
+        let tidy = text.trimmed()
+        if tidy.isEmpty { return .err(missing()) }
+        let parts = tidy.split(separator: "@")
+        let isPlain = tidy.utf8.toArray().allSatisfy { byte in byte > 32 && byte != 127 }
+        let fits = parts.count == 2 && !parts[0].isEmpty && !parts[1].isEmpty && isPlain && tidy.utf8.count <= 254
+        return if fits { .ok(tidy) } else { .err(Problem.of("email", "must be an email address")) }
+    }
+}
+
+/// An address of the web, with `http` or `https`. Others, such as `javascript:`,
+/// would be dangerous in a link.
+pub func webAddress() -> Rule<String> {
+    { text in
+        let tidy = text.trimmed()
+        if tidy.isEmpty { return .err(missing()) }
+        let isGood = uri.parse(tidy).map { found in found.isHttp() && !found.host.isEmpty }.unwrapOr(false)
+        return if isGood {
+            .ok(tidy)
+        } else {
+            .err(Problem.of("address", "must be a web address with http or https"))
+        }
+    }
+}
+
+/// The whole text has to match, with or without `^` and `$` in the pattern.
+/// `message` says what was expected, as in "must be a letter and three digits".
+pub func matching(_ pattern: regex.Regex, _ message: String) -> Rule<String> {
+    let whole = regex.Regex.compile("^(?:" + pattern.pattern() + ")$")
+    return { text in
+        let fits = whole.map { whole in whole.captures(text).isSome }.unwrapOr(false)
+        return if fits { .ok(text) } else { .err(Problem.of("format", message)) }
+    }
+}
+
+/// One of these, and nothing else.
+pub func oneOf<T: Equatable>(_ choices: [T]) -> Rule<T> {
+    { value in if choices.contains(value) { .ok(value) } else { .err(unknownChoice()) } }
+}
+
+func unknownChoice() -> Problem { Problem.of("choice", "is not one of the choices") }
+
+/// The second rule gets what the first one made.
+pub func both<T>(_ first: Rule<T>, _ second: Rule<T>) -> Rule<T> { { value in second(first(value)?) } }

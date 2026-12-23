@@ -4,6 +4,7 @@ members = [
     "crates/wisp_crdt",
     "crates/wisp_cluster",
     "crates/wisp_mail",
+    "crates/wisp_input",
     "crates/wisp_orm",
     "crates/html",
     "crates/wisp_queue",
@@ -18,6 +19,7 @@ wisp = { path = "crates/wisp" }
 wisp_crdt = { path = "crates/wisp_crdt" }
 wisp_cluster = { path = "crates/wisp_cluster" }
 wisp_mail = { path = "crates/wisp_mail" }
+wisp_input = { path = "crates/wisp_input" }
 wisp_orm = { path = "crates/wisp_orm" }
 html = { path = "crates/html" }
 wisp_queue = { path = "crates/wisp_queue" }

@@ -47,7 +47,7 @@ func aWrongFormComesBack() {
     let app = app(db)
     let reply = send(app, bird: "Wren", place: " ")
     let page = reply.text().unwrapOr("")
-    #expect(reply.status == 422 && page.contains("value=\"Wren\"") && page.contains("Please fill this in."))
+    #expect(reply.status == 422 && page.contains("value=\"Wren\"") && page.contains("is required"))
     #expect(latest(db) == .ok([]))
 }
 

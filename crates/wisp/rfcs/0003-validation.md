@@ -1,6 +1,13 @@
 # RFC 0003: Reading and checking input
 
-**Status:** Proposed. Only step 1 of the plan is implemented. *Today* describes `4ab1e50` (December 2026). Examples marked `ignore` show the proposed syntax.
+**Status:** Implemented in December 2026, except step 4, which waits for the standard library. The [README of `wisp_input`](../../wisp_input/README.md) describes how it is. *Today* means `4ab1e50`, before it.
+
+These things came out otherwise than proposed:
+
+- **`wisp_orm` depends on `wisp_input`** and answers with the same errors. So `orAbort` works for both, although `wisp` and `wisp_orm` do not know each other. `wisp.FieldError` is the type of `wisp_input`.
+- **`check` takes `with:`**, the other fields it looks at. Otherwise a stand-in in one field could put a wrong message on another.
+- **`readForm` answers with two results in one another**, since a body can also be no form at all.
+- Modules cannot be renamed when they are imported, so it is `wisp_input.length` and not `input.length`. The rule for web addresses is called `webAddress`.
 
 ## Summary
 
@@ -185,8 +192,8 @@ It would also help if a range told its bounds. `f.int("age", 13...150)` would re
 ## Plan
 
 1. Stop `req.json` from naming the type as the field. *Done.*
-2. `wisp_input`, `req.read` and `req.readForm`, and the starter.
-3. Rules and all problems in `wisp_orm.Input`.
+2. `wisp_input`, `req.read` and `req.readForm`, and the starter. *Done.*
+3. Rules and all problems in `wisp_orm.Input`. *Done.*
 4. *Standard library:* `path()`. Then `req.json` names the field.
 
 ## Unresolved questions

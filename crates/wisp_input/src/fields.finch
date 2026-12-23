@@ -1,0 +1,143 @@
+// The fields of one input, or of an object inside it.
+
+import datetime
+
+enum Source {
+    case json([String: Raw])
+    // All of the form, also for an object in it.
+    case form([String: [String]])
+    // Something around it was wrong.
+    case unknown
+}
+
+// Which names somebody asked for. In a form, objects share it.
+class Asked {
+    var names: Set<String> = Set.from([])
+}
+
+/// Each function reads one field and answers with its value. If the field is wrong
+/// or was not sent, that is noted, and the answer is a stand-in.
+pub class Fields {
+    let source: Source
+    let notes: Notes
+    // What the names of these fields begin with, such as `address.`.
+    let prefix: String = ""
+    let asked: Asked = Asked()
+}
+
+impl Fields {
+    pub func text(_ name: String) -> String { self.item(name).text() }
+    pub func text(_ name: String, _ rule: Rule<String>) -> String { self.item(name).text(rule) }
+
+    /// A whole number. Without `from` or `to` it may be as small or as large as an
+    /// `Int`.
+    pub func int(_ name: String, from: Int = lowest, to: Int = highest) -> Int { self.item(name).int(from: from, to: to) }
+    pub func number(_ name: String, from: Float64 = -largest, to: Float64 = largest) -> Float64 { self.item(name).number(from: from, to: to) }
+
+    /// Yes or no. In a form, a box that is not ticked is not sent, and means no.
+    pub func flag(_ name: String) -> Bool { self.item(name).flag() }
+    pub func date(_ name: String) -> datetime.CivilDate { self.item(name).date() }
+
+    /// Anything else that is written as text, as in
+    /// `f.value("role", standIn: Role.viewer) { text in Role.named(text) }`.
+    pub func value<T>(_ name: String, standIn: T, _ parse: (String) -> T?) -> T { self.item(name).value(standIn: standIn, parse) }
+    pub func value<T>(_ name: String, standIn: T, orSay problem: Problem, _ parse: (String) -> T?) -> T {
+        self.item(name).value(standIn: standIn, orSay: problem, parse)
+    }
+
+    /// Nil if the field was not sent, is null, or is empty in a form. Otherwise what
+    /// `read` makes of it, as in `f.optional("size") { f.int("size", from: 1) }`.
+    pub func optional<T>(_ name: String, _ read: () -> T) -> T? {
+        let item = self.item(name)
+        if case .unknown = item.sent { return nil }
+        if case let .form(sent) = self.source {
+            // An object there is what its fields are.
+            let inside = sent.keys().filter { key in key.hasPrefix(item.name + ".") }
+            let isEmpty = inside.allSatisfy { key in (sent[key] ?? []).allSatisfy { text in text.trimmed().isEmpty } }
+            if !isEmpty { return .some(read()) }
+            for key in inside { self.asked.names = self.asked.names.inserting(key) }
+        }
+        return if item.isAbsent() { nil } else { .some(read()) }
+    }
+
+    /// A list, as in `f.list("tags", atMost: 20) { tag in tag.text(wisp_input.length(from: 1, to: 30)) }`.
+    /// In a form that is a name which was sent several times, or not at all.
+    pub func list<T>(_ name: String, atMost: Int, _ take: (Item) -> T) -> [T] {
+        let item = self.item(name)
+        let entries: [Sent] = match item.sent {
+            case .unknown => []
+            case let .json(.list(entries)) => entries.map { entry in Sent.json(entry) }
+            case let .form(texts) => texts.filter { text in !text.trimmed().isEmpty }.map { text in Sent.form([text]) }
+            case .missing | .json(.nothing) => {
+                self.notes.add(item.name, missing())
+                []
+            }
+            case _ => {
+                self.notes.add(item.name, Problem.of("type", "must be a list"))
+                []
+            }
+        }
+        if entries.count > atMost {
+            self.notes.add(item.name, Problem.of("length", f"must have at most {atMost} entries"))
+            return []
+        }
+        var values: [T] = []
+        for (index, entry) in entries.enumerated() {
+            let value = take(Item(name: f"{item.name}.{index}", sent: entry, notes: self.notes))
+            values = values.appending(value)
+        }
+        return values
+    }
+
+    /// An object inside this one, as in `f.object("address") { a in Address(city: a.text("city")) }`.
+    pub func object<T>(_ name: String, _ build: (Fields) -> T) -> T {
+        // Whatever was not asked for in a form is found at the end of all of it.
+        if self.isForm() { return build(Fields(source: self.source, notes: self.notes, prefix: self.prefix + name + ".", asked: self.asked)) }
+        return self.item(name).object(build)
+    }
+
+    /// A rule about several fields. It is `field` that gets the message. Say `with`
+    /// for every other field that `isRight` looks at:
+    /// `f.check("to", to > from, "must be after the first day", with: ["from"])`.
+    ///
+    /// If one of them is wrong already, this says nothing, since a stand-in was
+    /// compared.
+    pub func check(_ field: String, _ isRight: Bool, _ message: String, with others: [String] = [], code: String = "invalid") {
+        if case .unknown = self.source { return }
+        if isRight || others.appending(field)
+            .contains(where: { name in self.notes.has(self.prefix + name) }) { return }
+        self.notes.add(self.prefix + field, Problem.of(code, message))
+    }
+
+    func isForm() -> Bool {
+        if case .form(_) = self.source {
+            true
+        } else {
+            false
+        }
+    }
+
+    func item(_ name: String) -> Item {
+        let full = self.prefix + name
+        let sent: Sent = match self.source {
+            case .unknown => .unknown
+            case let .json(sent) => sent[name].map { raw in Sent.json(raw) } ?? .missing
+            case let .form(sent) => .form(sent[full] ?? [])
+        }
+        self.asked.names = self.asked.names.inserting(full)
+        return Item(name: full, sent: sent, notes: self.notes)
+    }
+
+    // Notes what was sent and nobody asked for.
+    func finish() {
+        if self.notes.isLenient { return }
+        let names: [String] = match self.source {
+            case .unknown => []
+            case let .json(sent) => sent.keys().map { name in self.prefix + name }
+            case let .form(sent) => sent.keys()
+        }
+        for name in names.filter({ name in !self.asked.names.contains(name) }).sorted() {
+            self.notes.add(name, Problem.of("unknown", "is not a known field"))
+        }
+    }
+}

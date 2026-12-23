@@ -1,7 +1,7 @@
 // Forms that come back filled in, with what was wrong next to each field.
 //
 // ```finch,ignore
-// let form = html.Form.new(values: req.form()?, errors: ["email": "is not an address"])
+// let form = html.Form.new(values: refused.values, errors: refused.errors())     // of `req.readForm`
 // form.post("/people", [
 //     html.hidden("_csrf", req.csrfToken()),
 //     form.field("email", label: "Email", kind: "email"),

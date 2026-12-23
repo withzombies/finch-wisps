@@ -1,6 +1,7 @@
 // What is saved, and what may be.
 
 import sql
+import wisp_input
 import wisp_orm
 
 pub struct Sighting: Encode, Decode, Equatable, Debug {
@@ -39,13 +40,9 @@ func latest<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Sighting], sql.SqlError> {
         .fetch(db)
 }
 
-// What is wrong with each field of a form.
-func problems(_ entered: [String: String]) -> [String: String] {
-    var found: [String: String] = [:]
-    for name in ["bird", "place"] {
-        let text = (entered[name] ?? "").trimmed()
-        if text.isEmpty { found[name] = "Please fill this in." }
-        if text.count > 100 { found[name] = "Please use at most 100 characters." }
-    }
-    return found
+// A sighting from a form or from JSON. It only builds the value, since it runs for
+// wrong input too.
+func entered(_ f: wisp_input.Fields) -> Sighting {
+    let name = wisp_input.length(from: 1, to: 100)
+    return Sighting(bird: f.text("bird", name), place: f.text("place", name))
 }

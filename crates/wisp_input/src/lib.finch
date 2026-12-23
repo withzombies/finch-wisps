@@ -1,0 +1,106 @@
+// Reading what somebody sent, and checking each field while reading it. Every
+// problem is reported at once.
+//
+// ```finch,ignore
+// let read = wisp_input.readJson(body) { f in
+//     Sighting(
+//         bird: f.text("bird", wisp_input.length(from: 1, to: 100)),
+//         count: f.int("count", from: 1, to: 10_000),
+//         place: f.optional("place") { f.text("place", wisp_input.length(from: 1, to: 100)) }
+//     )
+// }
+// ```
+//
+// The closure always runs to its end. A field that is missing or wrong is noted,
+// and something harmless stands in for it, such as an empty text. If anything was
+// noted, the value is thrown away, so one with stand-ins in it never gets out.
+//
+// **So the closure must only build the value.** It runs for wrong input too, and
+// may not save or send anything.
+
+import json
+
+/// Why nothing could be made of what was sent.
+pub enum Refused: Equatable, Debug {
+    /// It is no JSON object at all.
+    case unreadable(String)
+    /// In the order in which the fields were read, and then those nobody asked for.
+    case fields([FieldError])
+}
+
+impl Display for Refused {
+    func description() -> String {
+        match self {
+            case let .unreadable(why) => why
+            case let .fields(errors) => errors.map { error in f"{error}" }.join(", ")
+        }
+    }
+}
+
+/// A form that has to be shown again.
+pub struct RefusedForm: Equatable, Debug {
+    /// What was entered, by field.
+    pub let values: [String: String]
+    pub let fields: [FieldError]
+}
+
+impl RefusedForm {
+    /// The first thing that was wrong with each field, as `html.Form` takes it.
+    pub func errors() -> [String: String] {
+        var errors: [String: String] = [:]
+        for error in self.fields {
+            if errors[error.field].isNone { errors[error.field] = error.message }
+        }
+        return errors
+    }
+}
+
+impl Display for RefusedForm {
+    func description() -> String { f"{Refused.fields(self.fields)}" }
+}
+
+/// Reads a JSON object. A field that was sent and that `build` did not ask for is
+/// an error, so that a misspelt name is noticed. `ignoringUnknownKeys` passes over
+/// those.
+pub func readJson<T>(_ body: String, ignoringUnknownKeys: Bool = false, _ build: (Fields) -> T) -> Result<T, Refused> {
+    let read: Result<Raw, JsonError> = json.decode(body)
+    match read {
+        case let .ok(.object(sent)) => {
+            let notes = Notes(isLenient: ignoringUnknownKeys)
+            let fields = Fields(source: .json(sent), notes: notes)
+            let value = build(fields)
+            fields.finish()
+            return if notes.errors.isEmpty { .ok(value) } else { .err(.fields(notes.errors)) }
+        }
+        case .ok(_) => { return .err(.unreadable("expected a JSON object")) }
+        case let .err(.duplicateKey(name)) => { return .err(.fields([FieldError(field: name, code: "repeated", message: "was sent twice")])) }
+        case .err(_) => { return .err(.unreadable("that is not valid JSON")) }
+    }
+}
+
+/// Reads the pairs of a form or of a query. All of them are text, so `"12"` is a
+/// number here, an empty text counts as not sent for everything but `text`, and a
+/// box that is not ticked is false. A field `city` of the object `address` is
+/// called `address.city`.
+///
+/// `ignoring` has the names that somebody else reads, such as `_csrf`.
+pub func readForm<T>(
+    _ pairs: [(String, String)], ignoring: [String] = [], ignoringUnknownKeys: Bool = false, _ build: (Fields) -> T
+) -> Result<T, RefusedForm> {
+    var sent: [String: [String]] = [:]
+    var values: [String: String] = [:]
+    for (name, value) in pairs {
+        if ignoring.contains(name) { continue }
+        sent[name] = (sent[name] ?? []).appending(value)
+        values[name] = value
+    }
+    let notes = Notes(isLenient: ignoringUnknownKeys)
+    let fields = Fields(source: .form(sent), notes: notes)
+    let value = build(fields)
+    fields.finish()
+    return if notes.errors.isEmpty {
+        .ok(value)
+    } else {
+        .err(RefusedForm(values: values, fields: notes.errors))
+    }
+}

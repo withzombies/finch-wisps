@@ -1,0 +1,166 @@
+// One value that was sent, and what it can be read as.
+
+import datetime
+import strings
+
+enum Sent {
+    case json(Raw)
+    // What a form has under one name, which may be nothing.
+    case form([String])
+    case missing
+    // Something around it was wrong. That was noted, and nothing in here is.
+    case unknown
+}
+
+/// One value: an entry of `Fields.list`, or a field.
+pub class Item {
+    let name: String
+    let sent: Sent
+    let notes: Notes
+}
+
+let lowest: Int = -9_223_372_036_854_775_807 - 1
+let highest: Int = 9_223_372_036_854_775_807
+let largest: Float64 = 1.7976931348623157e308
+
+impl Item {
+    pub func text() -> String { self.text { text in .ok(text) } }
+
+    pub func text(_ rule: Rule<String>) -> String {
+        self.read("", "must be text", { raw in if case let .text(text) = raw { .some(text) } else { nil } }, { text in .some(text) }, rule, takesEmpty: true)
+    }
+
+    /// A whole number. In a form also one that is written as text.
+    pub func int(from: Int = lowest, to: Int = highest) -> Int {
+        self.read(
+            from.max(0).min(to), "must be a whole number",
+            { raw in if case let .whole(number) = raw { .some(number) } else { nil } },
+            { text in strings.parseInt(text).ok() },
+            { number in if number >= from && number <= to { .ok(number) } else { .err(outside(
+                if from == lowest { nil } else { .some(f"{from}") }, if to == highest { nil } else { .some(f"{to}") }
+            )) } }
+        )
+    }
+
+    pub func number(from: Float64 = -largest, to: Float64 = largest) -> Float64 {
+        self.read(
+            (if from > 0.0 { from } else if to < 0.0 { to } else { 0.0 }), "must be a number",
+            { raw in
+                match raw {
+                    case let .real(number) => .some(number)
+                    case let .whole(number) => .some(Float64(number))
+                    case _ => nil
+                }
+            },
+            { text in strings.parseFloat64(text) },
+            // What is no number at all is neither above nor below anything.
+            { number in if number >= from && number <= to { .ok(number) } else { .err(outside(
+                if from == -largest { nil } else { .some(f"{from}") }, if to == largest { nil } else { .some(f"{to}") }
+            )) } }
+        )
+    }
+
+    /// Yes or no. In a form, a box that is not ticked is not sent, and means no.
+    pub func flag() -> Bool {
+        if case .form(_) = self.sent, self.isAbsent() { return false }
+        return self.read(
+            false, "must be true or false",
+            { raw in if case let .flag(flag) = raw { .some(flag) } else { nil } },
+            { text in
+                match text {
+                    case "on" | "true" | "1" => .some(true)
+                    case "off" | "false" | "0" => .some(false)
+                    case _ => nil
+                }
+            },
+            { flag in .ok(flag) }
+        )
+    }
+
+    /// A day, as `2026-12-31`. That is what `<input type="date">` sends.
+    pub func date() -> datetime.CivilDate {
+        self.value(standIn: datetime.CivilDate.of(year: 1970, month: 1, day: 1).ok()!, orSay: Problem.of("date", "must be a date such as 2026-12-31")) { text in
+            datetime.CivilDate.parseIso(text).ok()
+        }
+    }
+
+    /// Anything else that is written as text. If `parse` answers nil, the value "is
+    /// not one of the choices", or `orSay` says what was wrong. `standIn` never gets
+    /// out of the input.
+    pub func value<T>(standIn: T, _ parse: (String) -> T?) -> T { self.value(standIn: standIn, orSay: unknownChoice(), parse) }
+    pub func value<T>(standIn: T, orSay problem: Problem, _ parse: (String) -> T?) -> T {
+        self.read(
+            standIn, "must be text",
+            { raw in if case let .text(text) = raw { .some(text) } else { nil } },
+            { text in .some(text) },
+            { text in parse(text).map { value in .ok(value) } ?? .err(problem) }
+        )
+    }
+
+    // Whether there is nothing to read.
+    func isAbsent() -> Bool {
+        match self.sent {
+            case .missing | .json(.nothing) => true
+            case let .form(texts) => texts.allSatisfy { text in text.trimmed().isEmpty }
+            case _ => false
+        }
+    }
+
+    // `R` is what was sent, and `T` what the rule makes of it.
+    func read<R, T>(
+        _ standIn: T, _ kind: String, _ fromJson: (Raw) -> R?, _ fromText: (String) -> R?, _ rule: (R) -> Result<T, Problem>, takesEmpty: Bool = false
+    ) -> T {
+        let found: Result<R, Problem> = match self.sent {
+            case .unknown => { return standIn }
+            case .missing | .json(.nothing) => .err(missing())
+            case let .json(raw) => fromJson(raw).map { value in .ok(value) } ?? .err(Problem.of("type", kind))
+            case let .form(texts) => if texts.count > 1 {
+                .err(Problem.of("repeated", "was sent twice"))
+            } else if texts.isEmpty || (!takesEmpty && self.isAbsent()) {
+                .err(missing())
+            } else {
+                fromText(if takesEmpty { texts[0] } else { texts[0].trimmed() }).map { value in .ok(value) } ?? .err(Problem.of("type", kind))
+            }
+        }
+        let made: Result<T, Problem> = match found {
+            case let .ok(value) => rule(value)
+            case let .err(problem) => .err(problem)
+        }
+        match made {
+            case let .ok(value) => { return value }
+            case let .err(problem) => {
+                self.notes.add(self.name, problem)
+                return standIn
+            }
+        }
+    }
+
+    /// Several fields of its own. Only in JSON can a list have such entries.
+    pub func object<T>(_ build: (Fields) -> T) -> T {
+        let source: Source = match self.sent {
+            case let .json(.object(inside)) => .json(inside)
+            case .unknown => .unknown
+            case .missing | .json(.nothing) => {
+                self.notes.add(self.name, missing())
+                Source.unknown
+            }
+            case _ => {
+                self.notes.add(self.name, Problem.of("type", "must have fields of its own"))
+                Source.unknown
+            }
+        }
+        let fields = Fields(source: source, notes: self.notes, prefix: self.name + ".")
+        let value = build(fields)
+        fields.finish()
+        return value
+    }
+}
+
+func outside(_ from: String?, _ to: String?) -> Problem {
+    Problem.of("range", match (from, to) {
+        case let (.some(from), .some(to)) => f"must be from {from} to {to}"
+        case let (.some(from), nil) => f"must be at least {from}"
+        case let (nil, .some(to)) => f"must be at most {to}"
+        case _ => "is out of range"
+    })
+}

@@ -17,6 +17,7 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp_crdt`: mergeable text, usable without the framework.
 - `crates/wisp_cluster`: links between nodes that exchange what each lacks. It knows nothing about documents. Read its `README.md` before changing it.
 - `crates/wisp_mail`: writing and sending mail, usable without the framework.
+- `crates/wisp_input`: reading forms and JSON field by field, with every problem at once. `wisp` and `wisp_orm` use it, and it depends on nothing. See its `README.md`.
 - `crates/wisp_orm`: structs as rows, queries, relations and migrations, usable without the framework. See its `README.md`.
 - `crates/html`: pages as typed values, escaped unless told otherwise. It depends on nothing.
 - `crates/wisp_queue`: jobs kept in the program's database, on top of `wisp_orm`. See its `README.md`.
@@ -101,7 +102,7 @@ The core is the module `wisp`, in `crates/wisp/src` itself: errors, requests, re
 
 Requests and responses are immutable values; layers pass on modified copies.
 
-- **Errors**: handlers and middleware return `Reply`, which is `Result<http.Response, Abort>`. A domain error implements `AbortError`, after which `result.orAbort()?` works in any handler. `optional.orNotFound("bird")?` does the same for lookups. `renderAbort` turns an `Abort` into JSON or HTML and hides 5xx reasons unless told otherwise.
+- **Errors**: handlers and middleware return `Reply`, which is `Result<http.Response, Abort>`. A domain error implements `AbortError`, after which `result.orAbort()?` works in any handler. `optional.orNotFound("bird")?` does the same for lookups. `req.read` and `req.readForm` report every wrong field at once. **Their closure runs for wrong input too, with stand-ins, so it may only build the value**, never save or send. `renderAbort` turns an `Abort` into JSON or HTML and hides 5xx reasons unless told otherwise.
 - **Pipeline**: `Middleware` is a trait, and `use("name") { req, next in ... }` takes a closure instead. `Next` walks an array of `any Middleware & Send` and then calls the handler.
 - **Routing**: `Routes` is an immutable list of routes, each with its middleware and its handler. `Signpost` finds the route of a path, with the rules of the standard router: `signpost_tests.finch` compares the two on random tables. `group` scopes both prefix and middleware. `use` affects only routes registered after it.
 - **Kernel**: `Kernel.new(routes)` checks the table. `use` adds global middleware, which runs around everything, including 404 and 405 answers and opening WebSocket requests. It answers HEAD through the GET route. It implements `http.HttpHandler`, renders the final `Abort` with the request id, and `run(on:)` or `serve(server)` stop cleanly on signals.

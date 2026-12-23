@@ -1,7 +1,9 @@
 // What a client may set, without a second struct for it.
 //
 // ```finch,ignore
-// let sent = Input<Bird>.read(req.text()?).take(Bird.commonName()).take(Bird.weight())
+// let sent = Input<Bird>.read(req.text()?)
+//     .take(Bird.commonName(), wisp_input.length(from: 1, to: 100))
+//     .take(Bird.weight())
 //
 // let bird = sent.record(with: [Bird.ownerId().to(me)]).orAbort()?     // for a new row
 // let changes = sent.changes().orAbort()?                              // for `update`
@@ -9,6 +11,7 @@
 
 import json
 import sql
+import wisp_input
 
 /// A JSON object from a client, of which only the fields that were taken count.
 pub struct Input<M: Model> {
@@ -17,8 +20,9 @@ pub struct Input<M: Model> {
     let left: [String]
     let isLenient: Bool
     let changes: [Change<M>] = []
-    // The first thing that was wrong.
-    let error: JsonError? = nil
+    let problems: [wisp_input.FieldError] = []
+    // Set when nothing could be read at all.
+    let refused: wisp_input.Refused? = nil
 }
 
 impl<M: Model> Input<M> {
@@ -26,59 +30,137 @@ impl<M: Model> Input<M> {
     /// a client hears of a misspelt name. `ignoringUnknownKeys` passes over them.
     pub static func read(_ body: String, ignoringUnknownKeys: Bool = false) -> Input<M> {
         let fields: Result < [String: Given<Bool>], JsonError > = json.decode(body)
+        let input: Input<M> = Input(body: body, left: [], isLenient: ignoringUnknownKeys)
         return match fields {
-            case let .ok(fields) => Input(body: body, left: fields.keys().sorted(), isLenient: ignoringUnknownKeys)
-            case let .err(error) => Input(body: body, left: [], isLenient: ignoringUnknownKeys, error: .some(error))
+            case let .ok(fields) => input.copy(left: fields.keys().sorted())
+            case let .err(.duplicateKey(name)) => input.copy(refused: .some(.fields([problem(name, "repeated", "was sent twice")])))
+            case .err(_) => input.copy(refused: .some(.unreadable("expected a JSON object")))
         }
     }
 
     /// The client may set this column. `common_name` is the field `commonName`.
-    pub func take<C: Named>(_ column: C) -> Input<M> where C.Owner == M {
+    pub func take<C: Named>(_ column: C) -> Input<M> where C.Owner == M { self.take(column, { value in .ok(value) }) }
+
+    /// The same if `rule` agrees, and with what the rule makes of it, as in
+    /// `take(Bird.name(), wisp_input.length(from: 1, to: 100))`. Null is not shown to
+    /// the rule.
+    pub func take<C: Named>(_ column: C, _ rule: (C.Base) -> Result<C.Base, wisp_input.Problem>) -> Input<M> where C.Owner == M {
         let ref = column.base().ref
         guard let name = self.left.first(where: { name in columnName(name) == ref.name }) else { return self }
         // Read again as what this column holds, so that nothing is lost on the way.
         let fields: Result < [String: Given<C.Base>], JsonError > = json.decode(self.body)
         let sent = fields.unwrapOr([:])[name] ?? .wrong
         let rest = self.copy(left: self.left.filter { other in other != name })
-        let change: Change<M>? = match sent {
-            case let .value(value) => .some(column.base().to(value))
-            case .null if column.isOptional() => .some(Change(ref: ref, value: .ok(.nullValue)))
-            case _ => nil
+        match sent {
+            case let .value(value) => {
+                match rule(value) {
+                    case let .ok(value) => { return rest.with(column.base().to(value), name) }
+                    case let .err(found) => { return rest.blaming(name, found.code, found.message) }
+                }
+            }
+            case .null if column.isOptional() => { return rest.with(Change(ref: ref, value: .ok(.nullValue)), name) }
+            case .null => { return rest.blaming(name, "required", "is required") }
+            case .wrong => { return rest.blaming(name, "type", "has the wrong type") }
         }
-        guard let change, change.value.isOk else { return rest.copy(error: .some(self.error ?? .invalidValue(name))) }
-        return rest.copy(changes: self.changes.appending(change))
+    }
+
+    func with(_ change: Change<M>, _ name: String) -> Input<M> {
+        if change.value.isErr { return self.blaming(name, "type", "has the wrong type") }
+        return self.copy(changes: self.changes.appending(change))
+    }
+
+    func blaming(_ name: String, _ code: String, _ message: String) -> Input<M> {
+        self.copy(problems: self.problems.appending(problem(name, code, message)))
+    }
+
+    // With the fields that nobody took.
+    func allProblems() -> [wisp_input.FieldError] {
+        if self.isLenient { return self.problems }
+        return self.problems.appending(contentsOf: self.left.map { name in problem(name, "unknown", "is not a known field") })
     }
 
     /// For `Query.update`. A field that was not sent changes nothing, and null
     /// clears one that may be null.
-    pub func changes() -> Result < [Change<M>], JsonError > {
-        if let error = self.error { return .err(error) }
-        if !self.isLenient, let name = self.left.first { return .err(.unknownKey(name)) }
-        return .ok(self.changes)
+    pub func changes() -> Result < [Change<M>], wisp_input.Refused > {
+        if let refused = self.refused { return .err(refused) }
+        let problems = self.allProblems()
+        return if problems.isEmpty { .ok(self.changes) } else { .err(.fields(problems)) }
     }
 
     /// A new record. `own` is what the program decides, whatever the client says.
     /// The rest are the defaults of the struct, and a field without one is an
     /// error if it was not sent.
-    pub func record(with own: [Change<M>] = []) -> Result<M, JsonError> {
+    pub func record(with own: [Change<M>] = []) -> Result<M, wisp_input.Refused> {
+        if let refused = self.refused { return .err(refused) }
+        var problems = self.allProblems()
         var cells: [String: sql.SqlValue] = [:]
-        for change in (self.changes()?).appending(contentsOf: own) {
-            guard change.how == .set, let value = change.value.ok() else { return .err(.invalidValue(change.ref.name)) }
-            // `M` has no field that would take it.
-            if change.ref.isSecret { return .err(.unknownKey(change.ref.name)) }
+        for change in self.changes.appending(contentsOf: own) {
+            // `M` has no field that would take a secret.
+            guard change.how == .set, !change.ref.isSecret, let value = change.value.ok() else {
+                return .err(.fields([problem(change.ref.name, "invalid", "cannot be set in a new record")]))
+            }
             cells[change.ref.name] = value
         }
         let names = cells.keys()
         let row = sql.SqlRow(columns: names, values: names.map { name in cells[name] ?? .nullValue })
-        let record: Result<M, DecodeError> = M.decode(from: RowReader(row: row, places: Places(columns: names)))
-        return record.mapError { e in
-            match e {
-                case let .missingKey(name) => .missingKey(name)
-                case let .unknownKey(name) => .unknownKey(name)
-                case let .duplicateKey(name) => .duplicateKey(name)
-                case let .invalidValue(name) => .invalidValue(name)
+        let reader = PatientReader(row: RowReader(row: row, places: Places(columns: names)), blamed: Blamed(columns: problems.map { each in columnName(each.field) }))
+        // Decoding stops at the first field that is missing. So each is noted and
+        // made up in turn, until there is nothing more to complain about.
+        while true {
+            let read: Result<M, DecodeError> = M.decode(from: reader)
+            match read {
+                case let .ok(record) => { return if problems.isEmpty { .ok(record) } else { .err(.fields(problems)) } }
+                case let .err(.missingKey(name)) if !reader.blamed.columns.contains(columnName(name)) => {
+                    problems = problems.appending(problem(name, "required", "is required"))
+                    reader.blamed.columns = reader.blamed.columns.appending(columnName(name))
+                }
+                case let .err(error) => {
+                    if !problems.isEmpty { return .err(.fields(problems)) }
+                    return .err(.fields([match error {
+                        case let .missingKey(name) => problem(name, "required", "is required")
+                        case let .unknownKey(name) => problem(name, "unknown", "is not a known field")
+                        case let .duplicateKey(name) => problem(name, "repeated", "was sent twice")
+                        case .invalidValue(_) => problem(reader.blamed.failed, "type", "has the wrong type")
+                    }]))
+                }
             }
         }
+    }
+}
+
+func problem(_ field: String, _ code: String, _ message: String) -> wisp_input.FieldError {
+    wisp_input.FieldError(field: field, code: code, message: message)
+}
+
+// The columns that something is known to be wrong with.
+class Blamed {
+    var columns: [String]
+    // The last field whose value did not fit. Only one from the program can be such,
+    // since those of the client were read as what their columns hold.
+    var failed: String = ""
+}
+
+// Reads a row, and makes up the fields that were blamed already.
+struct PatientReader {
+    let row: RowReader
+    let blamed: Blamed
+}
+
+impl Decoder for PatientReader {
+    func record(_ name: String) -> Result<PatientReader, DecodeError> { .ok(self) }
+    func integer() -> Result<Int, DecodeError> { self.row.integer() }
+    func string() -> Result<String, DecodeError> { self.row.string() }
+    func optional<T: Decode>() -> Result<T?, DecodeError> { self.row.optional() }
+}
+
+impl RecordDecoder for PatientReader {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        if !self.blamed.columns.contains(columnName(name)) {
+            let read: Result<Field<T>, DecodeError> = self.row.field(name)
+            if read.isErr { self.blamed.failed = name }
+            return read
+        }
+        return FieldLister(names: FieldNames()).field(name)
     }
 }
 

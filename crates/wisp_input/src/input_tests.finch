@@ -1,0 +1,191 @@
+// What is accepted, and what is said about the rest.
+@Test import random
+
+struct Entry: Equatable, Debug {
+    let bird: String
+    let count: Int
+    let place: String?
+    let isRare: Bool
+}
+
+func entry(_ f: Fields) -> Entry {
+    Entry(
+        bird: f.text("bird", length(from: 1, to: 5)), count: f.int("count", from: 1, to: 10),
+        place: f.optional("place") { f.text("place", length(from: 1, to: 5)) }, isRare: f.flag("isRare")
+    )
+}
+
+// `bird length, count required`
+func said<T>(_ result: Result<T, Refused>) -> String {
+    match result {
+        case .ok(_) => "ok"
+        case .err(.unreadable(_)) => "unreadable"
+        case let .err(.fields(errors)) => errors.map { error in error.field + " " + error.code }.join(", ")
+    }
+}
+
+func sent(_ query: String) -> [(String, String)] {
+    if query.isEmpty { return [] }
+    return query.split(separator: "&").map { pair in
+        let parts = pair.split(separator: "=")
+        return (parts[0], if parts.count > 1 { parts[1] } else { "" })
+    }
+}
+
+func form<T>(_ query: String, _ build: (Fields) -> T) -> Result<T, Refused> {
+    readForm(sent(query), ignoring: ["_csrf"], build).mapError { refused in Refused.fields(refused.fields) }
+}
+
+@Test
+func whatIsRightIsReadAndTidied() {
+    let wren = Entry(bird: "Wren", count: 3, place: nil, isRare: true)
+    #expect(readJson(#"{"bird": " Wren ", "count": 3, "isRare": true}"#, entry) == .ok(wren))
+    #expect(readJson(#"{"bird": "Wren", "count": 3, "isRare": true, "place": null}"#, entry) == .ok(wren))
+    #expect(form("bird= Wren &count= 3 &isRare=on&place= &_csrf=x", entry) == .ok(wren))
+    #expect(form("bird=Wren&count=3&place=Bath", entry) == .ok(wren.copy(place: .some("Bath"), isRare: false)))
+}
+
+@Test(arguments: [
+    (#"{}"#, "bird required, count required, isRare required"),
+    (#"{"bird": null, "count": null, "isRare": null}"#, "bird required, count required, isRare required"),
+    (#"{"bird": 7, "count": "3", "isRare": "on", "place": []}"#, "bird type, count type, place type, isRare type"),
+    (#"{"bird": "Wrens!", "count": 11, "isRare": false, "place": " "}"#, "bird length, count range, place required"),
+    (#"{"bird": "Wren", "count": 1.5, "isRare": false}"#, "count type"),
+    (#"{"bird": "Wren", "cuont": 1, "isRare": false, "a": 1}"#, "count required, a unknown, cuont unknown"),
+    (#"{"bird": "Wren", "bird": "Owl"}"#, "bird repeated"), ("[]", "unreadable"), ("", "unreadable"), ("{", "unreadable")
+])
+func everyProblemInJsonIsReported(_ body: String, _ expected: String) {
+    #expect(said(readJson(body, entry)) == expected)
+}
+
+@Test(arguments: [
+    ("", "bird required, count required"), ("bird=&count= &isRare=maybe", "bird required, count required, isRare type"),
+    ("bird=Wren&count=x", "count type"), ("bird=Wren&bird=Owl&count=1", "bird repeated"), ("bird=Wren&count=0&x=", "count range, x unknown")
+])
+func everyProblemInAFormIsReported(_ query: String, _ expected: String) {
+    #expect(said(form(query, entry)) == expected)
+}
+
+@Test
+func aFormComesBackWithWhatWasEntered() {
+    let refused = readForm(sent("_csrf=t&bird=Wrens!&count=0"), ignoring: ["_csrf"], entry).err()
+    #expect(refused?.values == .some(["bird": "Wrens!", "count": "0"]))
+    #expect(refused?.errors() == .some(["bird": "must have at most 5 characters", "count": "must be from 1 to 10"]))
+}
+
+@Test
+func unknownFieldsMayBePassedOver() {
+    #expect(readJson(#"{"bird": "a", "count": 1, "isRare": false, "more": {"x": 1}}"#, ignoringUnknownKeys: true, entry).isOk)
+    let inside = readJson(#"{"a": {"b": "x", "c": 1}}"#, ignoringUnknownKeys: true) { f in f.object("a") { a in a.text("b") } }
+    #expect(inside == .ok("x"))
+}
+
+struct Trip: Equatable, Debug {
+    let city: String
+    let tags: [String]
+    let legs: [Int]
+}
+
+func trip(_ f: Fields) -> Trip {
+    Trip(
+        city: f.object("to") { to in to.text("city", length(from: 1, to: 9)) },
+        tags: f.list("tags", atMost: 2) { tag in tag.text(length(from: 1, to: 3)) },
+        legs: f.list("legs", atMost: 9) { leg in leg.object { leg in leg.int("km", from: 1) } }
+    )
+}
+
+@Test(arguments: [
+    (#"{"to": {"city": "Bath"}, "tags": ["a"], "legs": [{"km": 2}]}"#, "ok"),
+    (#"{"to": {"city": "", "zip": 1}, "tags": ["a", "long"], "legs": [{"km": 0}, 7, {}]}"#, "to.city required, to.zip unknown, tags.1 length, legs.0.km range, legs.1 type, legs.2.km required"),
+    // What is inside something wrong is not reported as well.
+    (#"{"to": "Bath", "tags": ["a", "b", "c"], "legs": {}}"#, "to type, tags length, legs type"), (#"{}"#, "to required, tags required, legs required")
+])
+func problemsInsideAreNamedByTheirPath(_ body: String, _ expected: String) {
+    #expect(said(readJson(body, trip)) == expected)
+}
+
+@Test
+func aFormHasListsAndObjectsToo() {
+    let read = { (f: Fields) -> (String, String?, [String]) in
+        (
+            f.object("to") { to in to.text("city") }, f.optional("from") { f.object("from") { from in from.text("city", length(from: 1, to: 9)) } },
+            f.list("tags", atMost: 2) { tag in tag.text() }
+        )
+    }
+    #expect(form("to.city=Bath&from.city= &tags=a&tags=&tags=b", read).map { trip in trip.0 == "Bath" && trip.1.isNone && trip.2 == ["a", "b"] } == .ok(true))
+    #expect(form("to.city=Bath&from.city=Rome", read).map { trip in trip.1 } == .ok(.some("Rome")))
+    #expect(said(form("to.city=Bath&to.zip=1&from.zip=1", read)) == "from.city required, from.zip unknown, to.zip unknown")
+}
+
+func stay(_ f: Fields) -> (datetime.CivilDate, datetime.CivilDate) {
+    let (from, to) = (f.date("from"), f.date("to"))
+    f.check("from", from < to, "must be before the last day", with: ["to"])
+    return (from, to)
+}
+
+@Test(arguments: [
+    ("from=2026-01-01&to=2026-01-02", "ok"), ("from=2026-01-03&to=2026-01-02", "from invalid"),
+    // The stand-in is earlier than any of these, which is nobody's mistake.
+    ("from=2026-01-03&to=2026-02-30", "to date"), ("from=2026-01-03", "to required")
+])
+func aCheckSaysNothingAboutStandIns(_ query: String, _ expected: String) {
+    #expect(said(form(query, stay)) == expected)
+}
+
+func one(_ text: String, _ rule: Rule<String>) -> Bool { readForm([("a", text)]) { f in f.text("a", rule) }.isOk }
+
+@Test
+func rulesTakeWhatTheyShould() {
+    for good in ["a@b.example", " ada+x@example.org ", "ü@example.org"] { #expect(one(good, email())) }
+    for bad in ["", "a", "@b", "a@", "a@b@c", "a b@c.d", "a@b\n.c", "a@b\u{0}"] { #expect(!one(bad, email())) }
+    for good in ["https://example.org/a?b#c", "HTTP://example.org"] { #expect(one(good, webAddress())) }
+    for bad in ["", "example.org", "javascript:alert(1)", "https://", "ftp://a.b", "//a.b", "https:a"] { #expect(!one(bad, webAddress())) }
+    let code = matching(regex.Regex.compile("a|ab").ok()!, "must be a code")
+    #expect(one("ab", code) && !one("abc", code) && !one("ab\n", code) && !one("xab", code))
+    #expect(one(" b ", both(length(from: 1, to: 1), oneOf(["a", "b"]))) && !one("c", both(length(from: 1, to: 1), oneOf(["a", "b"]))))
+    // As people count. This family is one character.
+    #expect(one("👨‍👩‍👧", length(from: 1, to: 1)))
+}
+
+@Test
+func numbersHaveBounds() {
+    let read = { (text: String) in said(form("n=" + text) { f in f.number("n", from: 0.5) }) }
+    #expect(["1", "0.5", "1e3"].allSatisfy { text in read(text) == "ok" })
+    #expect(read("0.4") == "n range" && read("nan") != "ok" && read("inf") != "ok" && read("-inf") != "ok" && read("x") == "n type")
+    #expect(readJson(#"{"n": 7}"#) { f in f.number("n") } == .ok(7.0))
+    #expect(readJson(#"{"n": 0}"#) { f in f.int("n", from: 5) }.mapError { e in f"{e}" } == .err("n must be at least 5"))
+    #expect(readJson(#"{"n": 0}"#) { f in f.int("n", to: -5) }.mapError { e in f"{e}" } == .err("n must be at most -5"))
+    #expect(said(readJson(#"{"n": 9223372036854775808}"#) { f in f.int("n") }) == "n type")
+}
+
+// The promise that everything else rests on. Every value sent is `right` or
+// something else, so if all fields hold that, nothing was wrong.
+@Test
+func aStandInNeverGetsOut() {
+    let rng = random.Xoshiro256PlusPlus.seeded(7)
+    let below = { (count: Int) in rng.int(in: 0..<count).unwrapOr(0) }
+    let values = ["\"right\"", "\"\"", "null", "7", "[]", "{}", "[\"right\"]", "{\"x\": \"right\"}", "\"wrong\""]
+    let good = ["a": values[0], "b": values[0], "c": values[6], "d": values[7]]
+    var accepted = 0
+    for _ in 0..<5000 {
+        var parts: [String] = []
+        for name in ["a", "b", "c", "d"] {
+            // Often right, or hardly any input would be.
+            let value = if below(3) > 0 { good[name] ?? "" } else { values[below(values.count)] }
+            if below(9) > 0 { parts = parts.appending(f"\"{name}\": {value}") }
+        }
+        let rule = oneOf(["right"])
+        let read = readJson("{" + parts.join(", ") + "}") { f in
+            [f.text("a", rule), f.value("b", standIn: "none") { text in if text == "right" { .some(text) } else { nil } }]
+                .appending(contentsOf: f.list("c", atMost: 3) { item in item.text(rule) })
+                .appending(f.object("d") { d in d.text("x", rule) })
+        }
+        if let found = read.ok() {
+            accepted += 1
+            #expect(found.allSatisfy { text in text == "right" } && parts.count == 4)
+        } else {
+            #expect(said(read) != "")
+        }
+    }
+    #expect(accepted > 50)
+}

@@ -1,0 +1,48 @@
+// Reading a request field by field.
+
+func bird(_ f: wisp_input.Fields) -> (String, Int) { (f.text("bird", wisp_input.length(from: 1, to: 5)), f.int("count", from: 1)) }
+
+func posted(_ body: String, type: String = "application/x-www-form-urlencoded") -> Request {
+    Request.from(http.Request.post("/").withText(body).withHeader("Content-Type", type))
+}
+
+@Test
+func jsonAnswersWithEveryProblem() {
+    let routes = Routes.new().post("/birds") { req in
+        let (name, count) = req.read(bird)?
+        return json([name: count])
+    }
+    let kernel = Kernel.new(routes).ok()!
+    let send = { (body: String) in kernel.handle(http.Request.post("/birds").withText(body)) }
+    #expect(send(#"{"bird": " Wren", "count": 2}"#).text() == .ok(#"{"Wren":2}"#))
+    let refused = send(#"{"bird": "", "count": 0, "x": 1}"#)
+    #expect(refused.status == 422 && refused.text().unwrapOr("").contains(
+        #""fields":[{"field":"bird","code":"required","message":"is required"},{"field":"count","code":"range","message":"must be at least 1"},{"field":"x","code":"unknown","message":"is not a known field"}]"#
+    ))
+    #expect(["", "[]", "{", "null"].allSatisfy { body in send(body).status == 400 })
+}
+
+@Test
+func aFormIsReadOrComesBack() {
+    #expect(posted("bird=Wren&count=2&_csrf=x&_method=put").readForm(bird).map { read in read.map { found in found.0 == "Wren" && found.1 == 2 } } == .ok(.ok(true)))
+    let refused = posted("bird=Bl%C3%A4ss%20gull&count=2")
+        .readForm(bird)
+        .ok()
+        ?.err()
+    #expect(refused?.values == .some(["bird": "Bläss gull", "count": "2"]) && refused?.errors()?.keys() == .some(["bird"]))
+    #expect(posted("").readForm(bird).ok()?.err()?.fields?.count == .some(2))
+}
+
+@Test
+func whatIsNoFormIsAnError() {
+    let status = { (req: Request) in req.readForm(bird).err().map { abort in abort.status } }
+    #expect(status(posted("--X", type: "multipart/form-data; boundary=X")) == .some(415) && status(posted("bird=%zz")) == .some(400))
+    #expect(status(posted("bird=&count=1&sneaky=1")) == .some(422))
+    #expect(status(posted("bird=a&count=1", type: "application/x-www-form-urlencoded; charset=UTF-8")) == nil)
+}
+
+@Test
+func aProgramCanBlameAField() {
+    let abort = Abort.field("name", "is taken", code: "taken")
+    #expect(abort.status == 422 && abort.fields.first == .some(FieldError(field: "name", code: "taken", message: "is taken")))
+}

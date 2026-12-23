@@ -5,6 +5,7 @@ import encoding
 import http
 import json
 import strings
+import wisp_input
 
 /// Who is making the request, as established by an authentication middleware.
 pub struct Principal: Encode, Decode, Equatable, Debug {
@@ -115,7 +116,57 @@ impl Request {
         let text = self.text()?
         if text.trimmed().isEmpty { return .err(Abort.badRequest("request body is empty")) }
         let decoded: Result<T, JsonError> = json.decode(text)
-        return decoded.mapError(abortOfDecoding)
+        return decoded.orAbort()
+    }
+
+    /// Read a JSON object field by field, and answer with a 422 that has every
+    /// problem in it.
+    ///
+    /// ```finch,ignore
+    /// let entry = req.read { f in
+    ///     NewSighting(bird: f.text("bird", wisp_input.length(from: 1, to: 100)), count: f.int("count", from: 1))
+    /// }?
+    /// ```
+    ///
+    /// The closure runs for wrong input too, so it must only build the value. See
+    /// `wisp_input`.
+    pub func read<T>(ignoringUnknownKeys: Bool = false, _ build: (wisp_input.Fields) -> T) -> Result<T, Abort> {
+        let text = self.text()?
+        if text.trimmed().isEmpty { return .err(Abort.badRequest("request body is empty")) }
+        return wisp_input.readJson(text, ignoringUnknownKeys: ignoringUnknownKeys, build).orAbort()
+    }
+
+    /// The same for the form of a page. There are two results in one another: the
+    /// outer one fails if the body is no form, or has a field that the closure does not
+    /// read. The inner one has what the page
+    /// needs to show the form again.
+    ///
+    /// ```finch,ignore
+    /// match req.readForm(newSighting)? {
+    ///     case let .ok(sighting) => { … }
+    ///     case let .err(refused) => { … html.Form.new(values: refused.values, errors: refused.errors()) … }
+    /// }
+    /// ```
+    ///
+    /// The fields `_csrf` and `_method` are passed over.
+    pub func readForm<T>(ignoringUnknownKeys: Bool = false, _ build: (wisp_input.Fields) -> T) -> Result<Result<T, wisp_input.RefusedForm>, Abort> {
+        let type = (self.header("Content-Type") ?? "").lowercased()
+        if !type.isEmpty && !type.hasPrefix("application/x-www-form-urlencoded") {
+            return .err(Abort.status(415, "expected a form of the type application/x-www-form-urlencoded"))
+        }
+        let text = self.text()?
+        let empty: [(String, String)] = []
+        let pairs = if text.isEmpty {
+            empty
+        } else {
+            encoding.decodeFormQuery(text).mapError { _ in Abort.badRequest("request body is not a valid form") }?
+        }
+        let read = wisp_input.readForm(pairs, ignoring: ["_csrf", "_method"], ignoringUnknownKeys: ignoringUnknownKeys, build)
+        // The page has no place to show this, and the visitor did nothing wrong.
+        if let refused = read.err(), let unknown = refused.fields.first(where: { error in error.code == "unknown" }) {
+            return .err(refused.abort().copy(reason: f"this form sends a field that nobody reads: {unknown.field}"))
+        }
+        return .ok(read)
     }
 
     /// Decode an `application/x-www-form-urlencoded` body.

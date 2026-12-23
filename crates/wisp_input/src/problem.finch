@@ -1,0 +1,49 @@
+// What was wrong, and where.
+
+/// What is wrong with a value. A rule answers with it.
+pub struct Problem: Equatable, Debug {
+    /// For programs, and to find a translation by.
+    pub let code: String
+    /// For people. It follows the name of the field, as in "must be a date", and
+    /// does not repeat what was sent.
+    pub let message: String
+}
+
+impl Problem {
+    pub static func of(_ code: String, _ message: String) -> Problem { Problem(code: code, message: message) }
+}
+
+/// A problem with one field. One inside others is named `address.city`, or
+/// `tags.0` in a list.
+pub struct FieldError: Encode, Decode, Equatable, Debug {
+    pub let field: String
+    pub let code: String
+    pub let message: String
+}
+
+impl Display for FieldError {
+    func description() -> String { self.field + " " + self.message }
+}
+
+/// Takes a value and answers with the one to use, or with what is wrong. What it
+/// answers is what gets saved, so tidying up is part of the rule.
+pub typealias Rule<T> = (T) -> Result<T, Problem>
+
+func missing() -> Problem { Problem.of("required", "is required") }
+
+// Shared by the fields of one input.
+class Notes {
+    let isLenient: Bool
+    var errors: [FieldError] = []
+}
+
+impl Notes {
+    func add(_ field: String, _ problem: Problem) {
+        self.errors = self.errors.appending(FieldError(field: field, code: problem.code, message: problem.message))
+    }
+
+    // Also about something inside it.
+    func has(_ field: String) -> Bool {
+        self.errors.contains(where: { error in error.field == field || error.field.hasPrefix(field + ".") })
+    }
+}

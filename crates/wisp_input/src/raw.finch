@@ -1,0 +1,28 @@
+// JSON of any shape.
+
+enum Raw: Equatable, Debug {
+    case nothing
+    case flag(Bool)
+    case whole(Int)
+    case real(Float64)
+    case text(String)
+    case list([Raw])
+    case object([String: Raw])
+}
+
+impl Decode for Raw {
+    // Only one of these fits what is there. The others fail at once, without
+    // reading what is inside.
+    static func decode<D: Decoder>(from decoder: D) -> Result<Raw, DecodeError> {
+        if let text = decoder.string().ok() { return .ok(.text(text)) }
+        if let number = decoder.integer().ok() { return .ok(.whole(number)) }
+        if let flag = decoder.boolean().ok() { return .ok(.flag(flag)) }
+        if let number = decoder.float().ok() { return .ok(.real(number)) }
+        let none: Result<Bool?, DecodeError> = decoder.optional()
+        if case .ok(nil) = none { return .ok(.nothing) }
+        let list: Result<[Raw], DecodeError> = Array<Raw>.decode(from: decoder)
+        if let list = list.ok() { return .ok(.list(list)) }
+        let fields: Result<[String: Raw], DecodeError> = Dictionary<String, Raw>.decode(from: decoder)
+        return fields.map { fields in Raw.object(fields) }
+    }
+}

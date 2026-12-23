@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 10, 12 and 13 are fixed**. 5 is as intended, 10 was added on 2026-12-22, and 11 to 13 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 10 and 12 to 15 are fixed**. 5 is as intended, 10 was added on 2026-12-22, and 11 to 15 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -17,6 +17,8 @@ Found while building this repository. Each has a small program here that shows i
 | 11 | Fixed. `wisp_mail` no longer has its own list of months |
 | 12 | Open |
 | 13 | Open |
+| 14 | Open |
+| 15 | Open. `wisp_input` works around it |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -33,6 +35,7 @@ Found while building this repository. Each has a small program here that shows i
 | 12 | Calling a method on a field whose struct has no fields does not build | Bug | `empty-struct-field.finch` |
 | 13 | SQLite answers with old column names after another connection changed the table | Bug, wrong values without an error | `sqlite-stale-columns.finch` |
 | 14 | A JSON value of the wrong type is an error that does not say where it was | Missing feature | `json-wrong-type-names-the-type.finch` |
+| 15 | A closure may be given a class, but not a struct that holds one | Bug | `closure-refuses-a-struct-with-a-class.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -240,3 +243,16 @@ Whoever sent the JSON cannot be told which field to correct. `missingKey` has a 
 **Suggested fix:** keep the path to the value, as serde does with `serde_path_to_error` and Swift does with `codingPath`. For example, `JsonError` could have a `path()` that answers `["address", "zip"]`.
 
 **Here:** `wisp` took the type for a field name and answered with `"field": "Int"`. It now says what was expected, without a field. `crates/wisp/rfcs/0003-validation.md` proposes how `wisp` should read forms and JSON.
+
+## 15. A closure may be given a class, but not a struct that holds one
+
+```finch
+func withClass(_ box: Box, _ body: (Box) -> Int) -> Int { body(box) }                        // fine
+func withStruct(_ box: Box, _ body: (Holder) -> Int) -> Int { body(Holder(box: box)) }       // E0421
+```
+
+`closure-refuses-a-struct-with-a-class.finch` shows both. The second one is refused with "cannot share value with unknown closure environment across tasks", though neither call leaves the task. The closure has the plain type `(Holder) -> Int`, without `& Send`.
+
+**Suggested fix:** treat both alike.
+
+**Here:** `Item` in `wisp_input` is a class for this reason alone. As a struct it could not be passed to the closure of `Fields.list`.

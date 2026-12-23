@@ -219,7 +219,7 @@ There is nothing to convert, and the result can be sent as JSON. `only` comes af
 ```finch,ignore
 func create<DB: sql.SqlExecutor>(_ db: DB, _ me: Int, _ req: wisp.Request) -> wisp.Reply {
     let bird = wisp_orm.Input<Bird>.read(req.text()?)
-        .take(Bird.name())
+        .take(Bird.name(), wisp_input.length(from: 1, to: 100))
         .take(Bird.weight())
         .record(with: [Bird.ownerId().to(me)]).orAbort()?
     return wisp.json(bird.insert(db).orAbort()?, status: 201)
@@ -227,7 +227,7 @@ func create<DB: sql.SqlExecutor>(_ db: DB, _ me: Int, _ req: wisp.Request) -> wi
 
 func patch<DB: sql.SqlExecutor>(_ db: DB, _ me: Int, _ id: Int, _ req: wisp.Request) -> wisp.Reply {
     let changes = wisp_orm.Input<Bird>.read(req.text()?)
-        .take(Bird.name())
+        .take(Bird.name(), wisp_input.length(from: 1, to: 100))
         .take(Bird.weight())
         .changes().orAbort()?
     let mine = Bird.query().keyed(id).filter(Bird.ownerId().equals(me))
@@ -240,9 +240,10 @@ func patch<DB: sql.SqlExecutor>(_ db: DB, _ me: Int, _ id: Int, _ req: wisp.Requ
 - The column `common_name` is the field `commonName`. A field that was sent and not taken is an error with its name, as in `json.decode`. `read(body, ignoringUnknownKeys: true)` passes over it.
 - Null clears an `OptionalColumn`, and is an error for a `Column`. A field that was not sent changes nothing.
 - `record` fills the rest with the defaults of the struct. What the program gives in `with` counts more than what the client sent.
-- Only types are checked. Rules such as a greatest length are yours, on the finished record.
+- A rule is any function from the value to a `Result` with the value to save or a `wisp_input.Problem`. [`wisp_input`](../wisp_input/README.md) has the usual ones. It does not see a null.
+- Every problem is reported at once, as a `wisp_input.Refused`.
 
-`wisp` answers these errors with 422 and the field's name.
+`wisp` answers them with 422 and all the fields.
 
 ## Secret columns
 

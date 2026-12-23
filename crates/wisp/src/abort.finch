@@ -5,12 +5,11 @@
 import http
 import json
 import sql
+import wisp_input
 
-/// One problem with one input field, as reported by a 422 response.
-pub struct FieldError: Encode, Decode, Equatable, Debug {
-    pub let field: String
-    pub let message: String
-}
+/// One problem with one input field, as reported by a 422 response. `code` is for
+/// programs, and `message` for people.
+pub typealias FieldError = wisp_input.FieldError
 
 /// An HTTP failure with a status, a reason for the client and optional field details.
 pub struct Abort: Equatable, Debug {
@@ -53,6 +52,12 @@ impl Abort {
         Abort(status: 422, reason: "validation failed", fields: fields)
     }
 
+    /// A 422 about one field that only the program can judge, such as a name that is
+    /// taken: `if !isNew { return .err(wisp.Abort.field("name", "is taken")) }`.
+    pub static func field(_ name: String, _ message: String, code: String = "invalid") -> Abort {
+        Abort.unprocessable([FieldError(field: name, code: code, message: message)])
+    }
+
     pub static func tooManyRequests(retryAfterSeconds: Int) -> Abort {
         Abort(
             status: 429,
@@ -89,33 +94,41 @@ impl AbortError for Abort {
     func abort() -> Abort { self }
 }
 
-/// `invalidValue` is taken to hold the name of a field, as in the errors of
-/// `wisp_orm.Input`. In those of `json.decode` it holds the expected type, so
-/// `Request.json` uses `abortOfDecoding` instead.
+/// `json.decode` does not say where a value of the wrong type was, only what was
+/// expected there. Naming that as the field would send people looking for a field
+/// called "Int".
 impl AbortError for JsonError {
     func abort() -> Abort {
         match self {
-            case let .missingKey(key) => Abort.unprocessable([FieldError(field: key, message: "is required")])
-            case let .unknownKey(key) => Abort.unprocessable([FieldError(field: key, message: "is not a known field")])
-            case let .duplicateKey(key) => Abort.unprocessable([FieldError(field: key, message: "appears twice")])
-            case let .invalidValue(key) => Abort.unprocessable([FieldError(field: key, message: "has the wrong type")])
+            case let .missingKey(key) => Abort.field(key, "is required", code: "required")
+            case let .unknownKey(key) => Abort.field(key, "is not a known field", code: "unknown")
+            case let .duplicateKey(key) => Abort.field(key, "was sent twice", code: "repeated")
+            case let .invalidValue(expected) => {
+                let kinds = ["Int": "a whole number", "Float64": "a number", "String": "text", "Bool": "true or false", "Array": "a list"]
+                Abort.status(422, if let kind = kinds[expected] {
+                    f"a value in the request body has the wrong type, expected {kind}"
+                } else {
+                    f"a value in the request body is not valid: {expected}"
+                })
+            }
             case .invalidSyntax(_) => Abort.badRequest("request body is not valid JSON")
             case .ambiguousNull => Abort.internal("ambiguous null while encoding JSON")
         }
     }
 }
 
-// `json.decode` does not say where a value of the wrong type was, only what was
-// expected there. Naming that as the field would send people looking for a field
-// called "Int".
-func abortOfDecoding(_ error: JsonError) -> Abort {
-    guard case let .invalidValue(expected) = error else { return error.abort() }
-    let kinds = ["Int": "a whole number", "Float64": "a number", "String": "text", "Bool": "true or false", "Array": "a list"]
-    return Abort.status(422, if let kind = kinds[expected] {
-        f"a value in the request body has the wrong type, expected {kind}"
-    } else {
-        f"a value in the request body is not valid: {expected}"
-    })
+/// Of `wisp_input`, and of `wisp_orm.Input`.
+impl AbortError for wisp_input.Refused {
+    func abort() -> Abort {
+        match self {
+            case let .unreadable(why) => Abort.badRequest(why)
+            case let .fields(errors) => Abort.unprocessable(errors)
+        }
+    }
+}
+
+impl AbortError for wisp_input.RefusedForm {
+    func abort() -> Abort { Abort.unprocessable(self.fields) }
 }
 
 impl AbortError for http.HttpError {
@@ -218,7 +231,7 @@ pub func escapeHtml(_ text: String) -> String {
 func jsonErrorsBecomeFieldErrors() {
     let abort = JsonError.missingKey("name").abort()
     #expect(abort.status == 422)
-    #expect(abort.fields == [FieldError(field: "name", message: "is required")])
+    #expect(abort.fields == [FieldError(field: "name", code: "required", message: "is required")])
 }
 
 struct Nest: Decode {

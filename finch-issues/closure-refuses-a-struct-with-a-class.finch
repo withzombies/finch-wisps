@@ -1,0 +1,21 @@
+// A closure passed as a parameter may be given a class, but not a struct that
+// holds one. Neither call leaves the task. The second one is refused (E0421).
+
+class Box {
+    var n: Int = 0
+}
+
+struct Holder {
+    let box: Box
+}
+
+func withClass(_ box: Box, _ body: (Box) -> Int) -> Int { body(box) }
+
+func withStruct(_ box: Box, _ body: (Holder) -> Int) -> Int { body(Holder(box: box)) }
+
+func main() {
+    let box = Box(n: 7)
+    precondition(withClass(box) { box in box.n } == 7)
+    precondition(withStruct(box) { holder in holder.box.n } == 7)
+    print("fine")
+}

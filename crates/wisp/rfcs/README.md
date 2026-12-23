@@ -6,7 +6,7 @@ Proposals for what `wisp` lacks next to Rails, Django, Laravel and Vapor. The fo
 | --- | --- | --- |
 | [0001 Sessions in a database](0001-sessions-in-a-database.md) | Implemented | `wisp`: a small change to a trait, and a new crate `wisp_sessions` |
 | [0002 File uploads](0002-uploads.md) | Proposed | **The standard library** for reading a body in pieces and taking multipart apart. `wisp` for the route, a new crate `wisp_files` for keeping files |
-| [0003 Reading and checking input](0003-validation.md) | Proposed, step 1 is done | A new crate `wisp_input`. The standard library should say where in the JSON an error was |
+| [0003 Reading and checking input](0003-validation.md) | Implemented, except paths in JSON errors | A new crate `wisp_input`. The standard library should say where in the JSON an error was |
 | [0004 A cache](0004-cache.md) | Proposed | **The standard library**, as `sync.Cache`. `wisp` needs nothing |
 
 ## What makes something belong in the standard library
@@ -28,6 +28,6 @@ Proposals for what `wisp` lacks next to Rails, Django, Laravel and Vapor. The fo
 ## Order
 
 1. **Sessions.** *Done.*
-2. **Reading input.** It waits for nobody either. Paths in JSON errors can come later.
+2. **Reading input.** *Done.* Paths in JSON errors wait for the standard library.
 3. **Uploads.** The part in the standard library comes first, so ask for that early.
 4. **The cache.** Useful, and the least urgent: a query by key takes less than 0.2 ms.

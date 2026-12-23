@@ -31,10 +31,10 @@ func row(_ sighting: Sighting) -> html.Html {
 }
 
 func store<DB: sql.SqlExecutor>(_ db: DB, _ sessions: auth.Sessions, _ req: wisp.Request) -> wisp.Reply {
-    let entered = req.form()?
-    let problems = problems(entered)
-    if !problems.isEmpty { return list(db, req, html.Form.new(values: entered, errors: problems), status: 422) }
-    let sighting = Sighting(bird: (entered["bird"] ?? "").trimmed(), place: (entered["place"] ?? "").trimmed())
+    let sighting = match req.readForm(entered)? {
+        case let .ok(sighting) => sighting
+        case let .err(refused) => { return list(db, req, html.Form.new(values: refused.values, errors: refused.errors()), status: 422) }
+    }
     // Both are saved, or neither.
     sql.withTransaction(db) { tx in
         let saved = sighting.insert(tx)?

@@ -1,3 +1,6 @@
 [package]
 name = "wisp_orm"
 version = "0.1.0"
+
+[dependencies]
+wisp_input = { path = "../wisp_input" }
