@@ -91,11 +91,11 @@ pub func escapeHtml(_ text: String) -> String {
 
 let monthNames = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
 
-// "Mon, 21 Dec 2026 16:48:04 +0000"
+// "Mon, 21 Dec 2026 16:48:04 +0000". Finch cannot write this form itself yet,
+// see 11 in finch-issues/README.md.
 func mailDate(_ at: datetime.Instant) -> String {
-    let seconds = at.toEpochSeconds().max(0)
-    let time = seconds % 86_400
-    guard let day = datetime.CivilDate.fromDaysSinceEpoch(seconds / 86_400).ok() else { return "" }
-    let month = monthNames.split(separator: " ").get(day.month - 1) ?? "Jan"
-    return f"{day.weekday().shortName()}, {day.day:02} {month} {day.year:04} {time / 3600:02}:{time / 60 % 60:02}:{time % 60:02} +0000"
+    guard let utc = at.checkedInZone(datetime.TimeZone.utc()).ok() else { return "" }
+    let (date, time) = (utc.civil.date, utc.civil.time)
+    let month = monthNames.split(separator: " ")[date.month - 1]
+    return f"{date.weekday().shortName()}, {date.day:02} {month} {date.year:04} {time.hour:02}:{time.minute:02}:{time.second:02} +0000"
 }

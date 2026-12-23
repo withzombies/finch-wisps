@@ -1,0 +1,24 @@
+// Writes the date of a mail header, "Wed, 23 Dec 2026 04:28:04 +0000", and of an
+// HTTP header, "Wed, 23 Dec 2026 04:28:04 GMT". A program has to bring the names
+// of the months and put the parts together, since `datetime` has neither.
+//   finchc run finch-issues/mail-dates.finch
+
+import datetime
+
+let months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
+
+func headerDate(_ at: datetime.Instant, _ zone: String) -> String {
+    let utc = at.inZone(datetime.TimeZone.utc()).civil
+    let (date, time) = (utc.date, utc.time)
+    let month = months.split(separator: " ")[date.month - 1]
+    return f"{date.weekday().shortName()}, {date.day:02} {month} {date.year:04} {time.hour:02}:{time.minute:02}:{time.second:02} {zone}"
+}
+
+func main() {
+    let at = datetime.Instant.fromEpochSeconds(1_798_000_084)
+    print("there is:   " + at.toRfc3339())
+    print("for mail:   " + headerDate(at, "+0000"))
+    print("for HTTP:   " + headerDate(at, "GMT"))
+    // Neither form can be read back either.
+    print(f"read back:  {datetime.Instant.parseRfc3339(headerDate(at, "GMT")).isOk}")
+}

@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and 10 are fixed**. 5 is as intended, and 10 was added on 2026-12-22. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 10 and 11 are fixed**. 5 is as intended, 10 was added on 2026-12-22 and 11 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -14,6 +14,7 @@ Found while building this repository. Each has a small program here that shows i
 | 8 | Fixed for servers on the same machine. Elsewhere TLS is still needed |
 | 9 | Fixed |
 | 10 | Open |
+| 11 | Open |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -26,6 +27,7 @@ Found while building this repository. Each has a small program here that shows i
 | 7 | MySQL text columns arrive as bytes | Bug | `mysql-text-is-bytes.finch` |
 | 8 | MySQL logins need TLS until the server knows the password | Missing feature | steps below |
 | 10 | A query result cannot be read row by row | Missing feature | `streaming-queries.finch` |
+| 11 | Months have no names, and dates of mail and HTTP headers cannot be written or read | Missing feature | `mail-dates.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -172,3 +174,19 @@ The manifest that encloses `b` is one folder above it. Finch seems to look only 
 `query` collects every row on all three databases. One million rows from a SQLite file of 111 MB take 819 MB of memory. `streaming-queries.md` says what we need.
 
 **Here:** `each` of `wisp_orm` reads in batches by key.
+
+## 11. Months have no names, and dates of mail and HTTP headers cannot be written or read
+
+`Weekday` has `shortName()`, but a month is only a number, so every program that writes a date for people brings its own list. `Instant` writes and reads RFC 3339 and nothing else. Two other forms are fixed by standards and always in English:
+
+- Mail, RFC 5322: `Wed, 23 Dec 2026 04:28:04 +0000`
+- HTTP, RFC 9110: `Wed, 23 Dec 2026 04:28:04 GMT`, for `Date`, `Last-Modified`, `Expires` and `If-Modified-Since`
+
+What would do, with names that are only a proposal:
+
+- `Month` as an enum like `Weekday`, with `shortName()` and `name()`, and `date.monthOfYear()` to get it. `Weekday` lacks the long `name()` as well.
+- `instant.toRfc5322()` and `instant.toHttpDate()`, with `parseRfc5322` and `parseHttpDate`. A server has to read what a browser sends in `If-Modified-Since`, and should ignore a date it cannot read, so parsing answers with a `Result`.
+
+A general pattern such as `format("EEE, dd MMM yyyy")` is not needed for this, and names in other languages are another matter.
+
+**Here:** `mailDate` in `crates/wisp_mail/src/message.finch` has its own list of months.
