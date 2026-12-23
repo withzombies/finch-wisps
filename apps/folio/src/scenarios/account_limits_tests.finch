@@ -101,6 +101,8 @@ func openDocumentsCloseWithTheSessions() {
         }
         // Both changes have spoiled the first link.
         #expect(site.stranger().post("/api/password/reset", form(["token": token, "password": "adas password"])).status == 410)
+        // The news of the change is a letter too, and could arrive after the next.
+        #expect(site.letter(to: "ada@example.com", count: 3).contains("password was changed"))
         let next = resetToken(site, "ada@example.com", letters: 4)
         let peer = seat(site, "ada", in: document)
         #expect(peer.isSome)
