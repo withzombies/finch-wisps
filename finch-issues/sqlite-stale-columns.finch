@@ -1,0 +1,29 @@
+// Another connection changes a table. The next `SELECT *` here has the right
+// values, under the names of the columns as they were before.
+
+import fs
+import sql
+import sqlite
+import tempfile
+
+func look(_ path: String) -> Result<Void, sql.SqlError> {
+    let one = sqlite.open(path)?
+    let two = sqlite.open(path)?
+    _ = one.execBatch("CREATE TABLE t (id INTEGER, old TEXT, name TEXT); INSERT INTO t VALUES (1, 'old', 'Wren')")?
+    _ = two.query("SELECT count(*) FROM t", params: [])?
+    _ = one.execBatch("ALTER TABLE t DROP COLUMN old")?
+    for _ in 0..<2 {
+        let found = two.query("SELECT * FROM t", params: [])?
+        print(f"{found.columns.map { column in column.name }!r} {found.rows[0].values!r}")
+        print(f"name: {found.rows[0].get("name")!r}")
+    }
+    return .ok(())
+}
+
+func main() {
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        print(f"{look(folder.path() + "/t.sqlite")!r}")
+        return .ok(())
+    }
+    precondition(done.isOk)
+}

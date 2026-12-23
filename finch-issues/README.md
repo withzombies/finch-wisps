@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 10, 11 and 12 are fixed**. 5 is as intended, 10 was added on 2026-12-22, and 11 and 12 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and 10 to 13 are fixed**. 5 is as intended, 10 was added on 2026-12-22, and 11 to 13 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -16,6 +16,7 @@ Found while building this repository. Each has a small program here that shows i
 | 10 | Open |
 | 11 | Open |
 | 12 | Open |
+| 13 | Open |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -30,6 +31,7 @@ Found while building this repository. Each has a small program here that shows i
 | 10 | A query result cannot be read row by row | Missing feature | `streaming-queries.finch` |
 | 11 | Months have no names, and dates of mail and HTTP headers cannot be written or read | Missing feature | `mail-dates.finch` |
 | 12 | Calling a method on a field whose struct has no fields does not build | Bug | `empty-struct-field.finch` |
+| 13 | SQLite answers with old column names after another connection changed the table | Bug, wrong values without an error | `sqlite-stale-columns.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -206,3 +208,19 @@ error: code generation failed: invalid MIR in `go$Crew$d746`: no place for Field
 **Suggested fix:** the generated code should allow a struct without fields in that place.
 
 **Here:** nothing depends on it. It came up while trying the examples of a README.
+
+## 13. SQLite answers with old column names after another connection changed the table
+
+One connection drops the column `old` of `t`. The first `SELECT *` of another one then answers:
+
+```text
+["id", "old", "name"] [SqlValue.int(1), SqlValue.text("Wren"), SqlValue.nullValue]
+name: ok(SqlValue.nullValue)
+["id", "name"] [SqlValue.int(1), SqlValue.text("Wren")]
+```
+
+The values are right, but stand under the names from before, and `get("name")` is null without an error. The second time everything is right. In a pool, this can happen to any connection after a migration. `sqlite_rt.rs` asks for the number and names of the columns before the first `sqlite3_step`, and that call prepares the statement again when the table has changed.
+
+**Suggested fix:** ask for the number and names of the columns after the first `sqlite3_step`.
+
+**Here:** `wisp_orm` names every column that it reads, so it is not affected. `Sql<Row>` is, if its text has a `*`.
