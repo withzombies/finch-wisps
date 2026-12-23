@@ -64,7 +64,7 @@ impl Message {
             "From: " + self.from.rendered(),
             "To: " + self.to.map { each in each.rendered() }.join(",\r\n "),
             "Subject: " + headerText(oneLine(self.subject, maxScalars: 300)),
-            "Date: " + mailDate(stamp.at),
+            "Date: " + stamp.at.checkedRfc5322().unwrapOr(""),
             f"Message-ID: <{stamp.id}@{self.from.domain()}>",
             "MIME-Version: 1.0",
         ]
@@ -87,15 +87,4 @@ pub func escapeHtml(_ text: String) -> String {
         .replacing(">", with: "&gt;")
         .replacing("\"", with: "&quot;")
         .replacing("'", with: "&#39;")
-}
-
-let monthNames = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
-
-// "Mon, 21 Dec 2026 16:48:04 +0000". Finch cannot write this form itself yet,
-// see 11 in finch-issues/README.md.
-func mailDate(_ at: datetime.Instant) -> String {
-    guard let utc = at.checkedInZone(datetime.TimeZone.utc()).ok() else { return "" }
-    let (date, time) = (utc.civil.date, utc.civil.time)
-    let month = monthNames.split(separator: " ")[date.month - 1]
-    return f"{date.weekday().shortName()}, {date.day:02} {month} {date.year:04} {time.hour:02}:{time.minute:02}:{time.second:02} +0000"
 }

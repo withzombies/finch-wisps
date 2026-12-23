@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and 10 to 13 are fixed**. 5 is as intended, 10 was added on 2026-12-22, and 11 to 13 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 10, 12 and 13 are fixed**. 5 is as intended, 10 was added on 2026-12-22, and 11 to 13 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -14,7 +14,7 @@ Found while building this repository. Each has a small program here that shows i
 | 8 | Fixed for servers on the same machine. Elsewhere TLS is still needed |
 | 9 | Fixed |
 | 10 | Open |
-| 11 | Open |
+| 11 | Fixed. `wisp_mail` no longer has its own list of months |
 | 12 | Open |
 | 13 | Open |
 
@@ -193,7 +193,7 @@ What would do, with names that are only a proposal:
 
 A general pattern such as `format("EEE, dd MMM yyyy")` is not needed for this, and names in other languages are another matter.
 
-**Here:** `mailDate` in `crates/wisp_mail/src/message.finch` has its own list of months.
+**Fixed** in finch-lang `c09f71a7`, with `toRfc5322`, `toHttpDate` and a way to read each.
 
 ## 12. Calling a method on a field whose struct has no fields does not build
 

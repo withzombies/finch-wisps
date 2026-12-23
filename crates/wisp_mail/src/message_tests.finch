@@ -82,7 +82,6 @@ func plainHeadersStayReadable() {
     #expect(decodedWords(headerText(odd)) == odd)
     let long = "word ".repeating(40).trimmed()
     #expect(headerText(long).replacing("\r\n ", with: " ") == long && headerText(long).contains("\r\n "))
-    #expect(mailDate(datetime.Instant.fromEpochSeconds(1_798_000_084)) == "Wed, 23 Dec 2026 04:28:04 +0000")
 }
 
 @Test
