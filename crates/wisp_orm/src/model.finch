@@ -36,8 +36,9 @@ pub trait Model: Encode & Decode {
         Query<Self>.all().keyed(key).first(db)
     }
 
-    /// Save a new row, and answer with it and the key it was given.
-    func insert<DB: sql.SqlExecutor>(_ db: DB) -> Result<Self, sql.SqlError> { insertOne(db, self) }
+    /// Save a new row, and answer with it and the key it was given. `own` can set
+    /// columns that the record has no field for.
+    func insert<DB: sql.SqlExecutor>(_ db: DB, with own: [Change<Self>] = []) -> Result<Self, sql.SqlError> { insertOne(db, self, own) }
 
     /// Write every column of the row with this key. It is an error if there is
     /// none, since someone may have deleted it. To change one column, or to add
@@ -49,15 +50,23 @@ pub trait Model: Encode & Decode {
     ///
     /// Give such an index a name beside the columns:
     /// `static func byName() -> Key<Bird, String> { Key.of(Bird.name()) }`
-    func upsert<DB: sql.SqlExecutor, K>(_ db: DB, conflict: Key<Self, K>) -> Result<Void, sql.SqlError> {
-        upsertOne(db, self, conflict.refs.map { ref in ref.name })
+    func upsert<DB: sql.SqlExecutor, K>(_ db: DB, conflict: Key<Self, K>, with own: [Change<Self>] = []) -> Result<Void, sql.SqlError> {
+        upsertOne(db, self, own, Clash.on(conflict, nil)).map { _ in () }
+    }
+
+    /// The same, but the row that is there stays if it wins, as in
+    /// `keep: Winner.greatest(Fact.stamp()).and(Fact.node())`. It also stays if both are
+    /// equal in that. Answers with whether this record was saved. All of it is one
+    /// statement, so it does not matter in which order several arrive.
+    func upsert<DB: sql.SqlExecutor, K>(_ db: DB, conflict: Key<Self, K>, with own: [Change<Self>] = [], keep: Winner<Self>) -> Result<Bool, sql.SqlError> {
+        upsertOne(db, self, own, Clash.on(conflict, .some(keep)))
     }
 
     /// Save a new row unless there is one with the same values in `conflict`,
     /// which need a unique index. Answers with whether it was saved. Unlike a
     /// failed `insert`, this does not end a transaction on PostgreSQL.
-    func insertUnlessTaken<DB: sql.SqlExecutor, K>(_ db: DB, conflict: Key<Self, K>) -> Result<Bool, sql.SqlError> {
-        insertNew(db, self, conflict.refs.map { ref in ref.name })
+    func insertUnlessTaken<DB: sql.SqlExecutor, K>(_ db: DB, conflict: Key<Self, K>, with own: [Change<Self>] = []) -> Result<Bool, sql.SqlError> {
+        insertNew(db, self, own, conflict.refs.map { ref in ref.name })
     }
 
     /// Whether there was a row to delete.
@@ -98,10 +107,15 @@ pub func insertAll<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M]) -> R
             blank = blank.appending(sent)
         }
     }
-    return .ok((insertRows(db, M.table(), keyed)?) + (insertRows(db, M.table(), blank)?))
+    return .ok((insertRows(db, M.table(), keyed, plainly)?) + (insertRows(db, M.table(), blank, plainly)?))
 }
 
-func insertRows<DB: sql.SqlExecutor>(_ db: DB, _ table: String, _ rows: [[Cell]]) -> Result<Int, sql.SqlError> {
+func plainly(_ statement: Statement, _ columns: [String]) {}
+
+// `finish` writes what comes after the values, which had these columns.
+func insertRows<DB: sql.SqlExecutor>(
+    _ db: DB, _ table: String, _ rows: [[Cell]], _ finish: (Statement, [String]) -> Void
+) -> Result<Int, sql.SqlError> {
     var total = 0
     var from = 0
     while from < rows.count {
@@ -112,6 +126,7 @@ func insertRows<DB: sql.SqlExecutor>(_ db: DB, _ table: String, _ rows: [[Cell]]
         while to < rows.count && to - from < limit && rows[to].map({ cell in cell.column }) == columns { to += 1 }
         let statement = Statement.over(db.dialect())
         writeInsert(statement, table, rows.slice(from..<to))
+        finish(statement, columns)
         total += (statement.execute(db)?).rowsAffected
         from = to
     }
@@ -141,14 +156,14 @@ func writeInsert(_ statement: Statement, _ table: String, _ rows: [[Cell]]) {
     }
 }
 
-func insertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M) -> Result<M, sql.SqlError> {
-    let row = cells(record)?
+func insertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ own: [Change<M>]) -> Result<M, sql.SqlError> {
+    let row = adding(own, to: cells(record)?)?
     let sent = withoutBlankKey(row, M.key())
     let statement = Statement.over(db.dialect())
     writeInsert(statement, M.table(), [sent])
     if sent.count == row.count {
         _ = statement.execute(db)?
-        return .ok(record)
+        return if own.isEmpty { .ok(record) } else { readCells(row) }
     }
     let name = M.key().refs[0].name
     let key: sql.SqlValue = if db.dialect() == .postgres {
@@ -160,8 +175,11 @@ func insertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M) -> Result<M
         guard let id = (statement.execute(db)?).lastInsertId else { return .err(.columnNotFound(M.table() + "." + name)) }
             .int(id)
     }
-    let saved = row.map { cell in if cell.column == name { cell.copy(value: key) } else { cell } }
-    return read(sql.SqlRow(columns: saved.map { cell in cell.column }, values: saved.map { cell in cell.value }))
+    return readCells(row.map { cell in if cell.column == name { cell.copy(value: key) } else { cell } })
+}
+
+func readCells<T: Decode>(_ row: [Cell]) -> Result<T, sql.SqlError> {
+    read(sql.SqlRow(columns: row.map { cell in cell.column }, values: row.map { cell in cell.value }))
 }
 
 func saveOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M) -> Result<Void, sql.SqlError> {
@@ -177,116 +195,5 @@ func saveOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M) -> Result<Voi
 }
 
 func changesTo<M: Model>(_ row: [Cell]) -> [Change<M>] {
-    row.map { cell in Change(ref: Ref(name: cell.column), value: .ok(cell.value), adds: false) }
-}
-
-func insertNew<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict: [String]) -> Result<Bool, sql.SqlError> {
-    let row = withoutBlankKey(cells(record)?, M.key())
-    checkConflict(M.table(), row, conflict)?
-    let statement = Statement.over(db.dialect())
-    writeInsert(statement, M.table(), [row])
-    if statement.dialect != .mysql {
-        statement.add(" ON CONFLICT (")
-            .names(conflict)
-            .add(") DO NOTHING")
-        return statement.execute(db).map { outcome in outcome.rowsAffected > 0 }
-    }
-    // INSERT IGNORE would hide every other mistake too. An error does not end a
-    // transaction on MySQL, so see what it was about.
-    match statement.execute(db) {
-        case .ok(_) => { return .ok(true) }
-        case let .err(.constraint(why)) => {
-            return if holder(M.query(), row, conflict).exists(db)? {
-                .ok(false)
-            } else {
-                .err(.constraint(why))
-            }
-        }
-        case let .err(error) => { return .err(error) }
-    }
-}
-
-// The row with the same values in `conflict`. A unique index takes any number of
-// rows without a value, so such a row is never the same as another.
-func holder<M: Model>(_ query: Query<M>, _ row: [Cell], _ conflict: [String]) -> Query<M> {
-    var query = query
-    for cell in row.filter({ cell in conflict.contains(cell.column) }) {
-        query = query.narrowed(if cell.value.isNull() {
-            .either([])
-        } else {
-            .compare(Ref(name: cell.column), .equals, cell.value)
-        })
-    }
-    return query
-}
-
-func checkConflict(_ table: String, _ row: [Cell], _ conflict: [String]) -> Result<Void, sql.SqlError> {
-    for column in conflict {
-        if !row.contains(where: { cell in cell.column == column }) { return .err(.columnNotFound(table + "." + column)) }
-    }
-    return .ok(())
-}
-
-func upsertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ conflict: [String]) -> Result<Void, sql.SqlError> {
-    let row = withoutBlankKey(cells(record)?, M.key())
-    checkConflict(M.table(), row, conflict)?
-    let statement = Statement.over(db.dialect())
-    writeInsert(statement, M.table(), [row])
-    // The key of the row that is there stays what it was.
-    let key = keyNames<M>()
-    let changed = row.map { cell in cell.column }.filter { column in !conflict.contains(column) && !key.contains(column) }
-    if statement.dialect == .mysql {
-        if row.contains(where: { cell in cell.value.isNull() && conflict.contains(cell.column) }) {
-            // Never the same as another row, so whatever is in the way is an error.
-            return statement.execute(db).map { _ in () }
-        }
-        writeGuardedUpdate(statement, conflict, changed)
-        // Two is a row that became different. One is a new row, one that was
-        // like this already, or one that another index brought up.
-        if (statement.execute(db)?).rowsAffected > 1 { return .ok(()) }
-        let same = holder(M.query(), row, conflict)
-        let changes: [Change<M>] = changesTo(row.filter { cell in changed.contains(cell.column) })
-        // If two rows are in the way, this fails and says which index it was.
-        if (same.update(db, changes)?) > 0 || (same.exists(db)?) { return .ok(()) }
-        return .err(.constraint(f"another row of {M.table()} has a value that must be unique, and not in {conflict.join(", ")}"))
-    } else {
-        statement.add(" ON CONFLICT (").names(conflict).add(if changed.isEmpty {
-            ") DO NOTHING"
-        } else {
-            ") DO UPDATE SET "
-        })
-        for (index, column) in changed.enumerated() {
-            statement.add(if index > 0 { ", " } else { "" })
-                .name(column)
-                .add(" = excluded.")
-                .name(column)
-        }
-    }
-    _ = statement.execute(db)?
-    return .ok(())
-}
-
-// MySQL does this for a clash on any unique index, and cannot be told which one
-// was meant. So each column keeps its value unless the row is the right one.
-func writeGuardedUpdate(_ statement: Statement, _ conflict: [String], _ changed: [String]) {
-    statement.add(" ON DUPLICATE KEY UPDATE ")
-    // Something has to be set, so set what is equal anyway.
-    if changed.isEmpty { statement.name(conflict[0]).add(" = ").name(conflict[0]) }
-    for (index, column) in changed.enumerated() {
-        statement.add(if index > 0 { ", " } else { "" })
-            .name(column)
-            .add(" = IF(")
-        for (place, same) in conflict.enumerated() {
-            statement.add(if place > 0 { " AND " } else { "" })
-                .name(same)
-                .add(" = VALUES(")
-                .name(same)
-                .add(")")
-        }
-        statement.add(", VALUES(")
-            .name(column)
-            .add("), ")
-            .name(column)
-            .add(")")
-    }
+    row.map { cell in Change(ref: Ref(name: cell.column), value: .ok(cell.value)) }
 }

@@ -113,16 +113,8 @@ impl<M: Model> Query<M> {
             .name(self.plan.table)
             .add(" SET ")
         for (index, change) in changes.enumerated() {
-            shape.check(change.ref)?
             if index > 0 { statement.add(", ") }
-            statement.name(change.ref.name).add(" = ")
-            if change.adds { statement.name(change.ref.name).add(" + ") }
-            let value = change.value?
-            // SQLite takes a record for 0, and would lose the number that is there.
-            if change.adds, case let .text(text) = value, text.hasPrefix("{") {
-                return .err(.typeMismatch(shape.table + "." + change.ref.name, "a number to add, and not JSON"))
-            }
-            statement.value(value)
+            change.write(to: statement, shape)?
         }
         self.plan.writeFilters(to: statement, shape)?
         return statement.execute(db).map { outcome in outcome.rowsAffected }

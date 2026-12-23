@@ -1,0 +1,236 @@
+// Saving a row that may be there already.
+
+import sql
+
+/// Which of two rows stays, in the order of these columns: the first one decides,
+/// and the next only if both are equal in it. `Winner.greatest(Fact.stamp())`,
+/// or `Winner.greatest(Fact.stamp()).and(Fact.node())`.
+///
+/// It takes no `OptionalColumn`: a comparison with null is never true, so a row
+/// without a value could never be replaced.
+pub struct Winner<M>: Equatable, Debug {
+    let refs: [Ref]
+    let isGreatest: Bool
+}
+
+impl<M> Winner<M> {
+    pub static func greatest<V: Encode & Decode>(_ column: Column<M, V>) -> Winner<M> { Winner(refs: [column.ref], isGreatest: true) }
+    pub static func least<V: Encode & Decode>(_ column: Column<M, V>) -> Winner<M> { Winner(refs: [column.ref], isGreatest: false) }
+
+    /// Compared where the columns before it are equal.
+    pub func and<V: Encode & Decode>(_ column: Column<M, V>) -> Winner<M> { self.copy(refs: self.refs.appending(column.ref)) }
+}
+
+/// Save many records as `upsert` does, 500 in a statement. If several have the same
+/// values in `conflict`, they are saved one after another, in this order.
+///
+/// Wrap it in `sql.withTransaction` if all or none should be saved.
+pub func upsertAll<M: Model, DB: sql.SqlExecutor, K>(_ db: DB, _ records: [M], conflict: Key<M, K>) -> Result<Void, sql.SqlError> {
+    upsertMany(db, records, Clash.on(conflict, nil))
+}
+
+/// The same, but a row that is there stays if it wins. See `upsert`.
+pub func upsertAll<M: Model, DB: sql.SqlExecutor, K>(_ db: DB, _ records: [M], conflict: Key<M, K>, keep: Winner<M>) -> Result<Void, sql.SqlError> {
+    upsertMany(db, records, Clash.on(conflict, .some(keep)))
+}
+
+func insertNew<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ own: [Change<M>], _ conflict: [String]) -> Result<Bool, sql.SqlError> {
+    let row = withoutBlankKey(adding(own, to: cells(record)?)?, M.key())
+    checkConflict(M.table(), row, conflict)?
+    let statement = Statement.over(db.dialect())
+    writeInsert(statement, M.table(), [row])
+    if statement.dialect != .mysql {
+        statement.add(" ON CONFLICT (")
+            .names(conflict)
+            .add(") DO NOTHING")
+        return statement.execute(db).map { outcome in outcome.rowsAffected > 0 }
+    }
+    // INSERT IGNORE would hide every other mistake too. An error does not end a
+    // transaction on MySQL, so see what it was about.
+    match statement.execute(db) {
+        case .ok(_) => { return .ok(true) }
+        case let .err(.constraint(why)) => {
+            return if holder(M.query(), row, conflict).exists(db)? {
+                .ok(false)
+            } else {
+                .err(.constraint(why))
+            }
+        }
+        case let .err(error) => { return .err(error) }
+    }
+}
+
+// The row with the same values in `conflict`. A unique index takes any number of
+// rows without a value, so such a row is never the same as another.
+func holder<M: Model>(_ query: Query<M>, _ row: [Cell], _ conflict: [String]) -> Query<M> {
+    var query = query
+    for cell in row.filter({ cell in conflict.contains(cell.column) }) {
+        query = query.narrowed(if cell.value.isNull() {
+            .either([])
+        } else {
+            .compare(Ref(name: cell.column), .equals, cell.value)
+        })
+    }
+    return query
+}
+
+func checkConflict(_ table: String, _ row: [Cell], _ conflict: [String]) -> Result<Void, sql.SqlError> {
+    for column in conflict {
+        if !row.contains(where: { cell in cell.column == column }) { return .err(.columnNotFound(table + "." + column)) }
+    }
+    return .ok(())
+}
+
+// What to do about a row that is there.
+struct Clash<M: Model> {
+    let table: String
+    let conflict: [String]
+    // Of the row that is there, these stay what they were.
+    let key: [String]
+    let winner: Winner<M>?
+}
+
+impl<M: Model> Clash<M> {
+    static func on<K>(_ conflict: Key<M, K>, _ winner: Winner<M>?) -> Clash<M> {
+        Clash(table: M.table(), conflict: conflict.refs.map { ref in ref.name }, key: keyNames<M>(), winner: winner)
+    }
+}
+
+// MySQL answers with this as the last id if the row that was there won. No table
+// has that many rows.
+let oldRowWon = 4_611_686_018_427_387_904
+
+impl<M: Model> Clash<M> {
+    func check(_ row: [Cell]) -> Result<Void, sql.SqlError> {
+        checkConflict(self.table, row, self.conflict)?
+        guard let winner = self.winner else { return .ok(()) }
+        // The kinds of its columns too.
+        let shape = Shape.of<M>()?
+        for ref in winner.refs { shape.check(ref)? }
+        return checkConflict(self.table, row, winner.refs.map { ref in ref.name })
+    }
+
+    // Comes after the values of an INSERT.
+    func write(_ statement: Statement, _ columns: [String]) {
+        let compared: [String] = if let winner = self.winner {
+            winner.refs.map { ref in ref.name }
+        } else {
+            []
+        }
+        let changed = columns.filter { column in !self.conflict.contains(column) && !self.key.contains(column) }
+        if statement.dialect == .mysql {
+            // It sets one column after another, and a later one sees what the earlier
+            // ones became. So those that decide come last, and the first of them at
+            // the very end.
+            let last = compared.reversed().filter { column in changed.contains(column) }
+            self.writeForMySql(statement, changed.filter { column in !compared.contains(column) }.appending(contentsOf: last))
+            return
+        }
+        statement.add(" ON CONFLICT (").names(self.conflict)
+        if changed.isEmpty {
+            statement.add(") DO NOTHING")
+            return
+        }
+        statement.add(") DO UPDATE SET ")
+        for (index, column) in changed.enumerated() {
+            statement.add(if index > 0 { ", " } else { "" })
+                .name(column)
+                .add(" = excluded.")
+                .name(column)
+        }
+        if compared.isEmpty { return }
+        statement.add(" WHERE ")
+        self.writeWins(statement, { column in "excluded." + column }, { column in statement.dialect.quoteIdentifier(self.table) + "." + column })
+    }
+
+    // Whether the new row wins.
+    func writeWins(_ statement: Statement, _ new: (String) -> String, _ old: (String) -> String) {
+        guard let winner = self.winner else { return }
+        let names = winner.refs.map { ref in statement.dialect.quoteIdentifier(ref.name) }
+        statement.add("(" + names.map { name in new(name) }.join(", ") + ")")
+            .add(if winner.isGreatest { " > " } else { " < " })
+            .add("(" + names.map { name in old(name) }.join(", ") + ")")
+    }
+
+    // MySQL does this for a clash on any unique index, and cannot be told which one
+    // was meant. The first column is set to itself, and on the way there EXP fails
+    // if it is another row, which undoes the statement. Without a column in it, EXP
+    // could be worked out before the rows are looked at.
+    func writeForMySql(_ statement: Statement, _ changed: [String]) {
+        let name = statement.dialect.quoteIdentifier(self.conflict[0])
+        let same = self.conflict.map { column in statement.dialect.quoteIdentifier(column) }
+            .map { column in f"{column} = VALUES({column})" }
+        statement.add(f" ON DUPLICATE KEY UPDATE {name} = IF(" + same.join(" AND ") + ", ")
+        if self.winner.isSome {
+            statement.add("IF(")
+            self.writeWinsForMySql(statement)
+            statement.add(f", {name}, IF(LAST_INSERT_ID({oldRowWon}) = 0, {name}, {name}))")
+        } else {
+            statement.add(name)
+        }
+        statement.add(f", IF(EXP(710 + ({name} IS NULL)) > 0, {name}, {name}))")
+        for column in changed {
+            let column = statement.dialect.quoteIdentifier(column)
+            statement.add(f", {column} = ")
+            if self.winner.isNone {
+                statement.add(f"VALUES({column})")
+            } else {
+                statement.add("IF(")
+                self.writeWinsForMySql(statement)
+                statement.add(f", VALUES({column}), {column})")
+            }
+        }
+    }
+
+    func writeWinsForMySql(_ statement: Statement) {
+        self.writeWins(statement, { column in f"VALUES({column})" }, { column in column })
+    }
+
+    func explain(_ error: sql.SqlError) -> sql.SqlError {
+        let text = f"{error}"
+        if !text.contains("out of range") || !text.contains("exp(") { return error }
+        return .constraint(f"another row of {self.table} has a value that must be unique, and not in {self.conflict.join(", ")}")
+    }
+}
+
+// Whether the record was saved.
+func upsertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ own: [Change<M>], _ clash: Clash<M>) -> Result<Bool, sql.SqlError> {
+    let row = withoutBlankKey(adding(own, to: cells(record)?)?, M.key())
+    clash.check(row)?
+    let statement = Statement.over(db.dialect())
+    writeInsert(statement, M.table(), [row])
+    clash.write(statement, row.map { cell in cell.column })
+    let outcome = statement.execute(db).mapError { e in clash.explain(e) }?
+    if statement.dialect == .mysql { return .ok(outcome.lastInsertId != .some(oldRowWon)) }
+    return .ok(outcome.rowsAffected > 0)
+}
+
+func upsertMany<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M], _ clash: Clash<M>) -> Result<Void, sql.SqlError> {
+    let labels = Labels()
+    // PostgreSQL refuses two rows with the same key in one statement. So the second
+    // of each goes in the second round, and so on. Rows with and without a key of
+    // their own have different columns, and are kept apart too.
+    var times: [String: Int] = [:]
+    var rounds: [Int: [[Cell]]] = [:]
+    for record in records {
+        labels.next = 0
+        let full = cells(record, labels)?
+        let row = withoutBlankKey(full, M.key())
+        if rounds.isEmpty { clash.check(row)? }
+        checkConflict(clash.table, row, clash.conflict)?
+        let held = row.filter { cell in clash.conflict.contains(cell.column) }
+        var time = 0
+        // A row without a value there is never the same as another.
+        if !held.contains(where: { cell in cell.value.isNull() }) {
+            let same = held.map { cell in cell.value.description() }.join("\u{0}")
+            time = times[same] ?? 0
+            times[same] = time + 1
+        }
+        let round = 2 * time + (if row.count == full.count { 0 } else { 1 })
+        rounds[round] = (rounds[round] ?? []).appending(row)
+    }
+    for round in rounds.keys().sorted() {
+        _ = insertRows(db, M.table(), rounds[round] ?? [], { statement, columns in clash.write(statement, columns) }).mapError { e in clash.explain(e) }?
+    }
+    return .ok(())
+}

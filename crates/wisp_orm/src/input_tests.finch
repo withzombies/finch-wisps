@@ -1,0 +1,61 @@
+func sent(_ body: String) -> Input<Bird> { Input<Bird>.read(body).take(Bird.commonName()).take(Bird.weight()).take(Bird.plumage()) }
+
+@Test
+func aNewRecordTakesWhatAClientMaySet() {
+    let bird = sent(#"{"commonName": "Wren", "weight": 9, "plumage": {"case": "banded", "data": {"_0": 3}}}"#).record(with: [Bird.isWild().to(false)])
+    #expect(bird == .ok(Bird(commonName: "Wren", isWild: false, weight: .some(9.0), plumage: .banded(3))))
+    // The program has the last word, and defaults fill the rest.
+    #expect(sent(#"{"commonName": "Wren"}"#).record(with: [Bird.commonName().to("Owl")]) == .ok(Bird(commonName: "Owl")))
+}
+
+@Test(arguments: [
+    (#"{"commonName": "Wren", "id": 7}"#, JsonError.unknownKey("id")), (#"{"weight": 1}"#, JsonError.missingKey("commonName")),
+    (#"{"commonName": 7}"#, JsonError.invalidValue("commonName")), (#"{"commonName": null}"#, JsonError.invalidValue("commonName")),
+    (#"{"commonName": "a", "weight": "x"}"#, JsonError.invalidValue("weight")), (#"{"commonName": "a", "commonName": "b"}"#, JsonError.duplicateKey("commonName"))
+])
+func whatIsWrongIsNamed(_ body: String, _ error: JsonError) {
+    #expect(sent(body).record() == .err(error))
+}
+
+@Test
+func notJsonIsAnError() {
+    for body in ["", "[]", "{", "7"] { #expect(sent(body).record().isErr && sent(body).changes().isErr) }
+}
+
+// Null clears a column and is not the same as saying nothing.
+@Test
+func aPartialUpdateTouchesOnlyWhatWasSent() {
+    aviary { db in
+        let wren = Bird.query().filter(Bird.commonName().equals("Wren"))
+        #expect(sent("{}").changes() == .ok([]))
+        #expect((wren.update(db, sent(#"{"plumage": {"case": "banded", "data": {"_0": 1}}}"#).changes().unwrapOr([]))?) == 1)
+        #expect((wren.first(db)?)?.weight == .some(9.0))
+        #expect((wren.update(db, sent(#"{"weight": null}"#).changes().unwrapOr([]))?) == 1)
+        let after = wren.first(db)?
+        #expect(after?.weight == nil && after?.plumage == .some(.banded(1)))
+        return .ok(())
+    }
+}
+
+@Test
+func unknownFieldsMayBePassedOver() {
+    let input = Input<Bird>.read(#"{"commonName": "Wren", "id": 7}"#, ignoringUnknownKeys: true)
+        .take(Bird.commonName())
+    #expect(input.record() == .ok(Bird(commonName: "Wren")))
+}
+
+// Read as its own type, and not by way of another kind of number.
+@Test
+func nothingIsLostOnTheWay() {
+    let large = Input<Person>.read(#"{"id": 9007199254740993, "name": "\u00e9\"\\"}"#)
+        .take(Person.id())
+        .take(Person.name())
+        .record()
+    #expect(large == .ok(Person(id: 9_007_199_254_740_993, name: "\u{e9}\"\\")))
+    #expect(Input<Person>.read(#"{"id": 1.5, "name": "a"}"#).take(Person.id()).take(Person.name()).record() == .err(.invalidValue("id")))
+}
+
+@Test
+func aNewRecordCannotBeAddedTo() {
+    #expect(Input<Person>.read(#"{"name": "a"}"#).take(Person.name()).record(with: [Person.id().plus(1)]) == .err(.invalidValue("id")))
+}

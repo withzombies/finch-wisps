@@ -1,0 +1,100 @@
+// What a client may set, without a second struct for it.
+//
+// ```finch,ignore
+// let sent = Input<Bird>.read(req.text()?).take(Bird.commonName()).take(Bird.weight())
+//
+// let bird = sent.record(with: [Bird.ownerId().to(me)]).orAbort()?     // for a new row
+// let changes = sent.changes().orAbort()?                              // for `update`
+// ```
+
+import json
+import sql
+
+/// A JSON object from a client, of which only the fields that were taken count.
+pub struct Input<M: Model> {
+    let body: String
+    // The names in the body that nobody has taken yet.
+    let left: [String]
+    let isLenient: Bool
+    let changes: [Change<M>] = []
+    // The first thing that was wrong.
+    let error: JsonError? = nil
+}
+
+impl<M: Model> Input<M> {
+    /// A field that is sent and not taken is an error, as in `json.decode`, so that
+    /// a client hears of a misspelt name. `ignoringUnknownKeys` passes over them.
+    pub static func read(_ body: String, ignoringUnknownKeys: Bool = false) -> Input<M> {
+        let fields: Result < [String: Given<Bool>], JsonError > = json.decode(body)
+        return match fields {
+            case let .ok(fields) => Input(body: body, left: fields.keys().sorted(), isLenient: ignoringUnknownKeys)
+            case let .err(error) => Input(body: body, left: [], isLenient: ignoringUnknownKeys, error: .some(error))
+        }
+    }
+
+    /// The client may set this column. `common_name` is the field `commonName`.
+    pub func take<C: Named>(_ column: C) -> Input<M> where C.Owner == M {
+        let ref = column.base().ref
+        guard let name = self.left.first(where: { name in columnName(name) == ref.name }) else { return self }
+        // Read again as what this column holds, so that nothing is lost on the way.
+        let fields: Result < [String: Given<C.Base>], JsonError > = json.decode(self.body)
+        let sent = fields.unwrapOr([:])[name] ?? .wrong
+        let rest = self.copy(left: self.left.filter { other in other != name })
+        let change: Change<M>? = match sent {
+            case let .value(value) => .some(column.base().to(value))
+            case .null if column.isOptional() => .some(Change(ref: ref, value: .ok(.nullValue)))
+            case _ => nil
+        }
+        guard let change, change.value.isOk else { return rest.copy(error: .some(self.error ?? .invalidValue(name))) }
+        return rest.copy(changes: self.changes.appending(change))
+    }
+
+    /// For `Query.update`. A field that was not sent changes nothing, and null
+    /// clears one that may be null.
+    pub func changes() -> Result < [Change<M>], JsonError > {
+        if let error = self.error { return .err(error) }
+        if !self.isLenient, let name = self.left.first { return .err(.unknownKey(name)) }
+        return .ok(self.changes)
+    }
+
+    /// A new record. `own` is what the program decides, whatever the client says.
+    /// The rest are the defaults of the struct, and a field without one is an
+    /// error if it was not sent.
+    pub func record(with own: [Change<M>] = []) -> Result<M, JsonError> {
+        var cells: [String: sql.SqlValue] = [:]
+        for change in (self.changes()?).appending(contentsOf: own) {
+            guard change.how == .set, let value = change.value.ok() else { return .err(.invalidValue(change.ref.name)) }
+            // `M` has no field that would take it.
+            if change.ref.isSecret { return .err(.unknownKey(change.ref.name)) }
+            cells[change.ref.name] = value
+        }
+        let names = cells.keys()
+        let row = sql.SqlRow(columns: names, values: names.map { name in cells[name] ?? .nullValue })
+        let record: Result<M, DecodeError> = M.decode(from: RowReader(row: row, places: Places(columns: names)))
+        return record.mapError { e in
+            match e {
+                case let .missingKey(name) => .missingKey(name)
+                case let .unknownKey(name) => .unknownKey(name)
+                case let .duplicateKey(name) => .duplicateKey(name)
+                case let .invalidValue(name) => .invalidValue(name)
+            }
+        }
+    }
+}
+
+// One field, if it can be read as a `V`.
+enum Given<V: Decode> {
+    case value(V)
+    case null
+    case wrong
+}
+
+impl<V: Decode> Decode for Given<V> {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Given<V>, DecodeError> {
+        let value: Result<V, DecodeError> = V.decode(from: decoder)
+        if let value = value.ok() { return .ok(.value(value)) }
+        let none: Result<Bool?, DecodeError> = decoder.optional()
+        if case .ok(nil) = none { return .ok(.null) }
+        return .ok(.wrong)
+    }
+}

@@ -1,0 +1,80 @@
+// What `update` sets, and what `insert` and `upsert` add to a record.
+
+import mem
+import sql
+
+/// What to change in the rows of a query. Made by the methods of a column, such as
+/// `to`, `plus` and `raised`.
+pub struct Change<M>: Equatable {
+    let ref: Ref
+    let value: Result<sql.SqlValue, sql.SqlError>
+    let how: How = .set
+}
+
+enum How: Equatable, Debug {
+    case set
+    case add
+    case raise
+    case lower
+    case raw(String, [sql.SqlValue])
+}
+
+impl<M> Debug for Change<M> {
+    func debugDescription() -> String {
+        let value = if self.ref.isSecret { mem.redactedText } else { f"{self.value!r}" }
+        return f"Change({self.ref.name}, {self.how!r}, {value})"
+    }
+}
+
+impl<M> Change<M> {
+    func write(to statement: Statement, _ shape: Shape) -> Result<Void, sql.SqlError> {
+        shape.check(self.ref)?
+        let name = self.ref.name
+        let value = self.value?
+        statement.name(name).add(" = ")
+        match self.how {
+            case .set => { statement.value(value) }
+            case .add => {
+                // SQLite takes a record for 0, and would lose the number that is there.
+                if case let .text(text) = value, text.hasPrefix("{") {
+                    return .err(.typeMismatch(shape.table + "." + name, "a number to add, and not JSON"))
+                }
+                statement.name(name).add(" + ").value(value)
+            }
+            case .raise => { self.choose(statement, " >= ", value) }
+            case .lower => { self.choose(statement, " <= ", value) }
+            case let .raw(text, values) => {
+                statement.add(text)
+                statement.params = statement.params.appending(contentsOf: values)
+            }
+        }
+        return .ok(())
+    }
+
+    // SQLite calls the function MAX, and the others GREATEST. Null is not greater
+    // than anything, so it gives way.
+    func choose(_ statement: Statement, _ comparison: String, _ value: sql.SqlValue) {
+        statement.add("CASE WHEN ")
+            .name(self.ref.name)
+            .add(comparison)
+            .value(value)
+            .add(" THEN ")
+            .name(self.ref.name)
+            .add(" ELSE ")
+            .value(value)
+            .add(" END")
+    }
+}
+
+// A record's cells, with these added or in place of its own.
+func adding<M: Model>(_ own: [Change<M>], to row: [Cell]) -> Result<[Cell], sql.SqlError> {
+    if own.isEmpty { return .ok(row) }
+    let shape = Shape.of<M>()?
+    var row = row
+    for change in own {
+        shape.check(change.ref)?
+        if change.how != .set { return .err(.syntax(f"a new row has no {change.ref.name} yet to change, so use to(...)")) }
+        row = row.filter { cell in cell.column != change.ref.name }.appending(Cell(column: change.ref.name, value: change.value?))
+    }
+    return .ok(row)
+}

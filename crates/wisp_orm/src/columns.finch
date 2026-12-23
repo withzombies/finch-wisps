@@ -30,6 +30,8 @@ struct Ref: Equatable, Debug {
     let name: String
     /// What `kindOf` says of its type, or "" if nobody knows.
     let kind: String = ""
+    /// A column that the model has no field for, so its name cannot be checked.
+    let isSecret: Bool = false
 }
 
 impl<M, V: Encode & Decode> Column<M, V> {
@@ -40,7 +42,7 @@ impl<M, V: Encode & Decode> Column<M, V> {
     /// one are left out, as SQL does.
     pub func differs(_ value: V) -> Filter<M> { compare(self.ref, .differs, value) }
 
-    pub func to(_ value: V) -> Change<M> { Change(ref: self.ref, value: cellOf(value), adds: false) }
+    pub func to(_ value: V) -> Change<M> { Change(ref: self.ref, value: cellOf(value)) }
 }
 
 impl<M, V: Encode & Decode> OptionalColumn<M, V> {
@@ -52,7 +54,7 @@ impl<M, V: Encode & Decode> OptionalColumn<M, V> {
     /// Rows with another value or none.
     pub func differs(_ value: V) -> Filter<M> { .neither([compare(self.ref, .equals, value)]) }
 
-    pub func to(_ value: V?) -> Change<M> { Change(ref: self.ref, value: cellOf(value), adds: false) }
+    pub func to(_ value: V?) -> Change<M> { Change(ref: self.ref, value: cellOf(value)) }
 }
 
 /// What both kinds of column can do. None of these comparisons finds a row
@@ -63,6 +65,9 @@ pub trait Named {
 
     /// This column, as if every row had a value.
     func base() -> Column<Self.Owner, Self.Base>
+
+    /// Whether it is one that may be null.
+    func isOptional() -> Bool { false }
 
     func equals(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .equals, value) }
     func below(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .less, value) }
@@ -88,6 +93,17 @@ pub trait Named {
         .test(Test(condition: .within(self.base().ref, selection.picked)))
     }
 
+    /// Set it to this unless what is there is greater. A row without a value gets
+    /// this one. With `lowered`, the lesser one stays.
+    func raised(to value: Self.Base) -> Change<Self.Owner> { Change(ref: self.base().ref, value: cellOf(value), how: .raise) }
+    func lowered(to value: Self.Base) -> Change<Self.Owner> { Change(ref: self.base().ref, value: cellOf(value), how: .lower) }
+
+    /// Set it to what this SQL gives, with `?` for each value, as in
+    /// `Bird.name().sql("UPPER(name)")`. Never put anything from a client in the text.
+    func sql(_ text: String, _ values: [sql.SqlValue] = []) -> Change<Self.Owner> {
+        Change(ref: self.base().ref, value: .ok(.nullValue), how: .raw(text, values))
+    }
+
     func ascending() -> Order<Self.Owner> { Order(ref: self.base().ref) }
     func descending() -> Order<Self.Owner> { Order(ref: self.base().ref, isDescending: true) }
 }
@@ -98,6 +114,7 @@ impl<M, V: Encode & Decode> Named for Column<M, V> {
 
 impl<M, V: Encode & Decode> Named for OptionalColumn<M, V> {
     func base() -> Column<M, V> { Column(ref: self.ref) }
+    func isOptional() -> Bool { true }
 }
 
 /// Text to search in. `%` and `_` in it mean themselves. Whether capitals matter
@@ -141,7 +158,7 @@ pub trait Counted {
     /// Add to a number where it is, so that others can do so at the same time. A
     /// row without a value stays without.
     func plus(_ amount: Self.Base) -> Change<Self.Owner> {
-        Change(ref: self.base().ref, value: cellOf(amount), adds: true)
+        Change(ref: self.base().ref, value: cellOf(amount), how: .add)
     }
 }
 
@@ -156,13 +173,6 @@ impl<M, V: Amount> Counted for OptionalColumn<M, V> {
 pub struct Order<M>: Equatable, Debug {
     let ref: Ref
     let isDescending: Bool = false
-}
-
-/// What to change in the rows of a query. Made by `to` and `plus` of a column.
-pub struct Change<M>: Equatable, Debug {
-    let ref: Ref
-    let value: Result<sql.SqlValue, sql.SqlError>
-    let adds: Bool
 }
 
 func compare<M, V: Encode>(_ ref: Ref, _ comparison: Comparison, _ value: V) -> Filter<M> {
@@ -193,6 +203,7 @@ impl Shape {
     // nothing without saying why. It also compares text with a number. Numbers of
     // two sorts do compare, and adding up a Boolean column counts its rows.
     func check(_ ref: Ref) -> Result<Void, sql.SqlError> {
+        if ref.isSecret { return .ok(()) }
         if !self.columns.contains(ref.name) { return .err(.columnNotFound(self.table + "." + ref.name)) }
         let kind = self.kinds[ref.name] ?? ""
         if (ref.kind == "text") != (kind == "text") && !ref.kind.isEmpty && !kind.isEmpty {

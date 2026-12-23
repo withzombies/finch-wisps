@@ -1,0 +1,349 @@
+// Rows that may be there already, counts and indexes, on every database. How to
+// start PostgreSQL and MySQL is at the top of `databases.finch`.
+
+import fs
+import mysql
+import postgres
+import process
+import sql
+import sqlite
+import strings
+import tasks
+import tempfile
+import wisp_orm
+
+/// What is known, and from when and where. The newest wins.
+struct Fact: Encode, Decode, Equatable, Debug {
+    let kind: String
+    let name: String
+    let value: String
+    let stamp: Int
+    let node: String
+}
+
+impl Fact {
+    static func kind() -> wisp_orm.Column<Fact, String> { wisp_orm.Column.named("kind") }
+    static func name() -> wisp_orm.Column<Fact, String> { wisp_orm.Column.named("name") }
+    static func value() -> wisp_orm.Column<Fact, String> { wisp_orm.Column.named("value") }
+    static func stamp() -> wisp_orm.Column<Fact, Int> { wisp_orm.Column.named("stamp") }
+    static func node() -> wisp_orm.Column<Fact, String> { wisp_orm.Column.named("node") }
+    static func newest() -> wisp_orm.Winner<Fact> { wisp_orm.Winner.greatest(Fact.stamp()).and(Fact.node()) }
+    static func oldest() -> wisp_orm.Winner<Fact> { wisp_orm.Winner.least(Fact.stamp()).and(Fact.node()) }
+}
+
+impl wisp_orm.Model for Fact {
+    static func table() -> String { "wisp_facts" }
+    static func key() -> wisp_orm.Key<Fact, (String, String)> { wisp_orm.Key.of(Fact.kind(), Fact.name()) }
+}
+
+/// Has a number of its own, and is unique in two more ways.
+struct Tag: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let code: String?
+    let label: String
+    let uses: Int = 0
+    let best: Int? = nil
+}
+
+impl Tag {
+    static func id() -> wisp_orm.Column<Tag, Int> { wisp_orm.Column.named("id") }
+    static func label() -> wisp_orm.Column<Tag, String> { wisp_orm.Column.named("label") }
+    static func uses() -> wisp_orm.Column<Tag, Int> { wisp_orm.Column.named("uses") }
+    static func best() -> wisp_orm.OptionalColumn<Tag, Int> { wisp_orm.OptionalColumn.named("best") }
+    static func byCode() -> wisp_orm.Key<Tag, String> { wisp_orm.Key.of(wisp_orm.OptionalColumn<Tag, String>.named("code")) }
+    static func byLabel() -> wisp_orm.Key<Tag, String> { wisp_orm.Key.of(Tag.label()) }
+}
+
+impl wisp_orm.Model for Tag {
+    static func table() -> String { "wisp_tags" }
+    static func key() -> wisp_orm.Key<Tag, Int> { wisp_orm.Key.generated(Tag.id()) }
+}
+
+struct Use: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let tagId: Int?
+    let place: String = ""
+}
+
+impl Use {
+    static func id() -> wisp_orm.Column<Use, Int> { wisp_orm.Column.named("id") }
+    static func tagId() -> wisp_orm.OptionalColumn<Use, Int> { wisp_orm.OptionalColumn.named("tag_id") }
+    static func place() -> wisp_orm.Column<Use, String> { wisp_orm.Column.named("place") }
+}
+
+impl wisp_orm.Model for Use {
+    static func table() -> String { "wisp_uses" }
+    static func key() -> wisp_orm.Key<Use, Int> { wisp_orm.Key.generated(Use.id()) }
+}
+
+func uses() -> wisp_orm.HasMany<Tag, Use> { wisp_orm.HasMany<Tag, Use>.by(Use.tagId()) }
+func pairs() -> wisp_orm.ManyToMany<Tag, Use> { wisp_orm.ManyToMany<Tag, Use>.through("wisp_tag_uses", "tag_id", "use_id") }
+
+func column(_ name: String, _ kind: wisp_orm.Kind) -> wisp_orm.NewColumn { wisp_orm.NewColumn.of(name, kind) }
+
+func migrator() -> wisp_orm.Migrator {
+    let facts = wisp_orm.Table.new("wisp_facts")
+        .column("kind", .string(40))
+        .column("name", .string(40))
+        .column("value", .text)
+        .column("stamp", .integer)
+        .column("node", .string(40))
+        .key(["kind", "name"])
+    let tags = wisp_orm.Table.new("wisp_tags")
+        .id()
+        .column(column("code", .string(40)).optional())
+        .column("label", .string(40))
+        .column("uses", .integer)
+        .column(column("best", .integer).optional())
+        .unique(["code"])
+        .unique(["label"])
+    let used = wisp_orm.Table.new("wisp_uses")
+        .id()
+        .column(column("tag_id", .integer).optional().references("wisp_tags", onDelete: .cascade))
+        .column("place", .string(40))
+    let pairs = wisp_orm.Table.new("wisp_tag_uses")
+        .column("tag_id", .integer)
+        .column("use_id", .integer)
+        .key(["tag_id", "use_id"])
+    return wisp_orm.Migrator.new([wisp_orm.Migration.new("saving", [.create(facts), .create(tags), .create(used), .create(pairs)])])
+}
+
+func fact(_ stamp: Int, _ node: String, _ value: String) -> Fact { Fact(kind: "k", name: "n", value: value, stamp: stamp, node: node) }
+
+func value<DB: sql.SqlExecutor>(_ db: DB) -> Result<String, sql.SqlError> { Fact.find(db, ("k", "n")).map { found in found?.value ?? "" } }
+
+// The row that is there is (5, b).
+func keeping<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let meter = wisp_orm.Meter<DB>.over(db)
+    var sent = 0
+    for (stamp, node, isNewer, isOlder) in [
+        (4, "z", false, true), (5, "a", false, true), (5, "b", false, false), (5, "c", true, false), (6, "a", true, false)
+    ] {
+        for (winner, wins) in [(Fact.newest(), isNewer), (Fact.oldest(), isOlder)] {
+            for isMany in [false, true] {
+                _ = Fact.query().everyRow().delete(db)?
+                #expect(fact(5, "b", "old").upsert(meter, conflict: Fact.key(), keep: winner)?)
+                if isMany {
+                    wisp_orm.upsertAll(meter, [fact(stamp, node, "new")], conflict: Fact.key(), keep: winner)?
+                } else {
+                    #expect((fact(stamp, node, "new").upsert(meter, conflict: Fact.key(), keep: winner)?) == wins)
+                }
+                sent += 2
+                #expect((Fact.find(db, ("k", "n"))?) == .some(if wins {
+                    fact(stamp, node, "new")
+                } else {
+                    fact(5, "b", "old")
+                }))
+            }
+        }
+    }
+    #expect(meter.count() == sent)
+    return .ok(())
+}
+
+// Whatever order they arrive in, the newest is there in the end, and each server
+// that said "saved" had something newer than the one before.
+func racing<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    _ = Fact.query().everyRow().delete(db)?
+    let saved = Atomic(0)
+    let failed = Atomic(0)
+    withScope { scope in
+        for writer in 0..<4 {
+            scope.spawn {
+                for n in 0..<250 {
+                    let stamp = (n * 97 + writer * 31) % 250
+                    let done = patiently { fact(stamp, f"{writer}", f"{stamp}/{writer}").upsert(db, conflict: Fact.key(), keep: Fact.newest()) }
+                    if done == .ok(true) { _ = saved.add(1) }
+                    if done.isErr { _ = failed.add(1) }
+                }
+            }
+        }
+    }
+    #expect(failed.read() == 0 && saved.read() >= 1 && saved.read() < 1000)
+    #expect((value(db)?) == "249/3")
+    return .ok(())
+}
+
+// SQLite answers that it is locked instead of waiting.
+func patiently<T>(_ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+    for _ in 0..<500 {
+        let result = body()
+        guard case let .err(error) = result, f"{error}".contains("locked") else { return result }
+        tasks.sleep(milliseconds: 5)
+    }
+    return body()
+}
+
+func many<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    // The same key several times: as if saved one after another.
+    let same = [fact(1, "a", "1"), fact(3, "a", "3"), fact(2, "a", "2")]
+    _ = Fact.query().everyRow().delete(db)?
+    wisp_orm.upsertAll(db, same, conflict: Fact.key())?
+    #expect((value(db)?) == "2")
+    _ = Fact.query().everyRow().delete(db)?
+    wisp_orm.upsertAll(db, same, conflict: Fact.key(), keep: Fact.newest())?
+    #expect((value(db)?) == "3")
+
+    var tags: [Tag] = []
+    for n in 0..<501 { tags = tags.appending(Tag(code: .some(f"c{n}"), label: f"l{n}")) }
+    for (count, statements) in [(0, 0), (1, 1), (500, 1), (501, 2)] {
+        let meter = wisp_orm.Meter<DB>.over(db)
+        wisp_orm.upsertAll(meter, tags.prefix(count), conflict: Tag.byCode())?
+        #expect(meter.count() == statements && (Tag.query().count(db)?) == count)
+    }
+    let first = Tag.query().sorted(by: Tag.id().ascending()).first(db)?
+    // With and without a number of their own.
+    wisp_orm.upsertAll(db, [Tag(code: .some("c0"), label: "l0", uses: 5), Tag(id: 9000, code: .some("own"), label: "own")], conflict: Tag.byCode())?
+    #expect((Tag.query().sorted(by: Tag.id().ascending()).first(db)?) == first?.copy(uses: 5) && (Tag.find(db, 9000)?).isSome)
+
+    // Another index is in the way, so nothing of the statement is saved.
+    let bad = wisp_orm.upsertAll(db, [Tag(code: .some("new"), label: "new"), Tag(code: .some("zz"), label: "l1", uses: 9)], conflict: Tag.byCode())
+    #expect(match bad { case .err(.constraint(_)) => true case _ => false })
+    #expect((Tag.query().count(db)?) == 502 && (Tag.query().filter(Tag.uses().equals(9)).count(db)?) == 0)
+    // On SQLite and MySQL a transaction goes on after that. PostgreSQL ends it.
+    let after = sql.withTransaction(db) { tx in
+        #expect(Tag(code: .some("zz"), label: "l1").upsert(tx, conflict: Tag.byCode()).isErr)
+        return Tag.query().count(tx)
+    }
+    #expect(if db.dialect() == .postgres { after.isErr } else { after == .ok(502) })
+    // Null is never the same as another null.
+    let meter = wisp_orm.Meter<DB>.over(db)
+    wisp_orm.upsertAll(meter, [Tag(code: nil, label: "x"), Tag(code: nil, label: "y")], conflict: Tag.byCode())?
+    #expect((Tag.query().count(db)?) == 504 && meter.count() == 1)
+    #expect(match Tag(code: nil, label: "x").upsert(db, conflict: Tag.byCode()) { case .err(.constraint(_)) => true case _ => false })
+    // The row keeps its number, and an old one that wins is no new number.
+    #expect(Tag(code: .some("z"), label: "x", uses: 1).upsert(db, conflict: Tag.byLabel(), keep: wisp_orm.Winner.greatest(Tag.uses()))?)
+    #expect(!(Tag(code: .some("z"), label: "x", uses: 1).upsert(db, conflict: Tag.byLabel(), keep: wisp_orm.Winner.greatest(Tag.uses()))?))
+    _ = Tag.query().everyRow().delete(db)?
+    return .ok(())
+}
+
+func raising<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let tag = Tag(code: nil, label: "r", uses: 5).insert(db)?
+    let row = Tag.query().keyed(tag.id)
+    let steps: [(wisp_orm.Change<Tag>, Int, Int?)] = [
+        (Tag.uses().raised(to: 3), 5, nil), (Tag.uses().raised(to: 7), 7, nil), (Tag.uses().lowered(to: 9), 7, nil), (Tag.uses().lowered(to: 2), 2, nil),
+        (Tag.best().raised(to: 4), 2, .some(4)), (Tag.best().raised(to: 3), 2, .some(4)), (Tag.best().to(nil), 2, nil), (Tag.best().lowered(to: 6), 2, .some(6)),
+        (Tag.uses().sql("uses * ? + ?", [.int(10), .int(1)]), 21, .some(6))
+    ]
+    for (change, uses, best) in steps {
+        #expect((row.update(db, [change])?) == 1)
+        #expect((row.first(db)?) == .some(tag.copy(uses: uses, best: best)))
+    }
+    #expect((row.update(db, [Tag.label().sql("UPPER(label)"), Tag.uses().to(0)])?) == 1 && (row.first(db)?)?.label == .some("R"))
+    _ = Tag.query().everyRow().delete(db)?
+    return .ok(())
+}
+
+func counting<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    var tags: [Tag] = []
+    for n in 0..<1200 { tags = tags.appending(Tag(code: nil, label: f"t{n}", uses: n % 3)) }
+    _ = wisp_orm.insertAll(db, tags)?
+    let all = Tag.query().sorted(by: Tag.id().ascending()).fetchAll(db)?
+    let places: [Use] = all.flatMap { tag in [Use(tagId: .some(tag.id), place: "p0"), Use(tagId: .some(tag.id), place: "p1")].prefix(tag.uses) }
+    _ = wisp_orm.insertAll(db, places.appending(Use(tagId: nil)))?
+
+    let meter = wisp_orm.Meter<DB>.over(db)
+    let counts = uses().count(meter, for: all)?
+    #expect(all.allSatisfy { tag in counts.of(tag) == tag.uses } && meter.count() == 3)
+    let some = uses().count(db, for: all, from: Use.query().filter(Use.place().equals("p1")))?
+    #expect(all.allSatisfy { tag in some.of(tag) == if tag.uses == 2 { 1 } else { 0 } })
+
+    // For all of them together, over several statements.
+    #expect((uses().load(db, for: all, atMost: 1200)?).of(all[2]).count == 2)
+    #expect(match uses().load(db, for: all, atMost: 1199) { case let .err(.syntax(why)) => why.contains("atMost(1199)") case _ => false })
+    #expect(uses().load(db, for: [], atMost: 0).isOk && uses().load(db, for: all, atMost: 0).isErr)
+
+    let used = Use.query()
+        .sorted(by: Use.id().ascending())
+        .limit(3)
+        .fetch(db)?
+    pairs().attach(db, all[0], used)?
+    pairs().attach(db, all[1], used.prefix(1))?
+    let paired = pairs().count(db, for: all.prefix(3))?
+    #expect(all.prefix(3).map { tag in paired.of(tag) } == [3, 1, 0])
+    #expect((pairs().load(db, for: all, atMost: 4)?).of(all[0]).count == 3 && pairs().load(db, for: all, atMost: 3).isErr)
+    return .ok(())
+}
+
+func indexes<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    // The reference made one, and the key of the pairs begins with one side only.
+    uses().check(db)?
+    pairs().check(db)?
+    #expect(pairs().reversed().check(db) == .err(.syntax("no index of wisp_tag_uses begins with use_id, so finding rows by it reads the whole table")))
+    // A later step may add its own, and the column can go again.
+    let more = [
+        wisp_orm.Migration.new("saving", []),
+        wisp_orm.Migration.new("more", [
+            .create(wisp_orm.Table.new("wisp_more").id().column(column("tag_id", .integer).references("wisp_tags")).column(column("plain", .integer).references("wisp_tags", indexed: false))),
+            .addIndex("wisp_more", wisp_orm.Index(columns: ["tag_id"]))
+        ]),
+        wisp_orm.Migration.new("added", [.addColumn("wisp_tags", column("next_id", .integer).optional().references("wisp_tags"))])
+    ]
+    _ = wisp_orm.Migrator.new(more).run(db)?
+    let plain = wisp_orm.ManyToMany<Tag, Tag>.through("wisp_more", "plain", "tag_id")
+    #expect(plain.check(db).isOk == (db.dialect() == .mysql) && plain.reversed().check(db).isOk)
+    #expect(wisp_orm.ManyToMany<Tag, Tag>.through("wisp_tags", "next_id", "id").check(db).isOk)
+    #expect(wisp_orm.ManyToMany<Tag, Tag>.through("wisp_tags", "id", "next_id").check(db).isOk)
+    _ = db.execute("DROP TABLE wisp_more", params: [])?
+    let undone = wisp_orm.Step.dropColumn("wisp_tags", "next_id")
+    let back = wisp_orm.Migrator.new(more.appending(wisp_orm.Migration.new("back", [undone])))
+        .run(db)
+    if db.dialect() == .mysql {
+        print(f"MySQL: {back!r}")
+    } else {
+        #expect(back.isOk)
+    }
+    return .ok(())
+}
+
+func clear<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for table in ["wisp_more", "wisp_tag_uses", "wisp_uses", "wisp_tags", "wisp_facts", "wisp_migrations"] {
+        _ = db.execute(f"DROP TABLE IF EXISTS {table}", params: [])?
+    }
+    return .ok(())
+}
+
+func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    clear(db)?
+    _ = migrator().run(db)?
+    keeping(db)?
+    racing(db)?
+    many(db)?
+    raising(db)?
+    counting(db)?
+    indexes(db)?
+    return clear(db)
+}
+
+func port(_ name: String) -> Int? {
+    guard let text = process.envVar(name) else { return nil }
+    return strings.parseInt(text).ok()
+}
+
+@Test
+func savingOnSqlite() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(sqlite.openPool(folder.path() + "/db.sqlite", maxConnections: 4).andThen { pool in contract(pool) } == .ok(()))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+@Test
+func savingOnPostgres() {
+    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
+    let pool = postgres.PostgresPool.create(config, maxConnections: 4)
+    #expect(contract(pool) == .ok(()))
+    pool.close()
+}
+
+@Test
+func savingOnMySql() {
+    guard let port = port("WISP_MYSQL_PORT") else { return }
+    let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
+    let pool = mysql.MySqlPool.create(config, maxConnections: 4)
+    #expect(contract(pool) == .ok(()))
+    pool.close()
+}

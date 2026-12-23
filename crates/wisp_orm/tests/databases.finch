@@ -408,13 +408,12 @@ func upserts<DB: sql.SqlExecutor>(_ db: DB, _ ring: Ring) -> Int {
 
 // The costs that depend on the database, as in rfcs/0001-bounded-and-typed.md.
 func costs<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
-    let isMySql = db.dialect() == .mysql
     let ring = Ring(code: "f", bird: .some("Emu"))
-    #expect(upserts(db, ring) == if isMySql { 2 } else { 1 })
+    #expect(upserts(db, ring) == 1)
     #expect(upserts(db, ring.copy(note: "new")) == 1)
-    #expect(upserts(db, ring.copy(note: "new")) == if isMySql { 2 } else { 1 })
+    #expect(upserts(db, ring.copy(note: "new")) == 1)
     // The bird has another ring.
-    #expect(upserts(db, ring.copy(code: "g")) == if isMySql { 3 } else { 1 })
+    #expect(upserts(db, ring.copy(code: "g")) == 1)
     // On a pool, all of this has to reach the connection of the transaction.
     let meter = wisp_orm.Meter<DB>.over(db, repeats: 2)
     let undone = sql.withTransaction(meter) { tx in

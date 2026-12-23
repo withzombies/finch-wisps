@@ -124,6 +124,14 @@ Bird(name: "Wren", weight: .some(9.5)).upsert(db, conflict: Bird.byName())?
 
 The type has to be written out, so `conflict: Key.of(Bird.name())` does not compile. Without a name, write `Key<Bird, String>.of(Bird.name())`.
 
+To keep the newer of two rows, say what decides. The answer is whether this record was saved. It is one statement on every database, so it does not matter in which order several servers send theirs:
+
+```finch,ignore
+let isNews = fact.upsert(db, conflict: Fact.key(), keep: wisp_orm.Winner.greatest(Fact.stamp()).and(Fact.node()))?
+```
+
+If both are equal in that, the old row stays. `Winner` takes no `OptionalColumn`, because no comparison with null is true and a row without a value would stay for ever. `upsertAll(db, records, conflict:)` saves many, also with `keep:`. Several with the same key are saved one after another, in the order given.
+
 ## Queries are values
 
 Each method answers with a new query, so one can be shared and narrowed in several ways. Nothing is sent before a method that takes the database.
@@ -147,6 +155,8 @@ Each method answers with a new query, so one can be shared and narrowed in sever
 | Go on where a list stopped, in any order | `.part(db, after: cursor, size: 50)` |
 | Work through a whole table | `.each(db, size: 500) { birds in ... }` |
 | Change rows without reading them | `.update(db, [Bird.sightings().plus(1), Bird.weight().to(nil)])` |
+| Raise or lower a value, unless it is already past that | `.update(db, [Bird.sightings().raised(to: 9)])`, `lowered(to:)` |
+| Set what SQL works out | `.update(db, [Bird.name().sql("UPPER(name)")])` |
 | Add up, or find the least and the most | `.sum(db, Bird.sightings())`, `.least(db, Bird.weight())`, `.most(db, Bird.weight())` |
 | Change or delete a whole table | `.everyRow().delete(db)` |
 | Use SQL that is missing here | `.filter(.raw("length(name) > ?", [.int(3)]))` |
@@ -188,6 +198,74 @@ let lines = Bird.query().sorted(by: Bird.name().ascending()).only<BirdLine>().li
 
 There is nothing to convert, and the result can be sent as JSON. `only` comes after filters and orders, which may use the other columns, and before `limit`, `atMost`, `fetchAll`, `page` or `part`. A field that is no column of the model is an error, and nothing is sent. A field that is an enum needs a default.
 
+## What a client may set
+
+`json.decode` of a request straight into a model would let a client set every field. `Input` reads only the columns that you take, so no second struct is needed for a new row or a partial update:
+
+```finch,ignore
+func create<DB: sql.SqlExecutor>(_ db: DB, _ me: Int, _ req: wisp.Request) -> wisp.Reply {
+    let bird = wisp_orm.Input<Bird>.read(req.text()?)
+        .take(Bird.name())
+        .take(Bird.weight())
+        .record(with: [Bird.ownerId().to(me)]).orAbort()?
+    return wisp.json(bird.insert(db).orAbort()?, status: 201)
+}
+
+func patch<DB: sql.SqlExecutor>(_ db: DB, _ me: Int, _ id: Int, _ req: wisp.Request) -> wisp.Reply {
+    let changes = wisp_orm.Input<Bird>.read(req.text()?)
+        .take(Bird.name())
+        .take(Bird.weight())
+        .changes().orAbort()?
+    let mine = Bird.query().keyed(id).filter(Bird.ownerId().equals(me))
+    let count = mine.update(db, changes).orAbort()?
+    if count == 0 && !(mine.exists(db).orAbort()?) { return .err(wisp.Abort.notFound("bird")) }
+    return wisp.json(["changed": count])
+}
+```
+
+- The column `common_name` is the field `commonName`. A field that was sent and not taken is an error with its name, as in `json.decode`. `read(body, ignoringUnknownKeys: true)` passes over it.
+- Null clears an `OptionalColumn`, and is an error for a `Column`. A field that was not sent changes nothing.
+- `record` fills the rest with the defaults of the struct. What the program gives in `with` counts more than what the client sent.
+- Only types are checked. Rules such as a greatest length are yours, on the finished record.
+
+`wisp` answers these errors with 422 and the field's name.
+
+## Secret columns
+
+Leave a password's hash out of the model, and declare it as a `SecretColumn`. Then a record can be sent to a client as it is, and `save` leaves the column alone:
+
+```finch,ignore
+struct Account: Encode, Decode { let id: Int = 0; let name: String }
+
+impl Account {
+    static func passwordHash() -> wisp_orm.SecretColumn<Account, String> { wisp_orm.SecretColumn.named("password_hash") }
+}
+
+let ada = Account(name: "ada").insert(db, with: [Account.passwordHash().to(mem.Secret(hash))])?
+_ = Account.query().keyed(ada.id).update(db, [Account.passwordHash().to(mem.Secret(newer))])?
+```
+
+The one place that needs it reads it into a struct of its own. Without `revealing` that is an error, and nothing is sent:
+
+```finch,ignore
+struct Login: Decode { let id: Int; let passwordHash: mem.Secret<String> }
+
+let login = Account.query()
+    .filter(Account.name().equals("ada"))
+    .only<Login>().revealing(Account.passwordHash())
+    .limit(1).fetch(db)?
+```
+
+`Account.tokenHash().equals(mem.Secret(hash))` finds the row of a token. A secret column cannot be sorted by, or compared in any other way. The debug text of a change or a query shows `[REDACTED]` in place of the value. As the struct has no such field, only the database notices a wrong name.
+
+`insert`, `upsert` and `insertUnlessTaken` take any column in `with`. It counts more than the record's own field.
+
+A `mem.Secret` cannot be a field of a model:
+
+```finch,compile_fail
+struct Account: Encode, Decode { let id: Int = 0; let passwordHash: mem.Secret<String> }
+```
+
 ## Lists that go on
 
 `page` counts every row, and the database reads all the pages before the one you ask for. `part` does neither, so it suits long lists and endless scrolling:
@@ -212,6 +290,9 @@ let nests = wisp_orm.HasMany<Bird, Nest>.by(Nest.birdId())
 let found = nests.load(db, for: birds)?            // one query, however many birds
 for bird in birds { print(found.of(bird).count) }
 
+let few = nests.load(db, for: birds, atMost: 5_000)?   // an error if all of them together have more
+let counts = nests.count(db, for: birds)?              // only how many, for counts.of(bird)
+
 let breeding = Bird.query().filter(nests.having(Nest.query().filter(Nest.eggs().above(0))))
 ```
 
@@ -223,6 +304,8 @@ The foreign key must have the type of the key it points at. A text column here d
 let owner = wisp_orm.BelongsTo<Nest, Bird>.by(Nest.birdId())
 let tags = wisp_orm.ManyToMany<Bird, Tag>.through("bird_tags", "bird_id", "tag_id")
 ```
+
+Without an index on the foreign key, all of these read the whole table. `nests.check(db)` is an error then. Call it in a test after the migrations have run. For a `ManyToMany`, check `tags.reversed()` as well if you use it.
 
 ## Finding a query in a loop
 
@@ -236,11 +319,11 @@ let page = birdsPage(meter)?
 
 The same text sent an eleventh time is an error that names it. Without `repeats` it only counts, and `meter.statements()` lists each text with how often it was sent. Use it in tests, or give each request its own. Batches repeat their text for every 500 records, so allow for that where thousands are expected.
 
-`load`, `insertAll`, `attach` and `detach` take one statement for every 500 records, and `ManyToMany.load` two. `src/meter_tests.finch` checks these and the others.
+`load`, `count`, `insertAll`, `upsertAll`, `attach` and `detach` take one statement for every 500 records, and `ManyToMany.load` two. `src/meter_tests.finch` checks these and the others.
 
 ## Migrations
 
-A migration is a list of steps, and steps are values, so most can be taken back without writing how. A step that throws something away needs `undo`. The columns here are `NewColumn`s with plain names, because a migration describes the table as it was that day, and the struct may change later. `run` is safe when several servers start at once. On SQLite and PostgreSQL a migration is made as a whole or not at all. MySQL cannot take back changes to tables. There a migration that fails is not recorded, but the steps before the failure stay and have to be undone by hand.
+A migration is a list of steps, and steps are values, so most can be taken back without writing how. A step that throws something away needs `undo`. The columns here are `NewColumn`s with plain names, because a migration describes the table as it was that day, and the struct may change later. `references` makes an index too, unless the key or an index of the new table begins with that column, or you say `indexed: false`. `run` is safe when several servers start at once. On SQLite and PostgreSQL a migration is made as a whole or not at all. MySQL cannot take back changes to tables. There a migration that fails is not recorded, but the steps before the failure stay and have to be undone by hand.
 
 ## In a wisp handler
 
@@ -250,7 +333,8 @@ A migration is a list of steps, and steps are values, so most can be taken back 
 
 - The tests always run against SQLite. `tests/databases.finch` says how to run the same checks against PostgreSQL and MySQL. They pass on PostgreSQL 17 and MySQL 8.4.
 - Without TLS, Finch's MySQL driver logs in with a password only on this machine, or if the server has seen that password since it started.
-- `upsert` never writes over a row that only another unique index brought up. On MySQL, which cannot be told the index, that takes a second statement unless a row was changed.
+- `upsert` never writes over a row that only another unique index brought up. That is a `.constraint` error, also on MySQL, which cannot be told the index.
+- MySQL does not drop a column that refers to another table. First drop its foreign key with a step such as `.run("ALTER TABLE nests DROP FOREIGN KEY nests_ibfk_1", [])`.
 - A relation needs a key of one column. For others, use `Sql`.
 - A key of four or more columns is written `Key<Seat, (Int, Int, String)>.of(a, b, c).and(d)`, and its value is `((a, b, c), d)`. `finch lint` warns of a tuple of three (L0004). `Key<Seat, (Int, Int)>.of(a, b).and(c)` avoids that.
 - A sum of integers that is too large for an `Int` is an error.

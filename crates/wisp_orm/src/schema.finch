@@ -40,6 +40,8 @@ pub struct NewColumn: Equatable, Debug {
     pub let isOptional: Bool = false
     pub let initial: sql.SqlValue? = nil
     pub let reference: Reference? = nil
+    /// Whether a reference makes an index too.
+    pub let isIndexed: Bool = true
 }
 
 impl NewColumn {
@@ -53,10 +55,14 @@ impl NewColumn {
     /// `optional`, for a new column.
     pub func defaults<V: sql.ToSqlValue>(to value: V) -> NewColumn { self.copy(initial: .some(value.toSqlValue())) }
 
+    /// Makes an index on this column as well, unless the key or an index of a new
+    /// table begins with it. Otherwise each delete of a row over there would read
+    /// this whole table. `indexed: false` leaves it out, though MySQL makes one anyway.
+    ///
     /// SQLite checks this only on connections with `PRAGMA foreign_keys = ON`. A
     /// pool on a file sets that. A single connection, or `:memory:`, does not.
-    pub func references(_ table: String, _ column: String = "id", onDelete: OnDelete = .refuse) -> NewColumn {
-        self.copy(reference: .some(Reference(table: table, column: column, onDelete: onDelete)))
+    pub func references(_ table: String, _ column: String = "id", onDelete: OnDelete = .refuse, indexed: Bool = true) -> NewColumn {
+        self.copy(reference: .some(Reference(table: table, column: column, onDelete: onDelete)), isIndexed: indexed)
     }
 }
 
@@ -94,6 +100,8 @@ pub enum Step: Equatable, Debug {
     case drop(String)
     case rename(String, to: String)
     case addColumn(String, NewColumn)
+    /// MySQL refuses this for a column that refers to another table, until its
+    /// foreign key is dropped with `run`.
     case dropColumn(String, String)
     case renameColumn(String, String, to: String)
     case addIndex(String, Index)
@@ -140,7 +148,12 @@ impl Step {
                     }
                 }
                 statement.add(")")
-                return [statement].appending(contentsOf: table.indexes.flatMap { index in Step.addIndex(table.name, index).statements(dialect) })
+                let begun = [table.keys].appending(contentsOf: table.indexes.map { index in index.columns })
+                let pointing = table.columns.filter { column in
+                    !begun.contains(where: { columns in columns.first == .some(column.name) })
+                }
+                return [statement].appending(contentsOf: pointing.flatMap { column in referenceIndex(table.name, column, dialect) })
+                    .appending(contentsOf: table.indexes.flatMap { index in Step.addIndex(table.name, index).statements(dialect) })
             }
             case let .drop(table) => { statement.add("DROP TABLE ").name(table) }
             case let .rename(old, new) => { statement.add("ALTER TABLE ").name(old).add(" RENAME TO ").name(new) }
@@ -155,9 +168,18 @@ impl Step {
                         .add(")")
                     point(statement, reference)
                 }
-                statement
+                return [statement].appending(contentsOf: referenceIndex(table, column, dialect))
             }
-            case let .dropColumn(table, column) => { statement.add("ALTER TABLE ").name(table).add(" DROP COLUMN ").name(column) }
+            case let .dropColumn(table, column) => {
+                statement.add("ALTER TABLE ")
+                    .name(table)
+                    .add(" DROP COLUMN ")
+                    .name(column)
+                // The others drop the index of a reference with its column.
+                if dialect == .sqlite {
+                    return [Statement.over(dialect).add("DROP INDEX IF EXISTS ").name(referenceIndexName(table, column)), statement]
+                }
+            }
             case let .renameColumn(table, old, new) => {
                 statement.add("ALTER TABLE ")
                     .name(table)
@@ -200,6 +222,23 @@ func indexName(_ table: String, _ index: Index) -> String {
     // PostgreSQL cuts a name after 63 bytes and MySQL refuses one over 64.
     if name.utf8.count <= 60 { return name }
     return "index_" + hash.sha256Hex(name.utf8.toArray()).prefix(40)
+}
+
+// With a name that nobody else gives, so a migration can still add its own.
+func referenceIndexName(_ table: String, _ column: String) -> String { indexName(table, Index(columns: [column, "reference"])) }
+
+func referenceIndex(_ table: String, _ column: NewColumn, _ dialect: sql.SqlDialect) -> [Statement] {
+    if column.reference.isNone || !column.isIndexed || column.kind == .id { return [] }
+    return [
+        Statement.over(dialect)
+            .add("CREATE INDEX ")
+            .name(referenceIndexName(table, column.name))
+            .add(" ON ")
+            .name(table)
+            .add(" (")
+            .name(column.name)
+            .add(")")
+    ]
 }
 
 func define(_ column: NewColumn, _ statement: Statement) {

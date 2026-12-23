@@ -2,7 +2,7 @@
 
 - Package: `wisp_orm`
 - Date: 2026-12-22
-- Status: steps 1 to 6 are built. See the plan at the end
+- Status: built. Where it came out otherwise than first proposed, the text says so
 
 ## Summary
 
@@ -10,7 +10,7 @@ The next version of `wisp_orm` changes five things.
 
 1. **A query says how much it reads.** `.limit(50)` and `.atMost(1_000)` give a `Bounded`, which has `fetch`. To read everything, write `fetchAll`. A `Cursor` says where a list goes on, in any order.
 2. **Columns are typed values.** `Bird.weight().below(20.0)` replaces `"weight", .less, 20.0`. The compiler refuses a wrong name, a wrong type and a column of another model.
-3. **Keys may have several columns**, and an upsert may keep the row that is there: `keep: .greatest(stamp, node)`.
+3. **Keys may have several columns**, and an upsert may keep the row that is there: `keep: Winner.greatest(stamp).and(node)`.
 4. **One struct is the row, the value and, where that is safe, the reply.** `only<BirdLine>()` reads fewer columns, `Sql<Member>` reads hand-written SQL, `Input<Bird>` takes what a client may set, and a secret column is not part of the model, so it cannot become JSON. No case needs a mapping written by hand.
 5. **The number of statements is a promise**, listed in one table below. `Meter` turns a query inside a loop into an error.
 
@@ -206,7 +206,7 @@ One struct for everything is how password hashes leak and how clients make thems
 
 ### Secrets
 
-A secret is a column, but not a field of the model. The type for its value is `mem.Secret`, which is being added to Finch's standard library for logs. It has no `Encode` and no `Display`, so writing it to JSON or into text does not compile.
+A secret is a column, but not a field of the model. The type for its value is `mem.Secret`, from Finch's standard library. It has no `Encode` and no `Display`, so writing it to JSON or into text does not compile.
 
 ```finch,ignore
 struct Account: Encode, Decode { let id: Int = 0; let name: String }
@@ -216,13 +216,13 @@ impl Account {
 }
 
 // Create, and change later
-let ada = Account(name: "ada").insert(db, with: Account.passwordHash().to(mem.Secret(hashed)))?
+let ada = Account(name: "ada").insert(db, with: [Account.passwordHash().to(mem.Secret(hashed))])?
 _ = Account.query().filter(Account.id().equals(ada.id)).update(db, [Account.passwordHash().to(mem.Secret(newer))])?
 
 // The one place that reads it
 struct Login: Decode { let id: Int; let passwordHash: mem.Secret<String> }
 let login = Account.query().filter(Account.name().equals(name))
-    .only<Login>(revealing: Account.passwordHash()).limit(1).fetch(db)?
+    .only<Login>().revealing(Account.passwordHash()).limit(1).fetch(db)?
 ```
 
 `Account` can now be the reply as it is: the hash is not in it. `save` leaves the column alone. A search for `revealing` and `expose` finds every place that reads it.
@@ -247,7 +247,7 @@ impl wisp_orm.Model for Fact {
 }
 
 let fact = Fact.find(db, ("grid", "a4"))?
-let isNews = arrived.upsert(db, conflict: Fact.key(), keep: Winner<Fact>.greatest(Fact.stamp(), Fact.node()))?
+let isNews = arrived.upsert(db, conflict: Fact.key(), keep: Winner.greatest(Fact.stamp()).and(Fact.node()))?
 ```
 
 `isNews` is false when the row that is there was as new or newer. That is decided inside one statement.
@@ -401,13 +401,15 @@ WHERE ("birds"."id" IN (SELECT "nests"."bird_id" FROM "nests" WHERE "nests"."bir
 Two new changes:
 
 ```finch,ignore
-Document.changed().raised(to: at)     // and lowered(to:). Only on a Column, so never null
+Document.changed().raised(to: at)     // and lowered(to:)
 Document.title().sql("COALESCE(?, title)", [value])
 ```
 
 ```sql
-UPDATE "documents" SET "changed" = CASE WHEN "changed" < ? THEN ? ELSE "changed" END WHERE "documents"."id" = ?
+UPDATE "documents" SET "changed" = CASE WHEN "changed" >= ? THEN "changed" ELSE ? END WHERE "documents"."id" = ?
 ```
+
+Written this way round, a row without a value gets the new one. So it works on an `OptionalColumn` too. The first draft had `<`, which left null as it was, and allowed only a `Column` for that reason.
 
 `CASE` is used because SQLite calls the function `MAX` and the others `GREATEST`. `COALESCE(?, title)` with a value that may be nil needs neither: leave the change out when there is nothing to set. `sql` is for the rest, like `Filter.raw`.
 
@@ -435,7 +437,7 @@ Relations need a key of one column. `HasMany` on a model with a pair as its key 
 
 ### Upsert
 
-`upsert(db, conflict: Key, keep: Winner? = nil) -> Result<Bool, _>`. `Winner.greatest` and `least` take one to three columns, compared in order. They must be `Column`, because a comparison with null would silently keep the old row. A key may be on a nullable unique column, as in `Key.of(Entry.onlyOne())`.
+`upsert(db, conflict: Key) -> Result<Void, _>`, and with `keep: Winner` it answers with a `Bool`, whether the record was saved. `Winner.greatest` and `least` take a column, and `and` adds more, compared in order. They must be `Column`, because a comparison with null would silently keep the old row. With `with:`, both save columns that the model lacks. A key may be on a nullable unique column, as in `Key.of(Entry.onlyOne())`.
 
 Finch infers the types of a `Key` only from a result type that is written out. So `conflict: Key.of(Bird.name())` does not compile. Give the key a name beside the columns, `static func byName() -> Key<Bird, String> { Key.of(Bird.name()) }`, or write `Key<Bird, String>.of(Bird.name())`.
 
@@ -446,24 +448,27 @@ ON CONFLICT ("kind", "name") DO UPDATE SET "value" = excluded."value", "stamp" =
 WHERE (excluded."stamp", excluded."node") > ("facts"."stamp", "facts"."node")
 ```
 
-MySQL has neither a conflict target nor a `WHERE` here. Each assignment gets the condition instead:
+MySQL has neither a conflict target nor a `WHERE` here. So each assignment gets the condition, and the first one makes sure that it is the right row:
 
 ```sql
 INSERT INTO `facts` (...) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE
-  `value` = IF(<guard>, VALUES(`value`), `value`),
-  `node`  = IF(<guard>, VALUES(`node`),  `node`),
-  `stamp` = IF(<guard>, VALUES(`stamp`), `stamp`)
--- <guard>: `kind` <=> VALUES(`kind`) AND `name` <=> VALUES(`name`)
---          AND (VALUES(`stamp`), VALUES(`node`)) > (`stamp`, `node`)
+  `kind`  = IF(<same>, IF(<wins>, `kind`, IF(LAST_INSERT_ID(4611686018427387904) = 0, `kind`, `kind`)),
+                       IF(EXP(710 + (`kind` IS NULL)) > 0, `kind`, `kind`)),
+  `value` = IF(<wins>, VALUES(`value`), `value`),
+  `node`  = IF(<wins>, VALUES(`node`),  `node`),
+  `stamp` = IF(<wins>, VALUES(`stamp`), `stamp`)
+-- <same>: `kind` = VALUES(`kind`) AND `name` = VALUES(`name`)
+-- <wins>: (VALUES(`stamp`), VALUES(`node`)) > (`stamp`, `node`)
 ```
 
-- **It is atomic.** It is one statement, and the row is locked while it runs. Six connections sending 1,800 upserts to one row left the newest there, on MySQL and on PostgreSQL.
-- **The order of assignments matters.** MySQL makes them from left to right, and later ones see earlier results. The compared columns come last and in reverse. Then, whenever the guard turns false half way, the columns that are left are equal already.
-- **The guard names the conflict columns.** So if the row clashes on another unique index, nothing is overwritten. The driver then reports 1 row, as it does for a new row, for one that was like this already, and when the old row wins. Only 2 means that a row became different. After a 1, plain `upsert` updates the row with the same conflict values. If there is none, the answer is `.constraint`. If that row clashes as well, the update fails and names the index. With `keep`, a look must take the place of the update, or it would write over a newer row. If a conflict value is null, a plain `INSERT` is sent, since such a row is never the same as another.
-- Plain `upsert` gets the same guard, which repairs `model.finch:185`.
+- **It is atomic.** It is one statement, and the row is locked while it runs. Four tasks sending 1,000 upserts to one row left the newest there, on all three databases.
+- **The order of assignments matters.** MySQL makes them from left to right, and later ones see earlier results. The compared columns come last and in reverse. Then, whenever `<wins>` turns false half way, the columns that are left are equal already.
+- **A clash on another unique index is an error, and nothing is written.** `EXP(710)` is too large for a number, so MySQL stops there and undoes the statement. It is only worked out for a row that is not the same, since it has a column in it. The answer is `.constraint`, and a transaction goes on. The first version looked at the number of changed rows and needed a second and a third statement.
+- **`LAST_INSERT_ID(n)` says that the old row won.** The driver reports 1 row for that as well as for a new one, but also passes on this number.
+- MariaDB 11 takes the same `EXP` guard. The rest of the package was not tried there.
 - `VALUES()` is deprecated in MySQL in favour of a row alias. It works in 8.4 and is what the package uses now. Changing to the alias is a separate decision, since I did not check MariaDB.
 
-`upsertAll(db, records, conflict:, keep:)` puts many rows in a statement. Two records with the same conflict values are an error before anything is sent. PostgreSQL refuses them ("cannot affect row a second time") while SQLite takes the last one.
+`upsertAll(db, records, conflict:, keep:)` puts many rows in a statement. PostgreSQL refuses two records with the same conflict values in one statement ("cannot affect row a second time"), while SQLite takes the last one. The first draft made that an error. Instead the second of each goes into a later statement, so they are saved one after another as they were given. Records without a value there are never the same.
 
 ### Projections and hand-written SQL
 
@@ -473,7 +478,7 @@ INSERT INTO `facts` (...) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE
 
 ```finch,ignore
 impl<M: Model> Input<M> {
-    pub static func read(_ body: String) -> Input<M>
+    pub static func read(_ body: String, ignoringUnknownKeys: Bool = false) -> Input<M>
     pub func take<C: Named>(_ column: C) -> Input<M> where C.Owner == M
     pub func changes() -> Result<[Change<M>], JsonError>
     pub func record(with own: [Change<M>] = []) -> Result<M, JsonError>
@@ -481,18 +486,18 @@ impl<M: Model> Input<M> {
 ```
 
 - `take` finds `commonName` in the body for the column `common_name`, and reads it as the column's type. A wrong type, or null for a `Column`, is `.invalidValue("commonName")`.
-- A field that was sent and not taken is `.unknownKey("ownerId")`. Ecto ignores such fields. Here it is loud, as Finch's own `json.decode` is.
+- A field that was sent and not taken is `.unknownKey("ownerId")`. Ecto ignores such fields. Here it is loud, as Finch's own `json.decode` is, and `ignoringUnknownKeys` turns it off in the same way.
 - `record` fills the rest from the defaults of the struct. What has none and was not sent is `.missingKey`.
 - Errors are `JsonError`, which `wisp` already answers with 422 and the field's name. `wisp_orm` does not need `wisp` for that.
 - It says only whether a value has the right type. Rules such as "at most 100 characters" are the program's, on the finished record.
 
 ### Secret columns
 
-`SecretColumn<M, V>` has only `to`, which takes a `mem.Secret<V>`. It has no comparisons and no order, since both would tell something about the value. `insert`, `upsert` and `insertUnlessTaken` take `with:` for columns the model lacks.
+`SecretColumn<M, V>` has `to`, which takes a `mem.Secret<V>`, and `cleared`, which sets null. It has no order and no comparisons but `equals`. The first draft had none at all, but a session is found by the hash of its token. `equals` tells nothing to somebody who does not know the value already. `insert`, `upsert` and `insertUnlessTaken` take `with:` for columns the model lacks. It takes any other column too, and then counts more than the record.
 
-`only<Row>(revealing:)` allows this one column besides those of the model. Without it, a `Row` that names the column fails with `.columnNotFound` before anything is sent. `Row` is only `Decode`, because a struct that holds a `mem.Secret` cannot be `Encode`. For more than one secret, use `Sql<Row>`.
+`only<Row>().revealing(column)` allows this column besides those of the model, and may be repeated. Without it, a `Row` that names the column fails with `.columnNotFound` before anything is sent. `Row` is only `Decode`, because a struct that holds a `mem.Secret` cannot be `Encode`.
 
-The name of a secret column cannot be compared with the struct, as it is not there. A wrong name is an error of the database. Values are always sent as parameters, and no error or `Meter` report of this package contains one.
+The name of a secret column cannot be compared with the struct, as it is not there. A wrong name is an error of the database. Values are always sent as parameters, and no error or `Meter` report of this package contains one. The debug text of a `Change`, a `Filter` or a query shows `[REDACTED]`.
 
 Nothing stops a model from having `let passwordHash: String`. Then it is an ordinary column, and is sent with the rest.
 
@@ -510,7 +515,7 @@ SELECT "bird_id", COUNT(*) FROM "nests" WHERE "nests"."bird_id" IN (?, ?, ?) GRO
 
 ### Indexes
 
-- `NewColumn.references(...)` in a migration makes an index on that column, unless a key or an index of the table begins with it. MySQL, Rails and Django do this already. `.references(..., indexed: false)` turns it off.
+- `NewColumn.references(...)` in a migration makes an index on that column, unless a key or an index of the table begins with it. MySQL, Rails and Django do this already. `.references(..., indexed: false)` turns it off. The index has a name of its own, so a later step can still add one on the same column. SQLite refuses to drop a column that has an index, so `dropColumn` drops this one first.
 - `nests.check(db)` asks the catalog whether some index begins with the foreign key, and is an error if not. Call it in a test after the migrations have run. It is one statement, and sees indexes made by hand.
 
 ### What each operation costs
@@ -527,9 +532,9 @@ This table is the contract. A test with `Meter` holds each line. `n` is the numb
 | `each`, for N rows found | N / size, rounded down, + 1 | size |
 | `insert`, `delete`, `update` | 1 | 1 or 0 |
 | `save` | 1, or 2 when the database reports no change | 0 |
-| `upsert` | 1. On MySQL 2 unless a row became different, and 3 if there is nothing to change or another index is in the way | 0 |
+| `upsert` | 1 | 0 |
 | `insertAll` | n / 500, rounded up. One more at most if some have keys and some do not | 0 |
-| `upsertAll` | n / 500, rounded up. Twice that on MySQL | 0 |
+| `upsertAll` | n / 500, rounded up. More if some have the same key: the second of each makes another round | 0 |
 | `HasMany.load`, `HasMany.count`, `BelongsTo.load` | n / 500, rounded up | `atMost` + 1, or one for each key |
 | `ManyToMany.load` | 2n / 500, rounded up to whole batches | `atMost` + 1 pairs |
 | `attach`, `detach` | m / 500, rounded up | 0 |
@@ -545,7 +550,7 @@ This table is the contract. A test with `Meter` holds each line. `n` is the numb
 **Not promised**
 
 - How long a statement takes. `count` and `page` read every matching row. A filter without an index reads the table, and so does `contains` even with one. `OFFSET` reads what it skips.
-- What happens inside `Sql`, `Filter.raw` and `Change.sql`.
+- What happens inside `Sql`, `Filter.raw` and `sql` of a column.
 
 **What can still be done wrong**
 
@@ -578,11 +583,10 @@ The version becomes 0.2.0. Most changes are compile errors, which is the intent.
 ### What was checked
 
 - **Compiled and run** (Finch 0.1.0, SQLite): a prototype of about 300 lines with `Column`, `OptionalColumn`, `Named`, `Key`, `Bounded`, `only`, `Sql`, `Input`, `Meter`, `raised` and the refusal to update without a filter. The endpoints in the guide compiled against that prototype and the real `wisp`, except for `.insert(db)` in `create`, which the prototype lacks. The code under "Today" compiled against the current package.
-- **Compiled in small separate programs**: tuple keys with `find`, `Key.of` by number of columns, `HasMany.by` with its `where` clause, `Winner`, and the comparison of kinds. Also `SecretColumn.to`, and reading a struct with a `mem.Secret`, using a copy of a draft of that type. It is not on Finch's main branch yet and its details may change.
-- **Not compiled**: `insert(with:)`, `only(revealing:)`, `check`, `count` on relations and `upsertAll`.
-- **Built since**: what steps 1 to 6 of the plan name. Where it came out otherwise than proposed, the text above says so.
+- **Compiled in small separate programs**: tuple keys with `find`, `Key.of` by number of columns, `HasMany.by` with its `where` clause, `Winner`, and the comparison of kinds. Also `SecretColumn.to`, and reading a struct with a `mem.Secret`, using a copy of a draft of that type. It has been added to Finch since.
+- **Built since**: all steps of the plan. Where it came out otherwise than proposed, the text above says so.
 - **Compiled and run** (SQLite): `Cursor` and `part`, for four orders and four sizes over 1,003 rows with many ties, each giving exactly the rows of one full read. That test used the usual condition. The branches gave the same rows in a separate test of 40,000 on SQLite, and for one part on the two servers.
-- **SQL run** on SQLite 3.54, PostgreSQL 17 and MySQL 8.4, with values written into the text: both forms of upsert with older, equal, tied and newer rows, the clash on another index, `IS NOT TRUE`, the grouped count, `raised`, and the catalog queries for indexes. Plans were read for the paging conditions. None of it ran through Finch's PostgreSQL or MySQL drivers yet.
+- **SQL run** on SQLite 3.54, PostgreSQL 17 and MySQL 8.4, with values written into the text: both forms of upsert with older, equal, tied and newer rows, the clash on another index, `IS NOT TRUE`, the grouped count, `raised`, and the catalog queries for indexes. Plans were read for the paging conditions.
 
 ## Drawbacks
 
@@ -723,8 +727,8 @@ Each step can be merged alone, with everything passing. The first two are worth 
 | 4 (done) | **`Bounded`**: `limit`, `atMost`, `only`. `Cursor` and `part`. `Query.fetch` becomes `fetchAll`. `everyRow` | Existing tests, changed. A `compile_fail` example in the README for `fetch` without a bound. `only` with a wrong name sends nothing |
 | 5 (done) | **`Sql<Row>`** | A join and a `UNION ALL` on all three databases, its own `LIMIT`, no rows with a wrong column |
 | 6 (done) | **`Key`, `Id` and typed columns**, instead of the strings and not beside them. `wisp_queue` and the starter moved in the same step. `NewColumn` in migrations. `after` removed | Every existing test in its new form. A wrong name and a wrong kind send nothing. Tests of `wisp_queue` on all three databases |
-| 7 | **`keep`, `upsertAll`, `raised`, `lowered`, `Change.sql`** | Older, tied, equal and newer rows in both directions. Four tasks that write one row at once, 1,000 times. Two equal keys in one list |
-| 8 | **`Input` and secret columns**. Secret columns wait until `mem.Secret` is on Finch's main branch, as described in its `docs/log-privacy.md`, with the endpoints of the guide in the README | A field that may not be set, null, a wrong type, nothing sent. A secret column is in no reply, and `save` keeps it. `only` without `revealing` sends nothing. A `compile_fail` example of a model with a `mem.Secret` |
-| 9 | **`count` and `atMost` on relations**, index with `references`, `check` | 1,200 parents. A table without an index fails `check` on all three databases |
+| 7 (done) | **`keep`, `upsertAll`, `raised`, `lowered`, and `sql` of a column** | Older, tied, equal and newer rows in both directions. Four tasks that write one row at once, 1,000 times. Two equal keys in one list. `tests/saving.finch`, on all three databases |
+| 8 (done) | **`Input` and secret columns**, with the endpoints of the guide in the README | A field that may not be set, null, a wrong type, nothing sent. A secret column is in no reply, and `save` keeps it. `only` without `revealing` sends nothing. A `compile_fail` example of a model with a `mem.Secret` |
+| 9 (done) | **`count` and `atMost` on relations**, index with `references`, `check` | 1,200 parents. A table without an index fails `check` on all three databases |
 
 Step 6 is the largest, and touches every caller. Everything before it stands without it. `README.md` changes with each step, and its list of limits gets shorter with steps 5 and 6.

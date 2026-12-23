@@ -8,6 +8,7 @@ pub struct Only<M: Model, Row: Decode>: Equatable, Debug {
     let query: Query<M>
     /// Whether `Row` is another type than `M`, which may list its columns itself.
     let isNarrow: Bool = true
+    let revealed: [String] = []
 }
 
 /// Made by `limit` or `atMost`, and ready to be fetched. Narrow the query down
@@ -50,6 +51,10 @@ impl<M: Model> Query<M> {
 }
 
 impl<M: Model, Row: Decode> Only<M, Row> {
+    /// Allows `Row` this column too, best in a `mem.Secret`. Without this, naming a
+    /// secret column is an error and nothing is sent.
+    pub func revealing<V: Encode & Decode>(_ column: SecretColumn<M, V>) -> Only<M, Row> { self.copy(revealed: self.revealed.appending(column.ref.name)) }
+
     /// Like the methods of `Query` with these names.
     pub func limit(_ count: Int) -> Bounded<M, Row> { Bounded(source: self, count: count.max(0), isStrict: false) }
 
@@ -67,7 +72,9 @@ impl<M: Model, Row: Decode> Only<M, Row> {
         let names = FieldNames.of<Row>()
         if let stuck = names.stuck { return .err(.decode(f"give the field {stuck} a default, because nothing can stand in for it")) }
         if names.columns.isEmpty { return .err(.decode("only a struct can be a row")) }
-        for name in names.columns { shape.check(Ref(name: name))? }
+        for name in names.columns {
+            if !self.revealed.contains(name) { shape.check(Ref(name: name))? }
+        }
         return .ok(names.columns)
     }
 

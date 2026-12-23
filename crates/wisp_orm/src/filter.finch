@@ -59,6 +59,8 @@ enum Condition: Equatable, Debug {
     case either([Condition])
     case neither([Condition])
     case raw(String, [sql.SqlValue])
+    /// Equal to this, which is not to be shown.
+    case hidden(Ref, Hidden)
     /// The value could not be written.
     case broken(sql.SqlError)
 }
@@ -137,6 +139,7 @@ func write(_ condition: Condition, to statement: Statement, _ shape: Shape) -> R
             statement.add("(" + text + ")")
             statement.params = statement.params.appending(contentsOf: values)
         }
+        case let .hidden(ref, hidden) => { write(.compare(ref, .equals, hidden.value), to: statement, shape)? }
         case let .broken(error) => { return .err(error) }
     }
     return .ok(())

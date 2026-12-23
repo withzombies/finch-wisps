@@ -27,6 +27,21 @@ impl<One: Model, Many: Model> Related<One, Many> {
     }
 }
 
+/// How many each record has.
+pub struct Counts<One: Model> {
+    let byKey: [String: Int]
+}
+
+impl<One: Model> Counts<One> {
+    pub func of(_ one: One) -> Int {
+        guard let key = soleValue(one).ok() else { return 0 }
+        return self.byKey[key.description()] ?? 0
+    }
+}
+
+// The default of `atMost`, for all the records together.
+let unlimited: Int = 9_223_372_036_854_775_807
+
 impl<One: Model, Many: Model> HasMany<One, Many> {
     pub static func by<C: Named>(_ foreignKey: C) -> HasMany<One, Many> where C.Owner == Many, C.Base == One.Id {
         HasMany(foreignKey: foreignKey.base().ref)
@@ -37,22 +52,45 @@ impl<One: Model, Many: Model> HasMany<One, Many> {
         soleValue(one).map { key in Query<Many>.all().narrowed(.compare(self.foreignKey, .equals, key)) }
     }
 
-    pub func load<DB: sql.SqlExecutor>(_ db: DB, for ones: [One]) -> Result<Related<One, Many>, sql.SqlError> {
-        self.load(db, for: ones, from: Query<Many>.all())
+    pub func load<DB: sql.SqlExecutor>(_ db: DB, for ones: [One], atMost: Int = unlimited) -> Result<Related<One, Many>, sql.SqlError> {
+        self.load(db, for: ones, from: Query<Many>.all(), atMost: atMost)
     }
 
     /// Only those that `query` finds too, in its order.
-    pub func load<DB: sql.SqlExecutor>(_ db: DB, for ones: [One], from query: Query<Many>) -> Result<Related<One, Many>, sql.SqlError> {
+    pub func load<DB: sql.SqlExecutor>(_ db: DB, for ones: [One], from query: Query<Many>, atMost: Int = unlimited) -> Result<Related<One, Many>, sql.SqlError> {
         var byKey: [String: [Many]] = [:]
         let picker = Picker(column: self.foreignKey.name)
+        var left = atMost.max(0)
         for keys in inBatches(distinct(keysOf(ones)?)) {
-            for each in query.settled().narrowed(.among(self.foreignKey, keys)).fetchAll(db)? {
+            let some = query.settled().narrowed(.among(self.foreignKey, keys))
+            let found = if atMost == unlimited {
+                some.fetchAll(db)?
+            } else {
+                some.limit(left + 1).fetch(db)?
+            }
+            left -= found.count
+            if left < 0 { return .err(tooMany(Many.table(), atMost)) }
+            for each in found {
                 let key = (value(by: picker, in: each)?).description()
                 byKey[key] = (byKey[key] ?? []).appending(each)
             }
         }
         return .ok(Related(byKey: byKey))
     }
+
+    /// How many each has, without reading them.
+    pub func count<DB: sql.SqlExecutor>(_ db: DB, for ones: [One]) -> Result<Counts<One>, sql.SqlError> {
+        self.count(db, for: ones, from: Query<Many>.all())
+    }
+
+    /// Only those that `query` finds too.
+    pub func count<DB: sql.SqlExecutor>(_ db: DB, for ones: [One], from query: Query<Many>) -> Result<Counts<One>, sql.SqlError> {
+        countBy(db, keysOf(ones)?, query.plan, self.foreignKey, Shape.of<Many>()?)
+    }
+
+    /// An error if no index begins with the foreign key, since `load`, `count` and
+    /// `having` then read the whole table. Call it in a test, after the migrations.
+    pub func check<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> { checkIndex(db, Many.table(), self.foreignKey.name) }
 
     /// Finds each `One` with at least one of these.
     /// `Bird.query().filter(nests.having(Nest.query().filter(Nest.eggs().above(0))))`
@@ -125,24 +163,40 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
     /// The same pairs seen from the other side.
     pub func reversed() -> ManyToMany<Right, Left> { ManyToMany(table: self.table, left: self.right, right: self.left) }
 
-    pub func load<DB: sql.SqlExecutor>(_ db: DB, for lefts: [Left]) -> Result<Related<Left, Right>, sql.SqlError> {
-        self.load(db, for: lefts, from: Query<Right>.all())
+    pub func load<DB: sql.SqlExecutor>(_ db: DB, for lefts: [Left], atMost: Int = unlimited) -> Result<Related<Left, Right>, sql.SqlError> {
+        self.load(db, for: lefts, from: Query<Right>.all(), atMost: atMost)
     }
 
-    /// Only those that `query` finds too, in its order.
-    pub func load<DB: sql.SqlExecutor>(_ db: DB, for lefts: [Left], from query: Query<Right>) -> Result<Related<Left, Right>, sql.SqlError> {
+    /// How many each has, from the pairs alone.
+    pub func count<DB: sql.SqlExecutor>(_ db: DB, for lefts: [Left]) -> Result<Counts<Left>, sql.SqlError> {
+        countBy(db, keysOf(lefts)?, Plan(table: self.table), Ref(name: self.left), self.shape())
+    }
+
+    /// An error if no index begins with the column for `Left`. Check `reversed()`
+    /// too if you use it.
+    pub func check<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> { checkIndex(db, self.table, self.left) }
+
+    func shape() -> Shape { Shape(table: self.table, columns: [self.left, self.right]) }
+
+    /// Only those that `query` finds too, in its order. `atMost` is about the pairs,
+    /// also those that `query` leaves out.
+    pub func load<DB: sql.SqlExecutor>(_ db: DB, for lefts: [Left], from query: Query<Right>, atMost: Int = unlimited) -> Result<Related<Left, Right>, sql.SqlError> {
         var byKey: [String: [Right]] = [:]
         let key = soleKey<Right>()?
         let picker = Picker(column: key.name)
+        var left = atMost.max(0)
         // One query for all the pairs of a record, so that its own come in order.
         for keys in inBatches(distinct(keysOf(lefts)?)) {
             var holders: [String: [String]] = [:]
-            for (left, right) in self.pairs(db, keys)? {
+            let pairs = self.pairs(db, keys, if atMost == unlimited { nil } else { .some(left + 1) })?
+            left -= pairs.count
+            if left < 0 { return .err(tooMany(self.table, atMost)) }
+            for (left, right) in pairs {
                 let name = right.description()
                 holders[name] = (holders[name] ?? []).appending(left.description())
             }
             let paired = Plan(table: self.table, filters: [.among(Ref(name: self.left), keys)])
-            let chosen = Picked(ref: Ref(name: self.right), plan: paired, shape: Shape(table: self.table, columns: [self.left, self.right]))
+            let chosen = Picked(ref: Ref(name: self.right), plan: paired, shape: self.shape())
             for right in query.settled().narrowed(.within(key, chosen)).fetchAll(db)? {
                 for left in holders[(value(by: picker, in: right)?).description()] ?? [] {
                     byKey[left] = (byKey[left] ?? []).appending(right)
@@ -191,7 +245,7 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
     pub func set<DB: sql.SqlExecutor>(_ db: DB, _ left: Left, _ rights: [Right]) -> Result<Void, sql.SqlError> {
         let wanted = keysOf(rights)?
         let key = soleValue(left)?
-        let old = (self.pairs(db, [key])?).map { pair in pair.1 }
+        let old = (self.pairs(db, [key], nil)?).map { pair in pair.1 }
         self.remove(db, key, without(wanted, old))?
         return self.add(db, key, without(old, wanted))
     }
@@ -215,7 +269,7 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
         return .ok(())
     }
 
-    func pairs<DB: sql.SqlExecutor>(_ db: DB, _ lefts: [sql.SqlValue]) -> Result<[(sql.SqlValue, sql.SqlValue)], sql.SqlError> {
+    func pairs<DB: sql.SqlExecutor>(_ db: DB, _ lefts: [sql.SqlValue], _ most: Int?) -> Result<[(sql.SqlValue, sql.SqlValue)], sql.SqlError> {
         let statement = Statement.over(db.dialect())
             .add("SELECT ")
             .names([self.left, self.right])
@@ -226,8 +280,55 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
             .add(" IN (")
             .values(lefts)
             .add(")")
+        if let most { statement.add(f" LIMIT {most}") }
         return statement.query(db).map { result in result.rows.map { row in (row.values[0], row.values[1]) } }
     }
+}
+
+func countBy<One: Model, DB: sql.SqlExecutor>(
+    _ db: DB, _ keys: [sql.SqlValue], _ plan: Plan, _ column: Ref, _ shape: Shape
+) -> Result<Counts<One>, sql.SqlError> {
+    shape.check(column)?
+    var byKey: [String: Int] = [:]
+    for some in inBatches(distinct(keys)) {
+        let statement = Statement.over(db.dialect())
+            .add("SELECT ")
+            .name(column.name)
+            .add(", COUNT(*) FROM ")
+            .name(plan.table)
+        plan.copy(filters: plan.filters.appending(.among(column, some)))
+            .writeFilters(to: statement, shape)?
+        let result = statement.add(" GROUP BY ")
+            .name(column.name)
+            .query(db)?
+        for row in result.rows { byKey[row.values[0].description()] = row.intAt(1)? }
+    }
+    return .ok(Counts(byKey: byKey))
+}
+
+func tooMany(_ table: String, _ atMost: Int) -> sql.SqlError { .syntax(f"atMost({atMost}) found more rows of {table} than that") }
+
+// Whether an index, or the key, begins with this column. The catalog says so at
+// once, however long the table is.
+func checkIndex<DB: sql.SqlExecutor>(_ db: DB, _ table: String, _ column: String) -> Result<Void, sql.SqlError> {
+    let (text, params) = match db.dialect() {
+        // A key that is the number of the row has no index of its own.
+        case .sqlite => (
+            "SELECT 1 FROM pragma_index_list(?) AS l, pragma_index_info(l.name) AS i WHERE i.seqno = 0 AND i.name = ? UNION ALL SELECT 1 FROM pragma_table_info(?) WHERE name = ? AND pk = 1",
+            [table, column, table, column]
+        )
+        case .postgres => (
+            "SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] WHERE i.indrelid = to_regclass(?) AND a.attname = ?",
+            [db.dialect().quoteIdentifier(table), column]
+        )
+        case .mysql => (
+            "SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ? AND seq_in_index = 1",
+            [table, column]
+        )
+    }
+    let found = db.query(text, params: params.map { param in sql.SqlValue.text(param) })?
+    if found.rows.isEmpty { return .err(.syntax(f"no index of {table} begins with {column}, so finding rows by it reads the whole table")) }
+    return .ok(())
 }
 
 func soleValue<M: Model>(_ record: M) -> Result<sql.SqlValue, sql.SqlError> { value(of: (soleKey<M>()?).name, in: record) }

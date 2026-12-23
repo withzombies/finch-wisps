@@ -240,7 +240,7 @@ func postgresAndMySqlInserts() {
     let mysql = sql.MockSqlDb.create(dialect: .mysql)
     mysql.expectExec("INSERT INTO `birds` (`common_name`", rowsAffected: 1, lastInsertId: .some(42))
     #expect(Bird(commonName: "Emu").insert(mysql).map { bird in bird.id } == .ok(42))
-    mysql.expectExec("ON DUPLICATE KEY UPDATE `is_wild` = IF(`common_name` = VALUES(`common_name`), VALUES(`is_wild`), `is_wild`)", rowsAffected: 2, lastInsertId: nil)
+    mysql.expectExec("ON DUPLICATE KEY UPDATE `common_name` = IF(`common_name` = VALUES(`common_name`), `common_name`, IF(EXP(710 + (`common_name` IS NULL)) > 0, `common_name`, `common_name`)), `is_wild` = VALUES(`is_wild`)", rowsAffected: 2, lastInsertId: nil)
     #expect(Bird(commonName: "Emu").upsert(mysql, conflict: Bird.byName()).isOk)
 }
 
@@ -307,12 +307,8 @@ func columnsAreFoundInAnyOrder() {
 @Test
 func mySqlSaysWhenAnotherIndexWasInTheWay() {
     let mysql = sql.MockSqlDb.create(dialect: .mysql)
-    mysql.stub("INSERT", reply: .exec(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
-    mysql.stub("UPDATE", reply: .exec(sql.ExecOutcome(rowsAffected: 0, lastInsertId: nil)))
-    mysql.expectQuery("SELECT 1", columns: ["1"], rows: [[.int(1)]])
-    mysql.expectQuery("SELECT 1", columns: ["1"], rows: [])
+    mysql.stub("INSERT", reply: .failure(.syntax("DOUBLE value is out of range in 'exp((710 + (`w`.`birds`.`common_name` is null)))'")))
     let kite = Bird(commonName: "Kite")
-    #expect(kite.upsert(mysql, conflict: Bird.byName()).isOk)
     #expect(match kite.upsert(mysql, conflict: Bird.byName()) {
         case .err(.constraint(_)) => true
         case _ => false
