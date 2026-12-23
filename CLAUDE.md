@@ -70,6 +70,7 @@ cd apps/folio/client && npm install && npx elm-test   # the pinned elm-test matc
 apps/folio/client/generate-vectors.sh                 # after changing either merge implementation
 finch build -p folio --bin folio && node apps/folio/client/tests/browser.mjs   # real Chrome tabs, from the root; add part of a scenario's name to run it alone
 node apps/folio/client/tests/cluster.mjs              # three servers, cut links and crashes. Needs openssl
+node apps/folio/client/tests/load.mjs                 # up to 200 pages at once, and whether all have the same text. Needs release builds of folio and replays
 ```
 
 The scenarios run in other browsers too, with `BROWSER=firefox`, `BROWSER=webkit` (`npx playwright-core install webkit` gets a matching build) or `BROWSER=safari` (after `sudo safaridriver --enable`, once). A step that a browser gives tests no way to take throws `Unsupported`, and its scenario is reported as skipped. `finch run -p folio --release --bin bench` times a long history, and with `--overlaps 1000` one paragraph under that many nested comments and suggestions.

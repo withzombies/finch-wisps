@@ -1,0 +1,60 @@
+// Replays what each page of client/tests/load.mjs received, in the order in which
+// it came, and says whether all pages of a document end with the same text.
+// Each file is named `<document>.<page>.json` and holds a list of operations.
+
+import cli
+import fs
+import json
+import wisp_crdt
+
+enum Replay {
+    case done(String)
+    case failed(String)
+}
+
+func replay(_ path: String) -> Replay {
+    guard let written = fs.readString(path).ok() else { return .failed("cannot be read") }
+    let read: Result<[wisp_crdt.Operation], JsonError> = json.decode(written)
+    match read {
+        case let .err(error) => { return .failed(f"{error}") }
+        case let .ok(operations) => {
+            let text = wisp_crdt.Text.empty(site: "replay").apply(all: operations)
+            if text.pendingCount() > 0 { return .failed(f"{text.pendingCount()} operations wait for others") }
+            return .done(text.toString())
+        }
+    }
+}
+
+func main() -> Result<Void, String> {
+    let options = cli.Command.new("replays")
+        .arg(cli.Arg.required("folder"))
+        .parseProcess()
+        .mapError { e in e.message() }?
+    let folder = options.arg("folder")
+    let entries = fs.listDir(folder).mapError { e in f"cannot list {folder}: {e}" }?
+    let names = entries.map { entry in entry.name }
+        .filter { name in name.hasSuffix(".json") }
+    let replays = names.parMapOrdered(limit: 8) { name in replay(folder + "/" + name) }
+    var texts: [String: String] = [:]
+    var bad = 0
+    for (index, name) in names.enumerated() {
+        let document = name.split(separator: ".")[0]
+        match replays[index] {
+            case let .failed(why) => {
+                bad += 1
+                print(f"  {name}: {why}")
+            }
+            case let .done(text) => {
+                if (texts[document] ?? text) != text {
+                    bad += 1
+                    print(f"  {name}: {text.utf8.count} bytes, which are not those of another page")
+                }
+                texts[document] = text
+            }
+        }
+    }
+    if names.isEmpty { return .err("there is nothing to replay") }
+    if bad > 0 { return .err(f"{bad} of {names.count} replays went wrong") }
+    print(f"  texts:   {names.count} replays of {texts.count} documents, all equal")
+    return .ok(())
+}
