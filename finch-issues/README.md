@@ -32,6 +32,7 @@ Found while building this repository. Each has a small program here that shows i
 | 11 | Months have no names, and dates of mail and HTTP headers cannot be written or read | Missing feature | `mail-dates.finch` |
 | 12 | Calling a method on a field whose struct has no fields does not build | Bug | `empty-struct-field.finch` |
 | 13 | SQLite answers with old column names after another connection changed the table | Bug, wrong values without an error | `sqlite-stale-columns.finch` |
+| 14 | A JSON value of the wrong type is an error that does not say where it was | Missing feature | `json-wrong-type-names-the-type.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -224,3 +225,18 @@ The values are right, but stand under the names from before, and `get("name")` i
 **Suggested fix:** ask for the number and names of the columns after the first `sqlite3_step`.
 
 **Here:** `wisp_orm` names every column that it reads, so it is not affected. `Sql<Row>` is, if its text has a `*`.
+
+## 14. A JSON value of the wrong type is an error that does not say where it was
+
+`missingKey("name")` names the key. `invalidValue` names the type that was expected, as the guide says, so a wrong `age` and a wrong `address.zip` give the same error:
+
+```text
+err(JsonError.invalidValue("Int"))
+err(JsonError.invalidValue("Int"))
+```
+
+Whoever sent the JSON cannot be told which field to correct. `missingKey` has a smaller form of this: it gives the last name only, so `city` of `address` cannot be told from another `city`.
+
+**Suggested fix:** keep the path to the value, as serde does with `serde_path_to_error` and Swift does with `codingPath`. For example, `JsonError` could have a `path()` that answers `["address", "zip"]`.
+
+**Here:** `wisp` took the type for a field name, so a 422 answer says `"field": "Int"`. `crates/wisp/rfcs/0003-validation.md` proposes how `wisp` should read forms and JSON.

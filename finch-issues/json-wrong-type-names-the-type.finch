@@ -1,0 +1,14 @@
+// The error for a value of the wrong type names the type and not the field, so
+// nobody can tell which field it was.
+
+import json
+
+struct Address: Decode, Debug { let city: String  let zip: Int }
+struct Person: Decode, Debug { let name: String  let age: Int  let address: Address }
+
+func main() {
+    for text in [#"{"name":"Ada","age":"x","address":{"city":"Bath","zip":1}}"#, #"{"name":"Ada","age":1,"address":{"city":"Bath","zip":"x"}}"#] {
+        let read: Result<Person, JsonError> = json.decode(text)
+        print(f"{read!r}")
+    }
+}

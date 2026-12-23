@@ -236,6 +236,7 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 ## Packages in `crates`
 
 - They name each other by path, so that a package can be moved out of this workspace as it is.
+- Proposals are in `rfcs/` of a package, with an index in `crates/wisp/rfcs/README.md`. Build nothing from one that is only proposed.
 - `crates/wisp_cli/starter` is a real member of the workspace, so its tests cover what `wisp new` makes. The word `starter` in its files becomes the name of the new project, so use it for nothing else there. Files in new folders are copied only if `starting.finch` lists the folder.
 
 ## Finch constraints that shape this code
