@@ -14,6 +14,8 @@ struct Plan: Equatable, Debug {
     let table: String
     let filters: [Filter] = []
     let orders: [Order] = []
+    /// Whether a change of the whole table is meant.
+    let isEvery: Bool = false
 }
 
 impl Plan {
@@ -65,6 +67,10 @@ impl<M: Model> Query<M> {
 
     /// `Bird.query().filter("id", within: Nest.query().selecting("bird_id"))`
     pub func filter(_ column: String, within selection: Selection) -> Query<M> { self.filter(.within(column, selection)) }
+
+    /// Says that `update` or `delete` is meant for the whole table. Without this
+    /// and without a filter they are errors, since a filter may have been forgotten.
+    pub func everyRow() -> Query<M> { self.copy(plan: self.plan.copy(isEvery: true)) }
 
     /// Rows for which at least one of these holds.
     pub func filter(either filters: [Filter]) -> Query<M> { self.filter(.either(filters)) }

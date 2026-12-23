@@ -22,8 +22,8 @@ func whatOneRecordCosts() {
         #expect(sent(db) { db in Bird(commonName: "Emu").insert(db).map { _ in () } } == 1)
         #expect(sent(db) { db in wren.save(db) } == 1)
         #expect(sent(db) { db in wren.upsert(db, conflict: ["common_name"]) } == 1)
-        #expect(sent(db) { db in Bird.query().update(db, [Change.set("is_wild", true)]).map { _ in () } } == 1)
-        #expect(sent(db) { db in Bird.query().update(db, []).map { _ in () } } == 0)
+        #expect(sent(db) { db in Bird.query().everyRow().update(db, [Change.set("is_wild", true)]).map { _ in () } } == 1)
+        #expect(sent(db) { db in Bird.query().everyRow().update(db, []).map { _ in () } } == 0)
         #expect(sent(db) { db in wren.delete(db).map { _ in () } } == 1)
         return .ok(())
     }
@@ -33,7 +33,7 @@ func whatOneRecordCosts() {
 @Test(arguments: [(0, 0, 1), (1, 1, 1), (500, 1, 2), (501, 2, 2)])
 func whatManyRecordsCost(_ count: Int, _ batches: Int, _ rounds: Int) {
     club { db, _, walks in
-        _ = Person.query().delete(db)?
+        _ = Person.query().everyRow().delete(db)?
         #expect(sent(db) { db in insertAll(db, crowd(count)).map { _ in () } } == batches)
         #expect(sent(db) { db in Person.query().each(db) { _ in .ok(()) } } == rounds)
         let people = Person.query().fetchAll(db)?

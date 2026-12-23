@@ -111,8 +111,10 @@ impl<M: Model> Query<M> {
         }
     }
 
-    /// Change these rows without reading them. Answers with how many.
+    /// Change these rows without reading them. Answers with how many. The query
+    /// needs a filter or `everyRow`.
     pub func update<DB: sql.SqlExecutor>(_ db: DB, _ changes: [Change]) -> Result<Int, sql.SqlError> {
+        self.refuseForgotten("update")?
         if changes.isEmpty { return .ok(0) }
         let columns = M.columns()?
         let statement = Statement.over(db.dialect())
@@ -140,13 +142,22 @@ impl<M: Model> Query<M> {
         return statement.execute(db).map { outcome in outcome.rowsAffected }
     }
 
-    /// Delete these rows, which are all of them if nothing was filtered.
+    /// Delete these rows. Answers with how many. The query needs a filter or
+    /// `everyRow`.
     pub func delete<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, sql.SqlError> {
+        self.refuseForgotten("delete")?
         let statement = Statement.over(db.dialect())
             .add("DELETE FROM ")
             .name(self.plan.table)
         self.plan.writeFilters(to: statement, M.columns()?)?
         return statement.execute(db).map { outcome in outcome.rowsAffected }
+    }
+
+    func refuseForgotten(_ what: String) -> Result<Void, sql.SqlError> {
+        if self.plan.filters.isEmpty && !self.plan.isEvery {
+            return .err(.syntax(f"{what} would reach every row of {self.plan.table}. Add a filter, or everyRow() if that is meant"))
+        }
+        return .ok(())
     }
 
     // Ignoring it would answer another question than was asked.

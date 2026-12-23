@@ -125,7 +125,7 @@ func aNameThatIsNoColumnIsAnError() {
         let wrong: Result<Int, sql.SqlError> = .err(.columnNotFound("birds.nmae"))
         #expect(Bird.query().filter("nmae", "x").count(db) == wrong)
         #expect(Bird.query().filter(either: [.neither([Filter.on("nmae", 1)])]).delete(db) == wrong)
-        #expect(Bird.query().update(db, [Change.set("nmae", 1)]) == wrong)
+        #expect(Bird.query().everyRow().update(db, [Change.set("nmae", 1)]) == wrong)
         #expect(Bird.query().sorted(by: "nmae").fetchAll(db).isErr && Bird.query().sum(db, "nmae").isErr)
         #expect(Bird.query().filter("id", within: Bird.query().selecting("nmae")).count(db) == wrong)
         #expect((Bird.query().count(db)?) == 3)
@@ -308,6 +308,24 @@ func tooManyRowsAreCutOrRefused() {
         #expect(all.atMost(2).fetch(db) == .err(.syntax("atMost(2) found more rows of birds than that")))
         #expect((all.limit(-1).fetch(db)?).isEmpty && all.atMost(-1).fetch(db).isErr)
         #expect((all.atMost(9_223_372_036_854_775_807).fetch(db)?).count == 3)
+        return .ok(())
+    }
+}
+
+@Test
+func aForgottenFilterChangesNothing() {
+    aviary { db in
+        let meter = Meter<sqlite.SqliteDb>.over(db)
+        let search: String? = nil
+        let found = Bird.query().when(search) { query, text in query.filter("common_name", text) }
+        #expect(found.delete(meter).isErr && found.sorted(by: "id").delete(meter).isErr)
+        #expect(found.update(meter, [Change.set("weight", 1.0)]).isErr && found.update(meter, []).isErr)
+        #expect(meter.count() == 0)
+        // No value to choose among is a filter that nothing passes.
+        #expect((Bird.query().filter("id", among: [1].filter { n in n > 1 }).delete(db)?) == 0)
+        #expect((Bird.query().everyRow().update(db, [Change.set("weight", 1.0)])?) == 3)
+        #expect((Bird.query().everyRow().filter("id", 1).delete(db)?) == 1)
+        #expect((Bird.query().everyRow().delete(db)?) == 2)
         return .ok(())
     }
 }

@@ -52,9 +52,10 @@ Each method answers with a new query, so one can be shared and narrowed in sever
 | Go on after a key, however long the table | `.after(db, lastId, limit: 50)` |
 | Work through a whole table | `.each(db, size: 500) { birds in ... }` |
 | Change rows without reading them | `.update(db, [Change.add("sightings", 1)])` |
+| Change or delete a whole table | `.everyRow().delete(db)` |
 | Use SQL that is missing here | `.filter(.raw("length(name) > ?", [.int(3)]))` |
 
-`fetchAll` holds every row in memory at once, so keep it for tables that stay small. `limit` and `atMost` come last: they give a `Bounded`, which can only leave out rows with `skipping` and be fetched. Counting or deleting with a limit does not compile. `after` and `each` go by key, and answer with an error if the query has another order. `.neither` finds every row for which its conditions do not hold, so a bird without a weight is among those that are not light. Comparing with null by `.less` and the like is an error.
+`fetchAll` holds every row in memory at once, so keep it for tables that stay small. `limit` and `atMost` come last: they give a `Bounded`, which can only leave out rows with `skipping` and be fetched. Counting or deleting with a limit does not compile. `update` and `delete` without a filter are errors unless you write `everyRow()`, so a forgotten filter cannot empty a table. `after` and `each` go by key, and answer with an error if the query has another order. `.neither` finds every row for which its conditions do not hold, so a bird without a weight is among those that are not light. Comparing with null by `.less` and the like is an error.
 
 For SQL of your own, `readAll(db.query(text, params: values)?)` reads each row into a struct.
 
