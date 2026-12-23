@@ -1,0 +1,18 @@
+// `finchc check` accepts this and `finchc run` does not:
+// invalid MIR in `go$Crew$d746`: no place for Field(0) in Struct(StructId(0))
+
+struct Mailer {}
+
+impl Mailer {
+    func greet(_ name: String) -> Int { name.count }
+}
+
+struct Crew {
+    let mailer: Mailer
+}
+
+impl Crew {
+    func go() -> Int { self.mailer.greet("a") }
+}
+
+func main() { print(Crew(mailer: Mailer()).go()) }

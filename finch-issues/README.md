@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 10 and 11 are fixed**. 5 is as intended, 10 was added on 2026-12-22 and 11 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 10, 11 and 12 are fixed**. 5 is as intended, 10 was added on 2026-12-22, and 11 and 12 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -15,6 +15,7 @@ Found while building this repository. Each has a small program here that shows i
 | 9 | Fixed |
 | 10 | Open |
 | 11 | Open |
+| 12 | Open |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -28,6 +29,7 @@ Found while building this repository. Each has a small program here that shows i
 | 8 | MySQL logins need TLS until the server knows the password | Missing feature | steps below |
 | 10 | A query result cannot be read row by row | Missing feature | `streaming-queries.finch` |
 | 11 | Months have no names, and dates of mail and HTTP headers cannot be written or read | Missing feature | `mail-dates.finch` |
+| 12 | Calling a method on a field whose struct has no fields does not build | Bug | `empty-struct-field.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -190,3 +192,17 @@ What would do, with names that are only a proposal:
 A general pattern such as `format("EEE, dd MMM yyyy")` is not needed for this, and names in other languages are another matter.
 
 **Here:** `mailDate` in `crates/wisp_mail/src/message.finch` has its own list of months.
+
+## 12. Calling a method on a field whose struct has no fields does not build
+
+`finchc check` accepts the program, and `finchc run` ends with:
+
+```text
+error: code generation failed: invalid MIR in `go$Crew$d746`: no place for Field(0) in Struct(StructId(0))
+```
+
+`Crew` has a field `mailer` of the type `struct Mailer {}`, and a method of `Crew` calls `self.mailer.greet("a")`. With one field in `Mailer` it builds.
+
+**Suggested fix:** the generated code should allow a struct without fields in that place.
+
+**Here:** nothing depends on it. It came up while trying the examples of a README.
