@@ -32,7 +32,7 @@ export const launch = async (site, before = [], more = []) => {
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
       return r.result.value;
     };
-    for (let n = 0; ; n++) { if (await run("document.readyState === 'complete'").catch(() => false)) break; if (n > 200) throw new Error("the page did not load"); await sleep(50); }
+    for (let n = 0; ; n++) { if (await run("document.readyState === 'complete' && location.protocol.startsWith('http')").catch(() => false)) break; if (n > 200) throw new Error("the page did not load"); await sleep(50); }
     run.picture = async (path) => { await call("Page.bringToFront", {}, sessionId); await sleep(200); writeFileSync(path, Buffer.from((await call("Page.captureScreenshot", { format: "png" }, sessionId)).data, "base64")); };
     run.size = (width, height) => call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: true }, sessionId);
     run.close = () => call("Target.disposeBrowserContext", { browserContextId });
@@ -40,4 +40,20 @@ export const launch = async (site, before = [], more = []) => {
   };
   const close = async () => { chrome.kill("SIGKILL"); await sleep(300); rmSync(work, { recursive: true, force: true, maxRetries: 5 }); };
   return { open, close, chrome };
+};
+
+// Firefox does not speak Chrome's protocol, so Playwright drives it. `npx
+// playwright-core install firefox` gets the version that belongs to it.
+export const launchFirefox = async (isAllowed = true) => {
+  const { firefox } = await import("playwright-core");
+  const browser = await firefox.launch({ firefoxUserPrefs: { "media.navigator.streams.fake": true, "media.navigator.permission.disabled": isAllowed, "permissions.default.camera": isAllowed ? 1 : 2, "permissions.default.microphone": isAllowed ? 1 : 2, "media.autoplay.default": 0, "media.peerconnection.ice.loopback": true, "media.peerconnection.ice.obfuscate_host_addresses": false } });
+  const open = async (url) => {
+    const context = await browser.newContext({ viewport: { width: 1200, height: 673 } }), page = await context.newPage();
+    await page.goto(url);
+    // A press of a real button would count as one. This lets the page play sound.
+    const run = (expression) => page.evaluate(expression);
+    run.picture = (path) => page.screenshot({ path }); run.size = (width, height) => page.setViewportSize({ width, height }); run.close = () => context.close();
+    return run;
+  };
+  return { open, close: () => browser.close() };
 };

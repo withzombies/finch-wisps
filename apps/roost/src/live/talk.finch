@@ -2,6 +2,7 @@
 
 import json
 import roost.storage
+import tasks
 import websocket
 import wisp
 
@@ -23,6 +24,36 @@ pub func talk(_ channel: websocket.Connection, _ who: wisp.Principal, in place: 
     }
     hall.rooms.give(place.code)
     return result
+}
+
+/// How many messages a page may send at once, and how many a second after that. Nobody
+/// presses buttons that fast.
+let BURST = 40
+let A_SECOND = 10
+
+struct Allowance: Equatable, Debug {
+    let left: Int
+    let at: Int
+}
+
+impl Allowance {
+    /// One message more.
+    func after(_ now: Int) -> Allowance {
+        let gained = (now - self.at).max(0) * A_SECOND / 1000
+        if gained == 0 { return self.copy(left: self.left - 1) }
+        return Allowance(left: (self.left + gained).min(BURST) - 1, at: now)
+    }
+}
+
+@Test
+func whoeverSaysTooMuchHasToWait() {
+    var allowance = Allowance(left: BURST, at: 0)
+    for _ in 0..<BURST { allowance = allowance.after(0) }
+    #expect(allowance.left == 0)
+    #expect(allowance.after(1000).left == 9 && allowance.after(60_000).left == BURST - 1)
+    // Ten a second for ever is fine.
+    for n in 1..<100 { allowance = allowance.after(n * 100) }
+    #expect(allowance.left == 0)
 }
 
 struct Page {
@@ -53,7 +84,14 @@ impl Page {
     }
 
     func listen() -> Result<Void, websocket.WebSocketError> {
-        while let message = read(self.channel)? { if !self.take(message) { return .ok(()) } }
+        var allowance = Allowance(left: BURST, at: millis())
+        while let message = read(self.channel)? {
+            if !self.take(message) { return .ok(()) }
+            allowance = allowance.after(millis())
+            // Everybody gets what one page says, also those with a slow line. A page that
+            // says too much is read more slowly, and nothing is lost.
+            if allowance.left <= 0 { tasks.sleep(milliseconds: 1000 / A_SECOND) }
+        }
         return .ok(())
     }
 

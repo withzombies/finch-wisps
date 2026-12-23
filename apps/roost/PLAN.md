@@ -57,7 +57,7 @@ The delays on Linux were measured on a busy machine, so they say more about beha
 
 - One of five runs with 50 people had pictures up to two seconds late. It did not come back, and we do not know why.
 - Whether lips and voice stay together.
-- Firefox, Safari and phones.
+- Safari and phones. Firefox does everything that Chrome does.
 - A Linux server gives a UDP socket only 208 KB for packets that wait, and Finch cannot ask for more yet.
 
 ## How it works
@@ -122,7 +122,7 @@ Each ends with something that works and is measured.
 | --- | --- | --- |
 | 1, done | **The hard part, still without an app.** Changing who fills a place, ten senders at once, loss and a slow connection, one UDP port, a panic in Rust | A change shows within half a second and nothing freezes. With 5% loss sound stays clear. A slow viewer does not disturb the others |
 | 2, done | `wisp_rtc`: a proper API, tests with two connections and no browser, a README | All of step 1 runs on it |
-| 3, done but for Firefox | A room in the browser: Elm, camera, mute, grid, leaving and coming back | Four real tabs in a test, also in Firefox |
+| 3, done | A room in the browser: Elm, camera, mute, grid, leaving and coming back | Four real tabs in a test, also in Firefox |
 | 4, done | Many people: places, sizes, who speaks | 50 people from the load generator, each with nine places, on one server |
 | 5, done but for real people | Accounts, links, lobby, host, chat, hands, screen | The first version above |
 | 6 | Trying to break it: hostile packets, servers that stop, a day of calls | Memory stays level, nobody else notices |
@@ -134,6 +134,9 @@ Each ends with something that works and is measured.
 - **A quiet stream teaches nothing about the line.** `str0m` guesses the speed from what is sent, so without pictures the guess only sinks. One small picture is therefore kept as long as possible, and filling is sent when there could be more. On a very bad line that filling takes from the voices, so without any picture it is sent for only 5 of every 20 seconds.
 - **Count places late.** The library reports a connection as ready before it has listed its places.
 - **The first build takes longer.** The encryption library contains C code and needs `cmake` or a C compiler. A complete first release build took 35 seconds.
+
+- **Firefox hides `127.0.0.1` from a page that may not use the camera.** Such a visitor cannot reach a server that listens only there. A real server is not affected, and the test uses the machine's own address.
+- **Whoever floods a room is read more slowly**, not refused. Forty messages at once and ten a second are more than anybody presses, and nothing gets lost.
 
 ## Risks
 
@@ -156,8 +159,9 @@ Each ends with something that works and is measured.
 ```sh
 apps/roost/client/build.sh
 finch run -p roost                       # http://127.0.0.1:8090/
-finch build -p roost && node apps/roost/client/tests/browser.mjs   # real Chrome tabs
-finch build --release -p roost && node apps/roost/client/tests/many.mjs   # 50 people. Needs `load`, see below
+finch build -p roost && node apps/roost/client/tests/browser.mjs   # real Chrome tabs, or BROWSER=firefox
+finch build --release -p roost && node apps/roost/client/tests/strangers.mjs   # people who mean harm
+node apps/roost/client/tests/many.mjs    # 50 people. Needs `load`, see below
 ```
 
 The measurements are in `spike/call`, after `finch build --release` there:

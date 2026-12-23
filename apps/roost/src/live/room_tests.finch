@@ -114,3 +114,11 @@ func aRefusalEndsTheWaiting() {
     #expect(eve.next() == .some([.waiting, .refused(reason: "the host did not let you in")]))
     #expect(room.knocks().isEmpty)
 }
+
+@Test
+func manyTabsDoNotShutOutAnybody() {
+    let room = Room.new()
+    for n in 0..<MOST_TABS { #expect(room.enter(caller("Mallory", .stranger).copy(page: f"{n}"), microphone: true, camera: true, news: news()).isOk) }
+    #expect(room.enter(caller("Mallory", .stranger).copy(page: "more"), microphone: true, camera: true, news: news()) == .err(.full))
+    #expect(guest(room, "Bob", .stranger).isOk)
+}

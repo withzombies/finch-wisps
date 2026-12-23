@@ -1,0 +1,86 @@
+// People who mean harm, against the real server, and what the others notice. From the
+// root, after `finch build --release -p roost`. Add part of a name to run one alone.
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+
+const at = "127.0.0.1:8194", site = `http://${at}`, only = process.argv[2] ?? "", sleep = (ms) => new Promise((d) => setTimeout(d, ms));
+const server = spawn("target/release/roost", ["--at", at, "--media", "127.0.0.1:7194", "--database", ":memory:"], { stdio: ["ignore", "ignore", "pipe"] });
+let log = ""; server.stderr.on("data", (d) => { log = (log + d).slice(-20000); });
+while (!(await fetch(site).then((r) => r.ok, () => false))) await sleep(100);
+const post = (path, body, Cookie = "") => fetch(site + path, { method: "POST", headers: { Origin: site, "Content-Type": "application/json", Cookie }, body: JSON.stringify(body) });
+let count = 0;
+const account = async (shown) => (await post("/api/accounts", { name: `s${++count}`, shown, password: "correct horse" })).headers.get("set-cookie").split(";")[0];
+const room = async (Cookie, isOpen = true) => (await (await post("/api/rooms", { title: "Room", isOpen }, Cookie)).json()).code;
+const until = async (what, look, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { const got = look(); if (got) return got; await sleep(20); } throw new Error(`never happened: ${what}`); };
+const check = (what, isTrue) => { if (!isTrue) throw new Error(what); };
+
+const enter = async (Cookie, code, page = randomBytes(16).toString("hex")) => {
+  const socket = new WebSocket(`ws://${at}/m/${code}/socket`, { headers: { Cookie } }), me = { socket, news: [], isOpen: true };
+  me.say = (name, data) => socket.send(JSON.stringify({ case: name, data }));
+  me.heard = (name) => me.news.filter((m) => m.case === name).map((m) => m.data);
+  socket.onmessage = ({ data }) => me.news.push(JSON.parse(data)); socket.onclose = () => { me.isOpen = false; };
+  await new Promise((done, fail) => { socket.onopen = done; socket.onerror = () => fail(new Error("no socket")); });
+  me.say("hello", { page, microphone: true, camera: true });
+  await until("an answer to the hello", () => me.news.length > 0 || !me.isOpen);
+  return me;
+};
+const memory = () => Number(execFileSync("ps", ["-o", "rss=", "-p", String(server.pid)]).toString()) / 1024;
+
+const scenarios = {
+  "one page that floods the room": async () => {
+    const [a, b] = [await account("Ada"), await account("Mallory")], code = await room(a);
+    const ada = await enter(a, code), bob = await enter(await account("Bob"), code), mallory = await enter(b, code);
+    for (let n = 0; n < 5000 && mallory.isOpen; n++) { mallory.say("say", { text: "x".repeat(900) }); mallory.say("hand", { isUp: n % 2 === 0 }); if (n % 1000 === 0) await sleep(1); }
+    await sleep(1500);
+    check("Ada was thrown out", ada.isOpen); check("Bob was thrown out", bob.isOpen);
+    const began = Date.now(); bob.say("say", { text: "are you there?" });
+    await until("Bob's words", () => ada.heard("said").some((m) => m.text === "are you there?"));
+    check(`everybody got ${ada.heard("said").length} messages`, ada.heard("said").length < 200);
+    return `Ada got ${ada.heard("said").length} messages, and Bob's after ${Date.now() - began} ms`;
+  },
+  "who is not a host plays one": async () => {
+    const a = await account("Ada"), code = await room(a, false), ada = await enter(a, code), m = await account("Mallory"), mallory = await enter(m, code);
+    check("not waiting", mallory.news[0].case === "waiting");
+    const [knock] = ada.heard("knocks").at(-1).people;
+    mallory.say("admit", { id: knock.id, isWelcome: true }); mallory.say("say", { text: "psst" }); mallory.say("remove", { id: 1 }); mallory.say("mute", { id: 1 });
+    await sleep(300); check("let herself in", mallory.heard("welcome").length === 0); check("was heard", ada.heard("said").length === 0); check("Ada is gone", ada.isOpen && ada.heard("muted").length === 0);
+    ada.say("admit", { id: knock.id, isWelcome: true }); await until("inside", () => mallory.heard("welcome").length > 0);
+    mallory.say("remove", { id: 1 }); mallory.say("mute", { id: 1 }); await sleep(300); check("had power inside", ada.isOpen && ada.heard("muted").length === 0);
+  },
+  "what makes no sense ends only that page": async () => {
+    const a = await account("Ada"), code = await room(a), ada = await enter(a, code), m = await account("Mallory");
+    for (const nonsense of ["", "{", "[]", "null", '{"case":"say"}', '{"case":"hello","data":{}}', '{"case":"offer","data":{"sdp":"v=0"}}', "x".repeat(200000), '{"case":"mute","data":{"id":99999999999999999999}}', "[".repeat(50000)]) {
+      const mallory = await enter(m, code); mallory.socket.send(nonsense); await until(`the end after ${nonsense.slice(0, 30)}`, () => !mallory.isOpen);
+    }
+    check("Ada is gone", ada.isOpen); check("somebody is left", ada.heard("person").length === ada.heard("left").length);
+  },
+  "many who knock": async () => {
+    const a = await account("Ada"), code = await room(a, false), ada = await enter(a, code), m = await account("Mallory");
+    const all = await Promise.all(Array.from({ length: 80 }, () => enter(m, code)));
+    check("no limit", all.some((one) => one.heard("refused").length > 0)); check("Ada is gone", ada.isOpen);
+    const bob = await enter(await account("Bob"), code);
+    check("Bob was shut out", bob.news[0].case === "waiting");
+    const [first] = (await until("Bob's name", () => { const now = ada.heard("knocks").at(-1).people; return now.length === 6 && now; }));
+    ada.say("admit", { id: first.id, isWelcome: false });
+    await until("all refused at once", () => all.every((one) => !one.isOpen || one.heard("refused").length > 0));
+    check("Bob had to go as well", bob.isOpen);
+  },
+  "memory after much coming and going": async () => {
+    const a = await account("Ada"), code = await room(a), marks = [];
+    for (let round = 0; round < 40; round++) {
+      const all = await Promise.all(Array.from({ length: 40 }, () => enter(a, code)));
+      for (const one of all) { one.say("say", { text: "x".repeat(500) }); one.say("hand", { isUp: true }); }
+      await sleep(30); for (const one of all) one.socket.close(); await until("all gone", () => all.every((one) => !one.isOpen));
+      if (round % 8 === 7) marks.push(memory());
+    }
+    check(`it grows: ${marks.map((n) => n.toFixed(0))} MB`, marks.at(-1) < marks[1] * 1.15);
+    return marks.map((n) => n.toFixed(0) + " MB").join(", ");
+  },
+};
+let failed = 0;
+for (const [name, scenario] of Object.entries(scenarios)) {
+  if (!name.includes(only)) continue;
+  try { const note = await scenario(); console.log(`ok   ${name}${note ? ": " + note : ""}`); } catch (error) { failed++; console.log(`FAIL ${name}: ${error.message}`); }
+  if (server.exitCode !== null) { console.log("THE SERVER ENDED", log.slice(-1500)); process.exit(1); }
+}
+server.kill("SIGTERM"); process.exit(failed ? 1 : 0);

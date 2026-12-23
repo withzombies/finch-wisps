@@ -23,6 +23,8 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp_queue`: jobs kept in the program's database, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_sessions`: sessions of `wisp.auth` kept in the program's database, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_cli`: the commands of a program (`serve`, `migrate`, `jobs:work`), and `wisp new`, which copies `crates/wisp_cli/starter` under another name. See its `README.md`.
+- `crates/wisp_rtc`: sound and pictures between browsers, passed on by the server. It wraps the Rust library `str0m`. See its `README.md`.
+- `apps/roost`: the second demo, video calls for up to 50 people. Its client is in Elm too. Read `PLAN.md` there first.
 - `apps/folio`: the demo, a shared word processor. `apps/folio/client` is its browser side, written in Elm.
 
 `folio` has accounts, sharing, rich text, tables, pictures, comments, suggested edits, presence and revision history. It runs on one node, or on several that each accept edits, also while cut off, and exchange what the others lack.
@@ -65,7 +67,9 @@ Each server lists all the others. The secret comes from that file or from `FOLIO
 
 Without a mail server, letters are saved in `./folio.sqlite-mail/` for a month and the log says so. `--mail-settings file.toml` or `FOLIO_MAIL_*` variables name a server, as listed at the top of `mail_settings.finch`. A mail server also needs `FOLIO_PUBLIC_ADDRESS`, which the links in letters start with. Behind a proxy, pass `--trusted-proxies`.
 
-Client tests:
+To run `roost`: `apps/roost/client/build.sh`, then `finch run -p roost` for http://127.0.0.1:8090/. Its tests with browsers are at the end of its `PLAN.md`.
+
+Client tests of `folio`:
 
 ```sh
 cd apps/folio/client && npm install && npx elm-test   # the pinned elm-test matches Elm 0.19.2
@@ -242,6 +246,17 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 - They name each other by path, so that a package can be moved out of this workspace as it is.
 - Proposals are in `rfcs/` of a package, with an index in `crates/wisp/rfcs/README.md`. Build nothing from one that is only proposed.
 - `crates/wisp_cli/starter` is a real member of the workspace, so its tests cover what `wisp new` makes. The word `starter` in its files becomes the name of the new project, so use it for nothing else there. Files in new folders are copied only if `starting.finch` lists the folder.
+
+## Architecture of `roost`
+
+`model` holds rules without clocks or tasks, `storage` the database, `live` the calls, `web` the HTTP API. How it works and what was measured is in `apps/roost/PLAN.md`.
+
+- **A `Room` is an actor that decides and never touches sound or pictures.** `wisp_rtc` passes those on, and the room only tells each `Line` whom to show and hear.
+- **Only the server's word counts.** Muted means that the room stops passing sound on. Whoever has not been let in is in `knocking`, not in `guests`, and gets no answer to an offer.
+- **Who may come in is in the database (`Answer`), and the room also remembers whom it sent away (`barred`)**, since a page may have asked the database just before that.
+- **Each `rooms.take` needs a `give`.** A room is there from its first page to its last, and nothing said in it is saved.
+- **JavaScript owns the camera and the connection (`client/public/call.js`), and Elm everything that is seen.** `<roost-video place="3">` shows what the server sends on that place.
+- The messages are in `src/live/messages.finch` and `client/src/Protocol.elm`. Change them together.
 
 ## Finch constraints that shape this code
 

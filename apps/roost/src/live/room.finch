@@ -46,6 +46,8 @@ pub enum EntryError: Equatable, Debug {
 
 /// More than this many wait in front of a room only if somebody plays a trick.
 let MOST_WAITING = 50
+/// Of one account: a telephone, a laptop and some forgotten tabs.
+let MOST_TABS = 5
 
 impl Room {
     pub static func new() -> Room { Room() }
@@ -58,7 +60,9 @@ impl Room {
         let person = Person(id: self.count, name: caller.name, microphone: microphone, camera: camera, isHost: caller.standing == .host)
         let guest = Guest(person: person, account: caller.account, page: caller.page, news: news)
         if caller.standing == .stranger || self.barred.contains(caller.account) {
-            if self.knocking.count >= MOST_WAITING { return .err(.full) }
+            let others = self.knocking.values().filter { each in each.account != caller.account }
+            // One account with many tabs must not shut out the others.
+            if others.count >= MOST_WAITING || self.knocking.count - others.count >= MOST_TABS { return .err(.full) }
             self.knocking[person.id] = guest
             _ = news.push(.waiting)
             self.tellHosts()

@@ -1,16 +1,30 @@
 // Real Chrome tabs with pretend cameras in a real room. From the root of the workspace,
 // after build.sh and `finch build -p roost`. Add part of a scenario's name to run it alone.
 import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { launch, sleep } from "./chrome.mjs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join } from "node:path";
+import { launch, launchFirefox, sleep } from "./chrome.mjs";
 
 const at = "127.0.0.1:8190", site = `http://${at}/`, only = process.argv[2] ?? "", pictures = process.env.PICTURES;
 if (pictures) mkdirSync(pictures, { recursive: true });
-const server = spawn("target/debug/roost", ["--at", at, "--media", "127.0.0.1:7190", "--database", ":memory:"], { stdio: ["ignore", "ignore", "pipe"] });
-let log = ""; server.stderr.on("data", (d) => { log += d; });
-for (let n = 0; ; n++) { if (await fetch(site).then((r) => r.ok, () => false)) break; if (n > 100) throw new Error("the server did not start: " + log); await sleep(100); }
-const browser = await launch(site, [], ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--auto-select-desktop-capture-source=Roost"]);
-const blocked = only && !"who refuses the camera can still watch".includes(only) ? null : await launch(site, [], ["--use-fake-device-for-media-stream", "--deny-permission-prompts"]);
+// `BROWSER=firefox` for the same in Firefox. To a page that may not use the camera, it
+// does not let on that there is a 127.0.0.1, so there the server needs a real address.
+const isFirefox = process.env.BROWSER === "firefox";
+const outside = isFirefox && Object.values(networkInterfaces()).flat().find((one) => one.family === "IPv4" && !one.internal)?.address;
+let log = "";
+const serve = async (at, media, database) => {
+  const server = spawn("target/debug/roost", ["--at", at, "--media", `${outside || "127.0.0.1"}:${media}`, "--database", database], { stdio: ["ignore", "ignore", "pipe"] });
+  server.stderr.on("data", (d) => { log += d; });
+  for (let n = 0; ; n++) { if (await fetch(`http://${at}/`).then((r) => r.ok, () => false)) return server; if (n > 100) throw new Error("the server did not start: " + log); await sleep(100); }
+};
+const stop = async (server) => {
+  const ended = new Promise((done) => server.on("exit", done)); server.kill("SIGTERM");
+  if (await Promise.race([ended, sleep(5000).then(() => "late")]) !== 0) { server.kill("SIGKILL"); throw new Error(`the server did not end well: ${server.exitCode} ${log.slice(-500)}`); }
+};
+const server = await serve(at, 7190, ":memory:");
+const start = (isAllowed) => isFirefox ? launchFirefox(isAllowed) : launch(site, [], ["--use-fake-device-for-media-stream", ...isAllowed ? ["--use-fake-ui-for-media-stream", "--auto-select-desktop-capture-source=Roost"] : ["--deny-permission-prompts"]]);
+const browser = await start(true), blocked = only && !"who refuses the camera can still watch".includes(only) ? null : await start(false);
 
 const until = async (what, look, ms = 10000) => {
   const end = Date.now() + ms; let last;
@@ -20,10 +34,11 @@ const until = async (what, look, ms = 10000) => {
 const same = (what, a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`); };
 
 let accounts = 0;
+
 class Page {
   // Somebody with an account of their own, already signed in unless `isSignedIn` is false.
-  static async open(url, name, { from = browser, isSignedIn = true } = {}) {
-    const page = new Page(); page.name = name; page.account = `p${++accounts}`; page.run = await from.open(site);
+  static async open(url, name, { from = browser, isSignedIn = true, home = site } = {}) {
+    const page = new Page(); page.name = name; page.account = `p${++accounts}`; page.run = await from.open(home);
     if (isSignedIn) same(`${name} has an account`, await page.run(`fetch("/api/accounts", { method: "POST", headers: { "Content-Type": "application/json" }, body: ${JSON.stringify(JSON.stringify({ name: page.account, shown: name, password: "correct horse" }))} }).then((r) => r.status)`), 201);
     await page.go(url);
     return page;
@@ -35,9 +50,10 @@ class Page {
   submit(where) { return this.run(`document.querySelector(${JSON.stringify(where)}).closest("form").requestSubmit()`); }
   text(where = "body") { return this.run(`document.querySelector(${JSON.stringify(where)})?.innerText ?? ""`); }
   // Every tile: [name, whether a moving picture is in it, large].
-  tiles() { return this.run(`(async () => { const all = [...document.querySelectorAll(".tile")]; const frames = () => all.map((t) => t.querySelector("video")?.getVideoPlaybackQuality().totalVideoFrames ?? 0); const a = frames(); await new Promise((d) => setTimeout(d, 300)); const b = frames(); return all.map((t, i) => [t.querySelector(".name").innerText.replace(/^muted:\\s*/, "").replace(/, speaking/, "").replace(/, shows a screen/, "").trim(), b[i] > a[i], !!t.closest(".large")]); })()`); }
+  tiles() { return this.run(`(async () => { const all = [...document.querySelectorAll(".tile")]; const moves = await Promise.all(all.map((t) => { const video = t.querySelector("video"); if (!video) return false; return new Promise((done) => { video.requestVideoFrameCallback(() => done(true)); setTimeout(done, 300, false); }); })); return all.map((t, i) => [t.querySelector(".name").innerText.replace(/^muted:\\s*/, "").replace(/, speaking/, "").replace(/, shows a screen/, "").trim(), moves[i], !!t.closest(".large")]); })()`); }
   async enter() { await this.press("Join now"); }
-  see(...names) { return until(`${this.name} sees ${names}`, async () => { const seen = (await this.tiles()).filter(([, moves]) => moves).map(([n]) => n); return names.every((n) => seen.includes(n)); }); }
+  see(...names) { return this.watch(names).catch((error) => { error.pages = [this]; throw error; }); }
+  watch(names) { return until(`${this.name} sees ${names}`, async () => { const seen = (await this.tiles()).filter(([, moves]) => moves).map(([n]) => n); return names.every((n) => seen.includes(n)); }); }
   large() { return this.tiles().then((all) => all.find(([, , large]) => large)?.[0]); }
 }
 
@@ -85,6 +101,7 @@ const scenarios = {
     const ada = await Page.open(site, "Ada"), link = await ada.openRoom("Board", false); await ada.enter();
     const eve = await Page.open(link, "Eve"); await eve.enter();
     await ada.press("Refuse Eve"); await until("Eve is told", async () => (await eve.text()).includes("The host did not let you in"));
+    await until("the old knock is gone", async () => (await ada.text(".knocks")) === "");
     await eve.enter(); await ada.press("Let in Eve"); await eve.see("Ada");
     same("Eve has no power", await eve.run(`document.querySelectorAll(".menu").length`), 0);
     await ada.press("More about Eve"); await ada.press("Mute");
@@ -162,6 +179,20 @@ const scenarios = {
     same("the camera stays off", await ada.run(`document.querySelectorAll(".large .initials").length`), 1);
     return [ada, bob];
   },
+  "the server stops and starts in the middle of a call": async () => {
+    const folder = mkdtempSync(join(tmpdir(), "roost-")), again = () => serve("127.0.0.1:8189", 7189, join(folder, "db")), home = "http://127.0.0.1:8189/";
+    let second = await again();
+    const ada = await Page.open(home, "Ada", { home }), link = await ada.openRoom("Weekly", false); await ada.enter();
+    const bob = await Page.open(link, "Bob", { home }); await bob.enter(); await ada.press("Let in Bob"); await bob.see("Ada"); await ada.see("Bob");
+    await bob.press("Microphone"); await stop(second);
+    await until("both know", async () => (await ada.text(".notice")).includes("lost") && (await bob.text(".notice")).includes("lost"));
+    second = await again();
+    // Bob still has his session, and the room still knows him.
+    await bob.see("Ada"); await ada.see("Bob"); same("Bob stays muted", await ada.run(`!!document.querySelector(".large .muted")`), true);
+    for (const page of [ada, bob]) await page.run.close();
+    await stop(second); rmSync(folder, { recursive: true });
+    return [];
+  },
   "a phone's screen has room for everything": async () => {
     const all = await meet("Ada", "Bob"), [ada] = all;
     await ada.run.size(390, 780); await sleep(300);
@@ -194,14 +225,16 @@ const scenarios = {
 };
 
 let failed = 0;
-const waiting = Object.entries(scenarios).filter(([name]) => name.includes(only));
+const waiting = Array.from({ length: Number(process.env.TIMES ?? 1) }, () => Object.entries(scenarios).filter(([name]) => name.includes(only))).flat();
 await Promise.all([1, 2, 3].map(async () => {
   for (let next; (next = waiting.shift()); ) {
     const [name, scenario] = next, began = Date.now();
     try { for (const page of await scenario()) await page.run.close(); console.log(`ok   ${name} (${((Date.now() - began) / 1000).toFixed(1)} s)`); }
-    catch (error) { failed++; console.log(`FAIL ${name}: ${error.message}`); }
+    catch (error) { failed++; console.log(`FAIL ${name}: ${error.message}`); if (process.env.TIMES) for (const page of error.pages ?? []) console.log("  ", page.name, await page.run(`JSON.stringify([document.body.innerText.slice(0, 120), call.link?.peer?.connectionState, document.querySelector(".notice")?.innerText, [...document.querySelectorAll(".tile")].map((t) => t.innerText + "/" + t.querySelector("roost-video")?.getAttribute("place") + "/" + t.querySelector("video")?.videoWidth), [...call.places[0].getTracks()].map((t) => t.muted)])`).catch((e) => e.message)); }
   }
 }));
-await browser.close(); await blocked?.close(); server.kill("SIGTERM");
-if (server.exitCode !== null) { failed++; console.log("THE SERVER ENDED", log.slice(-2000)); }
+await Promise.all([browser.close(), blocked?.close()]);
+if (server.exitCode !== null) { failed++; console.log("THE SERVER ENDED", log.slice(-2000)); } else {
+  await stop(server).catch((error) => { failed++; console.log(error.message); });
+}
 process.exit(failed ? 1 : 0);
