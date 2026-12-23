@@ -1,0 +1,127 @@
+// The server as a browser sees it, without a network and without media.
+
+import http
+import roost.live
+import roost.storage
+import strings
+
+struct Site {
+    let kernel: wisp.Kernel
+    let store: storage.Store
+}
+
+/// Somebody's browser: only its cookie matters.
+struct Visitor {
+    let site: Site
+    let cookie: String = ""
+}
+
+func site() -> Site {
+    let store = storage.Store.open(":memory:").ok()!
+    let hall = live.Hall.open("127.0.0.1:0", keeping: store).ok()!
+    return Site(kernel: kernel(store, hall, folder: "apps/roost/client/public", overHttps: false).ok()!, store: store)
+}
+
+impl Visitor {
+    func ask(_ method: http.Method, _ path: String, _ body: String = "") -> http.Response {
+        let plain = http.Request.new(method, path)
+            .withHeader("Host", "roost.example")
+            .withHeader("Origin", "http://roost.example")
+        let request = if body.isEmpty {
+            plain
+        } else {
+            plain.withHeader("Content-Type", "application/json").withBytes(body.utf8.toArray())
+        }
+        return self.site.kernel.handle(if self.cookie.isEmpty {
+            request
+        } else {
+            request.withHeader("Cookie", self.cookie)
+        })
+    }
+
+    func keeping(_ reply: http.Response) -> Visitor { self.copy(cookie: strings.splitOnce(reply.headers.get("Set-Cookie") ?? "", separator: ";")?.0 ?? "") }
+}
+
+func somebody(_ site: Site, _ name: String) -> Visitor {
+    let visitor = Visitor(site: site)
+    let reply = visitor.ask(.post, "/api/accounts", f"{{\"name\":\"{name}\",\"shown\":\"{name.uppercased()}\",\"password\":\"correct horse\"}}")
+    #expect(reply.status == 201)
+    return visitor.keeping(reply)
+}
+
+@Test
+func anAccountIsMadeAndSignsInAgain() {
+    let site = site()
+    let ada = somebody(site, "ada")
+    #expect(ada.ask(.get, "/api/me").text() == .ok("{\"name\":\"ada\",\"shown\":\"ADA\"}"))
+    #expect(ada.ask(.delete, "/api/session").status == 204 && ada.ask(.get, "/api/me").status == 401)
+    let nobody = Visitor(site: site)
+    let wrong = nobody.ask(.post, "/api/session", "{\"name\":\"ada\",\"password\":\"wrong horse\"}")
+    let unknown = nobody.ask(.post, "/api/session", "{\"name\":\"eve\",\"password\":\"wrong horse\"}")
+    for reply in [wrong, unknown] { #expect(reply.status == 422 && reply.text().unwrapOr("").contains("do not belong together")) }
+    let back = nobody.ask(.post, "/api/session", "{\"name\":\" Ada \",\"password\":\"correct horse\"}")
+    #expect(back.status == 200 && nobody.keeping(back).ask(.get, "/api/me").status == 200)
+}
+
+@Test
+func everyMistakeInAFormIsNamed() {
+    let site = site()
+    _ = somebody(site, "ada")
+    let nobody = Visitor(site: site)
+    let reply = nobody.ask(.post, "/api/accounts", "{\"name\":\"A b\",\"shown\":\" \",\"password\":\"short\"}")
+    let text = reply.text().unwrapOr("")
+    #expect(reply.status == 422 && ["\"name\"", "\"shown\"", "\"password\""].allSatisfy { field in text.contains("\"field\":" + field) })
+    #expect(!text.contains("short"))
+    #expect(nobody.ask(.post, "/api/accounts", "{\"name\":\"Ada\",\"shown\":\"Other\",\"password\":\"correct horse\"}").text().unwrapOr("").contains("is taken"))
+}
+
+@Test
+func onlyItsOwnerClosesARoom() {
+    let site = site()
+    let ada = somebody(site, "ada")
+    let bob = somebody(site, "bob")
+    #expect(ada.ask(.post, "/api/rooms", "{\"title\":\"Standup\",\"isOpen\":false}").status == 201)
+    let room = site.store.room(codeOf(ada)).ok()!!
+    let path = "/api/rooms/" + room.code
+    #expect(bob.ask(.get, path).text().unwrapOr("").contains("\"isMine\":false"))
+    #expect(bob.ask(.get, "/api/rooms").text() == .ok("[]"))
+    #expect(bob.ask(.delete, path).status == 404 && ada.ask(.get, path).status == 200)
+    #expect(ada.ask(.delete, path).status == 204 && ada.ask(.get, path).status == 404)
+}
+
+func codeOf(_ visitor: Visitor) -> String {
+    let list = visitor.ask(.get, "/api/rooms")
+        .text()
+        .unwrapOr("")
+    return list.split(separator: "\"code\":\"")[1].split(separator: "\"")[0]
+}
+
+@Test
+func aRoomRemembersWhatItsHostSaid() {
+    let site = site()
+    let store = site.store
+    let ada = store.signUp(name: "ada", shown: "Ada", password: "correct horse").ok()!
+    let bob = f"{store.signUp(name: "bob", shown: "Bob", password: "correct horse").ok()!.id}"
+    let shut = store.openRoom(for: f"{ada.id}", title: "Board", isOpen: false).ok()!
+    let open = store.openRoom(for: f"{ada.id}", title: "Coffee", isOpen: true).ok()!
+    #expect(store.standing(shut, f"{ada.id}") == .ok(.host))
+    #expect(store.standing(shut, bob) == .ok(.stranger) && store.standing(open, bob) == .ok(.welcome))
+    _ = store.answer(shut, bob, isWelcome: true)
+    _ = store.answer(open, bob, isWelcome: false)
+    #expect(store.standing(shut, bob) == .ok(.welcome) && store.standing(open, bob) == .ok(.stranger))
+    // Its answers go with the room.
+    #expect(store.closeRoom(shut.code, of: f"{ada.id}") == .ok(true))
+}
+
+@Test
+func nobodyGetsInWithoutAnAccountOrFromAnotherSite() {
+    let site = site()
+    let ada = somebody(site, "ada")
+    let nobody = Visitor(site: site)
+    for path in ["/api/me", "/api/rooms", "/api/rooms/abc-defg-hij", "/m/abc-defg-hij/socket"] { #expect(nobody.ask(.get, path).status == 401) }
+    let foreign = http.Request.new(.post, "/api/rooms")
+        .withHeader("Host", "roost.example")
+        .withHeader("Origin", "http://evil.example")
+        .withHeader("Cookie", ada.cookie)
+    #expect(site.kernel.handle(foreign).status == 403)
+}

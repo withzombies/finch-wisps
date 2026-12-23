@@ -13,6 +13,7 @@ members = [
     "crates/wisp_cli",
     "crates/wisp_cli/starter",
     "apps/folio",
+    "apps/roost",
 ]
 
 [workspace.dependencies]

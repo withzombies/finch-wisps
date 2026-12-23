@@ -1,0 +1,97 @@
+// The rooms in which somebody is, and the one port that their sound and pictures go
+// through.
+
+import io
+import roost.storage
+import sync
+import wisp_rtc
+
+/// Knows which line belongs to whom, and tells their room.
+class Desk {
+    let seats: sync.ConcurrentMap<Int, Seat>
+}
+
+struct Seat {
+    let room: Room
+    let id: Int
+}
+
+impl wisp_rtc.Host for Desk {
+    func ready(_ line: wisp_rtc.Line, places: Int) { if let seat = self.seats.get(line.id) { seat.room.ready(seat.id, line, places: places) } }
+    func shows(_ line: wisp_rtc.Line, place: Int, _ other: wisp_rtc.Line?) { if let seat = self.seats.get(line.id) { seat.room.shows(seat.id, place: place, other) } }
+    func speaking(_ line: wisp_rtc.Line) { if let seat = self.seats.get(line.id) { seat.room.speaking(seat.id) } }
+    func quiet(_ line: wisp_rtc.Line) { if let seat = self.seats.get(line.id) { seat.room.quiet(seat.id) } }
+    func left(_ line: wisp_rtc.Line, _ ending: wisp_rtc.Ending) { if let seat = self.seats.remove(line.id) { seat.room.lost(seat.id, line) } }
+}
+
+/// A room is there from the first page that comes until the last has gone.
+actor Rooms {
+    var used: [String: Used] = [:]
+}
+
+struct Used {
+    let room: Room
+    let pages: Int
+}
+
+impl Rooms {
+    /// Each `take` needs a `give` later.
+    func take(_ code: String) -> Room {
+        let used = self.used[code] ?? Used(room: Room.new(), pages: 0)
+        self.used[code] = used.copy(pages: used.pages + 1)
+        return used.room
+    }
+
+    func give(_ code: String) {
+        guard let used = self.used[code] else { return }
+        if used.pages == 1 {
+            self.used = self.used.removing(code)
+        } else {
+            self.used[code] = used.copy(pages: used.pages - 1)
+        }
+    }
+
+    func find(_ code: String) -> Room? { self.used[code]?.room }
+
+    func all() -> [Room] { self.used.values().map { each in each.room } }
+}
+
+pub class Hall {
+    let store: storage.Store
+    let rooms: Rooms
+    let desk: Desk
+    let calls: wisp_rtc.Calls<Desk>
+}
+
+impl Hall {
+    /// `address` is the UDP port, and `announcing` what browsers are told if they reach
+    /// it under another one.
+    pub static func open(_ address: String, announcing: String? = nil, keeping store: storage.Store) -> Result<Hall, io.IOError> {
+        let desk = Desk(seats: sync.ConcurrentMap.new())
+        return .ok(Hall(store: store, rooms: Rooms(), desk: desk, calls: wisp_rtc.Calls.open(address, announcing: announcing, for: desk)?))
+    }
+
+    /// Until `close`. Give it a task of its own.
+    pub func run() { self.calls.run() }
+
+    pub func close() {
+        self.calls.stop()
+        // The pages come back by themselves when there is a server again.
+        for room in self.rooms.all() { room.close(nil) }
+    }
+
+    /// End the call in this room, if there is one, and say why.
+    pub func end(_ code: String, _ reason: String) { if let room = self.rooms.find(code) { room.close(.some(reason)) } }
+
+    /// How many are in this room.
+    pub func size(_ code: String) -> Int { self.rooms.find(code)?.size() ?? 0 }
+
+    /// Connect somebody's sound and pictures. Returns the answer to the page's offer.
+    func connect(_ offer: String, _ room: Room, _ id: Int) -> Result<String, wisp_rtc.Refusal> {
+        let answer = self.calls.join(offer)?
+        // Before the page has the answer, so that no news of the line comes too early.
+        _ = self.desk.seats.set(answer.line.id, Seat(room: room, id: id))
+        room.connect(id, answer.line)
+        return .ok(answer.sdp)
+    }
+}

@@ -1,0 +1,121 @@
+// One page's socket, from its hello until it leaves.
+
+import json
+import roost.storage
+import websocket
+import wisp
+
+/// An offer with nine places has about 20 KB.
+let MOST_BYTES = 100_000
+/// In bytes. The page stops at 1,000 characters, of up to three bytes each.
+let MOST_TEXT = 3000
+
+/// `who` is signed in. Whether the room lets them in is decided here.
+pub func talk(_ channel: websocket.Connection, _ who: wisp.Principal, in place: storage.Room, of hall: Hall) -> Result<Void, websocket.WebSocketError> {
+    guard case let .some(.hello(page, microphone, camera)) = read(channel)?, page.utf8.count == 32 else { return refuse(channel, "this page is out of date, please load it again") }
+    guard let standing = hall.store.standing(place, who.id).ok() else { return .ok(()) }
+    let room = hall.rooms.take(place.code)
+    let news = wisp.Outbox<ToPage>.new(limit: MOST_NEWS)
+    let caller = Caller(account: who.id, name: who.name, page: page, standing: standing)
+    let result = match room.enter(caller, microphone: microphone, camera: camera, news: news) {
+        case let .ok(id) => Page(channel: channel, room: room, place: place, hall: hall, id: id, news: news).run()
+        case .err(.full) => refuse(channel, "this room is full")
+    }
+    hall.rooms.give(place.code)
+    return result
+}
+
+struct Page {
+    let channel: websocket.Connection
+    let room: Room
+    let place: storage.Room
+    let hall: Hall
+    let id: Int
+    let news: wisp.Outbox<ToPage>
+}
+
+impl Page {
+    func run() -> Result<Void, websocket.WebSocketError> {
+        let sender = match self.channel.sender() {
+            case let .ok(sender) => sender
+            case let .err(e) => {
+                self.room.leave(self.id)
+                return .err(e)
+            }
+        }
+        let news = self.news
+        par let delivered = deliver(news, to: sender)
+        let result = self.listen()
+        self.room.leave(self.id)
+        self.news.close()
+        _ = delivered
+        return result
+    }
+
+    func listen() -> Result<Void, websocket.WebSocketError> {
+        while let message = read(self.channel)? { if !self.take(message) { return .ok(()) } }
+        return .ok(())
+    }
+
+    /// False when the conversation is over.
+    func take(_ message: FromPage) -> Bool {
+        let room = self.room
+        match message {
+            case let .offer(sdp) => { return self.connect(sdp) }
+            case let .devices(microphone, camera) => { room.devices(self.id, microphone: microphone, camera: camera) }
+            case let .share(isOn) => { room.share(self.id, isOn: isOn) }
+            case let .hand(isUp) => { room.hand(self.id, isUp: isUp) }
+            case let .say(text) => { if !text.trimmed().isEmpty && text.utf8.count <= MOST_TEXT { room.say(self.id, text.trimmed()) } }
+            case let .admit(id, isWelcome) => { if room.isHost(self.id) { self.admit(id, isWelcome) } }
+            case let .mute(id) => { if room.isHost(self.id) { room.mute(id) } }
+            case let .remove(id) => { if room.isHost(self.id) { self.remove(id) } }
+            case .hello(_, _, _) => { return false }
+        }
+        return true
+    }
+
+    func connect(_ offer: String) -> Bool {
+        // Whoever waits at the door has nothing to connect to.
+        if !self.room.isInside(self.id) { return false }
+        match self.hall.connect(offer, self.room, self.id) {
+            case let .ok(answer) => { return self.news.push(.answer(sdp: answer)) }
+            case .err(_) => {
+                _ = self.news.push(.refused(reason: "your browser could not be connected"))
+                return false
+            }
+        }
+    }
+
+    // Both save the answer first. If that fails, nothing happens and the host can press
+    // again.
+    func admit(_ id: Int, _ isWelcome: Bool) {
+        guard let account = self.room.account(id) else { return }
+        if isWelcome && self.hall.store.answer(self.place, account, isWelcome: true).isErr { return }
+        self.room.admit(account, isWelcome: isWelcome)
+    }
+
+    func remove(_ id: Int) {
+        guard let account = self.room.account(id) else { return }
+        if self.hall.store.answer(self.place, account, isWelcome: false).isErr { return }
+        self.room.remove(account)
+    }
+}
+
+// Nil when the page has gone or says something that makes no sense.
+func read(_ channel: websocket.Connection) -> Result<FromPage?, websocket.WebSocketError> {
+    guard case let .text(text) = channel.receive()?, text.utf8.count <= MOST_BYTES else { return .ok(nil) }
+    let message: Result<FromPage, JsonError> = json.decode(text)
+    return .ok(message.ok())
+}
+
+func deliver(_ news: wisp.Outbox<ToPage>, to sender: websocket.Sender) {
+    while let batch = news.next() {
+        for each in batch {
+            guard let text = json.encode(each).ok() else { continue }
+            if sender.send(text).isErr { return }
+        }
+    }
+    _ = sender.requestClose()
+}
+
+func refuse(_ channel: websocket.Connection, _ reason: String) -> Result<Void, websocket.WebSocketError> { channel.send(json.encode(ToPage.refused(reason: reason)).unwrapOr("")) }

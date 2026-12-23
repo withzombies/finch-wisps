@@ -1,0 +1,47 @@
+// What outlives a restart: accounts, rooms and whom they know. Nothing that is said or
+// shown in a call is ever saved.
+
+import sql
+import sqlite
+import wisp_orm
+import wisp_sessions
+
+pub struct Store {
+    pub let db: sqlite.SqlitePool
+}
+
+impl Store {
+    /// Opens the file, or a database in memory for `:memory:`, and brings its tables up
+    /// to date.
+    pub static func open(_ path: String) -> Result<Store, sql.SqlError> {
+        let db = sqlite.openPool(path, maxConnections: if path == ":memory:" { 1 } else { 8 })?
+        _ = db.execBatch("PRAGMA foreign_keys = ON")?
+        _ = migrator().run(db)?
+        return .ok(Store(db: db))
+    }
+}
+
+/// Every migration there has ever been, oldest first. Never change one that was used.
+func migrator() -> wisp_orm.Migrator { wisp_orm.Migrator.new([wisp_sessions.migration(), beginnings()]) }
+
+func beginnings() -> wisp_orm.Migration {
+    let accounts = wisp_orm.Table.new("accounts")
+        .id(.uuid)
+        .column("name", .string(32))
+        .column("shown", .string(160))
+        .column("password_hash", .string(200))
+        .unique(["name"])
+    let rooms = wisp_orm.Table.new("rooms")
+        .id(.uuid)
+        .column("code", .string(12))
+        .column("title", .string(400))
+        .column(wisp_orm.NewColumn.of("owner", .uuid).references("accounts"))
+        .column("is_open", .boolean)
+        .unique(["code"])
+    let answers = wisp_orm.Table.new("answers")
+        .column(wisp_orm.NewColumn.of("room", .uuid).references("rooms", onDelete: .cascade))
+        .column(wisp_orm.NewColumn.of("person", .uuid).references("accounts"))
+        .column("is_welcome", .boolean)
+        .key(["room", "person"])
+    return wisp_orm.Migration.new("2026_12_23_beginnings", [.create(accounts), .create(rooms), .create(answers)])
+}

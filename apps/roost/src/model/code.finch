@@ -1,0 +1,20 @@
+// The code of a room, which is its address and its key: whoever has the link may knock.
+
+import random
+
+/// Ten letters such as `kfm-wqzx-trb`, which nobody guesses: there are 2^47 of them.
+pub func freshCode() -> Result<String, RandomError> {
+    var code = ""
+    for n in 0..<10 {
+        if n == 3 || n == 7 { code = code + "-" }
+        code = code + String.fromUtf8Lossy([UInt8(97 + random.int(in: 0..<26)?)])
+    }
+    return .ok(code)
+}
+
+@Test
+func codesHaveTheirShapeAndDiffer() {
+    let codes = (0..<200).stream().map { _ in freshCode().unwrapOr("") }.toArray()
+    #expect(Set.from(codes).count == 200)
+    for code in codes { #expect(code.split(separator: "-").map { part in part.utf8.count } == [3, 4, 3]) }
+}

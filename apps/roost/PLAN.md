@@ -1,12 +1,12 @@
 # Roost: calls for a whole team
 
-**Status:** Plan, December 2026. Only the experiment in `spike/` is built. *Roost* is a working name: where birds gather.
+**Status:** December 2026. Steps 1 to 5 are done: `crates/wisp_rtc`, and calls in the browser with accounts, a lobby and a host. *Roost* is a working name: where birds gather.
 
 Roost is a second large example next to `folio`: video calls in the browser, like Google Meet. `folio` is about storing and merging. Roost is about time: thousands of small packets a second, each worthless if it is late.
 
 **The goal is 50 people in one call**, each seeing up to nine others and hearing the three who speak. Everyone sends their camera once, to the server, and the server passes on what each person needs.
 
-It should also show that `wisp` suits an application that is not about documents. It uses `wisp_orm`, `wisp_sessions` and `wisp_queue`, which `folio` does not.
+It should also show that `wisp` suits an application that is not about documents. It uses `wisp_orm` and `wisp_sessions`, which `folio` does not.
 
 ## What we know already
 
@@ -33,16 +33,32 @@ Every picture arrived. 50 people who each watch nine need 450 streams, most of t
 
 The delay includes the load generator, which ran on the same machine. The 600 pictures are also sent in one burst, because all of them have the same source.
 
-**Not tested:**
+### With everybody sending
 
-- changing who is shown in a running stream
-- packet loss and slow connections
-- many people sending at once
-- Firefox, Safari and phones
-- a real network
-- Linux
+Step 1 measured the real thing: everybody sends three sizes and sound, and gets nine pictures and three voices.
 
-The first three decide whether large calls work, so step 1 is about them.
+| Question | Answer |
+| --- | --- |
+| 50 people, everything on the laptop | 0.7 to 0.8 cores, about 300 MB, 170 to 190 Mbit/s out and about 150 in. Pictures 3 ms late (99%: 30 to 70 ms) |
+| How soon is somebody who begins to speak seen large? | 380 to 460 ms in four Chrome tabs, never frozen. 300 ms of that are the pause against coughs |
+| Laptop to a second Mac, both on Wi-Fi | 380 ms, no switch missed |
+| Linux, 20 ms delay each way | 550 to 630 ms. **The goal of half a second is missed here** |
+| 5% loss both ways | All pictures, sound at most 60 ms late, nobody else notices |
+| A line of 1 Mbit/s | Fewer pictures, full sound |
+| A line of 500 kbit/s | One small picture, full sound |
+| A line of 250 kbit/s | No picture, full sound, half of it 53 ms late and 99% under 220 ms |
+| 50 people in a room of the finished app | 0.7 to 1 core, 290 MB, no switch missed |
+| 120,000 broken packets a second and 1,500 false offers | The call is undisturbed |
+| A panic in the Rust part | Ends that one connection |
+
+The delays on Linux were measured on a busy machine, so they say more about behaviour than about speed.
+
+**Still open:**
+
+- One of five runs with 50 people had pictures up to two seconds late. It did not come back, and we do not know why.
+- Whether lips and voice stay together.
+- Firefox, Safari and phones.
+- A Linux server gives a UDP socket only 208 KB for packets that wait, and Finch cannot ask for more yet.
 
 ## How it works
 
@@ -55,11 +71,11 @@ The first three decide whether large calls work, so step 1 is about them.
 - **A connection is one task**, which alone owns its `str0m` object. The library demands that every change is followed by asking for everything it wants to send. One owner makes that easy to keep, and the compiler refuses to share the object.
 - **A `Room` is an actor.** It knows who is there, who speaks and who watches whom. It decides, and never touches a packet.
 - **Sound and pictures stay in Rust.** Finch passes on a small handle, however many people get the picture. Nothing is copied into Finch.
-- **One UDP port for everybody**, which is easier to open in a firewall. A new connection is recognised by the name in its first packet, and later by its address. The experiment uses a port for each connection.
+- **One UDP port for everybody**, which is easier to open in a firewall. A new connection is recognised by the name in its first packet, and later by its address.
 
 ### Places instead of people
 
-Each page asks once for nine places for pictures and three for sound. The room then decides who fills each place. When someone comes, leaves or speaks, nothing is negotiated anew, which would be slow and is where such programs tend to break. The server renumbers the packets, so that the browser sees one unbroken stream. Someone new can only appear with a whole picture, so the server asks that person's browser for one.
+Each page asks once for nine places for pictures and three for sound. The room then decides who fills each place. When someone comes, leaves or speaks, nothing is negotiated anew, which would be slow and is where such programs tend to break. The server gives the pictures new times, so that the browser sees one unbroken stream. Someone new can only appear with a whole picture, so the server asks that person's browser for one.
 
 ### Which size for whom
 
@@ -93,10 +109,10 @@ Browsers send the loudness with each packet of sound, so the server does not hav
 ## Safety
 
 - **The server can see and hear every call.** It has to decrypt what it passes on. The page says so. Encryption from one person to the other is possible later, and then the server can record nothing.
-- Joining needs a ticket, given over HTTPS to somebody whom the room admits. It ends quickly and works once. Media from an address without a valid connection is dropped before `str0m` sees it.
+- Only somebody whom the room has let in gets an answer to their offer, over the socket of their session. Media from an address without a valid connection is dropped before `str0m` sees it.
 - Muted by the host means that the room stops passing it on, not that a page is asked to be quiet.
 - Everything a page sends has a limit: pictures and sound per second, chat, and requests for a whole picture. Otherwise one page could make everybody else send large pictures all the time.
-- `str0m` reads data from strangers. It is Rust, but its list of changes has several crashes from malformed packets, so we follow its versions. A crash in it would end the whole server. **How Finch reacts to a panic in Rust has to be tried in step 1.**
+- `str0m` reads data from strangers. It is Rust, but its list of changes has several crashes from malformed packets, so we follow its versions. A crash in it would end the whole server. The wrapper therefore catches a panic and ends only that connection.
 
 ## Steps
 
@@ -104,19 +120,19 @@ Each ends with something that works and is measured.
 
 | Step | Work | Go on if |
 | --- | --- | --- |
-| 1 | **The hard part, still without an app.** Changing who fills a place, ten senders at once, loss and a slow connection, one UDP port, a panic in Rust | A change shows within half a second and nothing freezes. With 5% loss sound stays clear. A slow viewer does not disturb the others |
-| 2 | `wisp_rtc`: a proper API, tests with two connections and no browser, a README | All of step 1 runs on it |
-| 3 | A room in the browser: Elm, camera, mute, grid, leaving and coming back | Four real tabs in a test, also in Firefox |
-| 4 | Many people: places, sizes, who speaks | 50 people from the load generator, each with nine places, on one server |
-| 5 | Accounts, links, lobby, host, chat, hands, screen | The first version above |
+| 1, done | **The hard part, still without an app.** Changing who fills a place, ten senders at once, loss and a slow connection, one UDP port, a panic in Rust | A change shows within half a second and nothing freezes. With 5% loss sound stays clear. A slow viewer does not disturb the others |
+| 2, done | `wisp_rtc`: a proper API, tests with two connections and no browser, a README | All of step 1 runs on it |
+| 3, done but for Firefox | A room in the browser: Elm, camera, mute, grid, leaving and coming back | Four real tabs in a test, also in Firefox |
+| 4, done | Many people: places, sizes, who speaks | 50 people from the load generator, each with nine places, on one server |
+| 5, done but for real people | Accounts, links, lobby, host, chat, hands, screen | The first version above |
 | 6 | Trying to break it: hostile packets, servers that stop, a day of calls | Memory stays level, nobody else notices |
-
-After step 1 we know whether large calls work. If they do not, little is lost.
 
 ## What the experiment taught
 
 - **Waiting with a time limit is easy to get wrong.** My first version put `Outbox.next()` under `tasks.withTimeout`. When the time ran out just as packets had been taken, they were gone: 6 pictures arrived in 6 seconds. The second version could release a semaphore twice, which stops the program. `spike/call/src/inbox.finch` is right, with a test that fails for the second mistake. `wisp.Outbox` should get `next(within:)`, so nobody writes this again.
 - **`str0m` does not say that it may be shared between tasks**, only moved. In Finch the task that uses it has to create it. That suits this design.
+- **A quiet stream teaches nothing about the line.** `str0m` guesses the speed from what is sent, so without pictures the guess only sinks. One small picture is therefore kept as long as possible, and filling is sent when there could be more. On a very bad line that filling takes from the voices, so without any picture it is sent for only 5 of every 20 seconds.
+- **Count places late.** The library reports a connection as ready before it has listed its places.
 - **The first build takes longer.** The encryption library contains C code and needs `cmake` or a C compiler. A complete first release build took 35 seconds.
 
 ## Risks
@@ -134,15 +150,21 @@ After step 1 we know whether large calls work. If they do not, little is lost.
 1. **The name.** *Roost*, until there is a better one.
 2. **50 people?** The measurements allow more, but every number above that would have to be tested again. *Recommended: 50.*
 3. **Accounts of its own, or those of `folio`?** *Recommended: its own.* `folio` keeps accounts in a form made for several servers.
-4. **Must every build of the workspace build the Rust part?** *Recommended: no, until step 2 is done.*
 
-## Try the experiment
+## Try it
 
 ```sh
-cd apps/roost/spike/call
-finch build --release
-node try.mjs 8 12              # one camera, 8 pages that watch, 12 seconds. Needs Chrome
-node try.mjs 1 9 h             # the camera in three sizes, and the middle one is passed on
-(cd rtc && cargo build --release --bin load) && ./load.sh 100 300 600
-(cd ../udp && finch run --release)
+apps/roost/client/build.sh
+finch run -p roost                       # http://127.0.0.1:8090/
+finch build -p roost && node apps/roost/client/tests/browser.mjs   # real Chrome tabs
+finch build --release -p roost && node apps/roost/client/tests/many.mjs   # 50 people. Needs `load`, see below
+```
+
+The measurements are in `spike/call`, after `finch build --release` there:
+
+```sh
+node speaking.mjs 4 6          # four pages, six turns to speak: how soon each is seen
+node trouble.mjs               # hostile strangers
+(cd rtc && cargo build --release --bin load) && ./load.sh 10 50
+./lines.sh 'delay 20ms rate 500kbit' 'delay 20ms'   # Linux: ten people, one bad line
 ```

@@ -1,0 +1,72 @@
+// Roost: calls for a whole team. The rules are in `model`, rooms in `live`, and this
+// is what a browser reaches over HTTP.
+
+import fs
+import http
+import roost.live
+import roost.storage
+import roost.web
+import websocket
+import wisp
+import wisp.auth
+import wisp.delivery
+import wisp.observe
+import wisp.security
+import wisp.traffic
+import wisp_sessions
+
+/// `folder` holds the page and its files. Say `overHttps` if browsers reach the server
+/// that way. They give cameras only to such pages, and to those of their own computer.
+pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overHttps: Bool) -> Result<wisp.Kernel, StartError> {
+    let page = fs.readString(folder + "/index.html").mapError { e in StartError.files(e) }?
+    let files = delivery.StaticFiles.open(folder, at: "/assets").mapError { e in StartError.files(e) }?
+    let kept = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(store.db))
+        .lasting(idleSeconds: 604_800, lifetimeSeconds: 2_592_000)
+    let accounts = web.Accounts.new(store, if overHttps { kept } else { kept.insecureForLocalWork() }).mapError { e in StartError.settings(e) }?
+    let rooms = web.Rooms.new(store, hall)
+    let routes = wisp.Routes.new()
+        .group("/") { site in
+            site.use(delivery.CacheControl.noStore())
+                .get("/") { _ in wisp.html(page) }
+            // The page asks for the room itself, once it knows who is there.
+                .get("/m/{code}") { _ in wisp.html(page) }
+        }
+        .group("/api") { api in
+            web.attach(accounts, rooms, to: api.use(delivery.CacheControl.noStore()).use(traffic.SameOrigin.new()).use(traffic.BodyLimit.kilobytes(16)))
+        }
+        .group("/m/{code}") { inner in
+            inner.use(traffic.SameOrigin.new()).use(accounts.recognise()).use(auth.RequireUser.new()).socket("/socket") { req in
+                let who = req.user()?
+                let room = rooms.find(req)?
+                return .ok(websocket.accept(req.raw) { channel in live.talk(channel, who, in: room, of: hall) })
+            }
+        }
+    let plain = security.SecurityHeaders.new()
+        .withPolicy(security.ContentSecurityPolicy.strict().allow("img-src", ["'self'", "data:"])).mapError { e in StartError.settings(f"{e}") }?
+    let headers = plain.feature(.camera, .sameOrigin)
+        .feature(.microphone, .sameOrigin)
+        .feature(.displayCapture, .sameOrigin)
+    let kernel = wisp.Kernel.new(observe.Health.new().attached(to: routes)).mapError { e in StartError.routes(e) }?
+    return .ok(kernel.use(observe.RequestId.new())
+            .use(observe.AccessLog.new())
+            .use(if overHttps { headers.servedOverHttps() } else { headers })
+            .use(delivery.Compress.new())
+            .use(delivery.ETag.new())
+            .use(files))
+}
+
+pub enum StartError: Debug {
+    case files(fs.FsError)
+    case routes(http.HttpError)
+    case settings(String)
+}
+
+impl Display for StartError {
+    func description() -> String {
+        match self {
+            case let .files(e) => "cannot open the page's files: " + e.description()
+            case let .settings(why) => why
+            case let .routes(e) => "the routes do not fit together: " + e.description()
+        }
+    }
+}

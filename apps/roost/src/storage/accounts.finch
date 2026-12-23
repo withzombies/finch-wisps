@@ -1,0 +1,68 @@
+// Who may sign in.
+
+import crypto
+import mem
+import sql
+import wisp.auth
+import wisp
+import wisp_orm
+
+pub struct Account: Encode, Decode, Equatable, Debug {
+    pub let id: wisp_orm.Uuid = .unset
+    /// To sign in with, in small letters.
+    pub let name: String
+    /// What the others see in a call.
+    pub let shown: String
+}
+
+impl wisp_orm.Model for Account {
+    static func table() -> String { "accounts" }
+    static func key() -> wisp_orm.Key<Account, wisp_orm.Uuid> { wisp_orm.Key.generated(Account.id()) }
+}
+
+impl Account {
+    static func id() -> wisp_orm.Column<Account, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
+    static func name() -> wisp_orm.Column<Account, String> { wisp_orm.Column.named("name") }
+    static func passwordHash() -> wisp_orm.SecretColumn<Account, String> { wisp_orm.SecretColumn.named("password_hash") }
+    static func byName() -> wisp_orm.Key<Account, String> { wisp_orm.Key.of(Account.name()) }
+
+    pub func principal() -> wisp.Principal { wisp.Principal(id: f"{self.id}", name: self.shown) }
+}
+
+struct Login: Decode {
+    let id: wisp_orm.Uuid
+    let shown: String
+    let passwordHash: mem.Secret<String>
+}
+
+pub enum SignUpError: Equatable, Debug {
+    case taken
+    case noRandomness
+    case database(sql.SqlError)
+}
+
+impl Store {
+    /// The caller has checked what somebody typed.
+    pub func signUp(name: String, shown: String, password: String) -> Result<Account, SignUpError> {
+        let hash = crypto.hashPassword(password).mapError { _ in SignUpError.noRandomness }?
+        let account = Account(id: wisp_orm.Uuid.fresh().mapError { _ in SignUpError.noRandomness }?, name: name, shown: shown)
+        let isNew = account.insertUnlessTaken(self.db, conflict: Account.byName(), with: [Account.passwordHash().to(mem.Secret(hash))])
+            .mapError { e in SignUpError.database(e) }?
+        return if isNew { .ok(account) } else { .err(.taken) }
+    }
+
+    pub func login(_ name: String) -> Result<auth.StoredLogin?, sql.SqlError> {
+        let found = Account.query()
+            .filter(Account.name().equals(name.trimmed().lowercased()))
+            .only<Login>()
+            .revealing(Account.passwordHash())
+            .limit(1)
+            .fetch(self.db)?
+        return .ok(found.first.map { login in auth.StoredLogin.new(wisp.Principal(id: f"{login.id}", name: login.shown), passwordHash: login.passwordHash.expose()) })
+    }
+
+    pub func account(_ id: String) -> Result<Account?, sql.SqlError> {
+        guard let id = wisp_orm.Uuid.parse(id) else { return .ok(nil) }
+        return Account.find(self.db, id)
+    }
+}

@@ -1,0 +1,58 @@
+// What a page and the server say to each other over the socket. The page's side is in
+// client/src/Protocol.elm.
+
+pub enum FromPage: Decode, Equatable, Debug {
+    /// The first message. `page` is a name that the page made up for itself. If it lost
+    /// its connection and comes back, it replaces what is left of itself. Who it is, the
+    /// server knows from its session.
+    case hello(page: String, microphone: Bool, camera: Bool)
+    /// What `RTCPeerConnection` offers.
+    case offer(sdp: String)
+    case devices(microphone: Bool, camera: Bool)
+    /// The picture that the page sends is now its screen, or the camera again.
+    case share(isOn: Bool)
+    case hand(isUp: Bool)
+    case say(text: String)
+    // Only from a host.
+    case admit(id: Int, isWelcome: Bool)
+    case mute(id: Int)
+    case remove(id: Int)
+}
+
+pub enum ToPage: Encode, Equatable, Debug {
+    /// Until a host has said yes. A `welcome` or a `refused` follows.
+    case waiting
+    case welcome(you: Int, people: [Person])
+    case answer(sdp: String)
+    /// Somebody came or changed.
+    case person(person: Person)
+    case left(id: Int)
+    /// Who is on the large place, whether their camera is on or not.
+    case large(id: Int?)
+    /// A place for pictures now shows this person.
+    case shows(place: Int, id: Int?)
+    case speaking(id: Int, isSpeaking: Bool)
+    case said(id: Int, name: String, text: String)
+    /// Everybody who waits to be let in. Only hosts hear of them.
+    case knocks(people: [Knock])
+    /// A host has turned off this page's microphone. Its owner may turn it on again.
+    case muted
+    /// The server ends the conversation, and why.
+    case refused(reason: String)
+}
+
+pub struct Person: Encode, Equatable, Debug {
+    pub let id: Int
+    pub let name: String
+    pub let microphone: Bool
+    pub let camera: Bool
+    pub let isHost: Bool = false
+    pub let isSharing: Bool = false
+    /// When the hand went up, so that the first to raise it is the first to be asked.
+    pub let hand: Int? = nil
+}
+
+pub struct Knock: Encode, Equatable, Debug {
+    pub let id: Int
+    pub let name: String
+}

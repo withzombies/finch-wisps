@@ -1,0 +1,64 @@
+// Opening, listing and closing rooms.
+
+import roost.live
+import roost.storage
+import wisp
+import wisp_input
+
+struct RoomLine: Encode {
+    let code: String
+    let title: String
+    let isOpen: Bool
+    let isMine: Bool
+    /// How many are in it now. Only its owner is told.
+    let people: Int
+}
+
+struct NewRoom {
+    let title: String
+    let isOpen: Bool
+}
+
+pub struct Rooms {
+    let store: storage.Store
+    let hall: live.Hall
+}
+
+impl Rooms {
+    pub static func new(_ store: storage.Store, _ hall: live.Hall) -> Rooms { Rooms(store: store, hall: hall) }
+
+    func open(_ req: wisp.Request) -> wisp.Reply {
+        let me = req.user()?
+        let given = req.read { f in NewRoom(title: f.text("title", wisp_input.length(from: 1, to: 80)), isOpen: f.flag("isOpen")) }?
+        match self.store.openRoom(for: me.id, title: given.title, isOpen: given.isOpen) {
+            case let .ok(room) => wisp.json(self.line(room, me), status: 201)
+            case let .err(.database(e)) => .err(e.abort())
+            case .err(_) => .err(wisp.Abort.unavailable("no room could be made"))
+        }
+    }
+
+    func mine(_ req: wisp.Request) -> wisp.Reply {
+        let me = req.user()?
+        return wisp.json((self.store.rooms(of: me.id).orAbort()?).map { room in self.line(room, me) })
+    }
+
+    func one(_ req: wisp.Request) -> wisp.Reply { wisp.json(self.line(self.find(req)?, req.user()?)) }
+
+    func close(_ req: wisp.Request) -> wisp.Reply {
+        let code = req.param("code").unwrapOr("")
+        if !(self.store.closeRoom(code, of: (req.user()?).id).orAbort()?) { return .err(wisp.Abort.notFound("room")) }
+        self.hall.end(code, "the host has closed this room")
+        return wisp.noContent()
+    }
+
+    pub func find(_ req: wisp.Request) -> Result<storage.Room, wisp.Abort> { (self.store.room(req.param("code").unwrapOr("")).orAbort()?).orNotFound("room") }
+
+    func line(_ room: storage.Room, _ me: wisp.Principal) -> RoomLine {
+        let isMine = f"{room.owner}" == me.id
+        return RoomLine(code: room.code, title: room.title, isOpen: room.isOpen, isMine: isMine, people: if isMine {
+            self.hall.size(room.code)
+        } else {
+            0
+        })
+    }
+}

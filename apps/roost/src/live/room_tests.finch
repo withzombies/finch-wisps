@@ -1,0 +1,116 @@
+// The rules of a room, without any sound or pictures.
+
+import roost.model
+import wisp
+
+func news() -> wisp.Outbox<ToPage> { wisp.Outbox<ToPage>.new(limit: 500) }
+
+func caller(_ name: String, _ standing: model.Standing = .welcome) -> Caller { Caller(account: name, name: name, page: name, standing: standing) }
+
+func guest(_ room: Room, _ name: String, _ standing: model.Standing = .welcome, news: wisp.Outbox<ToPage>? = nil) -> Result<Int, EntryError> { room.enter(caller(name, standing), microphone: true, camera: true, news: news ?? wisp.Outbox<ToPage>.new(limit: 500)) }
+
+@Test
+func aPageThatComesBackReplacesItself() {
+    let room = Room.new()
+    let ada = news()
+    #expect(guest(room, "Ada", news: .some(ada)) == .ok(1))
+    #expect(guest(room, "Bob") == .ok(2))
+    #expect(guest(room, "Bob") == .ok(3))
+    let heard = ada.next() ?? []
+    #expect(heard.contains(.left(id: 2)))
+    #expect(room.names() == ["Ada", "Bob"])
+}
+
+@Test
+func aRoomHasAnEnd() {
+    let room = Room.new()
+    for n in 0..<MOST_PEOPLE { #expect(guest(room, f"{n}").isOk) }
+    #expect(guest(room, "late") == .err(.full))
+    // Somebody whose line broke still gets back in.
+    #expect(guest(room, "7").isOk)
+    room.leave(1)
+    #expect(guest(room, "late").isOk)
+}
+
+@Test
+func whoeverIsMutedDoesNotSpeak() {
+    let room = Room.new()
+    let ada = news()
+    _ = guest(room, "Ada", news: .some(ada))
+    _ = guest(room, "Bob")
+    room.speaking(2)
+    room.devices(2, microphone: false, camera: true)
+    room.speaking(2)
+    let heard = ada.next() ?? []
+    let spoken = heard.filter { each in
+        match each {
+            case .speaking(_, _) => true
+            case _ => false
+        }
+    }
+    #expect(spoken == [.speaking(id: 2, isSpeaking: true), .speaking(id: 2, isSpeaking: false)])
+}
+
+@Test
+func aPageThatReadsNothingHoldsUpNobody() {
+    let room = Room.new()
+    let stuck = wisp.Outbox<ToPage>.new(limit: 5)
+    let ada = news()
+    _ = guest(room, "Stuck", news: .some(stuck))
+    _ = guest(room, "Ada", news: .some(ada))
+    for n in 0..<50 { room.say(2, f"{n}") }
+    #expect((ada.next() ?? []).count >= 50)
+}
+
+@Test
+func aStrangerWaitsUntilAHostSaysYes() {
+    let room = Room.new()
+    let host = news()
+    let eve = news()
+    _ = guest(room, "Eve", .stranger, news: .some(eve))
+    #expect(eve.next() == .some([.waiting]))
+    #expect(room.size() == 0 && !room.isInside(1))
+    // What is said and who comes is not for those outside.
+    _ = guest(room, "Ada", .host, news: .some(host))
+    room.say(2, "secret")
+    #expect((host.next() ?? []).contains(.knocks(people: [Knock(id: 1, name: "Eve")])))
+    room.admit("Eve", isWelcome: true)
+    #expect(room.names() == ["Ada", "Eve"])
+    let heard = eve.next() ?? []
+    #expect(heard.first.map { each in isWelcome(each) } == .some(true) && !heard.contains(.said(id: 2, name: "Ada", text: "secret")))
+    #expect((host.next() ?? []).contains(.knocks(people: [])))
+}
+
+func isWelcome(_ news: ToPage) -> Bool {
+    return match news {
+        case .welcome(_, _) => true
+        case _ => false
+    }
+}
+
+@Test
+func whoeverIsRemovedHasToAskAgain() {
+    let room = Room.new()
+    let bob = news()
+    _ = guest(room, "Ada", .host)
+    _ = guest(room, "Bob", news: .some(bob))
+    #expect(room.account(1).isNone && room.account(2) == .some("Bob"))
+    room.remove("Bob")
+    #expect(room.names() == ["Ada"])
+    #expect((bob.next() ?? []).last == .some(.refused(reason: "the host has removed you from the room")))
+    // Also if the database was asked before that.
+    _ = guest(room, "Bob", .welcome)
+    #expect(room.names() == ["Ada"])
+    room.admit("Bob", isWelcome: true)
+    #expect(room.names() == ["Ada", "Bob"])
+}
+
+@Test
+func aRefusalEndsTheWaiting() {
+    let room = Room.new()
+    let eve = news()
+    _ = guest(room, "Eve", .stranger, news: .some(eve))
+    room.admit("Eve", isWelcome: false)
+    #expect(eve.next() == .some([.waiting, .refused(reason: "the host did not let you in")]))
+    #expect(room.knocks().isEmpty)
+}

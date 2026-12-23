@@ -1,0 +1,267 @@
+// One room and who is in it. It decides who is seen and heard, and passes news on to
+// the pages. Sound and pictures never come here.
+
+import datetime
+import roost.model
+import wisp
+import wisp_rtc
+
+/// Messages a page may fall behind by before it is dropped. It comes back by itself.
+let MOST_NEWS = 500
+let MOST_PEOPLE = 50
+
+pub actor Room {
+    var stage: model.Stage = model.Stage()
+    var guests: [Int: Guest] = [:]
+    /// Those who wait to be let in.
+    var knocking: [Int: Guest] = [:]
+    /// Accounts that a host has sent away. What the database said about them may have
+    /// been read before that.
+    var barred: Set<String> = Set.from([])
+    var count: Int = 0
+}
+
+/// Who comes in, before the room has given a number.
+pub struct Caller {
+    let account: String
+    let name: String
+    let page: String
+    let standing: model.Standing
+}
+
+struct Guest {
+    let person: Person
+    let account: String
+    let page: String
+    let news: wisp.Outbox<ToPage>
+    let line: wisp_rtc.Line? = nil
+    let places: Int = 0
+    let seen: [Int?] = []
+    let large: Int? = nil
+}
+
+pub enum EntryError: Equatable, Debug {
+    case full
+}
+
+/// More than this many wait in front of a room only if somebody plays a trick.
+let MOST_WAITING = 50
+
+impl Room {
+    pub static func new() -> Room { Room() }
+
+    /// Let a page in, or have it wait for a host. It is told which.
+    func enter(_ caller: Caller, microphone: Bool, camera: Bool, news: wisp.Outbox<ToPage>) -> Result<Int, EntryError> {
+        // The page made up its own name, and only the same account may use it again.
+        for (id, old) in self.everybody() { if old.page == caller.page && old.account == caller.account { self.leave(id) } }
+        self.count += 1
+        let person = Person(id: self.count, name: caller.name, microphone: microphone, camera: camera, isHost: caller.standing == .host)
+        let guest = Guest(person: person, account: caller.account, page: caller.page, news: news)
+        if caller.standing == .stranger || self.barred.contains(caller.account) {
+            if self.knocking.count >= MOST_WAITING { return .err(.full) }
+            self.knocking[person.id] = guest
+            _ = news.push(.waiting)
+            self.tellHosts()
+            return .ok(person.id)
+        }
+        if self.guests.count >= MOST_PEOPLE { return .err(.full) }
+        self.seat(guest)
+        return .ok(person.id)
+    }
+
+    func everybody() -> [Int: Guest] { self.guests.merging(self.knocking) }
+
+    func seat(_ guest: Guest) {
+        let id = guest.person.id
+        self.tell(.person(person: guest.person))
+        self.guests[id] = guest
+        self.stage = self.stage.joined(id)
+        _ = guest.news.push(.welcome(you: id, people: self.guests.values().map { each in each.person }.sorted(by: { a, b in a.id < b.id })))
+        if guest.person.isHost { _ = guest.news.push(.knocks(people: self.knocks())) }
+        self.arrange()
+    }
+
+    func leave(_ id: Int) {
+        if let waiting = self.knocking[id] {
+            self.knocking = self.knocking.removing(id)
+            waiting.news.close()
+            self.tellHosts()
+        }
+        guard let guest = self.guests[id] else { return }
+        self.guests = self.guests.removing(id)
+        self.stage = self.stage.left(id)
+        if let line = guest.line { line.hangUp() }
+        guest.news.close()
+        self.tell(.left(id: id))
+        self.arrange()
+    }
+
+    // ---- What only a host may do. The caller asks `isHost` first.
+
+    func isInside(_ id: Int) -> Bool { self.guests[id].isSome }
+
+    func isHost(_ id: Int) -> Bool { self.guests[id]?.person?.isHost == .some(true) }
+
+    /// Whose page this is, inside or in front of the door. Nil for a host, whom nobody
+    /// can send away.
+    func account(_ id: Int) -> String? {
+        guard let guest = self.everybody()[id], !guest.person.isHost else { return nil }
+        return .some(guest.account)
+    }
+
+    /// Every page of this account that waits comes in, or is sent away.
+    func admit(_ account: String, isWelcome: Bool) {
+        if isWelcome { self.barred = self.barred.removing(account) }
+        for (id, guest) in self.knocking {
+            if guest.account != account { continue }
+            if !isWelcome {
+                self.sendAway(id, guest, "the host did not let you in")
+            } else if self.guests.count >= MOST_PEOPLE {
+                self.sendAway(id, guest, "this room is full")
+            } else {
+                self.knocking = self.knocking.removing(id)
+                self.seat(guest)
+            }
+        }
+        self.tellHosts()
+    }
+
+    func remove(_ account: String) {
+        self.barred = self.barred.inserting(account)
+        for (id, guest) in self.guests { if guest.account == account { self.sendAway(id, guest, "the host has removed you from the room") } }
+    }
+
+    func mute(_ id: Int) {
+        guard let guest = self.guests[id], guest.person.microphone else { return }
+        self.devices(id, microphone: false, camera: guest.person.camera)
+        _ = guest.news.push(.muted)
+    }
+
+    func sendAway(_ id: Int, _ guest: Guest, _ reason: String) {
+        _ = guest.news.push(.refused(reason: reason))
+        self.leave(id)
+    }
+
+    func knocks() -> [Knock] { self.knocking.values().map { each in Knock(id: each.person.id, name: each.person.name) }.sorted(by: { a, b in a.id < b.id }) }
+
+    func tellHosts() {
+        let waiting = self.knocks()
+        for (_, guest) in self.guests { if guest.person.isHost { _ = guest.news.push(.knocks(people: waiting)) } }
+    }
+
+    // ---- What a page says about itself
+
+    /// The page got an answer for this line. An older one is over.
+    func connect(_ id: Int, _ line: wisp_rtc.Line) {
+        guard let guest = self.guests[id] else {
+            line.hangUp()
+            return
+        }
+        if let old = guest.line { old.hangUp() }
+        self.guests[id] = guest.copy(line: .some(line), places: 0, seen: [])
+        line.silence(!guest.person.microphone)
+    }
+
+    func devices(_ id: Int, microphone: Bool, camera: Bool) {
+        if let waiting = self.knocking[id] { self.knocking[id] = waiting.copy(person: waiting.person.copy(microphone: microphone, camera: camera)) }
+        guard let guest = self.guests[id] else { return }
+        // Muted means that nothing is passed on, not only that the page says so.
+        if let line = guest.line { line.silence(!microphone) }
+        self.change(guest.person.copy(microphone: microphone, camera: camera))
+        if !microphone { self.quiet(id) }
+        if camera != guest.person.camera { self.arrange() }
+    }
+
+    func share(_ id: Int, isOn: Bool) {
+        guard let guest = self.guests[id], guest.person.isSharing != isOn else { return }
+        self.change(guest.person.copy(isSharing: isOn))
+        self.stage = self.stage.shares(id, isOn)
+        self.arrange()
+    }
+
+    func hand(_ id: Int, isUp: Bool) {
+        guard let guest = self.guests[id], guest.person.hand.isSome != isUp else { return }
+        self.change(guest.person.copy(hand: if isUp { .some(millis()) } else { nil }))
+    }
+
+    func say(_ id: Int, _ text: String) { if let guest = self.guests[id] { self.tell(.said(id: id, name: guest.person.name, text: text)) } }
+
+    // ---- News of the lines
+
+    func ready(_ id: Int, _ line: wisp_rtc.Line, places: Int) {
+        guard let guest = self.guests[id], guest.line?.id == .some(line.id) else { return }
+        self.guests[id] = guest.copy(places: places, seen: [])
+        self.arrange()
+    }
+
+    /// A line is over, but its page may still be there and connect again.
+    func lost(_ id: Int, _ line: wisp_rtc.Line) {
+        guard let guest = self.guests[id], guest.line?.id == .some(line.id) else { return }
+        self.guests[id] = guest.copy(line: nil, places: 0, seen: [])
+        self.arrange()
+    }
+
+    func shows(_ id: Int, place: Int, _ other: wisp_rtc.Line?) {
+        guard let guest = self.guests[id] else { return }
+        let who = other.andThen { line in self.guests.values().first(where: { each in each.line?.id == .some(line.id) }) }
+        _ = guest.news.push(.shows(place: place, id: who.map { each in each.person.id }))
+    }
+
+    func speaking(_ id: Int) {
+        guard let guest = self.guests[id], guest.person.microphone else { return }
+        if !self.stage.isSpeaking(id) { self.tell(.speaking(id: id, isSpeaking: true)) }
+        self.move(self.stage.heard(id, at: millis()))
+    }
+
+    func quiet(_ id: Int) {
+        if !self.stage.isSpeaking(id) { return }
+        self.tell(.speaking(id: id, isSpeaking: false))
+        self.move(self.stage.quiet(id, at: millis()))
+    }
+
+    // ---- Who is seen and heard
+
+    func move(_ next: model.Stage) {
+        let isVisible = next.recent != self.stage.recent || next.voices != self.stage.voices
+        self.stage = next
+        if isVisible { self.arrange() }
+    }
+
+    func arrange() {
+        let filmed = self.stage.only { id in self.isFilmed(id) }
+        for (id, guest) in self.guests {
+            let large = self.stage.large(for: id)
+            if large != guest.large { _ = guest.news.push(.large(id: large)) }
+            let seen = filmed.seen(by: id, places: guest.places, before: guest.seen)
+            self.guests[id] = guest.copy(seen: seen, large: large)
+            if let line = guest.line { line.show(seen.map { each in self.line(each) }, hearing: self.stage.audible(to: id).map { each in self.line(each) }) }
+        }
+    }
+
+    func isFilmed(_ id: Int) -> Bool { if let guest = self.guests[id] { (guest.person.camera || guest.person.isSharing) && guest.line.isSome } else { false } }
+
+    func line(_ id: Int?) -> wisp_rtc.Line? { id.andThen { who in self.guests[who]?.line } }
+
+    func change(_ person: Person) {
+        guard let guest = self.guests[person.id] else { return }
+        self.guests[person.id] = guest.copy(person: person)
+        self.tell(.person(person: person))
+    }
+
+    /// To everybody. A page that reads nothing is dropped and comes back.
+    func tell(_ news: ToPage) { for (_, guest) in self.guests { _ = guest.news.push(news) } }
+
+    func size() -> Int { self.guests.count }
+
+    func names() -> [String] { self.guests.values().map { each in each.person.name }.sorted() }
+
+    /// Everybody has to go, because the room is closed or the server stops.
+    func close(_ reason: String?) {
+        for (id, guest) in self.everybody() {
+            if let reason = reason { _ = guest.news.push(.refused(reason: reason)) }
+            self.leave(id)
+        }
+    }
+}
+
+func millis() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }

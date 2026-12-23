@@ -1,0 +1,156 @@
+// The camera, the microphone and the connection. Elm decides when, and this does it.
+// One `Call` lives as long as the page. `say` tells Elm what happened.
+"use strict";
+
+const PLACES = 9, VOICES = 3;
+const SIZES = [
+  { rid: "q", scaleResolutionDownBy: 4, maxBitrate: 150000 },
+  { rid: "h", scaleResolutionDownBy: 2, maxBitrate: 500000 },
+  { rid: "f", maxBitrate: 1500000 },
+];
+
+class Call {
+  constructor(say) {
+    this.say = say;
+    this.own = new MediaStream();
+    this.screen = null;
+    this.places = Array.from({ length: PLACES }, () => new MediaStream());
+    this.link = null;
+    // The server knows by this that a page which comes back is the same one.
+    this.page = [...crypto.getRandomValues(new Uint8Array(16))].map((n) => n.toString(16).padStart(2, "0")).join("");
+  }
+
+  // Ask for the devices. Without a camera or microphone one can still watch.
+  async preview() {
+    for (const track of this.own.getTracks()) { track.stop(); this.own.removeTrack(track); }
+    const video = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } }, audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    const ask = (wish) => navigator.mediaDevices.getUserMedia(wish).then((s) => s.getTracks(), (error) => error);
+    let got = navigator.mediaDevices ? await ask({ audio, video }) : new Error("insecure"), why = null;
+    if (!Array.isArray(got)) {
+      why = got.name === "NotAllowedError" ? "blocked" : got.message === "insecure" ? "insecure" : "missing";
+      const each = why === "missing" ? await Promise.all([ask({ audio }), ask({ video })]) : [];
+      got = each.filter(Array.isArray).flat();
+    }
+    for (const track of got) {
+      this.own.addTrack(track);
+      // Somebody pulled the plug, or took the permission back.
+      track.addEventListener("ended", () => { this.own.removeTrack(track); this.told(track.kind + " ended"); });
+    }
+    this.told(why);
+  }
+
+  told(why) { this.say({ devices: { microphone: this.own.getAudioTracks().length > 0, camera: this.own.getVideoTracks().length > 0, why } }); }
+
+  // A track that is off sends silence or black, and the camera's light goes out where
+  // the browser does that.
+  set(kind, isOn) { for (const track of this.own.getTracks()) if (track.kind === kind) track.enabled = isOn; }
+
+  // Send the screen in place of the camera. The others see it large.
+  async share(isOn) {
+    if (!isOn) return this.showScreen(null);
+    // Nobody has to say why they pressed "Cancel".
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { max: 15 } } }).catch(() => null);
+    const [track] = stream?.getVideoTracks() ?? [];
+    if (!track) return;
+    if (!this.link) return track.stop();
+    // Sharp letters matter more than smooth movement.
+    track.contentHint = "detail";
+    // The browser has a button of its own to end it.
+    track.addEventListener("ended", () => { if (this.screen === track) this.showScreen(null); });
+    this.showScreen(track);
+  }
+
+  showScreen(track) {
+    if (this.screen === track) return;
+    this.screen?.stop(); this.screen = track;
+    this.link?.peer?.camera.sender.replaceTrack(track ?? this.own.getVideoTracks()[0] ?? null).catch(() => {});
+    this.say({ sharing: !!track });
+  }
+
+  // Hold a connection to the room until `leave`, and open it again whenever it breaks.
+  join({ path, microphone, camera }) {
+    this.leave();
+    this.link = { path, microphone, camera, delay: 500 };
+    this.open(this.link);
+  }
+
+  open(link) {
+    const socket = link.socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${link.path}`);
+    socket.onopen = () => { if (link !== this.link) return; this.send({ case: "hello", data: { page: this.page, microphone: link.microphone, camera: link.camera } }); };
+    socket.onmessage = ({ data }) => { if (link === this.link) this.heard(link, JSON.parse(data)); };
+    socket.onclose = () => { if (link === this.link) this.again(link); };
+  }
+
+  heard(link, message) {
+    if (message.case === "welcome") { link.delay = 500; this.connect(link); }
+    if (message.case === "answer") return link.peer?.setRemoteDescription({ type: "answer", sdp: message.data.sdp }).catch(() => this.again(link));
+    // Coming back would not help.
+    if (message.case === "refused") this.leave();
+    this.say({ message });
+  }
+
+  again(link) {
+    link.socket.onclose = null; link.socket.close(); this.hangUp(link);
+    this.say({ lost: true });
+    link.timer = setTimeout(() => link === this.link && this.open(link), link.delay * (0.5 + Math.random()));
+    link.delay = Math.min(link.delay * 2, 10000);
+  }
+
+  async connect(link) {
+    this.hangUp(link);
+    const peer = link.peer = new RTCPeerConnection(), [sound] = this.own.getAudioTracks(), picture = this.screen ?? this.own.getVideoTracks()[0];
+    peer.addTransceiver(sound ?? "audio", { direction: "sendonly", streams: [this.own] });
+    peer.camera = peer.addTransceiver(picture ?? "video", { direction: "sendonly", streams: [this.own], sendEncodings: SIZES });
+    const places = this.places.map(() => peer.addTransceiver("video", { direction: "recvonly" }));
+    for (let n = 0; n < VOICES; n++) peer.addTransceiver("audio", { direction: "recvonly" });
+    peer.ontrack = ({ track, transceiver }) => {
+      const place = places.indexOf(transceiver);
+      if (place < 0) return this.hear(link, track);
+      for (const old of this.places[place].getTracks()) this.places[place].removeTrack(old);
+      this.places[place].addTrack(track);
+    };
+    // A short break heals by itself. "failed" does not.
+    peer.onconnectionstatechange = () => {
+      if (link.peer !== peer) return;
+      if (peer.connectionState === "connected") this.say({ connected: true });
+      if (peer.connectionState === "failed") this.again(link);
+    };
+    try {
+      await peer.setLocalDescription(await peer.createOffer());
+      await new Promise((done) => { const look = () => peer.iceGatheringState === "complete" && done(); peer.onicegatheringstatechange = look; look(); setTimeout(done, 2000); });
+    } catch { return link.peer === peer && this.again(link); }
+    if (link.peer === peer) this.send({ case: "offer", data: { sdp: peer.localDescription.sdp } });
+  }
+
+  hear(link, track) {
+    const sound = new Audio(); sound.srcObject = new MediaStream([track]);
+    (link.sounds ??= []).push(sound);
+    sound.play().catch(() => this.say({ silent: true }));
+  }
+
+  // After a press of a button browsers allow sound.
+  allowSound() { for (const sound of this.link?.sounds ?? []) sound.play().catch(() => {}); }
+
+  hangUp(link) {
+    link.peer?.close(); link.peer = null;
+    for (const sound of link.sounds ?? []) sound.srcObject = null;
+    link.sounds = [];
+  }
+
+  send(message) {
+    const link = this.link; if (!link) return;
+    // What a page that comes back has to say in its hello.
+    if (message.case === "devices") Object.assign(link, message.data);
+    if (link.socket.readyState === WebSocket.OPEN) link.socket.send(JSON.stringify(message));
+  }
+
+  leave() {
+    const link = this.link; if (!link) return;
+    this.link = null; clearTimeout(link.timer);
+    this.screen?.stop(); this.screen = null;
+    link.socket.close(); this.hangUp(link);
+  }
+
+  // Also the camera and its light.
+  release() { this.leave(); for (const track of this.own.getTracks()) { track.stop(); this.own.removeTrack(track); } }
+}

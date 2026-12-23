@@ -1,0 +1,96 @@
+// Making an account, signing in and out.
+
+import roost.storage
+import wisp
+import wisp.auth
+import wisp.traffic
+import wisp_input
+
+struct Me: Encode {
+    let name: String
+    let shown: String
+}
+
+struct NewAccount {
+    let name: String
+    let shown: String
+    let password: String
+}
+
+struct SignIn {
+    let name: String
+    let password: String
+}
+
+/// `name`, `shown` and `password` of a new account. It only builds the value.
+func newAccount(_ f: wisp_input.Fields) -> NewAccount {
+    NewAccount(
+        name: f.text("name", accountName),
+        shown: f.text("shown", wisp_input.length(from: 1, to: 40)),
+        // As it was typed, since spaces count.
+        password: f.text("password") { text in
+            if text.utf8.count > 1024 { return .err(wisp_input.Problem.of("length", "is too long")) }
+            return if text.count >= 10 {
+                .ok(text)
+            } else {
+                .err(wisp_input.Problem.of("password", "must have at least 10 characters"))
+            }
+        }
+    )
+}
+
+func accountName(_ text: String) -> Result<String, wisp_input.Problem> {
+    let name = text.trimmed().lowercased()
+    let isRight = name.utf8.count >= 2 && name.utf8.count <= 32 && name.utf8.toArray().allSatisfy { n in (n >= 97 && n <= 122) || (n >= 48 && n <= 57) || n == 45 || n == 46 }
+    return if isRight {
+        .ok(name)
+    } else {
+        .err(wisp_input.Problem.of("name", "must be 2 to 32 letters a to z, digits, dots or dashes"))
+    }
+}
+
+pub struct Accounts {
+    let store: storage.Store
+    let sessions: auth.Sessions
+    let passwords: auth.PasswordLogin
+}
+
+impl Accounts {
+    pub static func new(_ store: storage.Store, _ sessions: auth.Sessions) -> Result<Accounts, String> {
+        let passwords = auth.PasswordLogin.new { name in store.login(name).orAbort() }.mapError { _ in "no random numbers" }?
+        return .ok(Accounts(store: store, sessions: sessions, passwords: passwords.throttled(by: traffic.Throttle.new(limit: 10, windowMs: 60_000))))
+    }
+
+    /// Finds out who asks. An account that is gone ends its sessions.
+    pub func recognise() -> auth.Authenticate {
+        let store = self.store
+        return auth.Authenticate.using(auth.SessionAuth.new(self.sessions) { id in
+            .ok((store.account(id).orAbort()?).map { account in account.principal() })
+        })
+    }
+
+    func signUp(_ req: wisp.Request) -> wisp.Reply {
+        let given = req.read(newAccount)?
+        match self.store.signUp(name: given.name, shown: given.shown, password: given.password) {
+            case let .ok(account) => self.sessions.signIn(req, account.principal(), on: wisp.json(Me(name: account.name, shown: account.shown), status: 201))
+            case .err(.taken) => .err(wisp.Abort.field("name", "is taken"))
+            case .err(.noRandomness) => .err(wisp.Abort.unavailable("no account could be made"))
+            case let .err(.database(e)) => .err(e.abort())
+        }
+    }
+
+    func signIn(_ req: wisp.Request) -> wisp.Reply {
+        let given = req.read { f in SignIn(name: f.text("name"), password: f.text("password")) }?
+        guard let who = self.passwords.check(username: given.name, password: given.password)? else {
+            return .err(wisp.Abort.field("password", "This name and password do not belong together", code: "wrong"))
+        }
+        return self.sessions.signIn(req, who, on: wisp.json(Me(name: given.name.trimmed().lowercased(), shown: who.name)))
+    }
+
+    func signOut(_ req: wisp.Request) -> wisp.Reply { self.sessions.signOut(req, on: wisp.noContent()) }
+
+    func me(_ req: wisp.Request) -> wisp.Reply {
+        let account = (self.store.account((req.user()?).id).orAbort()?).orNotFound("account")?
+        return wisp.json(Me(name: account.name, shown: account.shown))
+    }
+}

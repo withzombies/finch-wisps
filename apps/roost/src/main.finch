@@ -1,0 +1,53 @@
+// The server. `--help` lists what it can be told.
+
+import cli
+import roost
+import roost.live
+import roost.storage
+import tasks
+import wisp_sessions
+
+func command() -> cli.Command {
+    cli.Command.new("roost")
+        .option(cli.Opt.string("at", default: "127.0.0.1:8090"))
+        .option(cli.Opt.string("media", default: "127.0.0.1:7000"))
+        .option(cli.Opt.string("announce", default: ""))
+        .option(cli.Opt.string("files", default: "apps/roost/client/public"))
+        .option(cli.Opt.string("database", default: "roost.sqlite"))
+        .flag(cli.Flag.bool("https"))
+}
+
+func main() -> Result<Void, String> {
+    let args = command().parseProcess().mapError { e in f"{e}" }?
+    if args.helpRequested {
+        print(command().helpText())
+        return .ok(())
+    }
+    let announced = args.string("announce")
+    let store = storage.Store.open(args.string("database")).mapError { e in f"cannot open the database: {e}" }?
+    let hall = live.Hall.open(args.string("media"), announcing: if announced.isEmpty { nil } else { .some(announced) }, keeping: store).mapError { e in f"cannot open the port for sound and pictures: {e}" }?
+    let kernel = roost.kernel(store, hall, folder: args.string("files"), overHttps: args.bool("https")).mapError { e in f"{e}" }?
+    let isOver = Atomic(0)
+    var ended: Result<Void, String> = .ok(())
+    withScope { scope in
+        scope.spawn { hall.run() }
+        scope.spawn { sweep(store, until: isOver) }
+        print(f"Roost is at http://{args.string("at")}/")
+        ended = kernel.run(on: args.string("at")).mapError { e in f"{e}" }
+        hall.close()
+        _ = isOver.add(1)
+    }
+    return ended
+}
+
+/// Sessions that have ended are of no use to anyone, but stay in the database until
+/// somebody deletes them. Once an hour is enough.
+func sweep(_ store: storage.Store, until isOver: Atomic<Int>) {
+    let sessions = wisp_sessions.DatabaseSessions.new(store.db)
+    var seconds = 0
+    while isOver.read() == 0 {
+        if seconds % 3600 == 0 { _ = sessions.sweep() }
+        tasks.sleep(milliseconds: 1000)
+        seconds += 1
+    }
+}

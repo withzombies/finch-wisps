@@ -1,0 +1,9 @@
+/// How a room receives somebody.
+pub enum Standing: Equatable, Debug {
+    /// Opened the room. Lets others in, mutes and removes them.
+    case host
+    /// Comes in at once.
+    case welcome
+    /// Has to wait until a host has seen the name.
+    case stranger
+}

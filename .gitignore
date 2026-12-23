@@ -5,6 +5,7 @@ target/
 node_modules/
 elm-stuff/
 apps/folio/client/public/elm.js
+apps/roost/client/public/elm.js
 # What a server keeps: its database, and beside it pictures and unsent letters.
 *.sqlite
 *.sqlite-shm

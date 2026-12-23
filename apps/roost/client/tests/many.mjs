@@ -1,0 +1,46 @@
+// Fifty people in one room of the real server: `node many.mjs [people] [seconds]`. The
+// load generator of spike/call plays them, and this file opens a socket for each. From
+// the root, after `finch build --release -p roost` and `cargo build --release --bin load`
+// in spike/call/rtc.
+import { execFileSync, spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { randomBytes } from "node:crypto";
+
+const people = Number(process.argv[2] ?? 50), seconds = Number(process.argv[3] ?? 16);
+const at = "127.0.0.1:8192", site = `http://${at}`, sleep = (ms) => new Promise((d) => setTimeout(d, ms));
+const server = spawn("target/release/roost", ["--at", at, "--media", "127.0.0.1:7192", "--database", ":memory:"], { stdio: ["ignore", "ignore", "pipe"] });
+let log = ""; server.stderr.on("data", (d) => { log += d; });
+while (!(await fetch(site).then((r) => r.ok, () => false))) await sleep(100);
+const post = (path, body, headers) => fetch(site + path, { method: "POST", headers: { Origin: site, "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+// One account with a page for each.
+const Cookie = (await post("/api/accounts", { name: "many", shown: "Many", password: "correct horse" })).headers.get("set-cookie").split(";")[0];
+const { code } = await (await post("/api/rooms", { title: "Everybody", isOpen: true }, { Cookie })).json();
+
+const sockets = [], heard = {}; let closed = 0, bytes = 0;
+const join = (sdp) => new Promise((done, fail) => {
+  const socket = new WebSocket(`ws://${at}/m/${code}/socket`, { headers: { Cookie } }); sockets.push(socket);
+  const say = (name, data) => socket.send(JSON.stringify({ case: name, data }));
+  socket.onopen = () => { say("hello", { page: randomBytes(16).toString("hex"), microphone: true, camera: true }); say("offer", { sdp }); };
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data); heard[message.case] = (heard[message.case] ?? 0) + 1; bytes += data.length;
+    if (message.case === "answer") done(message.data.sdp);
+    if (message.case === "refused") fail(new Error(message.data.reason));
+  };
+  socket.onclose = () => { closed++; };
+});
+const door = createServer((req, res) => {
+  let body = ""; req.on("data", (d) => { body += d; });
+  req.on("end", () => join(body).then((sdp) => res.end(sdp), (error) => { console.log("REFUSED", error.message); res.statusCode = 500; res.end(); }));
+}).listen(8193, "127.0.0.1");
+
+const used = () => { const [time, rss] = execFileSync("ps", ["-o", "time=,rss=", "-p", String(server.pid)]).toString().trim().split(/\s+/), [m, s] = time.split(":"); return [m * 60 + Number(s), rss / 1024]; };
+const load = spawn("apps/roost/spike/call/rtc/target/release/load", ["127.0.0.1:8193", people, seconds, 6].map(String), { stdio: "inherit" });
+const over = new Promise((d) => load.on("exit", d));
+await sleep(seconds * 500); const [a] = used(); await sleep(6000); const [b, memory] = used();
+console.log(`server: ${((b - a) / 6).toFixed(2)} cores, ${memory.toFixed(0)} MB; ${closed} sockets closed early`);
+await over;
+console.log(`news over the sockets: ${(bytes / 1000).toFixed(0)} KB`, heard);
+for (const socket of sockets) socket.close();
+door.close(); door.closeAllConnections(); await sleep(500); server.kill("SIGTERM"); await sleep(1500);
+if (server.exitCode !== 0) { console.log("the server ended with", server.exitCode, log.slice(-1500)); process.exit(1); }
+process.exit(0);

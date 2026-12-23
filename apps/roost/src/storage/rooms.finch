@@ -1,0 +1,113 @@
+// Rooms, and whom each of them knows. Who is there right now is in `live`.
+
+import roost.model
+import sql
+import wisp_orm
+
+pub struct Room: Encode, Decode, Equatable, Debug {
+    pub let id: wisp_orm.Uuid = .unset
+    /// Its link: `/m/<code>`.
+    pub let code: String
+    pub let title: String
+    pub let owner: wisp_orm.Uuid
+    /// Whether everybody with the link and an account comes in without being asked.
+    pub let isOpen: Bool = false
+}
+
+impl wisp_orm.Model for Room {
+    static func table() -> String { "rooms" }
+    static func key() -> wisp_orm.Key<Room, wisp_orm.Uuid> { wisp_orm.Key.generated(Room.id()) }
+}
+
+impl Room {
+    static func id() -> wisp_orm.Column<Room, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
+    static func code() -> wisp_orm.Column<Room, String> { wisp_orm.Column.named("code") }
+    static func owner() -> wisp_orm.Column<Room, wisp_orm.Uuid> { wisp_orm.Column.named("owner") }
+    static func byCode() -> wisp_orm.Key<Room, String> { wisp_orm.Key.of(Room.code()) }
+}
+
+/// What a host last said about somebody.
+struct Answer: Encode, Decode, Equatable {
+    let room: wisp_orm.Uuid
+    let person: wisp_orm.Uuid
+    let isWelcome: Bool
+}
+
+impl wisp_orm.Model for Answer {
+    static func table() -> String { "answers" }
+    static func key() -> wisp_orm.Key<Answer, (wisp_orm.Uuid, wisp_orm.Uuid)> { wisp_orm.Key.of(Answer.room(), Answer.person()) }
+}
+
+impl Answer {
+    static func room() -> wisp_orm.Column<Answer, wisp_orm.Uuid> { wisp_orm.Column.named("room") }
+    static func person() -> wisp_orm.Column<Answer, wisp_orm.Uuid> { wisp_orm.Column.named("person") }
+}
+
+pub enum RoomError: Equatable, Debug {
+    case noRandomness
+    case noSuchAccount
+    case database(sql.SqlError)
+}
+
+impl Store {
+    pub func openRoom(for owner: String, title: String, isOpen: Bool) -> Result<Room, RoomError> {
+        guard let owner = wisp_orm.Uuid.parse(owner) else { return .err(.noSuchAccount) }
+        while true {
+            let room = Room(
+                id: wisp_orm.Uuid.fresh().mapError { _ in RoomError.noRandomness }?, code: model.freshCode().mapError { _ in RoomError.noRandomness }?,
+                title: title, owner: owner, isOpen: isOpen
+            )
+            let isNew = room.insertUnlessTaken(self.db, conflict: Room.byCode()).mapError { e in RoomError.database(e) }?
+            if isNew { return .ok(room) }
+        }
+        return .err(.noRandomness)
+    }
+
+    pub func room(_ code: String) -> Result<Room?, sql.SqlError> {
+        Room.query()
+            .filter(Room.code().equals(code))
+            .limit(1)
+            .fetch(self.db)
+            .map { found in found.first }
+    }
+
+    /// Those that somebody has opened, the newest first.
+    pub func rooms(of owner: String) -> Result<[Room], sql.SqlError> {
+        guard let owner = wisp_orm.Uuid.parse(owner) else { return .ok([]) }
+        return Room.query()
+            .filter(Room.owner().equals(owner))
+            .sorted(by: Room.id().descending())
+            .limit(100)
+            .fetch(self.db)
+    }
+
+    /// Whether there was such a room of theirs. What the hosts said goes with it.
+    pub func closeRoom(_ code: String, of owner: String) -> Result<Bool, sql.SqlError> {
+        guard let owner = wisp_orm.Uuid.parse(owner) else { return .ok(false) }
+        return Room.query()
+            .filter(Room.code().equals(code))
+            .filter(Room.owner().equals(owner))
+            .delete(self.db)
+            .map { count in count > 0 }
+    }
+
+    /// How a room receives somebody.
+    pub func standing(_ room: Room, _ person: String) -> Result<model.Standing, sql.SqlError> {
+        guard let person = wisp_orm.Uuid.parse(person) else { return .ok(.stranger) }
+        if person == room.owner { return .ok(.host) }
+        let answer = Answer.find(self.db, (room.id, person))?
+        return .ok(
+            match answer {
+                case let .some(given) => if given.isWelcome { .welcome } else { .stranger }
+                case nil => if room.isOpen { .welcome } else { .stranger }
+            }
+        )
+    }
+
+    /// Remember what a host said. It holds until a host says otherwise.
+    pub func answer(_ room: Room, _ person: String, isWelcome: Bool) -> Result<Void, sql.SqlError> {
+        guard let person = wisp_orm.Uuid.parse(person) else { return .ok(()) }
+        return Answer(room: room.id, person: person, isWelcome: isWelcome).upsert(self.db, conflict: Answer.key())
+            .map { _ in () }
+    }
+}
