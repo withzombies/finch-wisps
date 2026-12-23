@@ -89,29 +89,17 @@ impl Folio {
     }
 }
 
-struct DatabaseCheck { let store: storage.Store }
-
-impl observe.ReadinessCheck for DatabaseCheck {
-    func check() -> Result<Void, String> { self.store.seen().map { _ in () }.mapError { e in f"{e!r}" } }
-}
-
-struct CaughtUp { let cluster: wisp_cluster.Cluster }
-
-impl observe.ReadinessCheck for CaughtUp {
-    func check() -> Result<Void, String> {
-        if self.cluster.isReady() {
-            .ok(())
-        } else {
-            .err("not caught up with the other servers since starting")
-        }
-    }
-}
-
 /// What other servers, load balancers and monitoring may ask.
 func nodeKernel(_ cluster: wisp_cluster.Cluster, _ store: storage.Store) -> Result<wisp.Kernel, http.HttpError> {
     let health = observe.Health.new()
-        .checking("database", DatabaseCheck(store: store))
-        .checking("cluster", CaughtUp(cluster: cluster))
+        .checking("database") { store.seen().map { _ in () }.mapError { e in f"{e!r}" } }
+        .checking("cluster") {
+            if cluster.isReady() {
+                .ok(())
+            } else {
+                .err("not caught up with the other servers since starting")
+            }
+        }
         .exposingReasons()
     let routes = health.attached(to: wisp.Routes.new())
         .get("/metrics") { _ in

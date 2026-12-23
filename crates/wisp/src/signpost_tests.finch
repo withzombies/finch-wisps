@@ -1,0 +1,79 @@
+import http
+import random
+
+// Pieces that are easy to confuse: escaped letters and slashes, nothing at all,
+// what is not an escape, and words that look like parameters.
+func patternParts() -> [String] { ["a", "b", "%61", "{x}", "{y}", "", "a%2Fb", "{x", "{}", "{1}", "%zz"] }
+func pathParts() -> [String] { ["a", "b", "%61", "%41", "c", "", "a%2Fb", "a%2fb", "%zz", "%ff", "%", "{x}", "a?q=/b", "a#b", ".."] }
+
+struct Dice { let rng: random.Xoshiro256PlusPlus }
+
+impl Dice {
+    func below(_ limit: Int) -> Int { Int(self.rng.nextU64() % UInt64(limit)) }
+}
+
+func some(_ parts: [String], _ rng: Dice) -> String {
+    var path = ""
+    for _ in 0..<((1 + rng.below(3))) { path = path + "/" + parts[rng.below(parts.count)] }
+    return path
+}
+
+// The standard router is a second opinion on which route a path has.
+@Test
+func agreesWithTheStandardRouter() {
+    let methods: [http.Method] = [.get, .post, .head]
+    let rng = Dice(rng: random.Xoshiro256PlusPlus.seeded(7))
+    var matched = 0
+    var refused = 0
+    for _ in 0..<3000 {
+        var ours = Routes.new()
+        var theirs = http.Router.builder()
+        for index in 0..<((1 + rng.below(6))) {
+            // Mostly well formed, or few tables would be accepted.
+            let pattern = some(patternParts().slice(0..<(if rng.below(20) == 0 { 11 } else { 7 })), rng)
+            let method = methods[rng.below(3)]
+            let answer = { (x: String?, y: String?) -> http.Response in http.Response.ok(f"{index} {x!r} {y!r}") }
+            ours = ours.on(method, pattern) { req in .ok(answer(req.param("x"), req.param("y"))) }
+            theirs = theirs.route(method, pattern) { req in answer(req.pathParam("x"), req.pathParam("y")) }
+        }
+        let standard = theirs.build()
+        let kernel = ours.build()
+        #expect(kernel.isOk == standard.isOk && f"{kernel.err()!r}" == f"{standard.err()!r}")
+        guard let kernel = kernel.ok(), let standard = standard.ok() else {
+            refused += 1
+            continue
+        }
+        for _ in 0..<12 {
+            let path = if rng.below(10) == 0 {
+                "http://bird.test" + some(pathParts(), rng)
+            } else {
+                some(pathParts(), rng)
+            }
+            let request = http.Request.get(path).copy(method: methods[rng.below(3)])
+            let answer = kernel.handle(request)
+            var expected = standard.handle(request)
+            // Only a kernel answers HEAD where there is a GET.
+            if request.method == .head && expected.status == 405 { expected = standard.handle(request.copy(method: .get)) }
+            #expect(answer.status == expected.status)
+            if answer.status == 200 {
+                matched += 1
+                #expect(answer.text() == expected.text())
+            } else if answer.status == 405 {
+                let allow = expected.headers.get("Allow") ?? ""
+                let hasHead = allow.contains("HEAD") || !allow.contains("GET")
+                #expect(answer.headers.get("Allow") == .some(if hasHead {
+                    allow
+                } else {
+                    allow + ", HEAD"
+                }))
+            }
+        }
+    }
+    #expect(matched > 1000 && refused > 50)
+}
+
+@Test(arguments: ["*", "", "a", "/a#b"])
+func aTargetThatIsNoPathIsRefused(_ target: String) {
+    let kernel = Routes.new().get("/a") { _ in text("a") }.build().ok()!
+    #expect(kernel.handle(http.Request.get(target)).status == 400)
+}

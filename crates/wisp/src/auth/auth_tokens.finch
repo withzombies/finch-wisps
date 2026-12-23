@@ -4,13 +4,6 @@ import crypto
 import hash
 import wisp
 
-/// Finds the owner of a bearer token. Implement it over the table that holds
-/// your tokens, and look rows up by `SecretToken.hash(of: token)`.
-pub trait TokenLookup: Send {
-    /// The owner, or `nil` when the token is unknown, expired or revoked.
-    func principal(forToken token: String) -> Result<wisp.Principal?, wisp.Abort>
-}
-
 /// A new random credential. Show `secret` once and store only `hash`, so a
 /// leaked database lets nobody in.
 pub struct SecretToken {
@@ -35,18 +28,22 @@ let maxBearerBytes = 8192
 
 /// Recognises callers by bearer token.
 pub struct BearerAuth {
-    let tokens: any TokenLookup & Send
+    let owner: ((String) -> Result<wisp.Principal?, wisp.Abort>) & Send
 }
 
 impl BearerAuth {
-    pub static func new<T: TokenLookup>(_ tokens: T) -> BearerAuth { BearerAuth(tokens: tokens) }
+    /// `owner` finds who a token belongs to, or nil if it is unknown, expired or
+    /// revoked. Look rows up by `SecretToken.hash(of: token)`,
+    /// or ask `JwtVerifier.principal(forToken:)`.
+    pub static func new(_ owner: ((String) -> Result<wisp.Principal?, wisp.Abort>) & Send) -> BearerAuth { BearerAuth(owner: owner) }
 }
 
 impl Authenticator for BearerAuth {
     func authenticate(_ req: wisp.Request) -> Result<wisp.Principal?, wisp.Abort> {
         guard let token = req.bearerToken() else { return .ok(nil) }
         if token.utf8.count > maxBearerBytes { return .err(invalidToken("the token is not valid")) }
-        guard let principal = self.tokens.principal(forToken: token)? else {
+        let owner = self.owner
+        guard let principal = owner(token)? else {
             return .err(invalidToken("the token is not valid"))
         }
         return .ok(.some(principal))

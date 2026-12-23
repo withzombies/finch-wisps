@@ -79,29 +79,26 @@ pub trait Policy: Send {
     }
 }
 
-/// A rule that needs only the request, for guarding a whole group of routes.
-pub trait Ability: Send {
-    func decide(_ req: wisp.Request) -> Result<Decision, wisp.Abort>
-
-    /// Shown by route listings.
-    func name() -> String { "ability" }
-}
-
-/// Lets a request through only when an `Ability` allows it.
+/// Lets a request through only if a rule allows it, to guard a group of routes.
 pub struct RequireAbility {
-    let ability: any Ability & Send
+    let label: String
+    let rule: ((wisp.Request) -> Result<Decision, wisp.Abort>) & Send
 }
 
 impl RequireAbility {
-    pub static func new<A: Ability>(_ ability: A) -> RequireAbility { RequireAbility(ability: ability) }
+    /// `name` is for route listings.
+    pub static func new(_ name: String, _ rule: ((wisp.Request) -> Result<Decision, wisp.Abort>) & Send) -> RequireAbility {
+        RequireAbility(label: name, rule: rule)
+    }
 }
 
 impl wisp.Middleware for RequireAbility {
     func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        let decision = self.ability.decide(req)?
+        let rule = self.rule
+        let decision = rule(req)?
         decision.orAbort(for: req.principal)?
         return next.call(req)
     }
 
-    func name() -> String { "require:" + self.ability.name() }
+    func name() -> String { "require:" + self.label }
 }

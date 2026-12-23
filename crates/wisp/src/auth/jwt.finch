@@ -7,7 +7,7 @@
 // let issuer = auth.JwtIssuer.new(key).withIssuer("https://id.example").withAudience("birds")
 // let verifier = auth.JwtVerifier.new(key).withIssuer("https://id.example").withAudience("birds")
 // let token = issuer.issue(for: user)?
-// let routes = wisp.Routes.new().use(auth.Authenticate.using(auth.BearerAuth.new(verifier)))
+// let routes = wisp.Routes.new().use(auth.Authenticate.using(auth.BearerAuth.new { token in verifier.principal(forToken: token) }))
 // ```
 
 import datetime
@@ -91,7 +91,7 @@ impl JwtIssuer {
     }
 }
 
-/// Checks tokens. It is also a `TokenLookup`, so `BearerAuth` accepts it.
+/// Checks tokens. Give `principal(forToken:)` to `BearerAuth` to sign callers in.
 pub struct JwtVerifier {
     let keys: [JwtKey]
     let issuer: String? = nil
@@ -183,8 +183,9 @@ impl JwtVerifier {
     }
 }
 
-impl TokenLookup for JwtVerifier {
-    func principal(forToken token: String) -> Result<wisp.Principal?, wisp.Abort> {
+impl JwtVerifier {
+    /// Whose token it is, or a 401.
+    pub func principal(forToken token: String) -> Result<wisp.Principal?, wisp.Abort> {
         .ok((self.verify(token).orAbort()?).principal())
     }
 }

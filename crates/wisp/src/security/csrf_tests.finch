@@ -3,7 +3,7 @@
 import http
 import wisp
 
-func csrfRouter(https: Bool = false) -> http.Router? {
+func csrfRouter(https: Bool = false) -> wisp.Kernel? {
     let secret = "0123456789abcdef0123456789abcdef".utf8.toArray()
     guard let csrf = Csrf.new(secret: secret, sessionCookie: "session").ok() else { return nil }
     return wisp.Routes.new().use(if https { csrf.servedOverHttps() } else { csrf })
@@ -74,7 +74,7 @@ func weakSecretsAreRefused() {
     #expect(Csrf.new(secret: [1, 2, 3], sessionCookie: "session").isErr)
 }
 
-func csrfSite(_ cache: String) -> http.Router? {
+func csrfSite(_ cache: String) -> wisp.Kernel? {
     let secret = "0123456789abcdef0123456789abcdef".utf8.toArray()
     guard let csrf = Csrf.new(secret: secret, sessionCookie: "session").ok() else { return nil }
     return wisp.Routes.new().use(csrf).get("/form") { _ in

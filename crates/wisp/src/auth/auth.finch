@@ -3,7 +3,7 @@
 //
 // ```finch,ignore
 // let routes = wisp.Routes.new()
-//     .use(auth.Authenticate.using(auth.SessionAuth.new(sessions, users: people)).or(auth.BearerAuth.new(tokens)))
+//     .use(auth.Authenticate.using(auth.SessionAuth.new(sessions) { id in people.find(id) }).or(auth.BearerAuth.new { token in tokens.owner(of: token) }))
 //     .get("/") { req in home(req.principal) }
 //     .group("/admin") { admin in admin.use(auth.RequireRole.new("admin")).get("/", dashboard) }
 // ```

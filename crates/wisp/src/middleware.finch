@@ -2,6 +2,8 @@
 // Implement it on a struct whose fields are safe to share: handlers for
 // different requests run at the same time.
 
+import http
+
 /// One layer around a handler. Call `next.call(req)` to continue inward, or
 /// return without calling it to answer the request here.
 pub trait Middleware: Send {
@@ -9,6 +11,23 @@ pub trait Middleware: Send {
 
     /// Shown by route listings.
     func name() -> String { "middleware" }
+}
+
+/// What a middleware does, as a closure. Several tasks call it at the same time.
+pub typealias Layer = ((Request, Next) -> Reply) & Send
+
+struct NamedLayer {
+    let label: String
+    let run: Layer
+}
+
+impl Middleware for NamedLayer {
+    func handle(_ req: Request, next: Next) -> Reply {
+        let run = self.run
+        return run(req, next)
+    }
+
+    func name() -> String { self.label }
 }
 
 /// The rest of the pipeline: the remaining middleware, then the handler.
@@ -30,6 +49,32 @@ impl Next {
         let run = self.endpoint
         return run(req)
     }
+}
+
+// Goes through the layers of an opening WebSocket request. They understand
+// responses, not protocol switches, so they are shown a 101 with the
+// handshake's headers. If a 101 comes back out, the switch goes ahead with
+// whatever headers were added. Any other response refuses it.
+func runOpening(
+    _ chain: [any Middleware & Send],
+    _ req: Request,
+    _ open: (Request) -> Result<http.UpgradeReply, Abort>
+) -> Result<http.UpgradeReply, Abort> {
+    var converse: ((http.UpgradedSocket) -> Void)? = nil
+    let reply = runPipeline(chain, req) { inner in
+        match open(inner)? {
+            case let .refused(response) => { return .ok(response) }
+            case let .switching(headers, run) => {
+                converse = .some(run)
+                return .ok(http.Response.statusOnly(101).copy(headers: headers))
+            }
+        }
+    }
+    let response = reply?
+    guard response.status == 101, let run = converse else { return .ok(.refused(response)) }
+    // The server rejects a switch that claims to have a body.
+    let headers = response.headers.removing("Content-Length").removing("Transfer-Encoding")
+    return .ok(.switching(headers, run))
 }
 
 func runPipeline(_ chain: [any Middleware & Send], _ req: Request, _ endpoint: (Request) -> Reply) -> Reply {

@@ -17,15 +17,6 @@ impl wisp.Middleware for Outer {
     }
 }
 
-struct Teapot {}
-
-impl wisp.Middleware for Teapot {
-    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        if req.path == "/tea" { return .err(wisp.Abort.status(418, "teapot")) }
-        return next.call(req)
-    }
-}
-
 func echo(_ channel: websocket.Connection) -> Result<Void, websocket.WebSocketError> {
     while case let .text(text) = channel.receive()? { channel.send("echo " + text)? }
     return .ok(())
@@ -128,7 +119,8 @@ func socketsPassThroughGlobalMiddleware() {
     // An upgrade request for an ordinary route is answered as a plain request.
     #expect(refusal(kernel.upgrade(opening("/seen"))) == 200)
     #expect(refusal(kernel.upgrade(opening("/nowhere"))) == 404)
-    #expect(refusal(kernel.use(Teapot()).upgrade(opening("/tea"))) == 418)
+    let teapot = kernel.use("teapot") { _, _ in .err(wisp.Abort.status(418, "teapot")) }
+    #expect(refusal(teapot.upgrade(opening("/tea"))) == 418)
     #expect(kernel.handle(http.Request.get("/private/live/a").withBearerToken("t")).status == 426)
 }
 

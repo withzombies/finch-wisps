@@ -7,39 +7,30 @@ import wisp.traffic
 
 func authWren() -> wisp.Principal { wisp.Principal(id: "7", name: "Wren", roles: ["editor"]) }
 
-struct AuthPeople {
-    let wrenHash: String = ""
-}
-
-impl TokenLookup for AuthPeople {
-    func principal(forToken token: String) -> Result<wisp.Principal?, wisp.Abort> {
-        match token {
-            case "wren-token" => .ok(.some(authWren()))
-            case "broken" => .err(wisp.Abort.unavailable("database is away"))
-            case _ => .ok(nil)
-        }
+func ownerOf(_ token: String) -> Result<wisp.Principal?, wisp.Abort> {
+    match token {
+        case "wren-token" => .ok(.some(authWren()))
+        case "broken" => .err(wisp.Abort.unavailable("database is away"))
+        case _ => .ok(nil)
     }
 }
 
-impl UserLookup for AuthPeople {
-    func principal(id: String) -> Result<wisp.Principal?, wisp.Abort> {
-        .ok(if id == "7" { .some(authWren()) } else { nil })
-    }
-}
+func authUser(_ id: String) -> Result<wisp.Principal?, wisp.Abort> { .ok(if id == "7" { .some(authWren()) } else { nil }) }
 
-impl LoginLookup for AuthPeople {
-    func login(named username: String) -> Result<StoredLogin?, wisp.Abort> {
-        match username {
-            case "wren" => .ok(.some(StoredLogin.new(authWren(), passwordHash: self.wrenHash)))
+// Wren's account has the password with this hash.
+func loginsWith(_ hash: String, params: crypto.Argon2Params) -> PasswordLogin {
+    PasswordLogin.new(params: params) { name in
+        match name {
+            case "wren" => .ok(.some(StoredLogin.new(authWren(), passwordHash: hash)))
             case "damaged" => .ok(.some(StoredLogin.new(authWren(), passwordHash: "not a hash")))
             case _ => .ok(nil)
         }
-    }
+    }.ok()!
 }
 
 func authPasswords(_ params: crypto.Argon2Params) -> PasswordLogin {
     let hashed = crypto.hashPassword("correct horse", params: params).unwrapOr("")
-    return PasswordLogin.new(AuthPeople(wrenHash: hashed), params: params).ok()!
+    return loginsWith(hashed, params: params)
 }
 
 func whoami(_ req: wisp.Request) -> wisp.Reply { wisp.text(req.principal.map { user in user.id } ?? "nobody") }
@@ -55,7 +46,7 @@ func authBody(_ response: http.Response) -> String { response.text().unwrapOr(""
 ])
 func bearerTokensNameTheCaller(_ header: String, _ status: Int, _ body: String) {
     let routes = wisp.Routes.new()
-        .use(Authenticate.using(BearerAuth.new(AuthPeople())))
+        .use(Authenticate.using(BearerAuth.new(ownerOf)))
         .get("/", whoami)
     var req = http.Request.get("/")
     if !header.isEmpty { req = req.withHeader("Authorization", header) }
@@ -73,7 +64,7 @@ impl Authenticator for RefusesAll {
 @Test
 func laterStrategiesMayRecogniseARefusedCredential() {
     let routes = wisp.Routes.new()
-        .use(Authenticate.using(RefusesAll()).or(BearerAuth.new(AuthPeople())))
+        .use(Authenticate.using(RefusesAll()).or(BearerAuth.new(ownerOf)))
         .get("/", whoami)
     #expect(authBody(authSend(routes, http.Request.get("/").withBearerToken("wren-token"))) == "7")
     let refused = authSend(routes, http.Request.get("/").withBearerToken("nope"))
@@ -83,7 +74,7 @@ func laterStrategiesMayRecogniseARefusedCredential() {
 
 @Test
 func guardsSeparateStrangersFromTheUnderprivileged() {
-    let known = wisp.Routes.new().use(Authenticate.using(BearerAuth.new(AuthPeople())))
+    let known = wisp.Routes.new().use(Authenticate.using(BearerAuth.new(ownerOf)))
     let req = http.Request.get("/")
     let wren = req.withBearerToken("wren-token")
 
@@ -209,22 +200,17 @@ func policiesDecidePerResource() {
     #expect(policy.allows(wren.principal, .move, on: "7") && !policy.allows(nil, .move, on: "7"))
 }
 
-struct OnlyWren {}
-impl Ability for OnlyWren {
-    func decide(_ req: wisp.Request) -> Result<Decision, wisp.Abort> {
-        .ok(if req.principal.isSome && req.param("id") == req.principal?.id {
-            .allow
-        } else {
-            .hide
-        })
-    }
-}
-
 @Test
 func abilitiesGuardRoutes() {
     let routes = wisp.Routes.new()
-        .use(Authenticate.using(BearerAuth.new(AuthPeople())))
-        .use(RequireAbility.new(OnlyWren()))
+        .use(Authenticate.using(BearerAuth.new(ownerOf)))
+        .use(RequireAbility.new("own page") { req in
+            .ok(if req.principal.isSome && req.param("id") == req.principal?.id {
+                .allow
+            } else {
+                .hide
+            })
+        })
         .get("/{id}", whoami)
     #expect(authSend(routes, http.Request.get("/7").withBearerToken("wren-token")).status == 200)
     #expect(authSend(routes, http.Request.get("/8").withBearerToken("wren-token")).status == 404)

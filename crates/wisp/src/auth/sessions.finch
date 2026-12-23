@@ -5,7 +5,7 @@
 // let sessions = auth.Sessions.new(auth.MemorySessionStore.new())
 // let routes = wisp.Routes.new()
 //     .use(traffic.SameOrigin.new())
-//     .use(auth.Authenticate.using(auth.SessionAuth.new(sessions, users: people)))
+//     .use(auth.Authenticate.using(auth.SessionAuth.new(sessions) { id in people.find(id) }))
 //     .post("/login") { req in
 //         let form = req.form()?
 //         let user = passwords.check(username: form["name"] ?? "", password: form["password"] ?? "")?
@@ -237,22 +237,18 @@ impl Sessions {
     }
 }
 
-/// Finds a user by id. It runs on every request with a session, so a removed
-/// user or a withdrawn role takes effect at once.
-pub trait UserLookup: Send {
-    func principal(id: String) -> Result<wisp.Principal?, wisp.Abort>
-}
-
 /// Recognises callers by their session cookie. A stale cookie counts as none,
 /// since a browser cannot help sending it.
 pub struct SessionAuth {
     let sessions: Sessions
-    let users: any UserLookup & Send
+    let user: ((String) -> Result<wisp.Principal?, wisp.Abort>) & Send
 }
 
 impl SessionAuth {
-    pub static func new<U: UserLookup>(_ sessions: Sessions, users: U) -> SessionAuth {
-        SessionAuth(sessions: sessions, users: users)
+    /// `user` finds a person by id. It runs on every request with a session, so a
+    /// removed user or a withdrawn role takes effect at once.
+    pub static func new(_ sessions: Sessions, user: ((String) -> Result<wisp.Principal?, wisp.Abort>) & Send) -> SessionAuth {
+        SessionAuth(sessions: sessions, user: user)
     }
 }
 
@@ -260,6 +256,7 @@ impl Authenticator for SessionAuth {
     func authenticate(_ req: wisp.Request) -> Result<wisp.Principal?, wisp.Abort> {
         guard let session = self.sessions.current(req)? else { return .ok(nil) }
         guard let id = session.userId else { return .ok(nil) }
-        return self.users.principal(id: id)
+        let user = self.user
+        return user(id)
     }
 }

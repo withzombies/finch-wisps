@@ -54,7 +54,7 @@ func issuedTokensSignPeopleIn() {
     let token = issuer.issue(for: authWren()).unwrapOr("")
     #expect(verifier.verify(token).ok()?.principal() == .some(authWren()))
     let routes = wisp.Routes.new()
-        .use(Authenticate.using(BearerAuth.new(verifier)))
+        .use(Authenticate.using(BearerAuth.new { token in verifier.principal(forToken: token) }))
         .use(RequireRole.new("editor"))
         .get("/", whoami)
     #expect(authBody(authSend(routes, http.Request.get("/").withBearerToken(token))) == "7")
@@ -171,7 +171,7 @@ func applicationsCanBringTheirOwnClaims() {
 func tokensWithoutASubjectSignNobodyIn() {
     let verifier = JwtVerifier.new(jwtShared(1)).withClock(sessionClock(1000))
     let token = jwtRaw(jwtHeaderText, #"{"exp":5000}"#, jwtShared(1))
-    let auth = BearerAuth.new(verifier)
+    let auth = BearerAuth.new { token in verifier.principal(forToken: token) }
         .authenticate(wisp.Request.from(http.Request.get("/").withBearerToken(token)))
     #expect(auth.err()?.status == .some(401))
 }

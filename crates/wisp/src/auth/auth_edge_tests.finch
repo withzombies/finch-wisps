@@ -195,16 +195,11 @@ func failedRepliesStoreNothing() {
     #expect(setCookie(sessions.put(freshRequest(), ["a": "1"], on: wisp.noContent())).hasSuffix("SameSite=Strict"))
 }
 
-struct AnyToken {}
-impl TokenLookup for AnyToken {
-    func principal(forToken token: String) -> Result<wisp.Principal?, wisp.Abort> { .ok(.some(authWren())) }
-}
-
 @Test
 func overlongCredentialsAreRefusedUnread() {
     let bearer = { (count: Int) in
         let token = strings.repeatString("a", count: count)
-        return BearerAuth.new(AnyToken())
+        return BearerAuth.new { _ in .ok(.some(authWren())) }
             .authenticate(wisp.Request.from(http.Request.get("/").withBearerToken(token)))
     }
     #expect(bearer(8192).isOk && bearer(8193).isErr)
@@ -212,7 +207,7 @@ func overlongCredentialsAreRefusedUnread() {
     let params = crypto.Argon2Params.fastForTesting()
     let long = strings.repeatString("p", count: 1025)
     let hashed = crypto.hashPassword(long, params: params).unwrapOr("")
-    let passwords = PasswordLogin.new(AuthPeople(wrenHash: hashed), params: params).ok()!
+    let passwords = loginsWith(hashed, params: params)
     #expect(passwords.check(username: "wren", password: long) == .ok(nil))
 }
 

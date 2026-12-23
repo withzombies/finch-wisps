@@ -13,14 +13,12 @@
 import encoding
 import http
 import process
-import tasks
 
 /// A complete application, ready to serve or to call from a test with
 /// `kernel.handle(request)`.
 pub struct Kernel {
-    let router: http.Router
+    let signpost: Signpost
     let table: [RouteInfo]
-    let slot: tasks.Scoped<Exchange?>
     let chain: [any Middleware & Send] = []
     let exposeFaults: Bool = false
 }
@@ -46,7 +44,7 @@ impl Kernel {
     /// Check the route table and wrap it. Fails if two routes collide or a
     /// pattern is malformed.
     pub static func new(_ routes: Routes) -> Result<Kernel, http.HttpError> {
-        .ok(Kernel(router: routes.build()?, table: routes.list(), slot: routes.slot))
+        .ok(Kernel(signpost: Signpost.over(routes.table)?, table: routes.list()))
     }
 
     /// Add global middleware. The first one added is the outermost.
@@ -54,6 +52,9 @@ impl Kernel {
         let boxed: any Middleware & Send = layer
         return self.copy(chain: self.chain.appending(boxed))
     }
+
+    /// Add a closure as global middleware.
+    pub func use(_ name: String, _ layer: Layer) -> Kernel { self.use(NamedLayer(label: name, run: layer)) }
 
     /// Show clients the reason for a 5xx. Only for development.
     pub func exposingFaults(_ expose: Bool = true) -> Kernel { self.copy(exposeFaults: expose) }
@@ -107,40 +108,26 @@ impl Kernel {
     }
 
     func dispatch(_ req: Request) -> Reply {
-        let exchange = Exchange.of(req)
-        return self.slot.withValue(.some(exchange)) {
-            let reply = exchange.reply(self.router.handle(req.raw))
-            // A HEAD with no route of its own is answered as a GET, whose body
-            // the server leaves out. The handler still sees the method HEAD.
-            guard req.method() == .head, exchange.matched.read() == 0, allows(reply, "GET") else { return reply }
-            return exchange.reply(self.router.handle(req.raw.copy(method: .get)))
+        let (route, req) = self.signpost.find(req)?
+        match route.endpoint {
+            case let .page(answer) => { return runPipeline(route.chain, req, answer) }
+            case let .socket(open) => {
+                if case let .refused(response) = runOpening(route.chain, req, open)? { return .ok(response) }
+                // This caller has no connection to hand over.
+                return .err(Abort.status(501, "this connection cannot become a WebSocket"))
+            }
         }
     }
 
     func open(_ req: Request) -> Result<http.UpgradeReply, Abort> {
-        let exchange = Exchange.of(req)
-        let reply = self.slot.withValue(.some(exchange)) { self.router.upgrade(req.raw) }
-        match reply {
-            // Not a socket route. Answer here, since middleware has already
-            // begun and returning nil to the server would run it twice.
-            case .none => { return self.dispatch(req).map { response in http.UpgradeReply.refused(response) } }
-            case let .some(.refused(response)) => {
-                return exchange.reply(response).map { response in http.UpgradeReply.refused(response) }
-            }
-            case let .some(accepted) => { return .ok(accepted) }
-        }
+        let (route, inner) = self.signpost.find(req)?
+        if case let .socket(open) = route.endpoint, req.method() == .get { return runOpening(route.chain, inner, open) }
+        return self.dispatch(req).map { response in http.UpgradeReply.refused(response) }
     }
 
     func render(_ req: Request, _ abort: Abort) -> http.Response {
         renderAbort(abort, requestId: req.facts().id, asHtml: req.wantsHtml(), exposeFaults: self.exposeFaults)
     }
-}
-
-// Whether the router refused only the method and has a route for `method`.
-func allows(_ reply: Reply, _ method: String) -> Bool {
-    guard case let .err(abort) = reply, abort.status == 405 else { return false }
-    let allow = http.Headers(entries: abort.headers).get("Allow") ?? ""
-    return allow.split(separator: ", ").contains(method)
 }
 
 impl http.HttpHandler for Kernel {

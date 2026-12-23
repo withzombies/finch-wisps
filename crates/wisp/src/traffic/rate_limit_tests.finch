@@ -23,7 +23,7 @@ class Counted {
 }
 
 // Build a one-route table, since every middleware test starts with one.
-func routerWith<M: wisp.Middleware>(_ layer: M, _ handler: (wisp.Request) -> wisp.Reply) -> http.Router {
+func routerWith<M: wisp.Middleware>(_ layer: M, _ handler: (wisp.Request) -> wisp.Reply) -> wisp.Kernel {
     wisp.Routes.new()
         .use(layer)
         .get("/x", handler)

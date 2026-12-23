@@ -3,7 +3,7 @@
 import http
 import wisp
 
-func corsRouter(_ policy: CorsPolicy) -> http.Router? {
+func corsRouter(_ policy: CorsPolicy) -> wisp.Kernel? {
     guard let cors = Cors.new(policy).ok() else { return nil }
     return wisp.Routes.new().use(cors)
         .get("/x") { _ in wisp.text("hello") }

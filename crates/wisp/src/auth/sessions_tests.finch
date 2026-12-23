@@ -24,7 +24,7 @@ func sessionCookiesAreLockedDown() {
 func signInWorksThroughRoutes() {
     let sessions = Sessions.new(MemorySessionStore.new())
     let routes = wisp.Routes.new()
-        .use(Authenticate.using(SessionAuth.new(sessions, users: AuthPeople())))
+        .use(Authenticate.using(SessionAuth.new(sessions, user: authUser)))
         .get("/", whoami)
         .post("/login") { req in sessions.signIn(req, authWren(), on: wisp.redirect(to: "/")) }
         .post("/logout") { req in sessions.signOut(req, on: wisp.noContent()) }

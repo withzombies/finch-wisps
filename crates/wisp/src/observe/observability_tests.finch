@@ -5,34 +5,12 @@ import log
 import tasks
 import wisp
 
-struct Named {}
-
-impl wisp.Middleware for Named {
-    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        next.call(req.withPrincipal(wisp.Principal(id: "u\n1", name: "Ada")))
-    }
-}
-
-struct Verdict { let outcome: Result<Void, String> }
-
-impl ReadinessCheck for Verdict {
-    func check() -> Result<Void, String> { self.outcome }
-}
-
-struct Stuck {}
-
-impl ReadinessCheck for Stuck {
-    func check() -> Result<Void, String> {
-        tasks.sleep(milliseconds: 60000)
-        return .ok(())
-    }
-}
-
 func watched() -> wisp.Routes {
     wisp.Routes.new()
         .get("/birds/{id}") { req in wisp.text(req.timed("db") { req.param("id") ?? "" }) }
         .get("/fail") { _ in .err(wisp.Abort.internal("no\ndisk")) }
-        .group("/me") { inner in inner.use(Named()).get("/") { _ in .err(wisp.Abort.forbidden()) } }
+        .group("/me") { inner in inner.use("sign in") { req, next in next.call(req.withPrincipal(wisp.Principal(id: "u\n1", name: "Ada"))) }
+        .get("/") { _ in .err(wisp.Abort.forbidden()) } }
 }
 
 @Test(arguments: [
@@ -155,10 +133,13 @@ func timingsReachTheHeader() {
 
 @Test
 func readinessNeedsEveryCheck() {
-    let good = Health.new().checking("cache", Verdict(outcome: .ok(())))
+    let good = Health.new().checking("cache") { .ok(()) }
     #expect(good.ready().ok()?.status == .some(200))
-    let bad = good.checking("db", Verdict(outcome: .err("db.internal refused")))
-        .checking("stuck", Stuck())
+    let bad = good.checking("db") { .err("db.internal refused") }
+        .checking("stuck") {
+            tasks.sleep(milliseconds: 60000)
+            return .ok(())
+        }
         .withTimeout(ms: 20)
     guard let router = bad.attached(to: wisp.Routes.new()).build().ok() else {
         #expect(false)

@@ -9,7 +9,7 @@ impl Middleware for Guard {
     }
 }
 
-func guarded() -> Result<http.Router, http.HttpError> {
+func guarded() -> Result<Kernel, http.HttpError> {
     Routes.new()
         .get("/open") { _ in text("open") }
         .group("/private") { inner in
@@ -51,4 +51,22 @@ func guardsProtectSocketsToo() {
     let request = http.Request.get("/private/ada/socket")
     #expect(refusal(router.upgrade(request)) == 401)
     #expect(refusal(router.upgrade(request.withBearerToken("t"))) == 418)
+}
+
+@Test
+func aClosureCanBeALayer() {
+    let routes = Routes.new()
+        .use("editors only") { req, next in
+            if !(req.user()?).hasRole("editor") { return .err(Abort.forbidden()) }
+            return next.call(req.withLocal("seen", "yes"))
+        }
+        .get("/draft") { req in text(req.local("seen") ?? "no") }
+    #expect(routes.list()[0].middleware == ["editors only"])
+    let kernel = routes.build().ok()!
+    #expect(kernel.handle(http.Request.get("/draft")).status == 401)
+    let signedIn = { (role: String) in
+        kernel.use("sign in") { req, next in next.call(req.withPrincipal(Principal(id: "7", name: "Wren", roles: [role]))) }
+            .handle(http.Request.get("/draft"))
+    }
+    #expect(signedIn("reader").status == 403 && signedIn("editor").text() == .ok("yes"))
 }

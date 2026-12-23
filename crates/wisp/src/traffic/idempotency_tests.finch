@@ -14,7 +14,7 @@ impl wisp.Middleware for SignIn {
     }
 }
 
-func shop(_ layer: Idempotency, _ orders: Counted, _ handler: (Int) -> wisp.Reply) -> http.Router {
+func shop(_ layer: Idempotency, _ orders: Counted, _ handler: (Int) -> wisp.Reply) -> wisp.Kernel {
     wisp.Routes.new()
         .use(SignIn())
         .use(layer)

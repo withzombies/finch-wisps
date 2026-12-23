@@ -6,34 +6,7 @@ import tasks
 import wisp
 import wisp.observe
 
-// Protects a path prefix for the whole application, as a kernel layer would.
-struct AdminOnly {}
-
-impl wisp.Middleware for AdminOnly {
-    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        if req.path.hasPrefix("/admin") { return .err(wisp.Abort.forbidden()) }
-        return next.call(req)
-    }
-}
-
 class Calls { let count: Atomic<Int> = Atomic(0) }
-
-struct Tally { let calls: Calls }
-
-impl wisp.Middleware for Tally {
-    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        _ = self.calls.count.add(1)
-        return next.call(req)
-    }
-}
-
-struct Caller { let id: String }
-
-impl wisp.Middleware for Caller {
-    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        next.call(req.withPrincipal(wisp.Principal(id: self.id, name: "Ada")))
-    }
-}
 
 func reviewKernel() -> wisp.Kernel {
     let routes = wisp.Routes.new()
@@ -60,7 +33,13 @@ func reviewKernel() -> wisp.Kernel {
 func wholeUrlTargetsCannotSlipPastPathChecks() {
     let kernel = reviewKernel()
     #expect(kernel.handle(http.Request.get("http://bird.test/admin/users?q=x")).text() == .ok("secret x"))
-    let guarded = kernel.use(AdminOnly())
+    let guarded = kernel.use("admins") { req, next in
+        if req.path.hasPrefix("/admin") {
+            .err(wisp.Abort.forbidden())
+        } else {
+            next.call(req)
+        }
+    }
     #expect(guarded.handle(http.Request.get("/admin/users")).status == 403)
     #expect(guarded.handle(http.Request.get("http://bird.test/admin/users")).status == 403)
     #expect(guarded.handle(http.Request.get("HTTP://bird.test/admin/users?q=x")).status == 403)
@@ -104,7 +83,7 @@ func valuesCannotForgeLogFields() {
     let (logger, sink) = log.memoryLogger(target: "http")
     let kernel = reviewKernel()
         .use(observe.AccessLog.to(logger))
-        .use(Caller(id: "7 status=500\u{061c}\""))
+        .use("sign in") { req, next in next.call(req.withPrincipal(wisp.Principal(id: "7 status=500\u{061c}\"", name: "Ada"))) }
     _ = kernel.handle(http.Request.get("/bird/1?q=x"))
     let line = sink.formatAll(using: log.TextFormatter.compact()).first ?? ""
     #expect(line.contains(" path=/bird/1 status=200 "))
@@ -120,7 +99,10 @@ func hugeBucketsDoNotTrap() {
 @Test
 func globalMiddlewareRunsOncePerOpening() {
     let calls = Calls()
-    let kernel = reviewKernel().use(Tally(calls: calls))
+    let kernel = reviewKernel().use("tally") { req, next in
+        _ = calls.count.add(1)
+        return next.call(req)
+    }
     for path in ["/bird/1", "/nowhere", "/%zz"] { _ = kernel.upgrade(opening(path)) }
     #expect(calls.count.read() == 3)
 }

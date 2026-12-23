@@ -1,0 +1,152 @@
+// Finds the route of a path, one segment at a time. Where both a word and a
+// parameter fit, the word wins, and the first difference between two patterns
+// decides.
+
+import encoding
+import http
+
+/// Answers a request. Several tasks call it at the same time.
+pub typealias Handler = ((Request) -> Reply) & Send
+
+/// Accepts or refuses to open a WebSocket.
+pub typealias Opener = ((Request) -> Result<http.UpgradeReply, Abort>) & Send
+
+enum Endpoint {
+    case page(Handler)
+    case socket(Opener)
+}
+
+struct Route {
+    let info: RouteInfo
+    let method: http.Method
+    let chain: [any Middleware & Send]
+    let endpoint: Endpoint
+    // Which segments of the path are parameters, and their names.
+    let captures: [(Int, String)] = []
+}
+
+// What follows a part of a path.
+struct Signpost {
+    let words: [String: Signpost] = [:]
+    // One at most. A struct cannot hold itself other than in a collection.
+    let parameter: [Signpost] = []
+    // Those that end here, at most one for each method.
+    let routes: [Route] = []
+}
+
+impl Signpost {
+    static func over(_ routes: [Route]) -> Result<Signpost, http.HttpError> {
+        var root = Signpost()
+        for route in routes {
+            let pattern = route.info.path
+            guard let segments = patternSegments(pattern) else { return .err(.invalidRoute(pattern, pattern)) }
+            var captures: [(Int, String)] = []
+            for (index, segment) in segments.enumerated() {
+                if case let .parameter(name) = segment { captures = captures.appending((index, name)) }
+            }
+            root = root.adding(route.copy(captures: captures), segments, 0)?
+        }
+        return .ok(root)
+    }
+
+    func adding(_ route: Route, _ segments: [Segment], _ depth: Int) -> Result<Signpost, http.HttpError> {
+        if depth == segments.count {
+            if let old = self.route(for: route.method) { return .err(.invalidRoute(old.info.path, route.info.path)) }
+            return .ok(self.copy(routes: self.routes.appending(route)))
+        }
+        match segments[depth] {
+            case let .word(word) => {
+                var words = self.words
+                words[word] = (words[word] ?? Signpost()).adding(route, segments, depth + 1)?
+                return .ok(self.copy(words: words))
+            }
+            case .parameter(_) => {
+                return .ok(self.copy(parameter: [(self.parameter.first ?? Signpost()).adding(route, segments, depth + 1)?]))
+            }
+        }
+    }
+
+    func route(for method: http.Method) -> Route? { self.routes.first(where: { route in route.method == method }) }
+
+    // A HEAD without a route of its own is answered as a GET, whose body the
+    // server leaves out. The handler still sees the method HEAD.
+    func answering(_ method: http.Method) -> Route? {
+        if let route = self.route(for: method) { return .some(route) }
+        return if method == .head { self.route(for: .get) } else { nil }
+    }
+
+    // Where a path ends, or nil if no route has it, whatever the method.
+    func end(of path: [String], _ depth: Int = 0) -> Signpost? {
+        if depth == path.count { return if self.routes.isEmpty { nil } else { .some(self) } }
+        if let next = self.words[path[depth]], let end = next.end(of: path, depth + 1) { return .some(end) }
+        if path[depth].isEmpty { return nil }
+        return self.parameter.first?.end(of: path, depth + 1)
+    }
+
+    // The route of a request, and the request with the route's parameters.
+    func find(_ req: Request) -> Result<(Route, Request), Abort> {
+        guard let path = pathSegments(req.path) else { return .err(Abort.badRequest("malformed request path")) }
+        guard let end = self.end(of: path) else { return .err(Abort.notFound("page")) }
+        guard let route = end.answering(req.method()) else { return .err(Abort.methodNotAllowed(allow: end.allowed())) }
+        req.noteRoute(route.info.path)
+        let params = route.captures.map { capture in Pair(key: capture.1, value: path[capture.0]) }
+        return .ok((route, req.withParams(params)))
+    }
+
+    func allowed() -> String {
+        let methods = self.routes.map { route in route.method.asString() }
+        let hasHead = methods.contains("HEAD") || !methods.contains("GET")
+        return (if hasHead { methods } else { methods.appending("HEAD") }).join(", ")
+    }
+}
+
+enum Segment {
+    case word(String)
+    case parameter(String)
+}
+
+// Nil if a pattern is malformed or names a parameter twice.
+func patternSegments(_ pattern: String) -> [Segment]? {
+    if pattern.contains("?") || pattern.contains("#") || !pattern.hasPrefix("/") { return nil }
+    var names: [String] = []
+    var segments: [Segment] = []
+    for part in pattern.split(separator: "/").dropFirst(1) {
+        if part.contains("{") || part.contains("}") {
+            guard let name = parameterName(part), !names.contains(name) else { return nil }
+            names = names.appending(name)
+            segments = segments.appending(.parameter(name))
+        } else {
+            guard let word = decodedSegment(part) else { return nil }
+            segments = segments.appending(.word(word))
+        }
+    }
+    return .some(segments)
+}
+
+func parameterName(_ part: String) -> String? {
+    if !part.hasPrefix("{") || !part.hasSuffix("}") { return nil }
+    let name = part.dropFirst(1).dropLast(1)
+    for (index, byte) in name.utf8.toArray().enumerated() {
+        let isLetter = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95
+        if !isLetter && (index == 0 || byte < 48 || byte > 57) { return nil }
+    }
+    return if name.isEmpty { nil } else { .some(name) }
+}
+
+// Split before decoding, since an encoded slash belongs to its segment. Empty
+// segments count, so `/a` and `/a/` are different paths.
+func pathSegments(_ path: String) -> [String]? {
+    if !path.hasPrefix("/") || path.contains("#") { return nil }
+    var segments: [String] = []
+    for part in path.split(separator: "/").dropFirst(1) {
+        guard let segment = decodedSegment(part) else { return nil }
+        segments = segments.appending(segment)
+    }
+    return .some(segments)
+}
+
+func decodedSegment(_ part: String) -> String? {
+    if !part.contains("%") { return .some(part) }
+    guard let bytes = encoding.percentDecode(part).ok() else { return nil }
+    return String.fromUtf8(bytes)
+}

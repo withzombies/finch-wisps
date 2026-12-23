@@ -101,10 +101,9 @@ The core is the module `wisp`, in `crates/wisp/src` itself: errors, requests, re
 Requests and responses are immutable values; layers pass on modified copies.
 
 - **Errors**: handlers and middleware return `Reply`, which is `Result<http.Response, Abort>`. A domain error implements `AbortError`, after which `result.orAbort()?` works in any handler. `optional.orNotFound("bird")?` does the same for lookups. `renderAbort` turns an `Abort` into JSON or HTML and hides 5xx reasons unless told otherwise.
-- **Pipeline**: `Middleware` is a trait. `Next` walks an array of `any Middleware & Send` and then calls the handler.
-- **Routing**: `Routes` is an immutable builder over the standard library's `http.RouterBuilder`. `group` scopes both prefix and middleware. `use` affects only routes registered after it.
+- **Pipeline**: `Middleware` is a trait, and `use("name") { req, next in ... }` takes a closure instead. `Next` walks an array of `any Middleware & Send` and then calls the handler.
+- **Routing**: `Routes` is an immutable list of routes, each with its middleware and its handler. `Signpost` finds the route of a path, with the rules of the standard router: `signpost_tests.finch` compares the two on random tables. `group` scopes both prefix and middleware. `use` affects only routes registered after it.
 - **Kernel**: `Kernel.new(routes)` checks the table. `use` adds global middleware, which runs around everything, including 404 and 405 answers and opening WebSocket requests. It answers HEAD through the GET route. It implements `http.HttpHandler`, renders the final `Abort` with the request id, and `run(on:)` or `serve(server)` stop cleanly on signals.
-- **Exchange**: the standard router passes route closures only the wire request. The kernel binds `Routes.slot`, a `tasks.Scoped<Exchange?>`, to carry the enriched `Request` in and an `Abort` back out. Without an exchange (a bare `routes.build()` in a test), a route closure renders its own errors.
 - **Trail**: a `Request` is a value, so outer middleware never sees what inner layers added. All copies of one request share a `Trail`. Outer middleware calls `req.facts()` after `next.call(req)` to learn the id, the route pattern and the user.
 - **Observability**: `RequestId`, `AccessLog`, `Metrics` and `ServerTiming` (in the core, with `req.timed`) are middleware. `Health` adds `/livez` and `/readyz`. Label metrics by route pattern, never by path, and pass anything a client chose through `printable` before logging it.
 
@@ -244,7 +243,7 @@ Bugs in Finch itself, each with a program that shows it, are in `finch-issues/RE
 - Modules cannot import each other in a circle, not even through `@Test import`. Only a type's own module may write `impl Type`, while a trait may be implemented anywhere in the package. Nothing can be exported again under another module's name, except a type through `typealias`.
 - `finch test name` drops the tests that do not match before it compiles, so it says nothing about whether they compile. `finch lint` checks them all.
 - `Semaphore` traps without at least one permit, so `Semaphore(0)` cannot be a signal. See `Outbox`.
-- A struct that stores a closure is not `Send`, so it cannot be shared with the server's tasks. The compiler exempts only the standard router's private `RouteAction`. This is why `Routes` registers handlers through `http.RouterBuilder` and why middleware is a trait instead of a stored closure.
+- A stored closure can be shared between tasks only if its type says `& Send`, as in `((Request) -> Reply) & Send`. It may not write to a captured `var`. Use such a closure for one function that an application passes in, and a trait for what has a name, settings or several methods.
 - An associated value of an enum cannot have a default, so a field added to a client message must be sent by every client and test.
 - `cli` has `strings` and `ints` for an option that may be repeated, as `--peer` is. `string` and `int` give the last one.
 - `websocket` refuses a `tlsConfig` for `ws://`.

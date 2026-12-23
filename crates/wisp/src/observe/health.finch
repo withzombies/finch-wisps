@@ -4,16 +4,9 @@
 import tasks
 import wisp
 
-/// Something the application needs, such as its database.
-pub trait ReadinessCheck: Send {
-    /// Return `.err` with a reason when the dependency is unusable. The check
-    /// runs on every probe, so keep it cheap.
-    func check() -> Result<Void, String>
-}
-
 struct NamedCheck {
     let name: String
-    let check: any ReadinessCheck & Send
+    let check: (() -> Result<Void, String>) & Send
 }
 
 /// The outcome of one readiness check.
@@ -33,7 +26,7 @@ pub struct HealthReport: Encode, Decode, Equatable, Debug {
 /// Answers `/livez` and `/readyz`.
 ///
 /// ```finch,ignore
-/// let routes = observe.Health.new().checking("database", database).attached(to: routes)
+/// let routes = observe.Health.new().checking("database") { database.ping() }.attached(to: routes)
 /// ```
 pub struct Health {
     let checks: [NamedCheck] = []
@@ -44,10 +37,11 @@ pub struct Health {
 impl Health {
     pub static func new() -> Health { Health() }
 
-    /// Require `check` to pass before the application counts as ready.
-    pub func checking<C: ReadinessCheck>(_ name: String, _ check: C) -> Health {
-        let boxed: any ReadinessCheck & Send = check
-        return self.copy(checks: self.checks.appending(NamedCheck(name: name, check: boxed)))
+    /// Require `check` to pass before the application counts as ready. It answers
+    /// `.err` with a reason if something the application needs is unusable. It
+    /// runs on every probe, so keep it cheap.
+    pub func checking(_ name: String, _ check: (() -> Result<Void, String>) & Send) -> Health {
+        self.copy(checks: self.checks.appending(NamedCheck(name: name, check: check)))
     }
 
     /// How long each check may take before it counts as failed. Two seconds by default.
@@ -86,7 +80,8 @@ impl Health {
     }
 
     func run(_ entry: NamedCheck) -> CheckResult {
-        let outcome = tasks.withTimeout(milliseconds: self.timeoutMs) { entry.check.check() }
+        let check = entry.check
+        let outcome = tasks.withTimeout(milliseconds: self.timeoutMs) { check() }
         return match outcome {
             case .ok(_) => CheckResult(name: entry.name, ok: true)
             case let .err(error) => {
