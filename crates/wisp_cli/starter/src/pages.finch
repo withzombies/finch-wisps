@@ -3,8 +3,13 @@
 import html
 import sql
 import wisp
+import wisp.auth
 
-func blank() -> html.Form { html.Form.blank() }
+// People often see several birds at one place, so the form remembers it.
+func lastPlace(_ sessions: auth.Sessions, _ req: wisp.Request) -> Result<html.Form, wisp.Abort> {
+    let place = (sessions.current(req)?).map { session in session.data["place"] ?? "" } ?? ""
+    return .ok(html.Form.new(values: ["place": place], errors: [:]))
+}
 
 func list<DB: sql.SqlExecutor>(_ db: DB, _ req: wisp.Request, _ form: html.Form, status: Int = 200) -> wisp.Reply {
     let seen = latest(db).orAbort()?
@@ -25,7 +30,7 @@ func row(_ sighting: Sighting) -> html.Html {
     html.li([html.strong(sighting.bird), html.text(" in "), html.text(sighting.place)])
 }
 
-func store<DB: sql.SqlExecutor>(_ db: DB, _ req: wisp.Request) -> wisp.Reply {
+func store<DB: sql.SqlExecutor>(_ db: DB, _ sessions: auth.Sessions, _ req: wisp.Request) -> wisp.Reply {
     let entered = req.form()?
     let problems = problems(entered)
     if !problems.isEmpty { return list(db, req, html.Form.new(values: entered, errors: problems), status: 422) }
@@ -36,5 +41,5 @@ func store<DB: sql.SqlExecutor>(_ db: DB, _ req: wisp.Request) -> wisp.Reply {
         _ = queue().push(tx, .announce(sighting: saved.id))?
         return .ok(())
     }.orAbort()?
-    return wisp.redirect(to: "/")
+    return sessions.put(req, ["place": sighting.place], on: wisp.redirect(to: "/"))
 }

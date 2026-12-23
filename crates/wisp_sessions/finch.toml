@@ -1,0 +1,7 @@
+[package]
+name = "wisp_sessions"
+version = "0.1.0"
+
+[dependencies]
+wisp = { path = "../wisp" }
+wisp_orm = { path = "../wisp_orm" }

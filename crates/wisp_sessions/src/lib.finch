@@ -1,0 +1,99 @@
+// Sessions of `wisp.auth`, kept in the program's database. They outlive a restart,
+// and every server that shares the database knows them.
+//
+// ```finch,ignore
+// let store = wisp_sessions.DatabaseSessions.new(db)
+// let sessions = auth.Sessions.new(store)
+// ```
+//
+// Add `migration()` to the program's migrations, and call `sweep` now and then.
+
+import datetime
+import sql
+import uuid
+import wisp
+import wisp.auth
+import wisp_orm
+
+/// Keeps sessions in a table of `db`, which is usually a pool.
+pub struct DatabaseSessions<DB: sql.SqlExecutor & Send> {
+    let db: DB
+    let clock: any datetime.Clock & Send
+}
+
+impl<DB: sql.SqlExecutor & Send> DatabaseSessions<DB> {
+    pub static func new(_ db: DB) -> DatabaseSessions<DB> { DatabaseSessions(db: db, clock: wisp.systemClock()) }
+
+    /// The clock that `sweep` goes by.
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> DatabaseSessions<DB> { self.copy(clock: clock) }
+
+    /// Delete the sessions that have ended, and answer with how many. Nobody can use
+    /// them any more, so this only makes room. Once an hour is enough.
+    pub func sweep() -> Result<Int, sql.SqlError> {
+        SessionRow.query()
+            .filter(SessionRow.expiresAt().atMost(wisp.epochSeconds(self.clock)))
+            .delete(self.db)
+    }
+
+    func one(_ key: String) -> wisp_orm.Query<SessionRow> { SessionRow.query().filter(SessionRow.token().equals(key)) }
+}
+
+impl<DB: sql.SqlExecutor & Send> auth.SessionStore for DatabaseSessions<DB> {
+    func create(_ key: String, _ session: auth.Session, now: Int) -> Result<Void, wisp.Abort> {
+        let id = uuid.v7().mapError { _ in wisp.Abort.internal("no randomness for the id of a session") }?
+        let row = SessionRow(
+            id: f"{id}",
+            token: key,
+            userId: session.userId,
+            owner: session.userId.map(ownerOf),
+            data: session.data,
+            createdAt: session.createdAt,
+            expiresAt: session.expiresAt
+        )
+        _ = row.insert(self.db).orAbort()?
+        return .ok(())
+    }
+
+    func load(_ key: String, now: Int) -> Result<auth.Session?, wisp.Abort> {
+        let row = self.one(key)
+            .filter(SessionRow.expiresAt().above(now))
+            .first(self.db)
+            .orAbort()?
+        return .ok(row.map { row in
+            auth.Session(userId: row.userId, data: row.data, createdAt: row.createdAt, expiresAt: row.expiresAt)
+        })
+    }
+
+    // Without a lock. If the row was changed since it was read, the update finds
+    // nothing, and the edit starts again from what is there now. In each round
+    // somebody succeeds, so this ends.
+    func change(
+        _ key: String, _ edit: (([String: String]) -> Result<[String: String], wisp.Abort>) & Send
+    ) -> Result<Bool, wisp.Abort> {
+        while true {
+            guard let row = self.one(key)
+                .first(self.db)
+                .orAbort()? else { return .ok(false) }
+            let data = edit(row.data)?
+            let count = self.one(key)
+                .filter(SessionRow.revision().equals(row.revision))
+                .update(self.db, [SessionRow.data().to(data), SessionRow.revision().to(row.revision + 1)])
+                .orAbort()?
+            if count > 0 { return .ok(true) }
+        }
+    }
+
+    func touch(_ key: String, expiresAt: Int) -> Result<Bool, wisp.Abort> {
+        self.one(key)
+            .update(self.db, [SessionRow.expiresAt().to(expiresAt)])
+            .orAbort().map { count in count > 0 }
+    }
+
+    func delete(_ key: String) -> Result<Void, wisp.Abort> { self.one(key).delete(self.db).orAbort().map { _ in () } }
+
+    func deleteAll(userId: String, except kept: String?) -> Result<Void, wisp.Abort> {
+        let theirs = SessionRow.query().filter(SessionRow.owner().equals(ownerOf(userId)))
+        let ending = if let kept { theirs.filter(SessionRow.token().differs(kept)) } else { theirs }
+        return ending.delete(self.db).orAbort().map { _ in () }
+    }
+}

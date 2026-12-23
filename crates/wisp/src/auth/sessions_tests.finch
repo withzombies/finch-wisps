@@ -115,6 +115,18 @@ func rememberedValuesAreBoundedAndForgettable() {
     #expect(sessions.put(req, ["big": strings.repeatString("x", count: 20_000)], on: wisp.noContent()).err()?.status == .some(413))
 }
 
+@Test
+func requestsAtOnceLoseNothing() {
+    let sessions = Sessions.new(MemorySessionStore.new())
+    let req = following(sessions.put(freshRequest(), ["start": "1"], on: wisp.noContent()))
+    withScope { scope in
+        for n in 0..<50 {
+            scope.spawn { #expect(sessions.put(req, [f"n{n}": "x"], on: wisp.noContent()).isOk) }
+        }
+    }
+    #expect(sessions.current(req).unwrapOr(nil)?.data?.count == .some(51))
+}
+
 func stock(_ store: MemorySessionStore, _ key: String, _ user: String?, _ expires: Int) {
     #expect(store.create(key, Session(userId: user, data: [:], createdAt: 0, expiresAt: expires), now: 10).isOk)
 }
@@ -138,7 +150,7 @@ func aFullStoreDropsVisitorsFirst() {
 @Test
 func lateWritesDoNotReviveASession() {
     let store = MemorySessionStore.new()
-    #expect(store.save("gone", data: ["a": "1"]) == .ok(false))
+    #expect(store.change("gone", { _ in .ok(["a": "1"]) }) == .ok(false))
     #expect(store.touch("gone", expiresAt: 99) == .ok(false))
     #expect(store.count() == 0)
 }

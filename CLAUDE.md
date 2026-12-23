@@ -20,6 +20,7 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp_orm`: structs as rows, queries, relations and migrations, usable without the framework. See its `README.md`.
 - `crates/html`: pages as typed values, escaped unless told otherwise. It depends on nothing.
 - `crates/wisp_queue`: jobs kept in the program's database, on top of `wisp_orm`. See its `README.md`.
+- `crates/wisp_sessions`: sessions of `wisp.auth` kept in the program's database, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_cli`: the commands of a program (`serve`, `migrate`, `jobs:work`), and `wisp new`, which copies `crates/wisp_cli/starter` under another name. See its `README.md`.
 - `apps/folio`: the demo, a shared word processor. `apps/folio/client` is its browser side, written in Elm.
 
@@ -41,7 +42,7 @@ finch fmt --workspace          # add --check to verify only
 finch lint --workspace         # -D warnings to fail on warnings
 ```
 
-`wisp_orm` and `wisp_queue` also run on PostgreSQL and MySQL when `WISP_POSTGRES_PORT` and `WISP_MYSQL_PORT` are set. How to start both is at the top of `crates/wisp_orm/tests/databases.finch`.
+`wisp_orm`, `wisp_queue` and `wisp_sessions` also run on PostgreSQL and MySQL when `WISP_POSTGRES_PORT` and `WISP_MYSQL_PORT` are set. How to start both is at the top of `crates/wisp_orm/tests/databases.finch`.
 
 To run `folio`, build the client first. The server reads it at startup.
 

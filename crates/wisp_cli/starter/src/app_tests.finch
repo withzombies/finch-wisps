@@ -1,8 +1,9 @@
 import crypto
+import strings
 
 func app(_ db: sqlite.SqlitePool) -> wisp.Kernel {
     _ = migrator().run(db)
-    return kernel(db, secret: crypto.randomBytes(32).unwrapOr([]), folder: ".").ok()!
+    return kernel(db, secret: crypto.randomBytes(32).unwrapOr([]), folder: ".", overHttps: false).ok()!
 }
 
 func office() -> sqlite.SqlitePool { sqlite.openPool(":memory:", maxConnections: 1).ok()! }
@@ -27,6 +28,17 @@ func aSightingIsSavedShownAndAnnounced() {
     #expect(app.handle(http.Request.get("/")).text().unwrapOr("").contains("<li><strong>Wren &lt;3</strong> in Bath</li>"))
     #expect(app.handle(http.Request.get("/api/sightings")).text().unwrapOr("").contains("\"bird\":\"Wren <3\""))
     #expect(queue().drain(db, crew(db), wisp_queue.Shift.new()) == .ok(1) && queue().tally(db).map { each in each.failed } == .ok(0))
+}
+
+@Test
+func thePlaceIsRememberedAcrossARestart() {
+    let db = office()
+    let saved = send(app(db), bird: "Wren", place: "Bath")
+    let cookie = strings.splitOnce(saved.headers.get("Set-Cookie") ?? "", separator: ";")?.0 ?? ""
+    let page = app(db).handle(http.Request.get("/").withHeader("Cookie", cookie))
+    #expect(cookie.hasPrefix("session=") && page.text().unwrapOr("").contains("value=\"Bath\""))
+    #expect(!app(db).handle(http.Request.get("/")).text().unwrapOr("").contains("value=\"Bath\""))
+    #expect(queue().push(db, .sweepSessions).isOk && queue().drain(db, crew(db), wisp_queue.Shift.new()) == .ok(2))
 }
 
 @Test

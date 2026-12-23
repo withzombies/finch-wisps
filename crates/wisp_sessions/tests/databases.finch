@@ -1,0 +1,159 @@
+// What every store of sessions has to do, for the one in memory and on every
+// database. How to start PostgreSQL and MySQL is written in
+// crates/wisp_orm/tests/databases.finch.
+
+import datetime
+import fs
+import http
+import mysql
+import postgres
+import process
+import sql
+import sqlite
+import strings
+import tasks
+import tempfile
+import wisp
+import wisp.auth
+import wisp_orm
+import wisp_sessions
+
+func session(_ user: String?, until: Int, _ data: [String: String] = [:]) -> auth.Session {
+    auth.Session(userId: user, data: data, createdAt: 0, expiresAt: until)
+}
+
+func holds<S: auth.SessionStore>(_ store: S, _ key: String) -> Bool { store.load(key, now: 10).unwrapOr(nil).isSome }
+
+func setting(_ name: String, _ value: String) -> (([String: String]) -> Result<[String: String], wisp.Abort>) & Send {
+    { data in .ok(data.inserting(value, forKey: name)) }
+}
+
+func contract<S: auth.SessionStore>(_ store: S) -> Result<Void, wisp.Abort> {
+    let wren = session(.some("wren"), until: 100, ["basket": "\"seed\" 🐦\n"])
+    store.create("a", wren, now: 10)?
+    #expect(store.load("a", now: 99) == .ok(.some(wren)) && store.load("b", now: 10) == .ok(nil))
+    store.create("e", session(nil, until: 100), now: 10)?
+    #expect(store.load("e", now: 99).unwrapOr(nil).isSome && store.load("e", now: 100) == .ok(nil))
+
+    // The same again is still a session that exists.
+    store.create("t", session(nil, until: 100), now: 10)?
+    #expect(store.touch("t", expiresAt: 200) == .ok(true) && store.touch("t", expiresAt: 200) == .ok(true))
+    #expect(store.load("t", now: 150).unwrapOr(nil)?.expiresAt == .some(200))
+    #expect(store.change("t", { data in .ok(data) }) == .ok(true))
+
+    // A refused change changes nothing.
+    #expect(store.change("t", { _ in .err(wisp.Abort.conflict("no")) }).err()?.status == .some(409))
+    #expect(store.load("t", now: 10).unwrapOr(nil)?.data == .some([:]))
+
+    // None of these brings back a session that ended.
+    store.delete("t")?
+    store.delete("t")?
+    #expect(store.touch("t", expiresAt: 300) == .ok(false) && store.change("t", setting("a", "1")) == .ok(false))
+    #expect(!holds(store, "t"))
+
+    // Everything that was written at the same time is there afterwards.
+    withScope { scope in
+        for n in 0..<20 {
+            scope.spawn { #expect(store.change("a", setting(f"n{n}", f"{n}")) == .ok(true)) }
+        }
+    }
+    let data = (store.load("a", now: 10)?).map { each in each.data } ?? [:]
+    #expect(data.count == 21 && data["n7"] == .some("7") && data["basket"] == .some("\"seed\" 🐦\n"))
+
+    // Ids that differ only in capitals are different people.
+    store.create("b", session(.some("wren"), until: 100), now: 10)?
+    store.create("c", session(.some("Wren"), until: 100), now: 10)?
+    store.create("d", session(nil, until: 100), now: 10)?
+    store.deleteAll(userId: "wren", except: .some("b"))?
+    #expect(!holds(store, "a") && holds(store, "b") && holds(store, "c") && holds(store, "d"))
+    store.deleteAll(userId: "wren", except: nil)?
+    #expect(!holds(store, "b") && holds(store, "c") && holds(store, "d"))
+    return .ok(())
+}
+
+func inDatabase<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for table in ["wisp_sessions", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
+    _ = wisp_orm.Migrator.new([wisp_sessions.migration()]).run(db)?
+    let store = wisp_sessions.DatabaseSessions.new(db)
+    #expect(contract(store) == .ok(()))
+
+    for (n, until) in [(1, 50), (2, 60), (3, 61)] {
+        #expect(store.create(f"s{n}", session(nil, until: until), now: 10) == .ok(()))
+    }
+    let later = store.withClock(datetime.FixedClock.utc(datetime.Instant.fromEpochSeconds(60)))
+    #expect(later.sweep() == .ok(2) && !holds(store, "s1") && !holds(store, "s2") && holds(store, "s3"))
+
+    // One statement for each request, and the same number however many sessions.
+    let meter = wisp_orm.Meter.over(db)
+    let counted = wisp_sessions.DatabaseSessions.new(meter)
+    #expect(counted.load("s3", now: 10).isOk && meter.count() == 1)
+    #expect(counted.touch("s3", expiresAt: 70).isOk && meter.count() == 2)
+    #expect(counted.change("s3", setting("a", "1")).isOk && meter.count() == 4)
+    #expect(counted.deleteAll(userId: "wren", except: nil).isOk && meter.count() == 5)
+    #expect(counted.sweep().isOk && meter.count() == 6)
+    return .ok(())
+}
+
+func port(_ name: String) -> Int? {
+    guard let text = process.envVar(name) else { return nil }
+    return strings.parseInt(text).ok()
+}
+
+@Test
+func inMemory() { #expect(contract(auth.MemorySessionStore.new()) == .ok(())) }
+
+@Test
+func onSqlite() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(sqlite.openPool(folder.path() + "/db.sqlite", maxConnections: 4).andThen { pool in inDatabase(pool) } == .ok(()))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+@Test
+func onPostgres() {
+    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
+    let pool = postgres.PostgresPool.create(config, maxConnections: 12)
+    #expect(inDatabase(pool) == .ok(()))
+    pool.close()
+}
+
+@Test
+func onMySql() {
+    guard let port = port("WISP_MYSQL_PORT") else { return }
+    let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
+    let pool = mysql.MySqlPool.create(config, maxConnections: 12)
+    #expect(inDatabase(pool) == .ok(()))
+    pool.close()
+}
+
+// Signs in on a server, and visits another that opens the same file.
+func restart(_ file: String) -> Result<Void, sql.SqlError> {
+    let first = sqlite.openPool(file, maxConnections: 2)?
+    _ = wisp_orm.Migrator.new([wisp_sessions.migration()]).run(first)?
+    let before = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(first))
+    let wren = wisp.Principal(id: "7", name: "Wren")
+    let reply = before.signIn(wisp.Request.from(http.Request.get("/")), wren, on: wisp.noContent())
+    let cookie = (reply.ok()?.headers?.get("Set-Cookie") ?? "").split(separator: ";").first ?? ""
+    first.close()
+
+    let second = sqlite.openPool(file, maxConnections: 2)?
+    let after = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(second))
+    let visit = wisp.Request.from(http.Request.get("/").withHeader("Cookie", cookie))
+    #expect(after.current(visit).unwrapOr(nil)?.userId == .some("7"))
+    second.close()
+    // A database that cannot be used is a fault, not a visitor who is signed out.
+    #expect((after.current(visit).err()?.status ?? 0) >= 500)
+    return .ok(())
+}
+
+@Test
+func aRestartSignsNobodyOut() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(restart(folder.path() + "/db.sqlite") == .ok(()))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}

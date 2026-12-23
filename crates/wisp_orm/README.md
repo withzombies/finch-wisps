@@ -63,6 +63,8 @@ error[E0371]: type mismatch in argument: expected `Float64`, found `String`
    |                                                         ^^^^ expected `Float64`, found `String`
 ```
 
+**MySQL compares text without regard to capitals and accents**, so there `equals("wren")` finds `Wren` as well, and a unique index refuses the second of the two. SQLite and PostgreSQL tell them apart. Where that matters, compare a hash of the text.
+
 A misspelt `Bird.wieght()` gives `` type `Bird` has no static method or case `wieght` ``. A column of another model gives `` expected `Filter<Bird>`, found `Filter<Nest>` ``.
 
 The compiler cannot compare the declaration with the struct. That happens when a statement is made, and nothing is sent if they differ. A wrong name is `.columnNotFound("birds.nmae")`. A wrong type is `.syntax("the column birds.name is declared as an integer, but its field is text")`. Only text and numbers are told apart, because databases do compare numbers of two sorts. So `Column<Bird, Int>` on a Boolean field adds up to the number of rows that are true.

@@ -159,7 +159,9 @@ impl SessionStore for VanishingStore {
     func create(_ key: String, _ session: Session, now: Int) -> Result<Void, wisp.Abort> { self.inner.create(key, session, now: now) }
     // Ignores expiry, as a careless store might.
     func load(_ key: String, now: Int) -> Result<Session?, wisp.Abort> { self.inner.load(key, now: 0) }
-    func save(_ key: String, data: [String: String]) -> Result<Bool, wisp.Abort> { .ok(false) }
+    func change(
+        _ key: String, _ edit: (([String: String]) -> Result<[String: String], wisp.Abort>) & Send
+    ) -> Result<Bool, wisp.Abort> { .ok(false) }
     func touch(_ key: String, expiresAt: Int) -> Result<Bool, wisp.Abort> { .ok(false) }
     func delete(_ key: String) -> Result<Void, wisp.Abort> { self.inner.delete(key) }
     func deleteAll(userId: String, except kept: String?) -> Result<Void, wisp.Abort> { .ok(()) }

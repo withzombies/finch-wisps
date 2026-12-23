@@ -128,28 +128,29 @@ impl Sessions {
     }
 
     /// Remember `values`, starting a visitor's session if there is none. When
-    /// two requests write at once, the later one wins. A failed `reply` stores
-    /// nothing.
+    /// two requests write the same name at once, the later one wins. A failed
+    /// `reply` stores nothing.
     pub func put(_ req: wisp.Request, _ values: [String: String], on reply: wisp.Reply) -> wisp.Reply {
         if reply.isErr { return reply }
-        let found = self.find(self.latest(req, reply))?
-        var data: [String: String] = [:]
-        if let found { data = found.session.data }
-        for (name, value) in values { data[name] = value }
-        self.checkSize(data)?
-        if let found {
+        if let found = self.find(self.latest(req, reply))? {
             // False means it was signed out meanwhile, which should stand.
-            _ = self.store.save(found.key, data: data)?
+            _ = self.store.change(found.key) { data in
+                var data = data
+                for (name, value) in values { data[name] = value }
+                self.checkSize(data)?
+                return .ok(data)
+            }?
             return reply
         }
-        let secret = self.start(nil, data)?
+        self.checkSize(values)?
+        let secret = self.start(nil, values)?
         return self.settingCookie(reply, self.cookie(secret, maxAge: self.lifetime))
     }
 
     /// Forget one remembered value.
     pub func forget(_ req: wisp.Request, _ name: String) -> Result<Void, wisp.Abort> {
         guard let found = self.find(self.presented(req))? else { return .ok(()) }
-        _ = self.store.save(found.key, data: found.session.data.removing(name))?
+        _ = self.store.change(found.key) { data in .ok(data.removing(name)) }?
         return .ok(())
     }
 

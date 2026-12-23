@@ -1,6 +1,6 @@
 // Where sessions live on the server. The bundled store keeps them in memory:
-// they vanish on restart and are not shared between processes. Implement
-// `SessionStore` over a database to change that.
+// they vanish on restart and are not shared between processes. The package
+// `wisp_sessions` keeps them in a database.
 
 import wisp
 
@@ -16,7 +16,7 @@ pub struct Session: Encode, Decode, Equatable, Debug {
 /// Storage for sessions. `key` is a hash of the browser's id, so reading the
 /// store does not let anyone take over a session.
 ///
-/// `save` and `touch` must leave a missing session missing. Otherwise a slow
+/// `change` and `touch` must leave a missing session missing. Otherwise a slow
 /// request could bring back a session that was signed out meanwhile.
 pub trait SessionStore: Send {
     func create(_ key: String, _ session: Session, now: Int) -> Result<Void, wisp.Abort>
@@ -24,8 +24,13 @@ pub trait SessionStore: Send {
     /// The session, or `nil` when it is missing or expired.
     func load(_ key: String, now: Int) -> Result<Session?, wisp.Abort>
 
-    /// Replace the data of an existing session. Answers whether it existed.
-    func save(_ key: String, data: [String: String]) -> Result<Bool, wisp.Abort>
+    /// Replace the data of an existing session by what `edit` makes of it, with no
+    /// other change in between. Two requests of one browser often run at once, and
+    /// neither may lose what the other wrote. `edit` may be called more than once,
+    /// so it must only compute. Answers whether the session existed.
+    func change(
+        _ key: String, _ edit: (([String: String]) -> Result<[String: String], wisp.Abort>) & Send
+    ) -> Result<Bool, wisp.Abort>
 
     /// Move the expiry of an existing session. Answers whether it existed.
     func touch(_ key: String, expiresAt: Int) -> Result<Bool, wisp.Abort>
@@ -101,9 +106,12 @@ impl SessionStore for MemorySessionStore {
         return .ok(.some(session))
     }
 
-    func save(_ key: String, data: [String: String]) -> Result<Bool, wisp.Abort> {
+    // An actor does one thing at a time, so nothing comes in between.
+    func change(
+        _ key: String, _ edit: (([String: String]) -> Result<[String: String], wisp.Abort>) & Send
+    ) -> Result<Bool, wisp.Abort> {
         guard let session = self.sessions[key] else { return .ok(false) }
-        self.put(key, session.copy(data: data))
+        self.put(key, session.copy(data: edit(session.data)?))
         return .ok(true)
     }
 

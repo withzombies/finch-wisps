@@ -2,16 +2,20 @@
 
 import sql
 import wisp_queue
+import wisp_sessions
 
 pub enum Work: Encode, Decode, Equatable, Debug {
     case announce(sighting: Int)
     case count
+    case sweepSessions
 }
 
 pub func queue() -> wisp_queue.JobQueue<Work> { wisp_queue.JobQueue<Work>.new("default") }
 
 pub func timetable() -> wisp_queue.Timetable<Work> {
-    wisp_queue.Timetable<Work>.new(queue()).add("count", .daily(hour: 6, minute: 0), .count)
+    wisp_queue.Timetable<Work>.new(queue())
+        .add("count", .daily(hour: 6, minute: 0), .count)
+        .add("sessions", .hourly(minute: 20), .sweepSessions)
 }
 
 /// Does the work, with whatever that needs.
@@ -33,6 +37,10 @@ impl<DB: sql.SqlExecutor & Send> wisp_queue.Performer for Crew<DB> {
                 let count = Sighting.query()
                     .count(self.db).mapError { e in wisp_queue.Setback.again(f"{e}") }?
                 print(f"{count} sightings so far.")
+            }
+            case .sweepSessions => {
+                _ = wisp_sessions.DatabaseSessions.new(self.db)
+                    .sweep().mapError { e in wisp_queue.Setback.again(f"{e}") }?
             }
         }
         return .ok(())

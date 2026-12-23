@@ -1,6 +1,6 @@
 # RFC 0001: Sessions in a database
 
-**Status:** Proposed, not implemented. *Today* describes `4ab1e50` (December 2026). Examples marked `ignore` show the proposed syntax.
+**Status:** Implemented in December 2026. The [README of `wisp_sessions`](../../wisp_sessions/README.md) describes how it is. *Today* means `4ab1e50`, before it. Two things came out otherwise than first proposed: each row has a UUID as its id, and the user is found by a hash. The table below says why.
 
 ## Summary
 
@@ -73,8 +73,10 @@ pub trait SessionStore: Send {
 
 | Column | Type | |
 | --- | --- | --- |
-| `key` | `string(64)` | SHA-256 of the cookie's value, the primary key |
-| `user_id` | `string(255)`, may be null | Indexed, for `deleteAll` |
+| `id` | `string(36)` | A UUID that grows with time (version 7), the primary key. It names a session without giving away anything that lets somebody in |
+| `token` | `string(64)` | SHA-256 of the cookie's value, unique. The secret stays 32 random bytes, since a UUID has at most 122 random bits |
+| `user_id` | `text`, may be null | |
+| `owner` | `string(64)`, may be null | SHA-256 of `user_id`, indexed, for `deleteAll`. MySQL compares text without regard to capitals, so `deleteAll` for `wren` ended the sessions of `Wren` too |
 | `data` | `text` | JSON, at most 16 KiB as today |
 | `revision` | `integer` | Goes up with each change of `data` |
 | `created_at`, `expires_at` | `integer` | Seconds. `expires_at` is indexed, for `sweep` |
@@ -83,10 +85,10 @@ pub trait SessionStore: Send {
 
 | Operation | Statements |
 | --- | --- |
-| `load`, on every request with a cookie | 1, by primary key, with `expires_at > now` |
+| `load`, on every request with a cookie | 1, by the unique index, with `expires_at > now` |
 | `touch` | 1. `Sessions` calls it at most once in a tenth of the idle time, so every 12 minutes by default |
 | `create`, `delete`, `deleteAll` | 1 |
-| `change` | 2: read, then `UPDATE … WHERE key = ? AND revision = ?`. Again if another change came between |
+| `change` | 2: read, then `UPDATE … WHERE token = ? AND revision = ?`. Again if another change came between |
 | `sweep` | 1, `DELETE … WHERE expires_at <= now` |
 
 `change` needs no transaction and no lock, and works the same on all three databases. In each round one of the writers succeeds, so it always ends. Neither `change` nor `touch` ever inserts, so a slow request cannot bring back a session that was signed out.
@@ -146,10 +148,9 @@ The 197 rounds show the price of not locking: the work grows with the square of 
 2. `wisp_sessions` with migration, store and `sweep`.
 3. The starter of `wisp new` gets the table and the hourly `sweep`.
 
-## Unresolved questions
+## Decided
 
-1. **Is a crate of its own right?** Recommended: yes, like `wisp_queue`.
-2. **May the trait change?** Recommended: yes, while nobody else uses it.
+It is a crate of its own, like `wisp_queue`, and the trait has changed.
 
 ## Future possibilities
 
@@ -161,4 +162,4 @@ The 197 rounds show the price of not locking: the work grows with the square of 
 
 - **Run:** the lost value, on the current code. The numbers above, with a prototype of all operations on SQLite. `finch test` was not run against it, since it is only a prototype.
 - **Read:** `sessions.finch`, `session_store.finch` and the linked pages, some of them only as search results.
-- **Not tested:** PostgreSQL and MySQL.
+- **After it was built:** one test runs against the store in memory and against SQLite, PostgreSQL 17 and MySQL 8.4. The numbers above are still those of the prototype.

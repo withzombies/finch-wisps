@@ -6,30 +6,38 @@ import http
 import sql
 import sqlite
 import wisp
+import wisp.auth
 import wisp.delivery
 import wisp.observe
 import wisp.security
 import wisp_orm
 import wisp_queue
+import wisp_sessions
 
 /// Every migration there has ever been, oldest first. Add new ones at the end
 /// and never change one that was used.
-pub func migrator() -> wisp_orm.Migrator { wisp_orm.Migrator.new([sightings(), wisp_queue.migration()]) }
+pub func migrator() -> wisp_orm.Migrator { wisp_orm.Migrator.new([sightings(), wisp_queue.migration(), wisp_sessions.migration()]) }
 
 /// To use another database, return a `postgres.PostgresPool` or a
 /// `mysql.MySqlPool` here. Nothing else has to change.
 pub func open() -> Result<sqlite.SqlitePool, sql.SqlError> { sqlite.openPool("starter.sqlite", maxConnections: 8) }
 
 /// `secret` signs the tokens in forms. It needs 32 bytes and must be the same on
-/// every server. `folder` holds the files that anyone may fetch.
-pub func kernel<DB: sql.SqlExecutor & Send>(_ db: DB, secret: [UInt8], folder: String) -> Result<wisp.Kernel, StartError> {
-    let csrf = security.Csrf.new(secret: secret, sessionCookie: "session").mapError { e in StartError.settings(f"{e}") }?
+/// every server. `folder` holds the files that anyone may fetch. Say `overHttps` if
+/// browsers reach the program that way, and it keeps its cookies off plain HTTP.
+pub func kernel<DB: sql.SqlExecutor & Send>(
+    _ db: DB, secret: [UInt8], folder: String, overHttps: Bool
+) -> Result<wisp.Kernel, StartError> {
+    let kept = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(db))
+    let sessions = if overHttps { kept } else { kept.insecureForLocalWork() }
+    let forms = security.Csrf.new(secret: secret, sessionCookie: sessions.cookieName()).mapError { e in StartError.settings(f"{e}") }?
+    let csrf = if overHttps { forms.servedOverHttps() } else { forms }
     let files = delivery.StaticFiles.open(folder, at: "/public").mapError { e in StartError.files(e) }?
     let routes = wisp.Routes.new()
         .group("/") { site in
             site.use(csrf)
-                .get("/") { req in list(db, req, blank()) }.named("home")
-                .post("/sightings") { req in store(db, req) }.named("sightings.store")
+                .get("/") { req in list(db, req, lastPlace(sessions, req)?) }.named("home")
+                .post("/sightings") { req in store(db, sessions, req) }.named("sightings.store")
         }
         .get("/api/sightings") { _ in wisp.json(latest(db).orAbort()?) }
     let kernel = wisp.Kernel.new(observe.Health.new().attached(to: routes)).mapError { e in StartError.routes(e) }?
