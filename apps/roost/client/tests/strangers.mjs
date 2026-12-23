@@ -117,8 +117,8 @@ for (const [name, scenario] of Object.entries(scenarios)) {
   try { const note = await scenario(); console.log(`ok   ${name}${note ? ": " + note : ""}`); } catch (error) { failed++; console.log(`FAIL ${name}: ${error.message}`); }
   if (server.exitCode !== null) { console.log("THE SERVER ENDED", log.slice(-1500)); process.exit(1); }
 }
-// Whatever was done to it, it stops soon.
+// Whatever was done to it, it stops soon. Open requests get five seconds to finish.
 const ending = Date.now(), ended = new Promise((done) => server.on("exit", done)); server.kill("SIGTERM");
-if (await Promise.race([ended, sleep(5000).then(() => "late")]) !== 0) { failed++; console.log("FAIL the server does not stop", log.slice(-500)); server.kill("SIGKILL"); }
+if (await Promise.race([ended, sleep(8000).then(() => "late")]) !== 0) { failed++; console.log("FAIL the server does not stop", log.slice(-500)); server.kill("SIGKILL"); }
 else console.log(`ok   the server stopped after ${Date.now() - ending} ms`);
 process.exit(failed ? 1 : 0);

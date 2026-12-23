@@ -1,0 +1,161 @@
+// Lines that are lost, and pages that do not behave.
+
+import io
+import ip
+import tasks
+
+@Test
+func ordersAreTakenWhenTheBoxIsFull() {
+    let box = Inbox<Work>.new()
+    while box.push(.picture(0, 0)) {}
+    let line = Line(id: 1, box: box)
+    line.silence(true)
+    line.hangUp()
+    line.show([], hearing: [])
+    #expect(box.next(within: 1).count == MOST_WAITING + 3)
+}
+
+@Test
+func oneLoudPageDoesNotDrownTheOthers() {
+    let pages = [Page.new(), Page.new(), Page.new()]
+    withPages(pages) { lines, _, _ in
+        lines[0].show([], hearing: [.some(lines[1]), .some(lines[2])])
+        #expect(eventually { pages[0].sounds.read().count == 2 })
+        _ = pages[1].habits.noise.add(100)
+        tasks.sleep(milliseconds: 500)
+        _ = pages[0].sounds.update { _ in [:] }
+        tasks.sleep(milliseconds: 2000)
+        let came = pages[0].sounds.read()
+        // All hundred of the other one, or nearly, on a busy machine.
+        #expect((came[lines[2].id] ?? 0) > 80)
+        // Four seconds were saved up. Without a limit it would be thousands.
+        #expect((came[lines[1].id] ?? 0) < 1000)
+        lines[1].hangUp()
+        #expect(eventually { pages[0].look(100).1 == [lines[2].id] })
+    }
+}
+
+@Test
+func aSmallPictureStaysSmall() {
+    let pages = [Page.new(), Page.new(every: 20, bytes: 60_000), Page.new()]
+    withPages(pages) { lines, _, _ in
+        lines[0].show([.some(lines[2]), .some(lines[1])], hearing: [])
+        #expect(eventually { pages[0].look(100).0.contains(lines[1].id) })
+        tasks.sleep(milliseconds: 1000)
+        _ = pages[0].pictures.update { _ in [] }
+        tasks.sleep(milliseconds: 4000)
+        let came = pages[0].pictures.read()
+        let bytes = came.filter { each in each.who == lines[1].id }.map { each in each.bytes }.reduce(0) { sum, each in sum + each }
+        #expect(bytes < 400_000)
+        #expect(came.filter { each in each.who == lines[2].id }.count > 80)
+    }
+}
+
+@Test
+func afterAGapComesAWholePicture() {
+    let pages = [Page.new(), Page.new()]
+    withPages(pages) { lines, _, _ in
+        lines[0].show([.some(lines[1])], hearing: [])
+        #expect(eventually { pages[0].pictures.read().count > 20 })
+        // What `fit` says when a line gets too slow for this place, and later better.
+        let one = Follower(viewer: lines[0].id, box: lines[0].box, isVideo: true, place: 0, most: "q")
+        lines[1].box.order(.follow(one.copy(most: "")))
+        tasks.sleep(milliseconds: 300)
+        _ = pages[0].pictures.update { _ in [] }
+        tasks.sleep(milliseconds: 300)
+        #expect(pages[0].pictures.read() == [])
+        // Its page takes a while to send a whole one, and until then nothing comes.
+        _ = pages[1].habits.isSlow.add(1)
+        lines[1].box.order(.follow(one))
+        tasks.sleep(milliseconds: 300)
+        #expect(pages[0].pictures.read() == [])
+        _ = pages[1].habits.isSlow.add(-1)
+        #expect(eventually { !pages[0].pictures.read().isEmpty })
+        #expect(pages[0].pictures.read().first?.isWhole == .some(true))
+    }
+}
+
+@Test
+func whoeverIsStillShownGoesOnWhileTheNextIsAwaited() {
+    let pages = [Page.new(), Page.new(), Page.new()]
+    withPages(pages) { lines, _, _ in
+        lines[0].show([.some(lines[1])], hearing: [])
+        #expect(eventually { pages[0].pictures.read().count > 20 })
+        // The next one sends nothing, and meanwhile the first one's own line gets slow.
+        _ = pages[2].habits.sizes.update { _ in [] }
+        tasks.sleep(milliseconds: 100)
+        lines[0].show([.some(lines[2])], hearing: [])
+        _ = pages[1].habits.sizes.update { _ in ["q"] }
+        tasks.sleep(milliseconds: 1500)
+        #expect(pages[0].look(200).0 == [lines[1].id])
+        lines[0].show([.some(lines[1])], hearing: [])
+        for _ in 0..<5 { #expect(pages[0].look(200).0 == [lines[1].id]) }
+    }
+}
+
+@Test
+func aScreenThatHardlyMovesKeepsItsSize() {
+    let pages = [Page.new(), Page.new(every: 1000)]
+    withPages(pages) { lines, _, _ in
+        lines[0].show([.some(lines[1])], hearing: [])
+        tasks.sleep(milliseconds: 3000)
+        _ = pages[0].pictures.update { _ in [] }
+        tasks.sleep(milliseconds: 5000)
+        let came = pages[0].pictures.read()
+        // Never the small one, which comes first each time. Between the other two the
+        // estimate of the line decides.
+        #expect(came.count >= 4 && came.allSatisfy { each in each.bytes > 200 })
+    }
+}
+
+@Test
+func aShorterListEmptiesTheOtherPlaces() {
+    withCall(3) { pages, lines, host in
+        lines[0].show([.some(lines[1]), .some(lines[2])], hearing: [.some(lines[1])])
+        #expect(eventually { pages[0].look(100).0.count == 2 })
+        lines[0].show([.some(lines[1])], hearing: [])
+        #expect(eventually { pages[0].look(100) == ([lines[1].id], []) })
+        #expect(host.changes().last == .some(Change(line: lines[0].id, place: 1, shows: nil)))
+    }
+}
+
+@Test
+func nothingGoesToAnAddressThatDidNotAnswer() {
+    let pages = [Page.new(), Page.new()]
+    withPages(pages) { lines, host, calls in
+        lines[0].show([.some(lines[1])], hearing: [.some(lines[1])])
+        #expect(eventually { pages[0].pictures.read().count > 20 && !pages[0].check.read().isEmpty })
+        let to = ip.SocketAddress.parse(calls.port.address).ok()!
+        let victim = io.UdpSocket.bind("127.0.0.1:0").ok()!
+        let bytes = Atomic(0)
+        withScope { scope in
+            scope.spawn { while let one = victim.receive(maxBytes: 2000).ok() { _ = bytes.add(one.bytes.count) } }
+            // The page falls silent, and its last check comes again in the victim's name.
+            let check = pages[0].check.read()
+            _ = pages[0].isOpen.add(-1)
+            for _ in 0..<16 {
+                _ = victim.send(check, to: to)
+                tasks.sleep(milliseconds: 500)
+            }
+            victim.close()
+        }
+        // Answers to the checks and questions whether it is there.
+        #expect(bytes.read() < 20_000)
+        _ = pages[0].isOpen.add(1)
+        _ = host
+    }
+}
+
+@Test
+func whoeverFallsSilentHasLeft() {
+    let pages = [Page.new(), Page.new()]
+    withPages(pages) { lines, host, _ in
+        lines[0].show([.some(lines[1])], hearing: [])
+        #expect(eventually { pages[0].pictures.read().count > 5 })
+        _ = pages[1].isOpen.add(-1)
+        let began = millis()
+        while host.ended().isEmpty && millis() - began < 40_000 { tasks.sleep(milliseconds: 100) }
+        #expect(host.ended() == [.left])
+        _ = pages[1].isOpen.add(1)
+    }
+}

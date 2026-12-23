@@ -21,7 +21,7 @@ impl Port {
 
     /// Pass packets on to their connections until `close`. Give it a task of its own.
     func run() {
-        var known: [String: Inbox<Work>] = [:]
+        let homes = Homes()
         while true {
             // Strangers can send anything, for example a packet that is too large. Only
             // the end of the socket ends this.
@@ -31,13 +31,87 @@ impl Port {
                 case .err(_) => { continue }
             }
             let source = packet.source.description()
-            if let name = nameOfCheck(packet.bytes), let box = self.names.get(name) { known[source] = box }
-            guard let box = known[source] else { continue }
-            if !box.push(.packet(packet.bytes, source)) && box.isClosed() { known = known.removing(source) }
+            if let name = nameOfCheck(packet.bytes), let box = self.names.get(name) {
+                homes.settle(source, name, box)
+                _ = box.push(.packet(packet.bytes, source))
+            } else if let box = homes.box(source) {
+                _ = box.push(.packet(packet.bytes, source))
+            }
         }
     }
 
     func close() { self.socket.close() }
+}
+
+/// Which address belongs to which connection. Only the port's own task uses it.
+class Homes {
+    var boxes: [String: Inbox<Work>] = [:]
+    /// The addresses of each connection by its name, the oldest first.
+    var addresses: [String: [String]] = [:]
+    var sweepAt: Int = SWEEP
+}
+
+/// Looking for connections that are over begins when there are so many addresses.
+let SWEEP = 256
+/// A page has one or two, and a new one when it moves to another network. Only a
+/// program that makes them up has more.
+let MOST_ADDRESSES = 16
+
+impl Homes {
+    func box(_ source: String) -> Inbox<Work>? { self.boxes[source] }
+
+    /// A check with this name came from there. Anybody can write a sender's address on a
+    /// packet, so an address that belongs to an open connection stays with it.
+    func settle(_ source: String, _ name: String, _ box: Inbox<Work>) {
+        if let old = self.boxes[source], !old.isClosed() { return }
+        if self.boxes.count >= self.sweepAt { self.sweep() }
+        self.boxes[source] = box
+        let all = (self.addresses[name] ?? []).filter { each in each != source }.appending(source)
+        if all.count > MOST_ADDRESSES { self.boxes = self.boxes.removing(all[0]) }
+        self.addresses[name] = if all.count > MOST_ADDRESSES {
+            all.dropFirst()
+        } else {
+            all
+        }
+    }
+
+    // Whoever leaves sends nothing more, so nothing else would remove them.
+    func sweep() {
+        self.boxes = self.boxes.filter { _, each in !each.isClosed() }
+        self.addresses = self.addresses.filter { _, all in all.contains(where: { each in self.boxes[each].isSome }) }
+        self.sweepAt = (self.boxes.count * 2).max(SWEEP)
+    }
+}
+
+@Test
+func whoeverHasLeftIsForgotten() {
+    let homes = Homes()
+    for n in 0..<2000 {
+        let box = Inbox<Work>.new()
+        homes.settle(f"a{n}", f"n{n}", box)
+        #expect(homes.box(f"a{n}").isSome)
+        box.close()
+    }
+    #expect(homes.boxes.count <= SWEEP && homes.addresses.count <= SWEEP)
+}
+
+@Test
+func anAddressCannotBeTakenAway() {
+    let homes = Homes()
+    let ada = Inbox<Work>.new()
+    let eve = Inbox<Work>.new()
+    homes.settle("a", "ada", ada)
+    homes.settle("a", "eve", eve)
+    _ = ada.push(.hangUp)
+    #expect(homes.box("a")?.next(within: 1)?.count == .some(1))
+    // Making up addresses only costs one's own.
+    for n in 0..<100 { homes.settle(f"e{n}", "eve", eve) }
+    #expect(homes.boxes.count == 1 + MOST_ADDRESSES && homes.box("a").isSome && homes.box("e99").isSome)
+    // The same address may come again once its connection is over.
+    ada.close()
+    homes.settle("a", "eve", eve)
+    _ = eve.push(.hangUp)
+    #expect(homes.box("a")?.next(within: 1)?.count == .some(1))
 }
 
 /// The receiver's name in a connectivity check (STUN, RFC 8489), where the attribute

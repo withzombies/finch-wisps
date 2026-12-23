@@ -1,0 +1,69 @@
+// How much of its sound and pictures a page may send. A browser keeps to the rates it was
+// told, more or less. This is for programs that do not.
+
+/// In bytes. It fills up again while time passes.
+struct Allowance: Equatable, Debug {
+    let left: Int
+    let at: Int
+    let aSecond: Int
+}
+
+/// What each piece costs besides its bytes, so that very many small ones cost as well.
+let A_PIECE = 200
+
+impl Allowance {
+    /// Twice what is agreed for pictures of this size, or six times that of a voice.
+    /// `kind` is "sound" or a size.
+    static func full(of kind: String, at now: Int) -> Allowance {
+        let bits = match kind { case "sound" => 144_000 case "q" => SMALL case "h" => MIDDLE case _ => LARGE }
+        return Allowance(left: bits, at: now, aSecond: bits / 4)
+    }
+
+    /// A whole picture may take several times its share, so four seconds can be saved up.
+    func most() -> Int { self.aSecond * 4 }
+
+    func refilled(_ now: Int) -> Allowance {
+        let gained = (now - self.at).max(0).min(4000) * self.aSecond / 1000
+        return if gained == 0 {
+            self
+        } else {
+            self.copy(left: (self.left + gained).min(self.most()), at: now)
+        }
+    }
+
+    func isHalfFull(at now: Int) -> Bool { self.refilled(now).left * 2 >= self.most() }
+
+    /// Nil when it does not suffice. Then nothing is taken.
+    func taking(_ bytes: Int, at now: Int) -> Allowance? {
+        let full = self.refilled(now)
+        let cost = bytes + A_PIECE
+        return if full.left < cost { nil } else { .some(full.copy(left: full.left - cost)) }
+    }
+}
+
+/// How many pieces of so many bytes come through in ten seconds, if one comes every
+/// `every` ms.
+func passing(_ kind: String, _ bytes: Int, every: Int) -> Int {
+    var left = Allowance.full(of: kind, at: 0)
+    var count = 0
+    for n in 0..<10_000 / every {
+        guard let next = left.taking(bytes, at: n * every) else { continue }
+        left = next
+        count += 1
+    }
+    return count
+}
+
+@Test
+func whatBrowsersSendIsNeverTooMuch() {
+    // Sound of 128 kbit/s in pieces of 20 ms, and of 64 in pieces of 10.
+    #expect(passing("sound", 320, every: 20) == 500 && passing("sound", 80, every: 10) == 1000)
+    // Thirty pictures a second at the rate that was agreed.
+    for (size, rate) in [("q", SMALL), ("h", MIDDLE), ("f", LARGE), ("", LARGE)] { #expect(passing(size, rate / 8 / 30, every: 33) == 303) }
+}
+
+@Test
+func tooMuchIsCutOff() {
+    #expect(passing("sound", 100, every: 1) < 1700)
+    #expect(passing("q", 60_000, every: 20) < 9 && passing("q", 1, every: 1) < 2700)
+}

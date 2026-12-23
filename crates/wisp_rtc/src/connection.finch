@@ -32,7 +32,7 @@ struct Follower {
     let place: Int
     /// The best size that the viewer has room for.
     let most: String
-    /// The size it gets now, and "" before the first.
+    /// The size it gets now, "" before the first, and "-" if it has to begin again.
     let now: String = ""
 }
 
@@ -77,6 +77,11 @@ class Connection<H: Host & Send> {
     var came: [String: Int] = [:]
     var asked: [String: Int] = [:]
     var wanted: [String: Bool] = [:]
+    // How many of the other sizes came since the last one of this.
+    var missed: [String: Int] = [:]
+    // What may still come, by size and "sound", and the sizes that came too much of.
+    var allowed: [String: Allowance] = [:]
+    var cut: Set<String> = Set.from([])
     var loudAt: Int = 0
     var toldAt: Int = 0
     var isConnected: Bool = false
@@ -169,7 +174,7 @@ impl<H: Host & Send> Connection<H> {
     func pass(_ frame: rtc.Frame) {
         let now = millis()
         if !frame.isVideo() {
-            if self.isSilenced { return }
+            if self.isSilenced || !self.allows("sound", frame, now) { return }
             if Int(frame.quietness()) < SPEECH {
                 self.loudAt = now
                 if now - self.toldAt >= 100 {
@@ -182,6 +187,9 @@ impl<H: Host & Send> Connection<H> {
         }
         let size = frame.layer()
         self.came[size] = now
+        for (each, count) in self.missed { self.missed[each] = count + 1 }
+        self.missed[size] = 0
+        if !self.isAllowed(size, frame, now) { return }
         if frame.isWhole() {
             self.wanted[size] = false
         } else if !frame.follows() {
@@ -207,17 +215,51 @@ impl<H: Host & Send> Connection<H> {
         }
     }
 
+    /// Nobody else pays for a page that sends more than was agreed, by mistake or not.
+    func allows(_ kind: String, _ frame: rtc.Frame, _ now: Int) -> Bool {
+        let before = self.allowed[kind] ?? Allowance.full(of: kind, at: now)
+        let after = before.taking(Int(frame.bytes()), at: now)
+        self.allowed[kind] = after ?? before
+        return after.isSome
+    }
+
+    // The pictures after a missing one are of no use, so then all wait for a whole one.
+    func isAllowed(_ size: String, _ frame: rtc.Frame, _ now: Int) -> Bool {
+        if self.cut.contains(size) {
+            guard let left = self.allowed[size], left.isHalfFull(at: now) else { return false }
+            if !frame.isWhole() {
+                self.want(size)
+                return false
+            }
+            self.cut = self.cut.removing(size)
+        }
+        if self.allows(size, frame, now) { return true }
+        self.cut = self.cut.inserting(size)
+        return false
+    }
+
     /// The best size not above `most` that the page sends at the moment. A page stops
     /// sending the large ones when its own line is slow.
     func best(_ most: String, _ now: Int) -> String {
         if self.came[""].isSome { return "" }
         let sizes = match most { case "f" => ["f", "h", "q"] case "h" => ["h", "q"] case _ => ["q"] }
-        return sizes.first(where: { each in now - (self.came[each] ?? 0) < 500 }) ?? "q"
+        return sizes.first(where: { each in self.isSent(each, now) }) ?? "q"
+    }
+
+    // A screen on which nothing moves gives a picture a second, so time alone does not
+    // tell. The others must have come several times without this one.
+    func isSent(_ size: String, _ now: Int) -> Bool {
+        guard let last = self.came[size] else { return false }
+        return now - last < 500 || (self.missed[size] ?? 0) < 6
     }
 
     func follow(_ one: Follower) {
         let before = self.followers.first(where: { each in each.isAt(one.viewer, one.isVideo, one.place) })
-        self.followers = self.followers.filter { each in !each.isAt(one.viewer, one.isVideo, one.place) }.appending(one.copy(now: before?.now ?? ""))
+        self.followers = self.followers.filter { each in !each.isAt(one.viewer, one.isVideo, one.place) }.appending(one.copy(now: if one.isVideo && one.most == "" {
+            "-"
+        } else {
+            before?.now ?? ""
+        }))
         if one.isVideo && one.most != "" { self.want(self.best(one.most, millis())) }
     }
 
@@ -253,9 +295,10 @@ impl<H: Host & Send> Connection<H> {
 
     func moved(_ before: [Shown], _ seats: [Line?], isVideo: Bool) -> [Shown] {
         var out: [Shown] = []
-        for place in 0..<seats.count {
+        // A shorter list empties the places after its end.
+        for place in 0..<seats.count.max(before.count) {
             let old = if place < before.count { before[place] } else { Shown() }
-            guard let seat = seats[place] else {
+            guard place < seats.count, let seat = seats[place] else {
                 self.release(old.now, isVideo, place)
                 self.release(old.next, isVideo, place)
                 self.peer.clear(isVideo, place)
@@ -274,7 +317,7 @@ impl<H: Host & Send> Connection<H> {
                 out = out.appending(old.copy(next: nil))
                 continue
             }
-            _ = seat.box.push(.follow(Follower(viewer: self.line.id, box: self.box, isVideo: isVideo, place: place, most: if isVideo {
+            seat.box.order(.follow(Follower(viewer: self.line.id, box: self.box, isVideo: isVideo, place: place, most: if isVideo {
                 self.size(place)
             } else {
                 ""
@@ -286,7 +329,7 @@ impl<H: Host & Send> Connection<H> {
 
     func size(_ place: Int) -> String { if place < self.sizes.count { self.sizes[place] } else { "q" } }
 
-    func release(_ seat: Line?, _ isVideo: Bool, _ place: Int) { if let one = seat { _ = one.box.push(.unfollow(self.line.id, isVideo, place)) } }
+    func release(_ seat: Line?, _ isVideo: Bool, _ place: Int) { if let one = seat { one.box.order(.unfollow(self.line.id, isVideo, place)) } }
 
     func show(_ frame: rtc.Frame, _ source: Int, _ place: Int) -> Result<Void, String> {
         let isVideo = frame.isVideo()
@@ -351,7 +394,7 @@ impl<H: Host & Send> Connection<H> {
         for place in 0..<places {
             for seat in [self.pictures[place].now, self.pictures[place].next] {
                 guard let one = seat else { continue }
-                _ = one.box.push(.follow(Follower(viewer: self.line.id, box: self.box, isVideo: true, place: place, most: sizes[place])))
+                one.box.order(.follow(Follower(viewer: self.line.id, box: self.box, isVideo: true, place: place, most: sizes[place])))
             }
         }
     }

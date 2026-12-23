@@ -36,6 +36,10 @@ impl<T: Send> Inbox<T> {
         return isTaken
     }
 
+    /// For what must not get lost: the program's own orders, such as to hang up. They are
+    /// few, and a participant who fills the box must not keep them out.
+    func order(_ item: T) { _ = self.push(item, limit: Int.max) }
+
     func close() { _ = self.state.update { now in Waiting<T>(isSignalled: now.isSignalled, isClosed: true) } }
     func isClosed() -> Bool { self.state.withLock { now in (now, now.isClosed) } }
 

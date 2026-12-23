@@ -6,6 +6,7 @@
 
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::LazyLock;
 use std::time::Instant;
 
 use str0m::bwe::{Bitrate, BweKind};
@@ -53,6 +54,7 @@ impl Frame {
     /// Which size of the camera this is, or "" if there is only one.
     pub fn layer(&self) -> String { self.0.rid.map(|r| r.to_string()).unwrap_or_default() }
     pub fn is_whole(&self) -> bool { self.0.is_keyframe() }
+    pub fn bytes(&self) -> i64 { self.0.data.len() as i64 }
     /// Who sent it, if it is from a test.
     pub fn who(&self) -> i64 { self.0.data.get(10).copied().unwrap_or(0) as i64 }
     /// Nothing is missing between this and the one before.
@@ -61,14 +63,22 @@ impl Frame {
     pub fn quietness(&self) -> i64 { self.0.ext_vals.audio_level.map_or(127, |l| -(l as i64)) }
 }
 
+static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
+
 fn text(e: impl std::fmt::Display) -> String { e.to_string() }
 
 impl Peer {
+    /// Milliseconds on a clock that nobody sets, so that it never jumps. Far from 0, so
+    /// that 0 can mean long ago.
+    pub fn clock() -> i64 { 1_000_000_000 + BEGAN.elapsed().as_millis() as i64 }
+
     pub fn open(here: &str) -> Result<Peer, String> {
         let here: SocketAddr = here.parse().map_err(text)?;
         let now = Instant::now();
         let mut rtc = Rtc::builder()
-            .set_ice_lite(true)
+            // No "ICE lite", though the server can be reached by itself: that would send
+            // pictures to any address in whose name somebody sends a check. This way the
+            // address has to answer first.
             .clear_codecs()
             .enable_opus(true, false)
             .enable_vp8(true)
@@ -106,18 +116,18 @@ impl Peer {
         self.rtc.sdp_api().accept_answer(pending, SdpAnswer::from_sdp_string(answer).map_err(text)?).map_err(text)
     }
 
-    /// Send 20 ms of sound, or a picture of one size, as number `n`. Nobody could play
-    /// it: it only says who sent it.
-    pub fn pretend(&mut self, layer: &str, n: i64, who: i64, is_whole: bool) -> Result<(), String> {
+    /// Send 20 ms of sound, or a picture of one size with `bytes` bytes, taken `ms` after
+    /// the first. Nobody could play it: it only says who sent it.
+    pub fn pretend(&mut self, layer: &str, ms: i64, who: i64, is_whole: bool, bytes: i64) -> Result<(), String> {
         let mut data = vec![if is_whole { 0x10 } else { 0x11 }, 0, 0, 0x9d, 0x01, 0x2a, 0x00, 0x05, 0xd0, 0x02, who as u8];
-        data.resize(200, 1);
+        data.resize(bytes as usize, 1);
         let is_video = !layer.is_empty();
         let Some(writer) = self.rtc.writer(if is_video { self.camera } else { self.microphone }.ok_or("no camera")?) else { return Ok(()) };
         let pt = writer.payload_params().next().ok_or("no format")?.pt();
         let (writer, time) = if is_video {
-            (writer.rid(layer.into()), MediaTime::from_90khz(n as u64 * 4500))
+            (writer.rid(layer.into()), MediaTime::from_90khz(ms as u64 * 90))
         } else {
-            (writer.audio_level(if is_whole { -20 } else { -90 }, is_whole), MediaTime::new(n as u64 * 960, Frequency::FORTY_EIGHT_KHZ))
+            (writer.audio_level(if is_whole { -20 } else { -90 }, is_whole), MediaTime::new(ms as u64 * 48, Frequency::FORTY_EIGHT_KHZ))
         };
         writer.write(pt, Instant::now(), time, data).map_err(text)
     }
@@ -136,7 +146,10 @@ impl Peer {
 
     pub fn accept(&mut self, offer: &str) -> Result<String, String> {
         self.careful(|me| {
-            let offer = SdpOffer::from_sdp_string(offer).map_err(text)?;
+            // The page finds the server, and then its address is known. To the ones it only
+            // claims to have, nothing is sent.
+            let offer: String = offer.split_inclusive('\n').filter(|line| !line.starts_with("a=candidate:")).collect();
+            let offer = SdpOffer::from_sdp_string(&offer).map_err(text)?;
             Ok(me.rtc.sdp_api().accept_offer(offer).map_err(text)?.to_sdp_string())
         })
     }
@@ -230,7 +243,8 @@ impl Peer {
         let origin = (source, data.rid);
         let is_new = p.shown != Some(origin);
         let is_other = p.shown.is_none_or(|(s, _)| s != source);
-        if is_new && p.wanted != Some(source) { return Ok(0) }
+        // Whoever is still shown may change to another size while the next one is awaited.
+        if is_other && p.wanted != Some(source) { return Ok(0) }
         if is_video {
             if !is_new && !data.contiguous { p.needs_whole = true }
             if (is_new || p.needs_whole) && !data.is_keyframe() { return Ok(0) }

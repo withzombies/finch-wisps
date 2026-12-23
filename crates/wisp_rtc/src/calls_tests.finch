@@ -44,10 +44,35 @@ class Page {
     /// Who was seen and heard since the last look.
     let seen: Mutex<[Int]>
     let heard: Mutex<[Int]>
+    let habits: Habits
+    /// Every picture and sound that came.
+    let pictures: Mutex<[Came]>
+    let sounds: Mutex<[Int: Int]>
+    /// The last check of the connection that it sent.
+    let check: Mutex<[UInt8]>
+}
+
+struct Came: Equatable, Debug {
+    let who: Int
+    let bytes: Int
+    let isWhole: Bool
+}
+
+/// What the page sends, where it is not like a browser's.
+class Habits {
+    /// Milliseconds from one picture to the next, and the bytes of the small ones. Those
+    /// of the middle size have one more, and those of the large size two.
+    let every: Int
+    let bytes: Int
+    let sizes: Mutex<[String]>
+    /// Sounds in each round besides the usual ones.
+    let noise: Atomic<Int>
+    /// While 1, it sends no whole picture, though it is asked.
+    let isSlow: Atomic<Int>
 }
 
 impl Page {
-    static func new() -> Page { Page(id: Atomic(0), isLoud: Atomic(0), isOpen: Atomic(1), seen: Mutex([]), heard: Mutex([])) }
+    static func new(every: Int = 40, bytes: Int = 200) -> Page { Page(id: Atomic(0), isLoud: Atomic(0), isOpen: Atomic(1), seen: Mutex([]), heard: Mutex([]), habits: Habits(every: every, bytes: bytes, sizes: Mutex(["q", "h", "f"]), noise: Atomic(0), isSlow: Atomic(0)), pictures: Mutex([]), sounds: Mutex([:]), check: Mutex([])) }
 
     /// Who comes within the next `ms`.
     func look(_ ms: Int) -> ([Int], [Int]) {
@@ -76,6 +101,7 @@ impl Page {
         let began = millis()
         var isWhole = true
         var n = 0
+        var sound = 0
         while self.isOpen.read() == 1 {
             isWhole = self.settle(peer, socket) || isWhole
             for (bytes, source) in packets.next(within: Int(peer.waitMs()).min(5).max(1)) {
@@ -84,16 +110,24 @@ impl Page {
             }
             _ = peer.tick()
             isWhole = self.settle(peer, socket) || isWhole
-            while n * 20 < millis() - began {
-                _ = peer.pretend("", n, self.id.read(), self.isLoud.read() == 1)
+            while sound * 20 < millis() - began {
+                _ = peer.pretend("", sound * 20, self.id.read(), self.isLoud.read() == 1, 200)
                 isWhole = self.settle(peer, socket) || isWhole
-                if n % 2 == 0 {
-                    let whole = isWhole
-                    isWhole = false
-                    for size in ["q", "h", "f"] {
-                        _ = peer.pretend(size, n / 2, self.id.read(), whole)
-                        isWhole = self.settle(peer, socket) || isWhole
-                    }
+                sound += 1
+            }
+            for _ in 0..<self.habits.noise.read() {
+                sound += 1
+                _ = peer.pretend("", sound * 20, self.id.read(), true, 200)
+                _ = peer.tick()
+                isWhole = self.settle(peer, socket) || isWhole
+            }
+            while n * self.habits.every < millis() - began {
+                let whole = isWhole && self.habits.isSlow.read() == 0
+                if whole { isWhole = false }
+                for (more, size) in ["q", "h", "f"].enumerated() {
+                    if !self.habits.sizes.read().contains(size) { continue }
+                    _ = peer.pretend(size, n * self.habits.every, self.id.read(), whole, self.habits.bytes + more)
+                    isWhole = self.settle(peer, socket) || isWhole
                 }
                 n += 1
             }
@@ -105,8 +139,11 @@ impl Page {
         let who = Int(frame.who())
         if frame.isVideo() {
             _ = self.seen.update { now in with(who, now) }
+            let one = Came(who: who, bytes: Int(frame.bytes()), isWhole: frame.isWhole())
+            _ = self.pictures.update { now in now.appending(one) }
         } else {
             _ = self.heard.update { now in with(who, now) }
+            _ = self.sounds.update { now in now.merging([who: (now[who] ?? 0) + 1]) }
         }
     }
 
@@ -115,7 +152,11 @@ impl Page {
         var isAsked = false
         while true {
             match peer.next().unwrapOr(5) {
-                case 1 => { _ = socket.send(peer.packet(), to: ip.SocketAddress.parse(peer.destination()).ok()!) }
+                case 1 => {
+                    let packet = peer.packet()
+                    if nameOfCheck(packet).isSome { _ = self.check.update { _ in packet } }
+                    _ = socket.send(packet, to: ip.SocketAddress.parse(peer.destination()).ok()!)
+                }
                 case 2 => { self.note(peer.frame()) }
                 case 3 => { isAsked = true }
                 case 0 | 5 => { return isAsked }
@@ -138,16 +179,20 @@ func eventually(_ isTrue: () -> Bool) -> Bool {
 }
 
 func withCall(_ count: Int, _ body: ([Page], [Line], Notebook) -> Void) {
+    let pages = (0..<count).stream().map { _ in Page.new() }.toArray()
+    withPages(pages) { lines, host, _ in body(pages, lines, host) }
+}
+
+func withPages(_ pages: [Page], _ body: ([Line], Notebook, Calls<Notebook>) -> Void) {
     let host = Notebook()
     let calls = Calls.open("127.0.0.1:0", for: host).ok()!
-    let pages = (0..<count).stream().map { _ in Page.new() }.toArray()
     withScope { scope in
         scope.spawn { calls.run() }
         withScope { inner in
             for page in pages { inner.spawn { page.run(calls) } }
             let isReady = eventually { pages.allSatisfy { page in host.line(page.id.read()).isSome } }
             #expect(isReady)
-            if isReady { body(pages, pages.compactMap { page in host.line(page.id.read()) }, host) }
+            if isReady { body(pages.compactMap { page in host.line(page.id.read()) }, host, calls) }
             for page in pages { _ = page.isOpen.add(-1) }
             for page in pages { if let line = host.line(page.id.read()) { line.hangUp() } }
         }

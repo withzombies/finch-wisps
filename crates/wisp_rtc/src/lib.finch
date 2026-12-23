@@ -2,7 +2,7 @@
 // microphone and camera once. The program says whom each browser sees and hears, and
 // can change that at any moment without telling the page. See the README.
 
-import datetime
+import rtc
 
 /// One browser's connection, to talk about it from any task.
 pub struct Line {
@@ -16,13 +16,13 @@ impl Line {
     /// empty. The first place gets the best size that its line can carry, the others a
     /// small one. Whoever was in a place stays until the next one can begin, and those
     /// who are named again go on undisturbed.
-    pub func show(_ pictures: [Line?], hearing voices: [Line?]) { _ = self.box.push(.show(pictures, voices)) }
+    pub func show(_ pictures: [Line?], hearing voices: [Line?]) { self.box.order(.show(pictures, voices)) }
 
     /// Pass on nothing that this browser's microphone hears, whatever its page does.
-    pub func silence(_ isSilent: Bool) { _ = self.box.push(.silence(isSilent)) }
+    pub func silence(_ isSilent: Bool) { self.box.order(.silence(isSilent)) }
 
     /// End the connection.
-    pub func hangUp() { _ = self.box.push(.hangUp) }
+    pub func hangUp() { self.box.order(.hangUp) }
 }
 
 /// What a program wants to know about its connections. The methods are called from
@@ -65,4 +65,5 @@ pub enum Ending: Equatable, Debug {
     case failed(String)
 }
 
-func millis() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }
+/// Not the time of day: somebody may set that while a call goes on.
+func millis() -> Int { Int(rtc.Peer.clock()) }
