@@ -6,16 +6,24 @@ import ip
 import rtc
 import tasks
 
+struct Change: Equatable, Debug {
+    let line: Int
+    let place: Int
+    let shows: Int?
+}
+
 /// A host that only notes things down.
 actor Notebook {
     var lines: [Int: Line] = [:]
     var speaking: [Int] = []
     var quiet: [Int] = []
     var endings: [Ending] = []
+    var shown: [Change] = []
 }
 
 impl Host for Notebook {
     func ready(_ line: Line, places: Int) { self.lines[line.id] = line }
+    func shows(_ line: Line, place: Int, _ other: Line?) { self.shown = self.shown.appending(Change(line: line.id, place: place, shows: other?.id)) }
     func speaking(_ line: Line) { if !self.speaking.contains(line.id) { self.speaking = self.speaking.appending(line.id) } }
     func quiet(_ line: Line) { self.quiet = self.quiet.appending(line.id) }
     func left(_ line: Line, _ ending: Ending) { self.endings = self.endings.appending(ending) }
@@ -25,6 +33,7 @@ impl Notebook {
     func line(_ id: Int) -> Line? { self.lines[id] }
     func heard() -> ([Int], [Int]) { (self.speaking, self.quiet) }
     func ended() -> [Ending] { self.endings }
+    func changes() -> [Change] { self.shown }
 }
 
 /// A browser's page. It is loud while `isLoud` is 1 and goes away when `isOpen` is 0.
@@ -148,7 +157,7 @@ func withCall(_ count: Int, _ body: ([Page], [Line], Notebook) -> Void) {
 
 @Test
 func aPlaceShowsWhomItIsTold() {
-    withCall(3) { pages, lines, _ in
+    withCall(3) { pages, lines, host in
         let ids = lines.map { each in each.id }
         #expect(pages[0].look(200) == ([], []))
         lines[0].show([.some(lines[1]), nil], hearing: [.some(lines[2])])
@@ -159,6 +168,8 @@ func aPlaceShowsWhomItIsTold() {
         #expect(pages[1].look(100) == ([], []) && pages[2].look(1) == ([], []))
         lines[0].show([nil, nil], hearing: [nil])
         #expect(eventually { pages[0].look(100) == ([], []) })
+        let shown: [Int?] = [.some(ids[1]), .some(ids[2]), nil]
+        #expect(host.changes() == shown.map { who in Change(line: ids[0], place: 0, shows: who) })
     }
 }
 

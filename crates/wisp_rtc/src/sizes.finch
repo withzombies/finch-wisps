@@ -8,12 +8,20 @@ let LARGE = 1_500_000
 let MIDDLE = 500_000
 let SMALL = 150_000
 
+/// One small picture stays until the line is worse than this. Without any picture the
+/// estimate has little to go by, so giving up the last one too early costs more than
+/// it saves. But three voices take 180 with everything around them, and on a line of
+/// 250 a picture beside them made the sound half a second late. Once it is gone, it
+/// comes back only when there is room for it (`keepsLast` is false).
+let LAST_PICTURE = 220_000
+
 /// What fits on a line: a size for each place, or "" for none. The voices come first,
 /// then a small picture for everybody in the order of the places, then a better one
 /// for the large place.
-func divided(_ rate: Int, _ places: Int) -> [String] {
+func divided(_ rate: Int, _ places: Int, keepsLast: Bool = true) -> [String] {
     let left = rate - VOICES * 50_000
-    let count = (left / SMALL).max(0).min(places)
+    let count = (left / SMALL).max(if keepsLast && rate >= LAST_PICTURE { 1 } else { 0 })
+        .min(places)
     var sizes = (0..<places).stream().toArray().map { n in if n < count { "q" } else { "" } }
     if count == places && places > 0 {
         let spare = left - (count - 1) * SMALL
@@ -52,7 +60,9 @@ func triesOneStepMore() {
 
 @Test
 func soundOutlivesPictures() {
-    #expect(divided(100_000, 4) == ["", "", "", ""])
+    #expect(divided(210_000, 4) == ["", "", "", ""])
+    #expect(divided(220_000, 4) == ["q", "", "", ""] && divided(500_000, 0) == [])
+    #expect(divided(250_000, 4, keepsLast: false) == ["", "", "", ""])
     #expect(divided(320_000, 4) == ["q", "", "", ""])
     #expect(divided(800_000, 4) == ["q", "q", "q", "q"])
     #expect(divided(1_100_000, 4) == ["h", "q", "q", "q"])

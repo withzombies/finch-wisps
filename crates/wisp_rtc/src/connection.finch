@@ -47,6 +47,11 @@ struct Shown {
 let BETWEEN_PICTURES = 300
 /// How long a page may take to connect after it got its answer.
 let TO_CONNECT = 15_000
+/// When a line carries no picture at all, it is tried in the last part of each such
+/// round whether it has become better. The filling for that takes from the voices, so
+/// the rest of the time is theirs.
+let ROUND = 20_000
+let TRYING = 5_000
 /// Quiet for this long means that somebody has stopped speaking.
 let PAUSE = 800
 /// Speech is louder than this, in decibels below the loudest possible.
@@ -64,6 +69,9 @@ class Connection<H: Host & Send> {
     var voices: [Shown] = []
     var sizes: [String] = []
     var estimate: Int = 1_500_000
+    // Since when no picture fits, and whether filling is sent.
+    var bareSince: Int = 0
+    var isFilled: Bool = true
     // By size: when it last came, when a whole one was last asked for, and whether
     // one is still wanted.
     var came: [String: Int] = [:]
@@ -104,6 +112,7 @@ impl<H: Host & Send> Connection<H> {
             }
             self.askAgain()
             self.listen()
+            self.fill()
         }
         return .ok(.left)
     }
@@ -250,6 +259,7 @@ impl<H: Host & Send> Connection<H> {
                 self.release(old.now, isVideo, place)
                 self.release(old.next, isVideo, place)
                 self.peer.clear(isVideo, place)
+                if isVideo && old.now.isSome { self.host.shows(self.line, place: place, nil) }
                 out = out.appending(Shown())
                 continue
             }
@@ -287,18 +297,39 @@ impl<H: Host & Send> Connection<H> {
         self.release(list[place].now, isVideo, place)
         if isVideo {
             self.pictures[place] = Shown(now: .some(next))
+            self.host.shows(self.line, place: place, .some(next))
         } else {
             self.voices[place] = Shown(now: .some(next))
         }
         return .ok(())
     }
 
+    /// Without any picture, send filling only now and then.
+    func fill() {
+        if self.sizes.isEmpty || self.sizes[0] != "" { return }
+        let time = (millis() - self.bareSince) % ROUND
+        let isDue = time >= ROUND - TRYING
+        if isDue == self.isFilled { return }
+        self.isFilled = isDue
+        self.setRates()
+    }
+
+    func setRates() {
+        // A fifth more, since a better size is only taken with that to spare.
+        if self.isFilled {
+            self.peer.setRates(oneBetter(self.sizes) * 5 / 4, (VOICES * 50_000 + LARGE + self.sizes.count * SMALL) * 5 / 4)
+        } else {
+            self.peer.setRates(0, 0)
+        }
+    }
+
     /// Choose the sizes that this line can carry.
     func fit() {
         let places = self.pictures.count
         // A better size needs some room to spare, or it would come and go.
-        let next = divided(self.estimate, places)
-        let careful = divided(self.estimate * 4 / 5, places)
+        let hasOne = self.sizes.isEmpty || self.sizes[0] != ""
+        let next = divided(self.estimate, places, keepsLast: hasOne)
+        let careful = divided(self.estimate * 4 / 5, places, keepsLast: hasOne)
         var sizes: [String] = []
         for n in 0..<places {
             let isBetter = n >= self.sizes.count || rate(of: next[n]) > rate(of: self.sizes[n])
@@ -314,8 +345,9 @@ impl<H: Host & Send> Connection<H> {
         }
         if sizes == self.sizes { return }
         self.sizes = sizes
-        // A fifth more, since a better size is only taken with that to spare.
-        self.peer.setRates(oneBetter(sizes) * 5 / 4, (VOICES * 50_000 + LARGE + places * SMALL) * 5 / 4)
+        if places > 0 && sizes[0] == "" { self.bareSince = millis() }
+        self.isFilled = places == 0 || sizes[0] != ""
+        self.setRates()
         for place in 0..<places {
             for seat in [self.pictures[place].now, self.pictures[place].next] {
                 guard let one = seat else { continue }

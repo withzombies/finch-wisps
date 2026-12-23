@@ -29,6 +29,7 @@ impl wisp_rtc.Host for Room {
         self.tell()
     }
 
+    func shows(_ line: wisp_rtc.Line, place: Int, _ other: wisp_rtc.Line?) {}
     func speaking(_ line: wisp_rtc.Line) { self.change(self.stage.heard(line.id, at: millis())) }
     func quiet(_ line: wisp_rtc.Line) { self.change(self.stage.quiet(line.id, at: millis())) }
 }

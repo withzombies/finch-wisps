@@ -31,6 +31,9 @@ impl Line {
 pub trait Host {
     /// It is connected, and its page has this many places for pictures.
     func ready(_ line: Line, places: Int)
+    /// From now on, a place of this browser really shows somebody else, or nobody. A
+    /// page should not change the name beside a picture before that.
+    func shows(_ line: Line, place: Int, _ other: Line?)
     /// Somebody makes a sound. Called about ten times a second while they do.
     func speaking(_ line: Line)
     /// They have made none for a moment.
