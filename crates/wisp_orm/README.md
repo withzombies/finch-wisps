@@ -69,6 +69,20 @@ let breeding = Bird.query().filter(nests.having(Nest.query().filter("eggs", .mor
 
 `BelongsTo` goes the other way, and `ManyToMany` works through a table of pairs, with `attach`, `detach` and `set`.
 
+## Finding a query in a loop
+
+Calling `find` or `insert` for each record of a list sends one statement for each. `Meter` finds that. It is a database like any other, so give it to the code that you want to check:
+
+```finch,ignore
+let meter = wisp_orm.Meter.over(db, repeats: 10)
+let page = birdsPage(meter)?
+#expect(meter.count() == 3)
+```
+
+The same text sent an eleventh time is an error that names it. Without `repeats` it only counts, and `meter.statements()` lists each text with how often it was sent. Use it in tests, or give each request its own. Batches repeat their text for every 500 records, so allow for that where thousands are expected.
+
+`load`, `insertAll`, `attach` and `detach` take one statement for every 500 records, and `ManyToMany.load` two. `src/meter_tests.finch` checks these and the others.
+
 ## Migrations
 
 A migration is a list of steps, and steps are values, so most can be taken back without writing how. A step that throws something away needs `undo`. `run` is safe when several servers start at once. On SQLite and PostgreSQL a migration is made as a whole or not at all. MySQL cannot take back changes to tables. There a migration that fails is not recorded, but the steps before the failure stay and have to be undone by hand.

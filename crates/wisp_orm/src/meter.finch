@@ -1,0 +1,98 @@
+// Counts what is sent to a database, to find a query inside a loop.
+//
+// ```finch,ignore
+// let meter = wisp_orm.Meter.over(db, repeats: 10)
+// let page = birdsPage(meter)?
+// #expect(meter.count() == 3)
+// ```
+
+import sql
+
+/// Passes everything on to `DB` and counts the statements. Use it in a test, or
+/// give each request its own: it remembers every text it has seen.
+///
+/// Copies count together, and so do the statements of a transaction. BEGIN,
+/// COMMIT, ROLLBACK and savepoints are never counted or refused.
+pub struct Meter<DB: sql.SqlExecutor> {
+    let db: DB
+    let repeats: Int?
+    let tally: Tally
+}
+
+/// A statement, and how often it was sent. It holds no values, except those that
+/// someone wrote into the text.
+pub struct Sent: Equatable, Debug {
+    pub let text: String
+    pub let times: Int
+}
+
+impl<DB: sql.SqlExecutor> Meter<DB> {
+    /// Only counts.
+    pub static func over(_ db: DB) -> Meter<DB> { Meter(db: db, repeats: nil, tally: Tally()) }
+
+    /// Also refuses to send the same text more than `repeats` times, with an error
+    /// that names it. `insertAll`, `each` and loading relations repeat a text for
+    /// every 500 records, so leave room for those.
+    pub static func over(_ db: DB, repeats: Int) -> Meter<DB> { Meter(db: db, repeats: .some(repeats), tally: Tally()) }
+
+    /// How many statements were sent, also if the database refused them.
+    pub func count() -> Int { self.tally.total() }
+
+    /// Each text once, in the order they were first sent.
+    pub func statements() -> [Sent] { self.tally.sent() }
+
+    func pass(_ text: String) -> Result<Void, sql.SqlError> {
+        // Refusing a ROLLBACK would leave the transaction open.
+        if isControl(text) || self.tally.admit(text, self.repeats) { return .ok(()) }
+        return .err(.syntax(f"sent {self.repeats ?? 0} times already, so probably in a loop: {text}"))
+    }
+}
+
+impl<DB: sql.SqlExecutor> sql.SqlExecutor for Meter<DB> {
+    func dialect() -> sql.SqlDialect { self.db.dialect() }
+
+    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
+        self.pass(sqlText)?
+        return self.db.execute(sqlText, params: params)
+    }
+
+    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.pass(sqlText)?
+        return self.db.query(sqlText, params: params)
+    }
+
+    // A pool has its own way for each of these.
+    func pinned<T>(_ body: (Meter<DB>) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        self.db.pinned { inner in body(Meter(db: inner, repeats: self.repeats, tally: self.tally)) }
+    }
+
+    func beginTransaction() -> Result<Void, sql.SqlError> { self.db.beginTransaction() }
+    func commitTransaction() -> Result<Void, sql.SqlError> { self.db.commitTransaction() }
+}
+
+// An actor, since the parts of a page may ask at the same time.
+actor Tally {
+    var count: Int = 0
+    var texts: [String] = []
+    var times: [String: Int] = [:]
+}
+
+impl Tally {
+    func admit(_ text: String, _ most: Int?) -> Bool {
+        let before = self.times[text] ?? 0
+        if let most, before >= most { return false }
+        if before == 0 { self.texts = self.texts.appending(text) }
+        self.times[text] = before + 1
+        self.count += 1
+        return true
+    }
+
+    func total() -> Int { self.count }
+
+    func sent() -> [Sent] { self.texts.map { text in Sent(text: text, times: self.times[text] ?? 0) } }
+}
+
+func isControl(_ text: String) -> Bool {
+    let first = text.trimmed().split(separator: " ").first ?? ""
+    return ["BEGIN", "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"].contains(first.uppercased())
+}

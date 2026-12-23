@@ -269,7 +269,7 @@ let page = birdsPage(meter)?
 #expect(meter.count() == 3)
 ```
 
-`Meter` passes everything on and counts. If the same statement text is sent an eleventh time, that is an error with the text in it. Use it in tests, or give each request its own.
+`Meter` passes everything on and counts. If the same statement text is sent an eleventh time, that is an error with the text in it. Use it in tests, or give each request its own. Batches of one operation repeat their text too, so 5,001 records in `insertAll` would be refused here. Without `repeats` it only counts. BEGIN, COMMIT and ROLLBACK are never counted or refused, since a refused ROLLBACK would leave the transaction open.
 
 ## Reference-level explanation
 
@@ -687,7 +687,7 @@ Each step can be merged alone, with everything passing. The first two are worth 
 | --- | --- | --- |
 | 1 (done) | **Fix what is wrong today**, without new API: `set` through a dictionary and only new pairs, `insertAll` in two groups, nulls in `having` and `neither`, errors for a limit or order that `each`, `after`, `exists` and `sum` would ignore | A test for each row of the table above. `set` with 20,000 pairs, counted with `MockSqlDb` |
 | 2 (done) | **Guard `upsert` on MySQL** against other unique indexes | `tests/databases.finch`: a table with two unique indexes. It failed before |
-| 3 | **`Meter`**, and the table of costs as tests | Each line of the table, for 0, 1, 500 and 501 records |
+| 3 (done) | **`Meter`**, and the table of costs as tests | Each line of the table that exists already, for 0, 1, 500 and 501 records. The others come with their steps |
 | 4 | **`Bounded`**: `limit`, `atMost`, `only`. `Cursor` and `part`. Remove `Query.fetch`. End of `page` and `skipping`. `everyRow` | Existing tests, changed. A `compile_fail` example in the README for `fetch` without a bound. `only` with a wrong name sends nothing |
 | 5 | **`Sql<Row>`** | A join and a `UNION ALL` on all three databases, its own `LIMIT`, no rows with a wrong column |
 | 6 | **`Key`, `Id` and typed columns**, first beside the strings. Then move `wisp_queue` and the starter, then remove the strings | Every existing test in its new form. A wrong name and a wrong kind send nothing. Tests of `wisp_queue` on all three databases |

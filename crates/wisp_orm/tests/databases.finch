@@ -220,8 +220,38 @@ func rings<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let left = Ring.query().sorted(by: "code").fetch(db)?
     #expect(left.map { ring in ring.code + ring.note } == ["anew", "b", "e"])
     #expect(left.map { ring in ring.bird ?? "-" } == ["Wren", "Owl", "-"])
+    costs(db)?
     _ = made.rollBack(db)?
     return clear(db)
+}
+
+// How many statements an upsert takes, whether it works or not.
+func upserts<DB: sql.SqlExecutor>(_ db: DB, _ ring: Ring) -> Int {
+    let meter = wisp_orm.Meter<DB>.over(db)
+    _ = ring.upsert(meter, conflict: ["code"])
+    return meter.count()
+}
+
+// The costs that depend on the database, as in rfcs/0001-bounded-and-typed.md.
+func costs<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let isMySql = db.dialect() == .mysql
+    let ring = Ring(code: "f", bird: .some("Emu"))
+    #expect(upserts(db, ring) == if isMySql { 2 } else { 1 })
+    #expect(upserts(db, ring.copy(note: "new")) == 1)
+    #expect(upserts(db, ring.copy(note: "new")) == if isMySql { 2 } else { 1 })
+    // The bird has another ring.
+    #expect(upserts(db, ring.copy(code: "g")) == if isMySql { 3 } else { 1 })
+    // On a pool, all of this has to reach the connection of the transaction.
+    let meter = wisp_orm.Meter<DB>.over(db, repeats: 2)
+    let undone = sql.withTransaction(meter) { tx in
+        for code in ["h", "i", "j"] { _ = Ring(code: code, bird: nil).insert(tx)? }
+        return .ok(())
+    }
+    #expect(undone.isErr && meter.count() == 2)
+    return Ring.query()
+        .filter("code", among: ["f", "h", "i"])
+        .delete(db)
+        .map { count in #expect(count == 1) }
 }
 
 func startUp<DB: sql.SqlExecutor>(_ db: DB) -> Int {

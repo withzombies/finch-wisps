@@ -1,0 +1,112 @@
+import sql
+import sqlite
+
+// How many statements `work` sends. An error counts as -1.
+func sent(_ db: sqlite.SqliteDb, _ work: (Meter<sqlite.SqliteDb>) -> Result<Void, sql.SqlError>) -> Int {
+    let meter = Meter<sqlite.SqliteDb>.over(db)
+    return if work(meter).isOk { meter.count() } else { -1 }
+}
+
+// The table of costs in rfcs/0001-bounded-and-typed.md, for one record.
+@Test
+func whatOneRecordCosts() {
+    aviary { db in
+        guard let wren = Bird.find(db, 2)? else { return .err(.unexpectedRowCount(0)) }
+        #expect(sent(db) { db in Bird.find(db, 1).map { _ in () } } == 1)
+        #expect(sent(db) { db in Bird.query().first(db).map { _ in () } } == 1)
+        #expect(sent(db) { db in Bird.query().exists(db).map { _ in () } } == 1)
+        #expect(sent(db) { db in Bird.query().count(db).map { _ in () } } == 1)
+        #expect(sent(db) { db in Bird.query().sum(db, "weight").map { _ in () } } == 1)
+        #expect(sent(db) { db in Bird.query().limit(2).fetch(db).map { _ in () } } == 1)
+        #expect(sent(db) { db in Bird.query().page(db, number: 1).map { _ in () } } == 2)
+        #expect(sent(db) { db in Bird(commonName: "Emu").insert(db).map { _ in () } } == 1)
+        #expect(sent(db) { db in wren.save(db) } == 1)
+        #expect(sent(db) { db in wren.upsert(db, conflict: ["common_name"]) } == 1)
+        #expect(sent(db) { db in Bird.query().update(db, [Change.set("is_wild", true)]).map { _ in () } } == 1)
+        #expect(sent(db) { db in Bird.query().update(db, []).map { _ in () } } == 0)
+        #expect(sent(db) { db in wren.delete(db).map { _ in () } } == 1)
+        return .ok(())
+    }
+}
+
+// Records, batches of 500, and what `each` needs to know that it is done.
+@Test(arguments: [(0, 0, 1), (1, 1, 1), (500, 1, 2), (501, 2, 2)])
+func whatManyRecordsCost(_ count: Int, _ batches: Int, _ rounds: Int) {
+    club { db, _, walks in
+        _ = Person.query().delete(db)?
+        #expect(sent(db) { db in insertAll(db, crowd(count)).map { _ in () } } == batches)
+        #expect(sent(db) { db in Person.query().each(db) { _ in .ok(()) } } == rounds)
+        let people = Person.query().fetch(db)?
+        let led = people.map { person in Walk(leaderId: .some(person.id), title: "") }
+        #expect(sent(db) { db in HasMany<Person, Walk>.by("leader_id").load(db, for: people).map { _ in () } } == batches)
+        #expect(sent(db) { db in leader().load(db, for: led).map { _ in () } } == batches)
+        #expect(sent(db) { db in guests().attach(db, walks[0], people) } == batches)
+        #expect(sent(db) { db in guests().reversed().load(db, for: people).map { _ in () } } == 2 * batches)
+        // The same again, then nobody, then everybody.
+        #expect(sent(db) { db in guests().set(db, walks[0], people) } == 1)
+        #expect(sent(db) { db in guests().set(db, walks[0], []) } == 1 + batches)
+        #expect(sent(db) { db in guests().set(db, walks[0], people) } == 1 + batches)
+        #expect(sent(db) { db in guests().detach(db, walks[0], people) } == batches)
+        return .ok(())
+    }
+}
+
+@Test
+func someKeysCostOneStatementMore() {
+    club { db, _, _ in
+        #expect(sent(db) { db in insertAll(db, [Person(name: "a"), Person(id: 90, name: "b"), Person(name: "c")]).map { _ in () } } == 2)
+        return .ok(())
+    }
+}
+
+@Test
+func aQueryInALoopIsAnError() {
+    aviary { db in
+        let meter = Meter<sqlite.SqliteDb>.over(db, repeats: 3)
+        var errors: [sql.SqlError] = []
+        for id in 0..<5 {
+            if let error = Bird.find(meter, id).err() { errors = errors.appending(error) }
+        }
+        #expect(errors.count == 2 && f"{errors[0]}".contains("probably in a loop: SELECT"))
+        // Others may still be sent, and what was refused does not count.
+        #expect((Bird.query().count(meter)?) == 3)
+        #expect(meter.count() == 4 && meter.statements().map { each in each.times } == [3, 1])
+        return .ok(())
+    }
+}
+
+// The refusal has to undo what came before it.
+@Test
+func aRefusalRollsTheTransactionBack() {
+    aviary { db in
+        let meter = Meter<sqlite.SqliteDb>.over(db, repeats: 2)
+        for _ in 0..<4 {
+            let done = sql.withTransaction(meter) { tx in
+                for bird in flock(5) { _ = bird.insert(tx)? }
+                return .ok(())
+            }
+            #expect(done.isErr)
+        }
+        #expect((Bird.query().count(db)?) == 3 && meter.count() == 2)
+        let after = sql.withTransaction(db) { tx in Bird(commonName: "Emu").insert(tx) }
+        #expect(after.isOk)
+        return .ok(())
+    }
+}
+
+// The parts of a page may share one pool and one meter.
+@Test
+func tasksCountTogether() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let counted = sqlite.openPool(folder.path() + "/birds.sqlite", maxConnections: 4).andThen { pool in
+            _ = sql.exec(pool, birdTable)?
+            let meter = Meter<sqlite.SqlitePool>.over(pool)
+            _ = flock(20).parMap(limit: 8) { bird in bird.insert(meter).isOk }
+            let kept = sql.withTransaction(meter) { tx in Bird.query().count(tx) }?
+            return .ok((kept, meter.count()))
+        }
+        #expect(counted == .ok((20, 21)))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
