@@ -228,6 +228,10 @@ func hangingUpEndsOneConnection() {
     }
 }
 
+func knock(_ calls: Calls<Notebook>, _ offer: String, _ answered: Atomic<Int>) {
+    if calls.join(offer).isOk { _ = answered.add(1) }
+}
+
 @Test
 func strangersAreRefusedOrForgotten() {
     let host = Notebook()
@@ -240,7 +244,7 @@ func strangersAreRefusedOrForgotten() {
         #expect(calls.coming() == 0)
         // Many at the same moment, who never come. Some may be refused, and the next one
         // is let in again.
-        withScope { inner in for _ in 0..<300 { inner.spawn { if calls.join(good).isOk { _ = answered.add(1) } } } }
+        withScope { inner in for _ in 0..<300 { inner.spawn { knock(calls, good, answered) } } }
         #expect(calls.join(good).isOk && calls.coming() > 1)
         // They do not keep the server from stopping.
         calls.stop()
