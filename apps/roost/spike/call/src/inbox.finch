@@ -1,0 +1,64 @@
+// What waits for one connection. Unlike `Outbox`, waiting has an end, since a
+// connection also has to act when nothing arrives.
+
+import tasks
+
+class Inbox<T: Send> {
+    let state: Mutex<Waiting<T>>
+    let wake: Semaphore
+}
+
+struct Waiting<T> {
+    let items: [T] = []
+    let isSignalled: Bool = false
+}
+
+impl<T: Send> Inbox<T> {
+    static func new() -> Inbox<T> {
+        let wake = Semaphore(1)
+        wake.acquire()
+        return Inbox<T>(state: Mutex(Waiting<T>()), wake: move wake)
+    }
+
+    func push(_ item: T) {
+        let isFirst = self.state.withLock { now in (now.copy(items: now.items.appending(item), isSignalled: true), !now.isSignalled) }
+        if isFirst { self.wake.release() }
+    }
+
+    // Only the waiting is under the limit. If the taking were too, items could be
+    // taken and then lost with the result that came too late.
+    func next(within ms: Int) -> [T] {
+        var isWoken = false
+        let waited: Result<Void, tasks.TimeoutError<Never>> = tasks.withTimeout(milliseconds: ms) {
+            self.wake.acquire()
+            isWoken = true
+            return .ok(())
+        }
+        _ = waited
+        // If the time was over first, a permit may still lie there, and a second one
+        // would stop the program. So the signal stays up until its permit is taken.
+        return self.state.withLock { now in (Waiting<T>(isSignalled: now.isSignalled && !isWoken), now.items) }
+    }
+}
+
+@Test
+func nothingIsLostWhenTimeRunsOut() {
+    let box = Inbox<Int>.new()
+    let count = 20_000
+    var got = 0
+    withScope { scope in
+        for part in 0..<4 {
+            scope.spawn { for n in 0..<(count / 4) {
+                box.push(n)
+                if n % 7 == part { tasks.sleep(milliseconds: 1) }
+            } }
+        }
+        var idle = 0
+        while got < count && idle < 2_000 {
+            let items = box.next(within: 1)
+            got += items.count
+            idle = if items.isEmpty { idle + 1 } else { 0 }
+        }
+    }
+    #expect(got == count)
+}

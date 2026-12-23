@@ -1,0 +1,37 @@
+// How many packets can Finch take in and send out? A call of 1,100 bytes is a
+// usual video packet.
+
+import datetime
+import io
+import tasks
+
+func now() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }
+
+func flood(_ pairs: Int, _ ms: Int) {
+    let sent = Atomic(0)
+    let got = Atomic(0)
+    let start = now()
+    withScope { scope in
+        for _ in 0..<pairs {
+            scope.spawn {
+                let server = io.UdpSocket.bind("127.0.0.1:0").ok()!
+                let client = io.UdpSocket.bind("127.0.0.1:0").ok()!
+                let to = server.localAddress().ok()!
+                let packet = (0..<1100).stream().map { n in UInt8(n % 251) }.toArray()
+                withScope { inner in
+                    inner.spawn {
+                        while now() - start < ms { if client.send(packet, to: to).isOk { _ = sent.add(1) } }
+                        tasks.sleep(milliseconds: 50)
+                        server.close()
+                    }
+                    inner.spawn { while server.receive(maxBytes: 2000).isOk { _ = got.add(1) } }
+                }
+            }
+        }
+    }
+    print(f"{pairs} sockets: sent {sent.read() * 1000 / ms} and received {got.read() * 1000 / ms} packets a second")
+}
+
+func main() {
+    for pairs in [1, 2, 4, 8] { flood(pairs, 3000) }
+}

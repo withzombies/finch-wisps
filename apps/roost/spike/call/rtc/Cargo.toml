@@ -1,0 +1,9 @@
+[package]
+name = "roost_rtc"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+str0m = "=0.26.0"
+
+[workspace]

@@ -1,0 +1,23 @@
+<!doctype html><video autoplay playsinline></video>
+<script>
+const video = document.querySelector("video");
+const gather = (pc) => new Promise((done) => { if (pc.iceGatheringState === "complete") done(); pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && done(); });
+const connect = async (pc, path) => {
+  await pc.setLocalDescription(await pc.createOffer()); await gather(pc);
+  const reply = await fetch(path, { method: "POST", body: pc.localDescription.sdp }); const sdp = await reply.text();
+  if (!reply.ok) throw new Error(sdp);
+  await pc.setRemoteDescription({ type: "answer", sdp });
+};
+window.start = async (sends) => {
+  const pc = window.pc = new RTCPeerConnection();
+  if (sends) {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: { width: 1280, height: 720 } });
+    for (const track of stream.getTracks()) track.kind === "video" && sends === "layers" ? pc.addTransceiver(track, { direction: "sendonly", streams: [stream], sendEncodings: [{ rid: "q", scaleResolutionDownBy: 4 }, { rid: "h", scaleResolutionDownBy: 2 }, { rid: "f" }] }) : pc.addTrack(track, stream);
+  } else {
+    pc.addTransceiver("audio", { direction: "recvonly" }); pc.addTransceiver("video", { direction: "recvonly" });
+    const stream = new MediaStream(); video.srcObject = stream; pc.ontrack = (e) => stream.addTrack(e.track);
+  }
+  await connect(pc, sends ? "/send" : "/watch");
+};
+window.numbers = async () => { const out = {}; for (const s of (await window.pc.getStats()).values()) if (s.type === "inbound-rtp") out[s.kind] = { packets: s.packetsReceived, lost: s.packetsLost, decoded: s.framesDecoded, width: s.frameWidth, audio: s.totalAudioEnergy, freezes: s.freezeCount }; return out; };
+</script>
