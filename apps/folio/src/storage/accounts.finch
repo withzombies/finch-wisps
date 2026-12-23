@@ -30,7 +30,7 @@ impl Store {
         if !isAccountName(name) { return .err(.badName) }
         if !isStrong(password) { return .err(.weakPassword) }
         let shown = shownName(display)
-        let id = crypto.randomHex(8).mapError { _ in AccountError.store(.entropy) }?
+        let id = freshId().mapError { e in AccountError.store(e) }?
         let hashed = crypto.hashPassword(password).mapError { _ in AccountError.store(.entropy) }?
         let person = model.Person(id: id, name: name, display: if shown.isEmpty {
             name

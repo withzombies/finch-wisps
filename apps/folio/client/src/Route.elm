@@ -142,14 +142,14 @@ after next =
             |> Parser.parse parser
     of
         Just (Document id) ->
-            if id /= "" && String.all Char.isAlphaNum id then
+            if id /= "" && String.all isPlain id then
                 toString (Document id)
 
             else
                 home
 
         Just (Invite found) ->
-            if String.all (\char -> Char.isAlphaNum char || char == '.') found then
+            if String.all (\char -> isPlain char || char == '.') found then
                 toString (Invite found)
 
             else
@@ -160,3 +160,10 @@ after next =
 
         _ ->
             home
+
+
+{-| What ids are made of. New ones are UUIDs, and older ones have no hyphens.
+-}
+isPlain : Char -> Bool
+isPlain char =
+    Char.isAlphaNum char || char == '-'

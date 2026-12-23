@@ -1,0 +1,18 @@
+// Names for what people make: accounts, documents, invitations and events.
+
+import uuid
+
+/// A new UUID, in small letters. Ids from before December 2026 are shorter and stay
+/// as they are, since bookmarks, browsers and other servers know them. So take an id
+/// for any text, and never check its form.
+///
+/// It is random (version 4), and does not begin with the time as version 7 does.
+/// The address of a document that is open to anyone with the link is only as secret
+/// as its id. Also, `settleName` tells accounts apart by the first eight letters,
+/// which two made in the same minute would share.
+///
+/// The names of sites and servers are not made here. They stand in every edit, and
+/// names of at most 40 letters are made from those of sites.
+pub func freshId() -> Result<String, StoreError> {
+    uuid.v4().map { id in f"{id}" }.mapError { _ in StoreError.entropy }
+}

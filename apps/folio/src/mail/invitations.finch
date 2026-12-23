@@ -72,7 +72,7 @@ impl Registrar {
         }
         let others = open.filter { each in each.address.lowercased() != address.lowercased() }
         if others.count >= maxInvitations { return .ok(false) }
-        let id = crypto.randomHex(8).mapError { _ in storage.StoreError.entropy }?
+        let id = storage.freshId()?
         let at = self.store.now()
         let invitation = Invitation(
             hash: "", address: address, role: role, by: person.id, sent: at, expires: at + inviteMs

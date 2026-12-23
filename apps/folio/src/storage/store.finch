@@ -165,7 +165,7 @@ impl Store {
     /// Record something that happened to a document besides edits to its text.
     pub func note(_ document: String, _ person: model.Person, _ kind: String, _ detail: String) -> Result<Void, StoreError> {
         let event = EventRecord(account: person.id, kind: kind, detail: detail, at: self.now())
-        let unique = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
+        let unique = freshId()?
         return self.write { db in self.put(db, "event", f"{document}/{unique}", .some(encoded(event)?)) }
     }
 

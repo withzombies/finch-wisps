@@ -64,7 +64,7 @@ export const linkTo = (world, address, page, count = 1, database = "db.sqlite") 
     // Letters with other than ASCII are quoted-printable, which breaks long lines.
     .map((name) => readFileSync(join(folder, name), "utf8").replace(/=\r?\n/g, ""))
     .filter((text) => text.includes(`To: ${address}`) && text.includes(`/${page}#`));
-  return letters[count - 1]?.match(new RegExp(`http://[^/]+(/${page}#[a-z0-9.]+)`))[1];
+  return letters[count - 1]?.match(new RegExp(`http://[^/]+(/${page}#[a-z0-9.-]+)`))[1];
 });
 
 // How many rows the browser holds in one of its tables.

@@ -1,6 +1,5 @@
 // Who a document is shared with. What each role allows is in access.finch.
 
-import crypto
 import folio.model
 import sql
 
@@ -20,7 +19,7 @@ pub struct Listing: Encode, Decode, Equatable, Debug {
 
 impl Store {
     pub func createDocument(title: String, owner: model.Person) -> Result<String, StoreError> {
-        let id = crypto.randomHex(12).mapError { _ in StoreError.entropy }?
+        let id = freshId()?
         let made = DocumentRecord(owner: owner.id, title: title, created: self.now())
         self.write { db in self.put(db, "document", id, .some(encoded(made)?)) }?
         return .ok(id)
@@ -62,7 +61,7 @@ impl Store {
 
     // Add to the history. What was allowed until now must stay on record.
     func setAccess(_ document: String, _ who: String, _ role: model.Role?) -> Result<Void, StoreError> {
-        let unique = crypto.randomHex(8).mapError { _ in StoreError.entropy }?
+        let unique = freshId()?
         return self.setFact("access", accessPrefix(document, who) + unique, role.map { role in role.name() })
     }
 
