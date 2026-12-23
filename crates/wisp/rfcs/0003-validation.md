@@ -1,6 +1,6 @@
 # RFC 0003: Reading and checking input
 
-**Status:** Proposed, not implemented. *Today* describes `4ab1e50` (December 2026). Examples marked `ignore` show the proposed syntax.
+**Status:** Proposed. Only step 1 of the plan is implemented. *Today* describes `4ab1e50` (December 2026). Examples marked `ignore` show the proposed syntax.
 
 ## Summary
 
@@ -184,7 +184,7 @@ It would also help if a range told its bounds. `f.int("age", 13...150)` would re
 
 ## Plan
 
-1. Stop `req.json` from naming the type as the field. A repair that can be done at once.
+1. Stop `req.json` from naming the type as the field. *Done.*
 2. `wisp_input`, `req.read` and `req.readForm`, and the starter.
 3. Rules and all problems in `wisp_orm.Input`.
 4. *Standard library:* `path()`. Then `req.json` names the field.

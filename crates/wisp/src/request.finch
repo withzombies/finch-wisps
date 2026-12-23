@@ -108,13 +108,14 @@ impl Request {
 
     pub func text() -> Result<String, Abort> { self.raw.bodyText().orAbort() }
 
-    /// Decode the JSON body. Unknown, missing and mistyped fields become a
-    /// 422 that names the field.
+    /// Decode the JSON body. Unknown and missing fields become a 422 that
+    /// names the field. For a value of the wrong type it says what was expected,
+    /// but not where, since `json.decode` does not tell.
     pub func json<T: Decode>() -> Result<T, Abort> {
         let text = self.text()?
         if text.trimmed().isEmpty { return .err(Abort.badRequest("request body is empty")) }
         let decoded: Result<T, JsonError> = json.decode(text)
-        return decoded.orAbort()
+        return decoded.mapError(abortOfDecoding)
     }
 
     /// Decode an `application/x-www-form-urlencoded` body.

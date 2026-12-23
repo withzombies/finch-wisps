@@ -89,6 +89,9 @@ impl AbortError for Abort {
     func abort() -> Abort { self }
 }
 
+/// `invalidValue` is taken to hold the name of a field, as in the errors of
+/// `wisp_orm.Input`. In those of `json.decode` it holds the expected type, so
+/// `Request.json` uses `abortOfDecoding` instead.
 impl AbortError for JsonError {
     func abort() -> Abort {
         match self {
@@ -100,6 +103,19 @@ impl AbortError for JsonError {
             case .ambiguousNull => Abort.internal("ambiguous null while encoding JSON")
         }
     }
+}
+
+// `json.decode` does not say where a value of the wrong type was, only what was
+// expected there. Naming that as the field would send people looking for a field
+// called "Int".
+func abortOfDecoding(_ error: JsonError) -> Abort {
+    guard case let .invalidValue(expected) = error else { return error.abort() }
+    let kinds = ["Int": "a whole number", "Float64": "a number", "String": "text", "Bool": "true or false", "Array": "a list"]
+    return Abort.status(422, if let kind = kinds[expected] {
+        f"a value in the request body has the wrong type, expected {kind}"
+    } else {
+        f"a value in the request body is not valid: {expected}"
+    })
 }
 
 impl AbortError for http.HttpError {
@@ -203,6 +219,26 @@ func jsonErrorsBecomeFieldErrors() {
     let abort = JsonError.missingKey("name").abort()
     #expect(abort.status == 422)
     #expect(abort.fields == [FieldError(field: "name", message: "is required")])
+}
+
+struct Nest: Decode {
+    let eggs: Int = 0
+    let name: String = ""
+    let songs: [Int] = []
+    let inner: [String: Bool] = [:]
+}
+
+@Test(arguments: [
+    (#"{"eggs":"x"}"#, "a whole number"), (#"{"eggs":null}"#, "a whole number"), (#"{"name":3}"#, "text"), (#"{"songs":3}"#, "a list"),
+    (#"{"inner":{"a":1}}"#, "true or false"), ("[]", "Nest")
+])
+func aWrongTypeIsNotTakenForAField(_ body: String, _ expected: String) {
+    let read: Result<Nest, Abort> = Request.from(http.Request.post("/").withText(body)).json()
+    guard let abort = read.err() else {
+        #expect(false)
+        return
+    }
+    #expect(abort.status == 422 && abort.fields.isEmpty && abort.reason.contains(expected))
 }
 
 @Test

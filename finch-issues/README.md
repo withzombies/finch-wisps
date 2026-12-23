@@ -239,4 +239,4 @@ Whoever sent the JSON cannot be told which field to correct. `missingKey` has a 
 
 **Suggested fix:** keep the path to the value, as serde does with `serde_path_to_error` and Swift does with `codingPath`. For example, `JsonError` could have a `path()` that answers `["address", "zip"]`.
 
-**Here:** `wisp` took the type for a field name, so a 422 answer says `"field": "Int"`. `crates/wisp/rfcs/0003-validation.md` proposes how `wisp` should read forms and JSON.
+**Here:** `wisp` took the type for a field name and answered with `"field": "Int"`. It now says what was expected, without a field. `crates/wisp/rfcs/0003-validation.md` proposes how `wisp` should read forms and JSON.
