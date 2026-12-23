@@ -29,10 +29,12 @@ class Call {
   async preview(wanted) {
     this.release(); const age = this.age;
     Object.assign(this.wanted, wanted);
-    const pick = (kind) => this.wanted[kind] ? { deviceId: { ideal: this.wanted[kind] } } : {};
+    const pick = (kind) => this.wanted[kind] ? { deviceId: { exact: this.wanted[kind] } } : {};
     const video = { ...pick("video"), width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } }, audio = { ...pick("audio"), echoCancellation: true, noiseSuppression: true, autoGainControl: true };
     const ask = (wish) => navigator.mediaDevices.getUserMedia(wish).then((s) => s.getTracks(), (error) => error);
     let got = navigator.mediaDevices ? await ask({ audio, video }) : new Error("insecure"), why = null;
+    // The one that was picked is no longer there, so take any.
+    if (got.name === "OverconstrainedError" && age === this.age && (this.wanted.audio || this.wanted.video)) { this.wanted = {}; return this.preview(); }
     if (!Array.isArray(got)) {
       why = got.name === "NotAllowedError" ? "blocked" : got.message === "insecure" ? "insecure" : "missing";
       // One may be allowed though the other is not. But whoever has just said no must not
@@ -73,8 +75,9 @@ class Call {
   async share(isOn) {
     if (!isOn) return this.showScreen(null);
     const link = this.link;
+    // Larger ones take far more than the server lets through, and would come in jerks.
     // Nobody has to say why they pressed "Cancel".
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { max: 15 } } }).catch(() => null);
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 15 } } }).catch(() => null);
     const [track] = stream?.getVideoTracks() ?? [];
     if (!track) return;
     if (!this.link || this.link !== link) return track.stop();
@@ -145,7 +148,7 @@ class Call {
     // A short break heals by itself. "failed" does not.
     peer.onconnectionstatechange = () => {
       if (link.peer !== peer) return;
-      if (peer.connectionState === "connected") this.say({ connected: true });
+      if (peer.connectionState === "connected") { this.say({ connected: true }); this.watch(link, peer); }
       if (peer.connectionState === "failed") this.again(link);
     };
     try {
@@ -153,6 +156,23 @@ class Call {
       await new Promise((done) => { const look = () => peer.iceGatheringState === "complete" && done(); peer.onicegatheringstatechange = look; look(); setTimeout(done, 2000); });
     } catch { return link.peer === peer && this.again(link); }
     if (link.peer === peer) this.send({ case: "offer", data: { sdp: peer.localDescription.sdp } });
+  }
+
+  // When a page moves to another network, its own packets still arrive, but the server may
+  // go on answering to the old address for long, and the browser finds nothing wrong. As
+  // long as we send something, the server reports on it every second. So if nothing comes
+  // for four, begin the connection anew.
+  watch(link, peer) {
+    let had = -1, quiet = 0;
+    const timer = setInterval(async () => {
+      if (link.peer !== peer || peer.connectionState === "closed") return clearInterval(timer);
+      let now = 0;
+      for (const one of (await peer.getStats()).values()) if (one.type === "candidate-pair") now += one.bytesReceived ?? 0;
+      const isSending = this.own.getTracks().length > 0 || this.screen;
+      quiet = now === had && isSending && peer.connectionState === "connected" ? quiet + 1 : 0; had = now;
+      if (quiet < 4 || link.peer !== peer) return;
+      clearInterval(timer); this.say({ lost: true }); this.connect(link);
+    }, 1000);
   }
 
   hear(link, track) {

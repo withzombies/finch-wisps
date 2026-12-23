@@ -214,8 +214,9 @@ impl Room {
     // ---- What a page says about itself
 
     /// The page got an answer for this line. An older one is over.
-    func connect(_ id: Int, _ line: wisp_rtc.Line) {
-        guard let guest = self.guests[id] else {
+    func connect(_ ticket: Ticket, _ line: wisp_rtc.Line) {
+        let id = ticket.id
+        guard self.isHere(ticket), let guest = self.guests[id] else {
             line.hangUp()
             return
         }

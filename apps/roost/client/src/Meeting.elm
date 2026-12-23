@@ -307,7 +307,7 @@ heard news model =
                 | place = Waiting
                 , people = Room.empty
                 , remark =
-                    if model.place == Inside Broken then
+                    if model.place == Inside Broken && model.people /= Room.empty then
                         "The host has removed you from the room."
 
                     else
@@ -346,8 +346,20 @@ heard news model =
 
                             else
                                 model.place
+                        , remark =
+                            if model.place == Waiting then
+                                ""
+
+                            else
+                                model.remark
                       }
-                    , Cmd.batch [ command "send" (Protocol.devices (using model)), command "send" (Protocol.share model.isSharing) ]
+                    , Cmd.batch
+                        [ if model.place == Waiting then
+                            focus
+
+                          else
+                            Cmd.none
+                        , command "send" (Protocol.devices (using model)), command "send" (Protocol.share model.isSharing) ]
                     )
 
                 Knocks knocks ->
@@ -454,7 +466,7 @@ viewChoices kind name model =
         ( first :: second :: more, Outside _ ) ->
             div [ class "field" ]
                 [ label [ Attr.for ("pick-" ++ kind) ] [ text name ]
-                , select [ id ("pick-" ++ kind), onInput (Picked kind), disabled model.isAsking ]
+                , select [ id ("pick-" ++ kind), onInput (Picked kind), value (List.filter .isUsed (first :: second :: more) |> List.map .id |> List.head |> Maybe.withDefault "") ]
                     (List.map (\one -> option [ value one.id, Attr.selected one.isUsed ] [ text one.name ]) (first :: second :: more))
                 ]
 

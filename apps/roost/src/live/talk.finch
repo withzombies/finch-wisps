@@ -170,7 +170,7 @@ impl Page {
     func connect(_ offer: String) -> Bool {
         // Whoever waits at the door has nothing to connect to.
         if !self.room.isInside(self.ticket.id) { return false }
-        match self.hall.connect(offer, self.room, self.ticket.id) {
+        match self.hall.connect(offer, self.room, self.ticket) {
             case let .ok(answer) => { return self.news.push(.answer(sdp: answer)) }
             case .err(_) => {
                 _ = self.news.push(.refused(reason: "your browser could not be connected"))

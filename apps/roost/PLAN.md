@@ -112,7 +112,7 @@ Browsers send the loudness with each packet of sound, so the server does not hav
 - Only somebody whom the room has let in gets an answer to their offer, over the socket of their session. Media from an address without a valid connection is dropped before `str0m` sees it.
 - Muted by the host means that the room stops passing it on, not that a page is asked to be quiet. This also holds after a broken connection. The person may turn the microphone on again, as in other programs. Whoever disturbs on purpose has to be removed.
 - Whoever signs out, or whose session ends, is out of the call within five seconds.
-- Everything a page sends has a limit: pictures and sound per second (`allowance.finch`, twice what is agreed), chat, and requests for a whole picture. Otherwise one page could make everybody else send large pictures all the time.
+- Everything a page sends has a limit: pictures and sound per second (`allowance.finch`, twice what is agreed or more), chat, and requests for a whole picture. Otherwise one page could make everybody else send large pictures all the time.
 - Pictures only go to an address that has answered the server. With "ICE lite", which servers like this one often use, anybody in a call could send a check in the name of a victim, and the pictures went there. The addresses in an offer are ignored for the same reason: the server only answers whoever finds it.
 - What the program orders, such as to hang up, is never dropped. Somebody who filled the box of their own connection could stay after being removed.
 - `str0m` reads data from strangers. It is Rust, but its list of changes has several crashes from malformed packets, so we follow its versions. A crash in it would end the whole server. The wrapper therefore catches a panic and ends only that connection.
@@ -146,6 +146,9 @@ Each ends with something that works and is measured.
 - **Take the room first, then ask the database who may enter.** The other way round, a decision of the host can fall into the gap between the two.
 
 - **Memory stays level.** Ten calls of 20 people, one after the other: 134, 146, 152, 152, 153, 155, 155, 156 MB, then 185 and 186 after a call in which the machine stalled. The number of objects does not grow from call to call.
+
+- **After a change of network the server can go on sending to the old address** for 20 seconds, and the browser finds nothing wrong with that. The page therefore begins the connection anew when nothing has come for four seconds (`watch` in `call.js`). While it sends something itself, the server reports on that every second, so silence means trouble.
+- **A shared screen is sent at 1920x1080 at most.** While a 4K screen scrolls, Chrome sends several times the rate it was told.
 
 ## Risks
 

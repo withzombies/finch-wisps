@@ -115,11 +115,11 @@ impl Hall {
     pub func size(_ code: String) -> Int { self.rooms.find(code)?.size() ?? 0 }
 
     /// Connect somebody's sound and pictures. Returns the answer to the page's offer.
-    func connect(_ offer: String, _ room: Room, _ id: Int) -> Result<String, wisp_rtc.Refusal> {
+    func connect(_ offer: String, _ room: Room, _ ticket: Ticket) -> Result<String, wisp_rtc.Refusal> {
         let answer = self.calls.join(offer)?
         // Before the page has the answer, so that no news of the line comes too early.
-        _ = self.desk.seats.set(answer.line.id, Seat(room: room, id: id))
-        room.connect(id, answer.line)
+        _ = self.desk.seats.set(answer.line.id, Seat(room: room, id: ticket.id))
+        room.connect(ticket, answer.line)
         return .ok(answer.sdp)
     }
 }

@@ -12,10 +12,11 @@ struct Allowance: Equatable, Debug {
 let A_PIECE = 200
 
 impl Allowance {
-    /// Twice what is agreed for pictures of this size, or six times that of a voice.
+    /// Twice what is agreed for pictures of this size, or six times that of a voice. Four
+    /// times for the large size, since browsers go far above it while a screen scrolls.
     /// `kind` is "sound" or a size.
     static func full(of kind: String, at now: Int) -> Allowance {
-        let bits = match kind { case "sound" => 144_000 case "q" => SMALL case "h" => MIDDLE case _ => LARGE }
+        let bits = match kind { case "sound" => 144_000 case "q" => SMALL case "h" => MIDDLE case _ => LARGE * 2 }
         return Allowance(left: bits, at: now, aSecond: bits / 4)
     }
 

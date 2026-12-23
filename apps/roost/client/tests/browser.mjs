@@ -2,6 +2,7 @@
 // after build.sh and `finch build -p roost`. Add part of a scenario's name to run it alone.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createSocket } from "node:dgram";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { launch, launchFirefox, sleep } from "./chrome.mjs";
@@ -13,8 +14,8 @@ if (pictures) mkdirSync(pictures, { recursive: true });
 const isFirefox = process.env.BROWSER === "firefox";
 const outside = isFirefox && Object.values(networkInterfaces()).flat().find((one) => one.family === "IPv4" && !one.internal)?.address;
 let log = "";
-const serve = async (at, media, database) => {
-  const server = spawn("target/debug/roost", ["--at", at, "--media", `${outside || "127.0.0.1"}:${media}`, "--database", database], { stdio: ["ignore", "ignore", "pipe"] });
+const serve = async (at, media, database, ...more) => {
+  const server = spawn("target/debug/roost", ["--at", at, "--media", `${outside || "127.0.0.1"}:${media}`, "--database", database, ...more], { stdio: ["ignore", "ignore", "pipe"] });
   // Also if a scenario fails before it could stop its own.
   process.on("exit", () => server.kill("SIGKILL"));
   server.stderr.on("data", (d) => { log += d; });
@@ -35,6 +36,7 @@ const until = async (what, look, ms = 10000) => {
 };
 const same = (what, a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`); };
 
+class Unsupported extends Error {}
 let accounts = 0;
 
 class Page {
@@ -53,6 +55,8 @@ class Page {
   text(where = "body") { return this.run(`document.querySelector(${JSON.stringify(where)})?.innerText ?? ""`); }
   // Every tile: [name, whether a moving picture is in it, large].
   tiles() { return this.run(`(async () => { const all = [...document.querySelectorAll(".tile")]; const moves = await Promise.all(all.map((t) => { const video = t.querySelector("video"); if (!video) return false; return new Promise((done) => { video.requestVideoFrameCallback(() => done(true)); setTimeout(done, 300, false); }); })); return all.map((t, i) => [t.querySelector(".name").innerText.replace(/^muted:\\s*/, "").replace(/, speaking/, "").replace(/, shows a screen/, "").trim(), moves[i], !!t.closest(".large")]); })()`); }
+  // From the menu of a tile. The one of another tile may still be open for a moment.
+  async choose(who, what) { await this.press(`More about ${who}`); await until(`the menu of ${who}`, () => this.run(`document.querySelector('.menu.open button')?.getAttribute("aria-label") === ${JSON.stringify(`More about ${who}`)}`)); await this.press(what); }
   async enter() { await this.press("Join now"); }
   see(...names) { return this.watch(names).catch((error) => { error.pages = [this]; throw error; }); }
   watch(names) { return until(`${this.name} sees ${names}`, async () => { const seen = (await this.tiles()).filter(([, moves]) => moves).map(([n]) => n); return names.every((n) => seen.includes(n)); }); }
@@ -86,9 +90,11 @@ const scenarios = {
     await ada.enter(); await until("alone", async () => (await ada.text()).includes("Nobody else is here"));
     const bob = await Page.open(link, "Bob"); await bob.enter();
     await until("Bob waits", async () => (await bob.text()).includes("asked to let you in"));
+    // The first try fails, which must not look as if a host had removed him.
+    await bob.run("call.link.delay = 10, call.link.socket.close()"); await until("he waits again", async () => (await bob.run("call.link.socket.readyState")) === 1); await sleep(200); same("nothing untrue", (await bob.text()).includes("removed"), false);
     await until("Ada hears of him", async () => (await ada.text(".knocks")).includes(`Bob (${bob.account}) wants to come in`));
     if (pictures) await ada.run.picture(`${pictures}/knock.png`);
-    await ada.press("Let in Bob"); await ada.see("Bob"); await bob.see("Ada");
+    await ada.press("Let in Bob"); await ada.see("Bob"); await bob.see("Ada"); same("the keyboard goes along", await bob.run("document.activeElement.id"), "place");
     same("nobody waits", await ada.text(".knocks"), "");
     // The room remembers it.
     await bob.press("Leave the room"); await bob.press("Join again"); await bob.enter(); await bob.see("Ada");
@@ -106,11 +112,11 @@ const scenarios = {
     await until("the old knock is gone", async () => (await ada.text(".knocks")) === "");
     await eve.enter(); await ada.press("Let in Eve"); await eve.see("Ada");
     same("Eve has no power", await eve.run(`document.querySelectorAll(".menu").length`), 0);
-    await ada.press("More about Eve"); await ada.press("Mute");
+    await ada.choose("Eve", "Mute");
     await until("Eve is muted and knows", async () => (await eve.text(".notice")).includes("muted you") && await eve.run(`call.own.getAudioTracks()[0].enabled === false`));
     await until("Ada sees it", () => ada.run(`!!document.querySelector(".large .muted")`));
     await eve.press("Microphone"); await until("Eve speaks again", () => ada.run(`!document.querySelector(".large .muted")`));
-    await ada.press("More about Eve"); await ada.press("Remove");
+    await ada.choose("Eve", "Remove");
     await until("Eve is out", async () => (await eve.text()).includes("removed you")); await until("alone", async () => (await ada.text()).includes("Nobody else"));
     await eve.enter(); await until("Eve has to ask", async () => (await ada.text(".knocks")).includes("Eve"));
     return [ada, eve];
@@ -195,6 +201,37 @@ const scenarios = {
     await stop(second); rmSync(folder, { recursive: true });
     return [];
   },
+  "a page that moves to another network": async () => {
+    // Between the pages and the server stands what a router does: a port for each page,
+    // which is a new one after `move`.
+    const here = outside || "127.0.0.1", front = createSocket("udp4"), homes = new Map(); let own = await serve("127.0.0.1:8188", 7188, ":memory:", "--announce", `${here}:7187`);
+    const home = "http://127.0.0.1:8188/", move = () => { for (const back of homes.values()) back.close(); homes.clear(); };
+    front.on("message", (data, from) => {
+      const key = from.address + from.port;
+      if (!homes.has(key)) { const back = createSocket("udp4"); back.on("message", (reply) => front.send(reply, from.port, from.address)); homes.set(key, back); }
+      homes.get(key).send(data, 7188, here);
+    });
+    await new Promise((done) => front.bind(7187, here, done));
+    const ada = await Page.open(home, "Ada", { home }), link = await ada.openRoom("Train"); await ada.enter();
+    const bob = await Page.open(link, "Bob", { home }); await bob.enter(); await ada.see("Bob"); await bob.see("Ada");
+    move(); await sleep(1500); const began = Date.now(); await bob.see("Ada"); await ada.see("Bob");
+    await until("no complaint left", async () => (await bob.text(".notice")) === "" && (await ada.text(".notice")) === "");
+    // Alone nothing comes but reports. That is no reason to begin anew.
+    await bob.press("Leave the room"); const same0 = await ada.run("window.peer0 = call.link.peer, true"); await sleep(7000); same("still the same connection", await ada.run("call.link.peer === peer0"), same0);
+    for (const page of [ada, bob]) await page.run.close(); front.close(); move(); await stop(own);
+    return [];
+  },
+  "a picked microphone is the one that is used": async () => {
+    if (isFirefox) throw new Unsupported("has only one microphone");
+    const ada = await Page.open(site, "Ada"); await ada.openRoom("Studio");
+    const used = () => ada.run(`call.own.getAudioTracks()[0]?.getSettings().deviceId`), all = await until("a choice", () => ada.run(`(() => { const all = [...document.querySelectorAll("#pick-audio option")].map((o) => o.value); return all.length > 1 && all; })()`)), before = await used(), other = all.find((id) => id !== before);
+    const pick = (id) => ada.run(`(() => { const s = document.querySelector("#pick-audio"); s.focus(); const o = [...s.options].find((o) => o.value === ${JSON.stringify(other)}); o.value = ${JSON.stringify(id)}; s.value = o.value; s.dispatchEvent(new Event("input", { bubbles: true })); o.value = ${JSON.stringify(other)}; return true; })()`);
+    await pick(other); await until("the other one", async () => (await used()) === other); same("the list says so", await ada.run(`document.querySelector("#pick-audio").value`), other); same("the keyboard stays", await ada.run("document.activeElement.id"), "pick-audio");
+    // One that has been unplugged meanwhile.
+    await pick("gone"); await until("any microphone", async () => all.includes(await used()) && await ada.run("!call.wanted.audio"));
+    await until("the list is right", async () => (await ada.run(`document.querySelector("#pick-audio").value`)) === await used());
+    return [ada];
+  },
   "no camera stays on after going away": async () => {
     const ada = await Page.open(site, "Ada"), live = () => ada.run(`call.own.getTracks().length + (window.given ?? []).filter((t) => t.readyState === "live").length`);
     // The browser takes a second to ask, or the server a second to answer.
@@ -261,7 +298,7 @@ const scenarios = {
       if (pictures) await ada.run.picture(`${pictures}/menu-${width}.png`);
       await ada.press(small);
     }
-    await ada.press("More about Cleo"); await ada.press("Remove"); await until("Cleo is out", async () => (await cleo.text()).includes("removed you")); await cleo.enter();
+    await ada.choose("Cleo", "Remove"); await until("Cleo is out", async () => (await cleo.text()).includes("removed you")); await cleo.enter();
     await until("a word in the title", async () => (await ada.run("document.title")).startsWith("(1 waiting)")); same("said aloud", await ada.run(`[...document.querySelectorAll('[role="status"]')].some((e) => e.textContent.includes("Cleo wants to come in."))`), true);
     for (const [width, height] of [[1280, 720], [800, 600], [390, 780]]) {
       await ada.run.size(width, height); await sleep(200);
@@ -328,7 +365,7 @@ await Promise.all([1, 2, 3].map(async () => {
   for (let next; (next = waiting.shift()); ) {
     const [name, scenario] = next, began = Date.now();
     try { for (const page of await scenario()) await page.run.close(); console.log(`ok   ${name} (${((Date.now() - began) / 1000).toFixed(1)} s)`); }
-    catch (error) { failed++; console.log(`FAIL ${name}: ${error.message}`); if (process.env.TIMES) for (const page of error.pages ?? []) console.log("  ", page.name, await page.run(`JSON.stringify([document.body.innerText.slice(0, 120), call.link?.peer?.connectionState, document.querySelector(".notice")?.innerText, [...document.querySelectorAll(".tile")].map((t) => t.innerText + "/" + t.querySelector("roost-video")?.getAttribute("place") + "/" + t.querySelector("video")?.videoWidth), [...call.places[0].getTracks()].map((t) => t.muted)])`).catch((e) => e.message)); }
+    catch (error) { if (error instanceof Unsupported) { console.log(`skip ${name}: this browser ${error.message}`); continue; } failed++; console.log(`FAIL ${name}: ${error.message}`); if (process.env.TIMES) for (const page of error.pages ?? []) console.log("  ", page.name, await page.run(`JSON.stringify([document.body.innerText.slice(0, 120), call.link?.peer?.connectionState, document.querySelector(".notice")?.innerText, [...document.querySelectorAll(".tile")].map((t) => t.innerText + "/" + t.querySelector("roost-video")?.getAttribute("place") + "/" + t.querySelector("video")?.videoWidth), [...call.places[0].getTracks()].map((t) => t.muted)])`).catch((e) => e.message)); }
   }
 }));
 await Promise.all([browser.close(), blocked?.close()]);
