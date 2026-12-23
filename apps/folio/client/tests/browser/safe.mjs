@@ -51,8 +51,9 @@ export const aCrashLosesNothing = async (world) => {
   await start(world);
   const again = await world.open(ada.address);
   // A browser writes cookies to disk when it likes, so the crash may have
-  // signed her out. The edits wait until she is back.
-  if (await until("some page", () => again.run(`document.querySelector("#password") ? "login" : document.querySelector(".status") ? "editor" : ""`)) === "login") {
+  // signed her out. The edits wait until she is back. The editor can show for a
+  // moment before the server says so.
+  if (await until("some page", () => again.run(`document.querySelector("#password") ? "login" : document.querySelector(".status")?.textContent === "Connected" ? "editor" : ""`)) === "login") {
     await again.fill("#name", "ada");
     await again.fill("#password", "correct horse battery");
     await again.click("Sign in");
