@@ -70,8 +70,9 @@ label { font-weight: 550; }
 .login h1, .message h1 { font: 600 1.5rem/1.25 var(--serif); margin-bottom: 1.25rem; }
 .field { margin-bottom: 1rem; }
 .field input { width: 100%; margin-top: 0.25rem; }
-.field .hint { font-size: 0.8125rem; margin-top: 0.25rem; }
-.login .problem { margin-bottom: 1rem; }
+.field .hint, .field .problem { font-size: 0.8125rem; margin: 0.25rem 0 0; }
+.login form > .problem { margin-bottom: 1rem; }
+.field [aria-invalid="true"] { border-color: var(--bad); }
 .wide { width: 100%; }
 .switch { padding-left: 1.75rem; }
 .card p { margin-bottom: 1rem; }

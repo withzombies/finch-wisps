@@ -99,7 +99,7 @@ view model =
                 ( Just offer, _ ) ->
                     [ h1 [] [ text offer.title ]
                     , p [] [ text (offer.from ++ " invites you to " ++ verb offer.role ++ " this document.") ]
-                    , Field.trouble model.problem
+                    , Field.trouble [] model.problem
                     , answer model
                     ]
 

@@ -66,7 +66,7 @@ func strangersSeeNothing() {
         #expect(ada.post(f"/api/documents/{id}{path}", body).status == 200)
     }
     #expect(lin.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"editor"}}"#).status == 404)
-    #expect(ada.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"owner"}}"#).status == 400)
+    #expect(ada.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"owner"}}"#).status == 422)
     #expect(ada.put(f"/api/documents/{id}/sharing", #"{"name":"lin","role":{"case":"editor"}}"#).status == 200)
     #expect(lin.get(f"/api/documents/{id}/activity").status == 200)
     #expect(lin.put(f"/api/documents/{id}/sharing", #"{"name":"ada","role":null}"#).status == 403)

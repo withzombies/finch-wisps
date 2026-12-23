@@ -95,9 +95,9 @@ view model =
                         "Sign in"
                     )
                 ]
-            , Field.view { name = "name", label = "Name", hint = nameHint model.joining, kind = "text", complete = "username" } model.name NameTyped [ autofocus True ]
+            , Field.view { name = "name", label = "Name", hint = nameHint model.joining, kind = "text", complete = "username" } (Field.about "name" model.problem) model.name NameTyped [ autofocus True ]
             , if model.joining then
-                Field.view { name = "display", label = "Name to show others", hint = "Optional. For example, Ada Lovelace.", kind = "text", complete = "name" } model.display DisplayTyped [ required False ]
+                Field.view { name = "display", label = "Name to show others", hint = "Optional. For example, Ada Lovelace.", kind = "text", complete = "name" } (Field.about "display" model.problem) model.display DisplayTyped [ required False ]
 
               else
                 text ""
@@ -118,15 +118,16 @@ view model =
                     else
                         "current-password"
                 }
+                (Field.about "password" model.problem)
                 model.password
                 PasswordTyped
                 []
             , if model.joining then
-                Field.view { name = "email", label = "Email", hint = "Optional. It lets you choose a new password if you forget this one.", kind = "email", complete = "email" } model.email EmailTyped [ required False ]
+                Field.view { name = "email", label = "Email", hint = "Optional. It lets you choose a new password if you forget this one.", kind = "email", complete = "email" } (Field.about "email" model.problem) model.email EmailTyped [ required False ]
 
               else
                 text ""
-            , Field.trouble model.problem
+            , Field.trouble [ "name", "display", "password", "email" ] model.problem
             , Field.submit model.busy
                 (if model.joining then
                     "Create account"

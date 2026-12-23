@@ -55,7 +55,7 @@ view model =
                 form [ onSubmit Submitted ]
                     [ h1 [] [ text "Confirm your address" ]
                     , p [] [ text "This shows that the letter reached you." ]
-                    , Field.trouble model.problem
+                    , Field.trouble [] model.problem
                     , Field.submit model.busy "Confirm this address"
                     ]
         , p [ class "switch" ] [ a [ class "link", href Route.home ] [ text "Go to your documents" ] ]

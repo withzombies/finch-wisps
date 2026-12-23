@@ -4,9 +4,7 @@
 import crypto
 import folio.admission
 import folio.model
-import folio.storage
 import wisp
-import wisp_mail
 
 /// What these handlers share.
 pub struct Desk {
@@ -28,36 +26,6 @@ pub struct Account: Encode, Decode, Equatable, Debug {
     pub let former: [String] = []
 }
 
-struct Names: Decode {
-    let name: String
-    let display: String
-}
-
-struct NewPassword: Decode {
-    let current: String
-    let password: String
-}
-
-struct NewEmail: Decode {
-    /// Empty to remove the address.
-    let address: String
-    let password: String
-}
-
-struct Forgotten: Decode { let address: String }
-
-struct Reset: Decode {
-    let token: String
-    let password: String
-}
-
-struct Token: Decode { let token: String }
-
-struct Invite: Decode {
-    let address: String
-    let role: model.Role
-}
-
 /// Whose link it was, for the page that says it worked.
 struct Named: Encode, Decode {
     let name: String
@@ -69,14 +37,13 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
     return routes
         .get("/account", doors.signedIn { _, me in account(me) })
         .put("/account", doors.signedIn { req, me in
-            let form: Names = req.json()?
+            let (name, display) = req.read { f in (f.text("name", admission.accountName(orKeeping: .some(me.person.name))), f.text("display")) }?
             desk.limits.changes.use(me.person.id, now: model.now())?
-            return account(me.rename(name: form.name, display: form.display)?)
+            return account(me.rename(name: name, display: display)?)
         })
         .post("/account/password", doors.signedIn { req, me in
-            let form: NewPassword = req.json()?
-            if !storage.isStrong(form.password) { return .err(storage.AccountError.weakPassword.abort()) }
-            let seal = prove(me, form.current, req, desk.limits)?
+            let form = req.read(passwordChange)?
+            let seal = prove(me, form.current, "current", req, desk.limits)?
             // Everything else is signed out by this. Give this browser the session that counts.
             return signIn(me.person, me.changePassword(hashed: hashed(form.password)?, proven: seal)?, desk.secure)
         })
@@ -85,28 +52,25 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             signIn(me.person, me.signOutOthers(session: req.cookie(admission.sessionCookie) ?? "")?, desk.secure)
         })
         .post("/account/email", doors.signedIn { req, me in
-            let form: NewEmail = req.json()?
-            let address = form.address.trimmed()
-            if address.isEmpty {
-                me.removeEmail(proven: prove(me, form.password, req, desk.limits)?)?
+            let form = req.read(emailChange)?
+            // Before any mail, since an address can be used to reset a password.
+            let seal = prove(me, form.password, "password", req, desk.limits)?
+            if let address = form.address {
+                desk.limits.letter(req, "confirm", by: me.person, to: address)?
+                me.askToConfirm(address.address(), proven: seal)?
             } else {
-                let checked = mailable(address)?
-                // Before any mail, since an address can be used to reset a password.
-                let seal = prove(me, form.password, req, desk.limits)?
-                desk.limits.letter(req, "confirm", by: me.person, to: checked)?
-                me.askToConfirm(checked.address(), proven: seal)?
+                me.removeEmail(proven: seal)?
             }
             return account(me)
         })
         .post("/email/confirm") { req in
-            let form: Token = req.json()?
+            let token = req.read { f in f.text("token") }?
             desk.limits.links.use(req)?
-            let done = doors.confirm(form.token)?
+            let done = doors.confirm(token)?
             return wisp.json(Named(name: done.person.name, address: done.address))
         }
         .post("/password/forgot") { req in
-            let form: Forgotten = req.json()?
-            let address = mailable(form.address.trimmed())?
+            let address = req.read { f in address(f, "address") }?
             // Nothing from here on may depend on whether an account has it.
             desk.limits.letters.use(req)?
             desk.limits.lettersTo.use("reset " + address.key(), now: model.now())?
@@ -114,8 +78,7 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             return wisp.noContent()
         }
         .post("/password/reset") { req in
-            let form: Reset = req.json()?
-            if !storage.isStrong(form.password) { return .err(storage.AccountError.weakPassword.abort()) }
+            let form = req.read(passwordReset)?
             desk.limits.links.use(req)?
             // Hashing is slow, so look at the link first. It is checked again below.
             doors.checkReset(form.token)?
@@ -124,22 +87,20 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             return wisp.json(Named(name: person.name))
         }
         .post("/invitations/look") { req in
-            let form: Token = req.json()?
+            let token = req.read { f in f.text("token") }?
             desk.limits.links.use(req)?
-            return wisp.json(doors.offer(form.token)?)
+            return wisp.json(doors.offer(token)?)
         }
         .post("/invitations/accept", doors.signedIn { req, me in
-            let form: Token = req.json()?
+            let token = req.read { f in f.text("token") }?
             desk.limits.links.use(req)?
-            return wisp.json(me.accept(invitation: form.token)?)
+            return wisp.json(me.accept(invitation: token)?)
         })
         .get("/documents/{id}/invitations", doors.owner { _, doc in wisp.json(doc.invitations()?) })
         .post("/documents/{id}/invitations", doors.owner { req, doc in
-            let form: Invite = req.json()?
-            if form.role == .owner { return .err(wisp.Abort.badRequest("a document has one owner")) }
-            let address = mailable(form.address.trimmed())?
-            desk.limits.letter(req, "invite", by: doc.reading.person, to: address)?
-            if !(doc.invite(address.address(), as: form.role)?) {
+            let form = req.read(invitation)?
+            desk.limits.letter(req, "invite", by: doc.reading.person, to: form.address)?
+            if !(doc.invite(form.address.address(), as: form.role)?) {
                 return .err(wisp.Abort.conflict("too many invitations are open, withdraw one first"))
             }
             return wisp.json(doc.invitations()?)
@@ -160,8 +121,9 @@ func account(_ me: admission.Myself) -> wisp.Reply {
 }
 
 // The current password, before a change that could lock its owner out. Someone
-// may have found an open browser. Answers with the seal that went with it.
-func prove(_ me: admission.Myself, _ password: String, _ req: wisp.Request, _ limits: Limits) -> Result<String, wisp.Abort> {
+// may have found an open browser. Answers with the seal that went with it. `field`
+// is where the page asked for it.
+func prove(_ me: admission.Myself, _ password: String, _ field: String, _ req: wisp.Request, _ limits: Limits) -> Result<String, wisp.Abort> {
     limits.signIns.use(req)?
     // By account, since a name can be changed. Apart from signing in, which
     // strangers can try as well.
@@ -172,15 +134,11 @@ func prove(_ me: admission.Myself, _ password: String, _ req: wisp.Request, _ li
             return .ok(seal)
         }
         // Not a 401, which would tell the page that the session is over.
-        case .err(.wrongLogin) => { return .err(wisp.Abort.forbidden("that is not your current password")) }
+        case .err(.wrongLogin) => { return .err(wisp.Abort.field(field, "is not the right one", code: "password").copy(status: 403, reason: "that is not your current password")) }
         case let .err(e) => { return .err(e.abort()) }
     }
 }
 
 func hashed(_ password: String) -> Result<String, wisp.Abort> {
     crypto.hashPassword(password).mapError { _ in wisp.Abort.internal("cannot hash a password") }
-}
-
-func mailable(_ text: String) -> Result<wisp_mail.Address, wisp.Abort> {
-    wisp_mail.Address.new(text).mapError { _ in wisp.Abort.badRequest("that is not a mail address we can send to") }
 }

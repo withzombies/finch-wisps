@@ -4,28 +4,6 @@ import folio.admission
 import folio.model
 import folio.storage
 import wisp
-import wisp_mail
-
-struct SignUp: Decode {
-    let name: String
-    let display: String
-    let password: String
-    let email: String? = nil
-}
-
-struct SignIn: Decode {
-    let name: String
-    let password: String
-}
-
-struct NewDocument: Decode { let title: String }
-
-struct Share: Decode {
-    let name: String
-    let role: model.Role?
-}
-
-struct Link: Decode { let role: model.Role? }
 
 pub struct Created: Encode, Decode { pub let id: String }
 
@@ -39,23 +17,17 @@ pub func api(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
     let doors = desk.doors
     return routes
         .post("/signup") { req in
-            let form: SignUp = req.json()?
-            let typed = (form.email ?? "").trimmed()
-            let address: wisp_mail.Address? = if typed.isEmpty {
-                nil
-            } else {
-                .some(mailable(typed)?)
-            }
+            let form = req.read(newAccount)?
             desk.limits.signUps.use(req)?
             let me = doors.signUp(name: form.name, display: form.display, password: form.password)?
             // The account exists by now. Mail that cannot go out can be asked for again.
-            if let address, desk.limits.letter(req, "confirm", by: me.person, to: address).isOk {
+            if let address = form.email, desk.limits.letter(req, "confirm", by: me.person, to: address).isOk {
                 _ = me.askToConfirm(address.address(), proven: me.seal()?)
             }
             return signIn(me.person, me.startSession()?, desk.secure)
         }
         .post("/login") { req in
-            let form: SignIn = req.json()?
+            let form = req.read(login)?
             desk.limits.signIn(req, form.name)?
             let (person, session) = doors.signIn(name: form.name, password: form.password)?
             desk.limits.signedIn(req, form.name)
@@ -68,21 +40,18 @@ pub func api(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
         .get("/me", doors.signedIn { _, me in wisp.json(me.person) })
         .get("/documents", doors.signedIn { _, me in wisp.json(me.documents()?) })
         .post("/documents", doors.signedIn { req, me in
-            let form: NewDocument = req.json()?
-            let id = me.createDocument(title: form.title.trimmed().prefix(200))?
+            let title = req.read { f in f.text("title") }?
+            let id = me.createDocument(title: title.trimmed().prefix(200))?
             return wisp.created(Created(id: id), location: f"/d/{id}")
         })
         .get("/documents/{id}/sharing", doors.reader { _, doc in sharing(doc) })
         .put("/documents/{id}/sharing", doors.owner { req, doc in
-            let form: Share = req.json()?
-            if form.role == .some(.owner) { return .err(wisp.Abort.badRequest("a document has one owner")) }
+            let form = req.read(share)?
             doc.share(with: form.name, as: form.role)?
             return sharing(doc.reading)
         })
         .put("/documents/{id}/link", doors.owner { req, doc in
-            let form: Link = req.json()?
-            if form.role == .some(.owner) { return .err(wisp.Abort.badRequest("a link cannot make owners")) }
-            doc.setLink(form.role)?
+            doc.setLink(req.read(roleOrNone)?)?
             return sharing(doc.reading)
         })
         .group("/documents/{id}") { inner in historyApi(inner, doors) }

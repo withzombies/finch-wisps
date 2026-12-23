@@ -185,7 +185,7 @@ pub func isStrong(_ password: String) -> Bool { password.utf8.count >= 10 && pas
 pub func tokenHash(_ token: String) -> String { hash.sha256Hex(token.utf8.toArray()) }
 
 /// Names are lower case, so two accounts cannot differ only by capitals.
-func isAccountName(_ name: String) -> Bool {
+pub func isAccountName(_ name: String) -> Bool {
     let allowed = "abcdefghijklmnopqrstuvwxyz0123456789-_."
     if name.utf8.count < 2 || name.utf8.count > 32 { return false }
     for ch in name {

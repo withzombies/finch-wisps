@@ -12,10 +12,14 @@ export const signingInLeadsBack = async (world) => {
   const lin = await world.open(ada.address, profile);
   await at(lin, `/login?next=${encodeURIComponent(ada.address)}`);
   await lin.click("New here");
-  await lin.fill("#name", "lin");
+  // Every mistake at once, each with its field.
+  await lin.fill("#name", "lin clark");
   await lin.fill("#password", "short");
   await lin.click("Create account");
-  await lin.sees("At least 10 characters");
+  await lin.sees("Password must have at least 10 characters.");
+  await lin.sees("Name must be 2 to 32 lower-case letters");
+  assert.deepEqual(await lin.run(`[...document.querySelectorAll("[aria-invalid=true]")].map((each) => each.id)`), ["name", "password"]);
+  await lin.fill("#name", "lin");
   await lin.fill("#password", "correct horse battery");
   await lin.click("Create account");
   await at(lin, ada.address);

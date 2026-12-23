@@ -1,4 +1,4 @@
-module Api exposing (Event, Listing, Member, Problem, Reply, Sharing, activity, compare, createDocument, documents, get, isSignedOut, me, moments, send, setLink, share, sharing, signIn, signOut, signUp, steps)
+module Api exposing (Event, Listing, Member, Problem, Reply, Sharing, activity, compare, createDocument, documents, get, isSignedOut, me, moments, refusal, send, setLink, share, sharing, signIn, signOut, signUp, steps)
 
 {-| Requests to the server for everything but live editing, as in src/web/api.finch.
 -}
@@ -13,9 +13,11 @@ import Past exposing (Comparison, Moment)
 
 
 {-| `status` is 0 when the server could not be reached. `reason` is fit to show.
+If some fields of a form are to blame, `fields` has their names with what is
+wrong, such as "is required".
 -}
 type alias Problem =
-    { status : Int, reason : String }
+    { status : Int, reason : String, fields : List ( String, String ) }
 
 
 type alias Listing =
@@ -215,19 +217,36 @@ answer decoder response =
                  else
                     body
                 )
-                |> Result.mapError (\_ -> { status = 500, reason = "The server sent something this page cannot read. Reload to get the latest version." })
+                |> Result.mapError (\_ -> { status = 500, reason = "The server sent something this page cannot read. Reload to get the latest version.", fields = [] })
 
         Http.BadStatus_ meta body ->
-            Err
-                { status = meta.statusCode
-                , reason =
-                    Decode.decodeString (Decode.at [ "error", "reason" ] Decode.string) body
-                        |> Result.withDefault "Something went wrong. Try again."
-                        |> sentence
-                }
+            Err (refusal meta.statusCode body)
 
         _ ->
-            Err { status = 0, reason = "Cannot reach the server. Check your connection and try again." }
+            Err { status = 0, reason = "Cannot reach the server. Check your connection and try again.", fields = [] }
+
+
+{-| What an answer with an error says. A 422 has no reason of its own that is worth
+showing, so a page without the fields it names shows them all in one.
+-}
+refusal : Int -> String -> Problem
+refusal status body =
+    let
+        read path decoder default =
+            Decode.decodeString (Decode.at [ "error", path ] decoder) body |> Result.withDefault default
+
+        fields =
+            read "fields" (Decode.list (Decode.map2 Tuple.pair (Decode.field "field" Decode.string) (Decode.field "message" Decode.string))) []
+    in
+    { status = status
+    , fields = fields
+    , reason =
+        if status == 422 && not (List.isEmpty fields) then
+            String.join " " (List.map (\( name, message ) -> sentence (name ++ " " ++ message)) fields)
+
+        else
+            sentence (read "reason" Decode.string "Something went wrong. Try again.")
+    }
 
 
 sentence : String -> String

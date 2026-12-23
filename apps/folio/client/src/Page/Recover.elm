@@ -82,10 +82,11 @@ view model =
                     [ h1 [] [ text "Forgot your password?" ]
                     , Field.view
                         { name = "address", label = "Email address", hint = "The one you confirmed for your account.", kind = "email", complete = "email" }
+                        (Field.about "address" model.problem)
                         model.typed
                         Typed
                         [ autofocus True ]
-                    , Field.trouble model.problem
+                    , Field.trouble [ "address" ] model.problem
                     , Field.submit model.busy "Send me a link"
                     ]
 
@@ -100,10 +101,11 @@ view model =
                     [ h1 [] [ text "Choose a new password" ]
                     , Field.view
                         { name = "password", label = "New password", hint = "At least 10 characters. You will be signed out everywhere.", kind = "password", complete = "new-password" }
+                        (Field.about "password" model.problem)
                         model.typed
                         Typed
                         [ autofocus True ]
-                    , Field.trouble model.problem
+                    , Field.trouble [ "password" ] model.problem
                     , Field.submit model.busy "Change password"
                     ]
 

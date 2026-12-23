@@ -1,0 +1,31 @@
+// What a new name and a new password have to be, and what to say if they are not.
+// `Store` refuses them as well. These are for telling somebody about every field
+// of a form at once.
+
+import folio.storage
+import wisp
+import wisp_input
+
+/// A name to sign in with. `current` is the one that somebody has already, which
+/// they may keep even if nobody could choose it today. See `Store.rename`.
+pub func accountName(orKeeping current: String? = nil) -> wisp_input.Rule<String> {
+    { text in if storage.isAccountName(text) || current == .some(text) { .ok(text) } else { .err(badName()) } }
+}
+
+/// As it was typed, since spaces count.
+pub func newPassword() -> wisp_input.Rule<String> {
+    { text in
+        if storage.isStrong(text) { return .ok(text) }
+        return .err(if text.utf8.count > 10 {
+            wisp_input.Problem.of("length", "is too long")
+        } else {
+            weakPassword()
+        })
+    }
+}
+
+func badName() -> wisp_input.Problem { wisp_input.Problem.of("name", "must be 2 to 32 lower-case letters, digits, dots or dashes") }
+
+func weakPassword() -> wisp_input.Problem { wisp_input.Problem.of("password", "must have at least 10 characters") }
+
+func about(_ field: String, _ problem: wisp_input.Problem) -> wisp.Abort { wisp.Abort.field(field, problem.message, code: problem.code) }

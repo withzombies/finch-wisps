@@ -1,0 +1,103 @@
+// What people fill in, read with every mistake at once, so that the page can show
+// each beside its field. What only programs send, such as edits and versions, is
+// read with `req.json` where it is used.
+//
+// These functions run for wrong input too, so they may only build the value.
+
+import folio.admission
+import folio.model
+import wisp_input
+import wisp_mail
+
+struct SignUp {
+    let name: String
+    let display: String
+    let password: String
+    let email: wisp_mail.Address?
+}
+
+func newAccount(_ f: wisp_input.Fields) -> SignUp {
+    SignUp(
+        name: f.text("name", admission.accountName()),
+        display: f.text("display"),
+        password: f.text("password", admission.newPassword()),
+        email: f.optional("email") { addressOrNone(f, "email") } ?? nil
+    )
+}
+
+// Whatever is wrong with these is a wrong login, and nobody is told more.
+struct SignIn {
+    let name: String
+    let password: String
+}
+
+func login(_ f: wisp_input.Fields) -> SignIn { SignIn(name: f.text("name"), password: f.text("password")) }
+
+struct NewPassword {
+    let current: String
+    let password: String
+}
+
+func passwordChange(_ f: wisp_input.Fields) -> NewPassword {
+    NewPassword(current: f.text("current"), password: f.text("password", admission.newPassword()))
+}
+
+struct NewEmail {
+    /// Nil to remove the address.
+    let address: wisp_mail.Address?
+    let password: String
+}
+
+func emailChange(_ f: wisp_input.Fields) -> NewEmail { NewEmail(address: addressOrNone(f, "address"), password: f.text("password")) }
+
+struct Reset {
+    let token: String
+    let password: String
+}
+
+func passwordReset(_ f: wisp_input.Fields) -> Reset { Reset(token: f.text("token"), password: f.text("password", admission.newPassword())) }
+
+struct Invite {
+    let address: wisp_mail.Address
+    let role: model.Role
+}
+
+func invitation(_ f: wisp_input.Fields) -> Invite { Invite(address: address(f, "address"), role: role(f)) }
+
+struct Share {
+    let name: String
+    /// Nil to end what they may do.
+    let role: model.Role?
+}
+
+func share(_ f: wisp_input.Fields) -> Share { Share(name: f.text("name"), role: roleOrNone(f)) }
+
+// A document has one owner, so that is nothing to give away.
+func role(_ f: wisp_input.Fields) -> model.Role {
+    f.object("role") { inner in
+        inner.value("case", standIn: model.Role.viewer, orSay: wisp_input.Problem.of("choice", "must be viewer, commenter or editor")) { text in
+            if text == "owner" {
+                nil
+            } else {
+                model.Role.named(text)
+            }
+        }
+    }
+}
+
+func roleOrNone(_ f: wisp_input.Fields) -> model.Role? { f.optional("role") { role(f) } }
+
+func address(_ f: wisp_input.Fields, _ name: String) -> wisp_mail.Address {
+    f.value(name, standIn: wisp_mail.Address.new("nobody@example.com").ok()!, orSay: unmailable()) { text in wisp_mail.Address.new(text.trimmed()).ok() }
+}
+
+// An empty field is no address.
+func addressOrNone(_ f: wisp_input.Fields, _ name: String) -> wisp_mail.Address? {
+    let none: wisp_mail.Address? = nil
+    return f.value(name, standIn: none, orSay: unmailable()) { text in
+        if text.trimmed().isEmpty { return .some(none) }
+        return wisp_mail.Address.new(text.trimmed()).ok().map { address in .some(address) }
+    }
+}
+
+func unmailable() -> wisp_input.Problem { wisp_input.Problem.of("email", "must be a mail address we can send to") }

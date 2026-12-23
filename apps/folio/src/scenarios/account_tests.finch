@@ -92,7 +92,7 @@ func anAddressCountsOnceItIsConfirmed() {
             ada.post("/api/account/email", form(["address": address, "password": password]))
         }
         #expect(change("ada@example.com", "wrong horse").status == 403)
-        #expect(change("ada@example.com\nBcc: x@example.com", "correct horse").status == 400)
+        #expect(change("ada@example.com\nBcc: x@example.com", "correct horse").status == 422)
         #expect(body(change("Ada@example.com", "correct horse")).contains(#""email":null,"pending":"Ada@example.com""#))
         let letter = site.letter(to: "Ada@example.com", count: 1)
         #expect(letter.contains("https://folio.example.com/confirm#"))
@@ -146,7 +146,7 @@ func aResetEndsEverySession() {
         let reset = { (token: String, password: String) in
             stranger.post("/api/password/reset", form(["token": token, "password": password]))
         }
-        #expect(reset(tokenIn(first), "short").status == 400)
+        #expect(reset(tokenIn(first), "short").status == 422)
         #expect(ada.get("/api/me").status == 200)
         #expect(reset(tokenIn(first), "a new password").status == 200)
         #expect(ada.get("/api/me").status == 401)
@@ -167,7 +167,7 @@ func onePersonCanChangeTheirAccount() {
         let phone = Browser(kernel: site.kernel, cookie: site.stranger().post("/api/login", form(["name": "ada", "password": "correct horse"])).headers.get("Set-Cookie") ?? "")
         #expect(phone.get("/api/me").status == 200)
         #expect(ada.put("/api/account", form(["name": "lin", "display": ""])).status == 409)
-        #expect(ada.put("/api/account", form(["name": "Not ok", "display": ""])).status == 400)
+        #expect(ada.put("/api/account", form(["name": "Not ok", "display": ""])).status == 422)
         #expect(body(ada.put("/api/account", form(["name": "ada.l", "display": "Ada\nL"]))).contains(#""name":"ada.l","display":"Ada L""#))
         #expect(body(phone.get("/api/me")).contains("Ada L"))
 
@@ -219,5 +219,27 @@ func lettersAndLinksAreLimited() {
         #expect(person.post("/api/account/email", form(["address": "z@example.com", "password": "correct horse"])).status == 429)
         let huge = form(["address": "x".repeating(20_000) + "@example.com"])
         #expect(stranger.post("/api/password/forgot", huge).status == 413)
+    }
+}
+
+// Each beside its field, and all of them at once.
+@Test
+func aFormHearsOfEveryMistake() {
+    Site.open { site in
+        let ada = visitor(site.kernel, "ada")
+        let blamed = { (reply: http.Response) in body(reply).split(separator: "\"field\":\"").dropFirst(1).map { rest in rest.split(separator: "\"").first ?? "" }.join(" ") }
+        let joined = site.stranger()
+            .post("/api/signup", form(["name": "Not ok", "display": "", "password": "short", "email": "nowhere"]))
+        #expect(joined.status == 422 && blamed(joined) == "name password email")
+        #expect(site.stranger().post("/api/signup", form(["name": "bob", "display": "", "password": "correct horse", "email": ""])).status == 200)
+        let taken = site.stranger()
+            .post("/api/signup", form(["name": "ada", "display": "", "password": "correct horse"]))
+        #expect(taken.status == 409 && blamed(taken) == "name")
+        let guessed = ada.post("/api/account/password", form(["current": "wrong horse", "password": "a new password"]))
+        #expect(guessed.status == 403 && blamed(guessed) == "current")
+        // A wrong login says no more than that.
+        let refused = site.stranger()
+            .post("/api/login", form(["name": "Not ok", "password": "short"]))
+        #expect(refused.status == 401 && blamed(refused).isEmpty)
     }
 }

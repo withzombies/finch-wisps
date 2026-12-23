@@ -24,8 +24,8 @@ func whoeverAcceptsGetsTheRole() {
         let place = f"/api/documents/{id}/invitations"
         let lin = visitor(site.kernel, "lin")
         #expect(lin.post(place, inviteForm("x@example.com", "editor")).status == 404)
-        #expect(ada.post(place, inviteForm("lin@example.com", "owner")).status == 400)
-        #expect(ada.post(place, inviteForm("not an address", "editor")).status == 400)
+        #expect(ada.post(place, inviteForm("lin@example.com", "owner")).status == 422)
+        #expect(ada.post(place, inviteForm("not an address", "editor")).status == 422)
         #expect(ada.post(place, inviteForm("lin@example.com", "commenter")).status == 200)
         let letter = site.letter(to: "lin@example.com", count: 1)
         #expect(letter.contains("“Plans for spring”") && letter.contains("https://folio.example.com/invite#"))

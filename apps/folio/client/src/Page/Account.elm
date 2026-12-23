@@ -190,8 +190,8 @@ view model =
 names : Model -> Html Msg
 names model =
     card Names "Name" model <|
-        [ Field.view { name = "name", label = "Name", hint = "You sign in with this, and others use it to share with you.", kind = "text", complete = "username" } model.name NameTyped []
-        , Field.view (Field.plain "display" "Name to show others" "text" "name") model.display DisplayTyped [ required False ]
+        [ Field.view { name = "name", label = "Name", hint = "You sign in with this, and others use it to share with you.", kind = "text", complete = "username" } (wrong Names "name" model) model.name NameTyped []
+        , Field.view (Field.plain "display" "Name to show others" "text" "name") (wrong Names "display" model) model.display DisplayTyped [ required False ]
         , save_ model "Save names"
         ]
 
@@ -223,8 +223,8 @@ email account model =
 
           else
             p [ class "hint" ] [ text ("For a week after a change, " ++ String.join " and " account.former ++ " can still be used to choose a new password.") ]
-        , Field.view (Field.plain "address" "New address" "email" "email") model.address AddressTyped []
-        , Field.view (Field.plain "address-password" "Current password" "password" "current-password") model.addressPassword AddressPasswordTyped []
+        , Field.view (Field.plain "address" "New address" "email" "email") (wrong Email "address" model) model.address AddressTyped []
+        , Field.view (Field.plain "address-password" "Current password" "password" "current-password") (wrong Email "password" model) model.addressPassword AddressPasswordTyped []
         , div [ class "row" ]
             [ save_ model "Send a link to confirm"
             , if account.email /= Nothing || account.pending /= Nothing then
@@ -239,8 +239,8 @@ email account model =
 password : Model -> Html Msg
 password model =
     card Password "Password" model <|
-        [ Field.view (Field.plain "current" "Current password" "password" "current-password") model.current CurrentTyped []
-        , Field.view { name = "password", label = "New password", hint = "At least 10 characters. This signs out your other browsers.", kind = "password", complete = "new-password" } model.password PasswordTyped []
+        [ Field.view (Field.plain "current" "Current password" "password" "current-password") (wrong Password "current" model) model.current CurrentTyped []
+        , Field.view { name = "password", label = "New password", hint = "At least 10 characters. This signs out your other browsers.", kind = "password", complete = "new-password" } (wrong Password "password" model) model.password PasswordTyped []
         , save_ model "Change password"
         ]
 
@@ -259,6 +259,38 @@ card part title model content =
         [ h2 [] [ text title ], form [ onSubmit (Save part) ] content, outcome part model ]
 
 
+{-| What the server calls the fields of a form.
+-}
+fieldsOf : Part -> List String
+fieldsOf part =
+    case part of
+        Names ->
+            [ "name", "display" ]
+
+        Email ->
+            [ "address", "password" ]
+
+        Password ->
+            [ "current", "password" ]
+
+        _ ->
+            []
+
+
+wrong : Part -> String -> Model -> Maybe String
+wrong part name model =
+    case model.said of
+        Just ( about, Err problem ) ->
+            if about == part then
+                Field.about name (Just problem)
+
+            else
+                Nothing
+
+        _ ->
+            Nothing
+
+
 save_ : Model -> String -> Html Msg
 save_ model label =
     button [ type_ "submit", class "primary", disabled model.busy ] [ text label ]
@@ -269,7 +301,7 @@ outcome part model =
     case model.said of
         Just ( about, Err problem ) ->
             if about == part then
-                Field.trouble (Just problem)
+                Field.trouble (fieldsOf part) (Just problem)
 
             else
                 text ""
