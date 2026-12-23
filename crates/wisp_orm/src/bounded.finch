@@ -1,12 +1,20 @@
-// A query that says how many rows it may answer with.
+// How many rows a query answers with, and which columns of them.
 
 import sql
+
+/// The rows of a query, read into a struct with fewer fields than the model.
+/// Made by `Query.only`.
+pub struct Only<M: Model, Row: Decode>: Equatable, Debug {
+    let query: Query<M>
+    /// Whether `Row` is another type than `M`, which may list its columns itself.
+    let isNarrow: Bool = true
+}
 
 /// Made by `limit` or `atMost`, and ready to be fetched. Narrow the query down
 /// and sort it before. Nothing that a limit would confuse can be done with it:
 /// counting, changing, or using it inside another query.
-pub struct Bounded<M: Model>: Equatable, Debug {
-    let query: Query<M>
+pub struct Bounded<M: Model, Row: Decode>: Equatable, Debug {
+    let source: Only<M, Row>
     let count: Int
     let offset: Int = 0
     /// Whether more than `count` rows are an error.
@@ -14,23 +22,67 @@ pub struct Bounded<M: Model>: Equatable, Debug {
 }
 
 impl<M: Model> Query<M> {
+    /// Reads only the columns that `Row` has fields for, as in
+    /// `Bird.query().only<BirdLine>().limit(50).fetch(db)`. A field that is no
+    /// column of the model is an error, and nothing is sent.
+    pub func only<Row: Decode>() -> Only<M, Row> { Only(query: self) }
+
     /// The first `count` rows. Others are left out without a word.
-    pub func limit(_ count: Int) -> Bounded<M> { Bounded(query: self, count: count.max(0), isStrict: false) }
+    pub func limit(_ count: Int) -> Bounded<M, M> { self.whole().limit(count) }
 
     /// Every row, or an error if there are more than `count`. Use it when leaving
     /// some out would be a mistake.
-    pub func atMost(_ count: Int) -> Bounded<M> {
-        // Few enough to add one.
-        Bounded(query: self, count: count.max(0).min(1_000_000_000_000), isStrict: true)
+    pub func atMost(_ count: Int) -> Bounded<M, M> { self.whole().atMost(count) }
+
+    func whole() -> Only<M, M> { Only(query: self, isNarrow: false) }
+
+    // Only with these columns of the model.
+    func select(_ dialect: sql.SqlDialect, _ names: [String]) -> Result<Statement, sql.SqlError> {
+        let columns = M.columns()?
+        for name in names { known(name, self.plan.table, columns)? }
+        let statement = Statement.over(dialect)
+            .add("SELECT ")
+            .names(names)
+            .add(" FROM ")
+            .name(self.plan.table)
+        self.plan.writeFilters(to: statement, columns)?
+        self.plan.writeOrder(to: statement, columns)?
+        return .ok(statement)
     }
 }
 
-impl<M: Model> Bounded<M> {
-    /// Leave out the first `count` rows. The database still reads them, so use
-    /// `after` or `each` to go through a long table.
-    pub func skipping(_ count: Int) -> Bounded<M> { self.copy(offset: count.max(0)) }
+impl<M: Model, Row: Decode> Only<M, Row> {
+    /// Like the methods of `Query` with these names.
+    pub func limit(_ count: Int) -> Bounded<M, Row> { Bounded(source: self, count: count.max(0), isStrict: false) }
 
-    pub func fetch<DB: sql.SqlExecutor>(_ db: DB) -> Result<[M], sql.SqlError> {
+    pub func atMost(_ count: Int) -> Bounded<M, Row> {
+        // Few enough to add one.
+        Bounded(source: self, count: count.max(0).min(1_000_000_000_000), isStrict: true)
+    }
+
+    pub func fetchAll<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Row], sql.SqlError> {
+        readAll((self.select(db.dialect())?).query(db)?)
+    }
+
+    func columns() -> Result<[String], sql.SqlError> {
+        if !self.isNarrow { return M.columns() }
+        let names = FieldNames.of<Row>()
+        if let stuck = names.stuck { return .err(.decode(f"give the field {stuck} a default, because nothing can stand in for it")) }
+        if names.columns.isEmpty { return .err(.decode("only a struct can be a row")) }
+        return .ok(names.columns)
+    }
+
+    func select(_ dialect: sql.SqlDialect) -> Result<Statement, sql.SqlError> {
+        self.query.select(dialect, self.columns()?)
+    }
+}
+
+impl<M: Model, Row: Decode> Bounded<M, Row> {
+    /// Leave out the first `count` rows. The database still reads them, so use
+    /// `part` or `each` to go through a long table.
+    pub func skipping(_ count: Int) -> Bounded<M, Row> { self.copy(offset: count.max(0)) }
+
+    pub func fetch<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Row], sql.SqlError> {
         let result = (self.select(db.dialect())?).query(db)?
         if self.isStrict && result.rows.count > self.count {
             return .err(.syntax(f"atMost({self.count}) found more rows of {M.table()} than that"))
@@ -44,7 +96,7 @@ impl<M: Model> Bounded<M> {
     }
 
     func select(_ dialect: sql.SqlDialect) -> Result<Statement, sql.SqlError> {
-        let statement = self.query.select(dialect)?
+        let statement = self.source.select(dialect)?
         // One more shows whether there are too many.
         statement.add(f" LIMIT {if self.isStrict { self.count + 1 } else { self.count }}")
         if self.offset > 0 { statement.add(f" OFFSET {self.offset}") }

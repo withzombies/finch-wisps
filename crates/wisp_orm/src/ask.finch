@@ -28,12 +28,26 @@ impl Change {
     pub static func add<V: sql.ToSqlValue>(_ column: String, _ amount: V) -> Change { .by(column, amount.toSqlValue()) }
 }
 
+impl<M: Model, Row: Encode & Decode> Only<M, Row> {
+    /// Like `Query.page`.
+    pub func page<DB: sql.SqlExecutor>(_ db: DB, number: Int, size: Int = 20) -> Result<Page<Row>, sql.SqlError> {
+        let size = size.max(1).min(1000)
+        // Far enough for any table, and too little to overflow.
+        let number = number.max(1).min(1_000_000_000)
+        let items = self.copy(query: self.query.settled())
+            .limit(size)
+            .skipping((number - 1) * size)
+            .fetch(db)?
+        return .ok(Page(items: items, number: number, size: size, total: self.query.count(db)?))
+    }
+}
+
 impl<M: Model> Query<M> {
     /// Every row, however many there are, all in memory at once. That is right for
     /// a table that stays small. For others there are `limit` and `atMost`, or
     /// `each` to go through all of them.
     pub func fetchAll<DB: sql.SqlExecutor>(_ db: DB) -> Result<[M], sql.SqlError> {
-        readAll((self.select(db.dialect())?).query(db)?)
+        self.whole().fetchAll(db)
     }
 
     /// The first row in the query's order, or the one with the lowest key.
@@ -72,14 +86,7 @@ impl<M: Model> Query<M> {
     /// One page of rows. It counts them all, which takes a while for a very long
     /// table. `after` does not.
     pub func page<DB: sql.SqlExecutor>(_ db: DB, number: Int, size: Int = 20) -> Result<Page<M>, sql.SqlError> {
-        let size = size.max(1).min(1000)
-        // Far enough for any table, and too little to overflow.
-        let number = number.max(1).min(1_000_000_000)
-        let items = self.settled()
-            .limit(size)
-            .skipping((number - 1) * size)
-            .fetch(db)?
-        return .ok(Page(items: items, number: number, size: size, total: self.count(db)?))
+        self.whole().page(db, number: number, size: size)
     }
 
     /// The next rows by key. Unlike pages, they stay right while rows are added

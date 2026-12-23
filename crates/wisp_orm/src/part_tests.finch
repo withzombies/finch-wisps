@@ -96,3 +96,26 @@ func aPartIsJson() {
         return .ok(())
     }
 }
+
+// The cursor needs the weight, and what the client gets does not have it.
+@Test
+func partsWithFewerColumns() {
+    aviary { db in
+        _ = insertAll(db, crowded(30))?
+        let byWeight = Bird.query()
+            .sorted(by: "weight")
+            .sorted(by: "is_wild")
+        var found: [Name] = []
+        var next: Cursor<Bird>? = nil
+        while true {
+            let part = byWeight.only<Name>().part(db, after: next, size: 4)?
+            found = found.appending(contentsOf: part.items)
+            next = part.next
+            if next.isNone { break }
+        }
+        #expect(found == (byWeight.sorted(by: "id").fetchAll(db)?).map { bird in Name(commonName: bird.commonName) })
+        return .ok(())
+    }
+}
+
+struct Name: Encode, Decode, Equatable, Debug { let commonName: String }

@@ -181,6 +181,8 @@ func related<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     return .ok(())
 }
 
+struct Light: Encode, Decode { let commonName: String }
+
 // Whether going through `query` in parts finds what one fetch does.
 func walks<M: wisp_orm.Model & Equatable, DB: sql.SqlExecutor>(_ db: DB, _ query: wisp_orm.Query<M>, _ size: Int) -> Result<Bool, sql.SqlError> {
     var found: [M] = []
@@ -215,6 +217,13 @@ func parts<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
             }
         }
     }
+    let light = ours.sorted(by: "weight")
+        .only<Light>()
+        .part(db, after: nil, size: 3)?
+    let rest = ours.sorted(by: "weight")
+        .only<Light>()
+        .part(db, after: light.next, size: 9)?
+    #expect(light.items.count == 3 && rest.items.count == 4 && rest.next.isNone)
     // The nests go with their bird.
     return ours.delete(db).map { count in #expect(count == 7) }
 }

@@ -100,17 +100,7 @@ impl<M: Model> Query<M> {
         self.select(dialect).map { statement in statement.text() }
     }
 
-    func select(_ dialect: sql.SqlDialect) -> Result<Statement, sql.SqlError> {
-        let columns = M.columns()?
-        let statement = Statement.over(dialect)
-            .add("SELECT ")
-            .names(columns)
-            .add(" FROM ")
-            .name(self.plan.table)
-        self.plan.writeFilters(to: statement, columns)?
-        self.plan.writeOrder(to: statement, columns)?
-        return .ok(statement)
-    }
+    func select(_ dialect: sql.SqlDialect) -> Result<Statement, sql.SqlError> { self.whole().select(dialect) }
 
     // Rows that are equal in every other way still have an order, or a row
     // could be on two pages and another on none.

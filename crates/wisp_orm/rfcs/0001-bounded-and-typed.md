@@ -2,7 +2,7 @@
 
 - Package: `wisp_orm`
 - Date: 2026-12-22
-- Status: steps 1 to 3 are built, and most of step 4. See the plan at the end
+- Status: steps 1 to 4 are built. See the plan at the end
 
 ## Summary
 
@@ -152,8 +152,8 @@ func list<DB: sql.SqlExecutor>(_ db: DB, _ me: Int) -> wisp.Reply {
     let lines = Bird.query()
         .filter(Bird.ownerId().equals(me))
         .sorted(by: Bird.commonName().ascending())
-        .limit(50)
         .only<BirdLine>()
+        .limit(50)
         .fetch(db).orAbort()?
     return wisp.json(lines)
 }
@@ -219,8 +219,8 @@ _ = Account.query().filter(Account.id().equals(ada.id)).update(db, [Account.pass
 
 // The one place that reads it
 struct Login: Decode { let id: Int; let passwordHash: mem.Secret<String> }
-let login = Account.query().filter(Account.name().equals(name)).limit(1)
-    .only<Login>(revealing: Account.passwordHash()).fetch(db)?
+let login = Account.query().filter(Account.name().equals(name))
+    .only<Login>(revealing: Account.passwordHash()).limit(1).fetch(db)?
 ```
 
 `Account` can now be the reply as it is: the hash is not in it. `save` leaves the column alone. A search for `revealing` and `expose` finds every place that reads it.
@@ -301,18 +301,22 @@ pub trait Named {
 ### Bounded queries
 
 ```finch,ignore
+pub struct Only<M: Model, Row: Decode>: Equatable, Debug { ... }
 pub struct Bounded<M: Model, Row: Decode>: Equatable, Debug { ... }
 
 impl<M: Model> Query<M> {
+    pub func only<Row: Decode>() -> Only<M, Row>
     pub func limit(_ count: Int) -> Bounded<M, M>
     pub func atMost(_ count: Int) -> Bounded<M, M>
 }
+// `Only` has limit, atMost, fetchAll, page and part as well, for `Row`.
 impl<M: Model, Row: Decode> Bounded<M, Row> {
     pub func skipping(_ count: Int) -> Bounded<M, Row>
-    pub func only<Other: Decode>() -> Bounded<M, Other>
     pub func fetch<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Row], sql.SqlError>
 }
 ```
+
+`only` comes before the limit. An earlier version of this proposal had it after, where `page`, `part` and `fetchAll` could not use it.
 
 `atMost(n)` sends `LIMIT n + 1` and answers with an error if it gets that many. It is a `.syntax` that names the table and the number, since the text of `.unexpectedRowCount` is "expected exactly one row". It never holds more than `n + 1` rows.
 
@@ -323,20 +327,20 @@ impl<M: Model, Row: Decode> Bounded<M, Row> {
 ### Going through many rows
 
 - `each(db, size:)` goes by key, `size` at a time, on a `Query` that has no order. An order is an error, since it would be ignored.
-- `part(db, after:, size:)` on a `Query` gives a `Part<M>` with `items` and `next: Cursor<M>?`. It is the way to go on in any order. See below.
+- `part(db, after:, size:)` on a `Query` gives a `Part<M, M>` with `items` and `next: Cursor<M>?`. It is the way to go on in any order. See below.
 - `page(db, number:, size:)` stays, since people want page numbers. It is an error if it would skip more than 10,000 rows, and so is `skipping`. The error names `part`. Elasticsearch draws its line at the same number.
 
 ### Cursors
 
 ```finch,ignore
 pub struct Cursor<M: Model>: Equatable, Debug { let token: String }   // text(), and a text in JSON
-pub struct Part<M: Model>: Encode { pub let items: [M]; pub let next: Cursor<M>? }
+pub struct Part<M: Model, Row: Encode>: Encode { pub let items: [Row]; pub let next: Cursor<M>? }
 ```
 
 - **It holds** the values of the last row that the list is sorted by, as base64url of JSON, and a digest of the table and the order. The names themselves are not in it. The key is added to every order, so no two rows are tied and none is skipped or sent twice.
 - **A cursor of another model does not compile.** For a text from a client, `query.cursor(text)` answers with a `BadCursor` if it is damaged or belongs to another order. That is the client's mistake and not the database's, so it is an error of its own.
 - **Columns that may be null are allowed.** PostgreSQL sorts null as the greatest value and the others as the least, so the branches below depend on the database. A column that may be null gets one more branch. An earlier version of this proposal refused such columns.
-- **`part` reads `size + 1` rows**, to know whether there is a next one.
+- **`part` reads `size + 1` rows**, to know whether there is a next one. With `only`, sort columns that `Row` lacks are read as well and dropped. Their values are in the cursor all the same.
 - **It is not secret, and not a permission.** Anyone can decode it, so do not sort by what the reader may not see. Anyone can make one, but its values are only parameters, and the filters of the query still apply. The caller has to give the same filters again.
 - It belongs to `Query` and not to `Bounded`, as `page` does, so `skipping` and `atMost` cannot be mixed with it. A row whose sort value changes between two parts can be seen twice or missed, as with any method that keeps nothing open.
 - `each` goes by key only, because `body` may change what another order would sort by.
@@ -691,7 +695,7 @@ Each step can be merged alone, with everything passing. The first two are worth 
 | 1 (done) | **Fix what is wrong today**, without new API: `set` through a dictionary and only new pairs, `insertAll` in two groups, nulls in `having` and `neither`, errors for a limit or order that `each`, `after`, `exists` and `sum` would ignore | A test for each row of the table above. `set` with 20,000 pairs, counted with `MockSqlDb` |
 | 2 (done) | **Guard `upsert` on MySQL** against other unique indexes | `tests/databases.finch`: a table with two unique indexes. It failed before |
 | 3 (done) | **`Meter`**, and the table of costs as tests | Each line of the table that exists already, for 0, 1, 500 and 501 records. The others come with their steps |
-| 4 (all but `only`, the end of `skipping`, and deep `page` are done) | **`Bounded`**: `limit`, `atMost`, `only`. `Cursor` and `part`. `Query.fetch` becomes `fetchAll`. End of `page` and `skipping`. `everyRow` | Existing tests, changed. A `compile_fail` example in the README for `fetch` without a bound. `only` with a wrong name sends nothing |
+| 4 (done, but `skipping` and deep `page` are still allowed) | **`Bounded`**: `limit`, `atMost`, `only`. `Cursor` and `part`. `Query.fetch` becomes `fetchAll`. End of `page` and `skipping`. `everyRow` | Existing tests, changed. A `compile_fail` example in the README for `fetch` without a bound. `only` with a wrong name sends nothing |
 | 5 | **`Sql<Row>`** | A join and a `UNION ALL` on all three databases, its own `LIMIT`, no rows with a wrong column |
 | 6 | **`Key`, `Id` and typed columns**, first beside the strings. Then move `wisp_queue` and the starter, then remove the strings | Every existing test in its new form. A wrong name and a wrong kind send nothing. Tests of `wisp_queue` on all three databases |
 | 7 | **`keep`, `upsertAll`, `raised`, `lowered`, `Change.sql`** | Older, tied, equal and newer rows in both directions. Four tasks that write one row at once, 1,000 times. Two equal keys in one list |

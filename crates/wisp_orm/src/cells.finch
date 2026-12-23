@@ -291,10 +291,19 @@ struct FieldLister {
     let names: FieldNames
 }
 
+impl FieldNames {
+    static func of<T: Decode>() -> FieldNames {
+        let names = FieldNames()
+        let made: Result<T, DecodeError> = T.decode(from: FieldLister(names: names))
+        // A default took the place of the field.
+        if made.isOk { names.stuck = nil }
+        return names
+    }
+}
+
 func columnsOf<T: Decode>() -> Result<[String], sql.SqlError> {
-    let names = FieldNames()
-    let made: Result<T, DecodeError> = T.decode(from: FieldLister(names: names))
-    if made.isErr, let stuck = names.stuck {
+    let names = FieldNames.of<T>()
+    if let stuck = names.stuck {
         return .err(.decode(f"write columns() by hand for this model, because nothing can stand in for its field {stuck}"))
     }
     return .ok(names.columns)

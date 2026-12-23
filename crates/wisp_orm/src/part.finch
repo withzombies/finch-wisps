@@ -15,8 +15,8 @@ import json
 import sql
 
 /// Some rows, and where to go on.
-pub struct Part<M: Model>: Encode {
-    pub let items: [M]
+pub struct Part<M: Model, Row: Encode>: Encode {
+    pub let items: [Row]
     /// Nil when there are no more.
     pub let next: Cursor<M>?
 }
@@ -60,39 +60,8 @@ impl<M: Model> Query<M> {
     ///
     /// This is only fast with an index on the columns of the order, in the same
     /// directions, and the key last. Otherwise each part sorts all the rows.
-    pub func part<DB: sql.SqlExecutor>(_ db: DB, after cursor: Cursor<M>?, size: Int = 20) -> Result<Part<M>, sql.SqlError> {
-        let size = size.max(1).min(1000)
-        let ordered = self.settled()
-        let last = cursor.andThen { cursor in ordered.open(cursor.token) }
-        if cursor.isSome && last.isNone { return .err(.syntax("this cursor belongs to another order")) }
-        // One more shows whether there is a next part.
-        let result = (ordered.selectPart(db.dialect(), last, size + 1)?).query(db)?
-        let items: [M] = readAll(result)?
-        if items.count <= size { return .ok(Part(items: items, next: nil)) }
-        var values: [sql.SqlValue] = []
-        for order in ordered.plan.orders { values = values.appending(result.rows[size - 1].get(order.column)?) }
-        return .ok(Part(items: items.slice(0..<size), next: .some(Cursor(token: seal(values, ordered.plan)?))))
-    }
-
-    // `a > ? OR (a = ? AND b > ?)` would be shorter. But an index then only finds
-    // the first row with that `a`, and every part reads all of them again. So
-    // each step is a query of its own, for which an index finds the start.
-    func selectPart(_ dialect: sql.SqlDialect, _ last: [sql.SqlValue]?, _ limit: Int) -> Result<Statement, sql.SqlError> {
-        guard let last else { return .ok((self.select(dialect)?).add(f" LIMIT {limit}")) }
-        let steps = following(self.plan.orders, last, M.key(), dialect)
-        let statement = Statement.over(dialect)
-        for (index, step) in steps.enumerated() {
-            let some = self.filter(.every(step)).select(dialect)?
-            statement.add(if index > 0 { " UNION ALL " } else { "" }).add("SELECT * FROM (")
-            statement.add(some.text()).add(f" LIMIT {limit}) AS part{index}")
-            statement.params = statement.params.appending(contentsOf: some.params)
-        }
-        for (index, order) in self.plan.orders.enumerated() {
-            statement.add(if index == 0 { " ORDER BY " } else { ", " })
-                .name(order.column)
-                .add(if order.descending { " DESC" } else { "" })
-        }
-        return .ok(statement.add(f" LIMIT {limit}"))
+    pub func part<DB: sql.SqlExecutor>(_ db: DB, after cursor: Cursor<M>?, size: Int = 20) -> Result<Part<M, M>, sql.SqlError> {
+        self.whole().part(db, after: cursor, size: size)
     }
 
     // What `seal` made, unless it was for something else.
@@ -115,6 +84,51 @@ impl<M: Model> Query<M> {
                 case let .text(text) => .text(text)
             }
         })
+    }
+}
+
+impl<M: Model, Row: Encode & Decode> Only<M, Row> {
+    /// Like `Query.part`, with the same cursors.
+    pub func part<DB: sql.SqlExecutor>(_ db: DB, after cursor: Cursor<M>?, size: Int = 20) -> Result<Part<M, Row>, sql.SqlError> {
+        let size = size.max(1).min(1000)
+        let ordered = self.query.settled()
+        let last = cursor.andThen { cursor in ordered.open(cursor.token) }
+        if cursor.isSome && last.isNone { return .err(.syntax("this cursor belongs to another order")) }
+        // The cursor needs the columns of the order too. `Row` passes over them.
+        var names = self.columns()?
+        for order in ordered.plan.orders {
+            if !names.contains(order.column) { names = names.appending(order.column) }
+        }
+        // One more shows whether there is a next part.
+        let result = (ordered.selectPart(db.dialect(), names, last, size + 1)?).query(db)?
+        let items: [Row] = readAll(result)?
+        if items.count <= size { return .ok(Part(items: items, next: nil)) }
+        var values: [sql.SqlValue] = []
+        for order in ordered.plan.orders { values = values.appending(result.rows[size - 1].get(order.column)?) }
+        return .ok(Part(items: items.slice(0..<size), next: .some(Cursor(token: seal(values, ordered.plan)?))))
+    }
+}
+
+impl<M: Model> Query<M> {
+    // `a > ? OR (a = ? AND b > ?)` would be shorter. But an index then only finds
+    // the first row with that `a`, and every part reads all of them again. So
+    // each step is a query of its own, for which an index finds the start.
+    func selectPart(_ dialect: sql.SqlDialect, _ names: [String], _ last: [sql.SqlValue]?, _ limit: Int) -> Result<Statement, sql.SqlError> {
+        guard let last else { return .ok((self.select(dialect, names)?).add(f" LIMIT {limit}")) }
+        let steps = following(self.plan.orders, last, M.key(), dialect)
+        let statement = Statement.over(dialect)
+        for (index, step) in steps.enumerated() {
+            let some = self.filter(.every(step)).select(dialect, names)?
+            statement.add(if index > 0 { " UNION ALL " } else { "" }).add("SELECT * FROM (")
+            statement.add(some.text()).add(f" LIMIT {limit}) AS part{index}")
+            statement.params = statement.params.appending(contentsOf: some.params)
+        }
+        for (index, order) in self.plan.orders.enumerated() {
+            statement.add(if index == 0 { " ORDER BY " } else { ", " })
+                .name(order.column)
+                .add(if order.descending { " DESC" } else { "" })
+        }
+        return .ok(statement.add(f" LIMIT {limit}"))
     }
 }
 

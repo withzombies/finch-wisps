@@ -329,3 +329,41 @@ func aForgottenFilterChangesNothing() {
         return .ok(())
     }
 }
+
+struct BirdLine: Encode, Decode, Equatable, Debug {
+    let weight: Float64?
+    let commonName: String
+}
+
+struct Misspelt: Decode { let commonNmae: String }
+struct Stuck: Decode { let plumage: Plumage }
+struct Look: Decode, Equatable, Debug { let plumage: Plumage = .plain }
+
+@Test
+func onlySomeColumnsAreRead() {
+    aviary { db in
+        let sorted = Bird.query().sorted(by: "id")
+        let lines = sorted.only<BirdLine>()
+        let all = [BirdLine(weight: .some(15.0), commonName: "Finch"), BirdLine(weight: .some(9.0), commonName: "Wren"), BirdLine(weight: nil, commonName: "Owl")]
+        #expect(lines.limit(9).text(.sqlite) == .ok(#"SELECT "weight", "common_name" FROM "birds" ORDER BY "birds"."id" LIMIT 9"#))
+        #expect((lines.fetchAll(db)?) == all && (lines.atMost(3).fetch(db)?) == all && lines.atMost(2).fetch(db).isErr)
+        #expect((lines.limit(1).skipping(1).fetch(db)?) == [all[1]])
+        let page = lines.page(db, number: 2, size: 2)?
+        #expect(page.items == [all[2]] && page.total == 3)
+        // The filter is on a column that is not read.
+        #expect((sorted.filter("is_wild", false).only<BirdLine>().fetchAll(db)?) == [all[2]])
+        #expect((sorted.only<Look>().limit(1).fetch(db)?) == [Look()])
+        return .ok(())
+    }
+}
+
+@Test
+func aFieldThatIsNoColumnSendsNothing() {
+    aviary { db in
+        let meter = Meter<sqlite.SqliteDb>.over(db)
+        #expect(Bird.query().only<Misspelt>().limit(1).fetch(meter).err() == .some(.columnNotFound("birds.common_nmae")))
+        #expect(f"{Bird.query().only<Stuck>().limit(1).fetch(meter).err()!r}".contains("give the field plumage a default"))
+        #expect(Bird.query().only<Int>().fetchAll(meter).isErr && meter.count() == 0)
+        return .ok(())
+    }
+}

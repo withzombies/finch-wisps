@@ -48,6 +48,7 @@ Each method answers with a new query, so one can be shared and narrowed in sever
 | Read the first rows | `.limit(50).fetch(db)` |
 | Read all, or get an error if there are too many | `.atMost(1_000).fetch(db)` |
 | Read all, however many | `.fetchAll(db)` |
+| Read only some columns | `.only<BirdLine>().limit(50).fetch(db)` |
 | Get one page and the total | `.page(db, number: 2, size: 20)` |
 | Go on where a list stopped, in any order | `.part(db, after: cursor, size: 50)` |
 | Go on after a key, however long the table | `.after(db, lastId, limit: 50)` |
@@ -61,6 +62,18 @@ Each method answers with a new query, so one can be shared and narrowed in sever
 For SQL of your own, `readAll(db.query(text, params: values)?)` reads each row into a struct.
 
 Values are always sent apart from the SQL. A column that the model does not have is an error, so a sort order from a client cannot do harm. Only the text of `.raw` is taken as it is.
+
+## Only some columns
+
+A list rarely needs the long text of each row. Declare a struct with the fields it does need, and `only` reads just those columns:
+
+```finch,ignore
+struct BirdLine: Encode, Decode { let id: Int; let name: String }
+
+let lines = Bird.query().sorted(by: "name").only<BirdLine>().limit(50).fetch(db)?
+```
+
+There is nothing to convert, and the result can be sent as JSON. `only` comes after filters and orders, which may use the other columns, and before `limit`, `atMost`, `fetchAll`, `page` or `part`. A field that is no column of the model is an error, and nothing is sent. A field that is an enum needs a default.
 
 ## Lists that go on
 
