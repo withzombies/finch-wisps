@@ -68,6 +68,11 @@ const commands = {
   // Elm draws first.
   focus: (id) => requestAnimationFrame(() => document.getElementById(id)?.focus()),
   chime,
+  // The large place in a window of its own, or back.
+  float: async () => {
+    if (document.pictureInPictureElement) return document.exitPictureInPicture();
+    await document.querySelector(".large video")?.requestPictureInPicture().catch((error) => console.warn("no small window", error));
+  },
   bottom: (id) => requestAnimationFrame(() => { const list = document.getElementById(id); if (list) list.scrollTop = list.scrollHeight; }),
 };
 app.ports.toCall.subscribe(({ name, value }) => commands[name](value));

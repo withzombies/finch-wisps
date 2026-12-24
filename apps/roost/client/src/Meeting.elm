@@ -24,6 +24,7 @@ type alias Model =
     , trouble : Maybe String
     , choices : List Choice
     , canShare : Bool
+    , canFloat : Bool
 
     -- Until the browser has answered, nothing can be said about the devices.
     , isAsking : Bool
@@ -69,6 +70,7 @@ type Msg
     | HandPressed
     | ChatPressed
     | BitratesPressed
+    | FloatPressed
     | DraftTyped String
     | WordsSent
     | CopyPressed
@@ -95,6 +97,7 @@ init origin room =
       , trouble = Nothing
       , choices = []
       , canShare = False
+      , canFloat = False
       , isAsking = True
       , needsPress = False
       , isSharing = False
@@ -157,6 +160,9 @@ update msg model =
 
         HandPressed ->
             ( model, command "send" (Protocol.hand (not (isMyHandUp model.people))) )
+
+        FloatPressed ->
+            ( model, command "float" Encode.null )
 
         BitratesPressed ->
             ( { model | isMeasured = not model.isMeasured }, Cmd.none )
@@ -253,7 +259,7 @@ setDevices wants model =
 heard : FromCall -> Model -> ( Model, Cmd Msg )
 heard news model =
     case news of
-        Devices { microphone, camera, why, choices, canShare } ->
+        Devices { microphone, camera, why, choices, canShare, canFloat } ->
             if model.place == Gone then
                 ( model, Cmd.none )
 
@@ -261,6 +267,7 @@ heard news model =
                 setDevices model.wants { model | has = { microphone = microphone, camera = camera }, trouble = why
                         , choices = choices
                         , canShare = canShare
+                        , canFloat = canFloat
                         , isAsking = False
 
                         -- What is wrong now matters more than what was said before.
@@ -564,7 +571,14 @@ viewInside link model =
         , main_ [ id "place", Attr.tabindex -1, attribute "aria-label" "The call", classList [ ( "stage", True ), ( "alone", large == Nothing ) ] ]
             [ case large of
                 Just one ->
-                    div [ class "large" ] [ tile one ]
+                    div [ class "large" ]
+                        [ tile one
+                        , if model.canFloat && one.place /= Nothing then
+                            button [ class "round float", onClick FloatPressed, attribute "aria-label" "Small window", Attr.title "Keep this video in a small window" ] [ Icon.view "float" ]
+
+                          else
+                            text ""
+                        ]
 
                 Nothing ->
                     div [ class "large empty" ] [ p [] [ text "Nobody else is here yet. Send them the link." ], copyButton ]

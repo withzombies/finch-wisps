@@ -396,6 +396,15 @@ const scenarios = {
     await ada.press("Bitrates"); await until("nothing again", async () => (await figures(".tile")).length === 0);
     return [ada, bob];
   },
+  "a video stays in a small window": async () => {
+    const [ada, bob] = await meet("Ada", "Bob");
+    // A test has no such window, and a press that a program makes does not count as one.
+    await ada.run(`(() => { window.floated = []; Object.defineProperty(document, "pictureInPictureElement", { get: () => floated.at(-1) ?? null }); HTMLVideoElement.prototype.requestPictureInPicture = async function () { floated.push(this); }; document.exitPictureInPicture = async () => { floated.push(null); }; })()`);
+    await ada.press("Small window"); same("the large one", await ada.run(`floated.length === 1 && floated[0] === document.querySelector(".large video")`), true);
+    await ada.press("Small window"); same("and back", await ada.run("floated.length === 2 && floated[1] === null"), true);
+    await bob.press("Camera"); await until("nothing to keep", () => ada.run(`!document.querySelector(".float")`));
+    return [ada, bob];
+  },
   "another page takes the camera": async () => {
     // As Safari does it. The others never do, so this page pretends.
     const [ada, bob] = await meet("Ada", "Bob"); await ada.press("Camera"); await sleep(200);

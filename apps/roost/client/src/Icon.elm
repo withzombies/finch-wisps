@@ -39,6 +39,9 @@ shape name =
         "bitrates" ->
             "M4 20v-5M9.500 20V10M15 20v-7M20.500 20V4"
 
+        "float" ->
+            "M20 10V5H4v13h6M13 13h8v6h-8z"
+
         "leave" ->
             "M3 14c5-5 13-5 18 0l-2 3-4-1.500v-3a12 12 0 0 0-6 0v3L5 17z"
 
