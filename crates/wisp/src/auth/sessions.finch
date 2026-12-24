@@ -2,19 +2,18 @@
 // id in a cookie, and the store holds a hash of it.
 //
 // ```finch,ignore
-// let sessions = auth.Sessions.new(auth.MemorySessionStore.new())
+// let sessions = auth.Sessions.new(auth.MemorySessionStore.new()) { id in people.withId(id) }
 // let routes = wisp.Routes.new()
-//     .use(security.SameOrigin.new())
-//     .use(auth.Authenticate.using(auth.SessionAuth.new(sessions) { id in people.find(id) }))
+//     .use(auth.Authenticate.using(sessions))
 //     .post("/login") { req in
-//         let form = req.form()?
-//         let user = passwords.check(username: form["name"] ?? "", password: form["password"] ?? "")?
-//         guard let user else { return wisp.redirect(to: "/login?failed=1") }
-//         return sessions.signIn(req, user, on: wisp.redirect(to: "/"))
+//         let given = req.read(signIn)?
+//         guard let login = passwords.check(req, name: given.name, password: given.password)? else { return tryAgain() }
+//         return sessions.signIn(req, login, on: wisp.redirect(to: wisp.localTarget(given.next) ?? "/"))
 //     }
 //     .post("/logout") { req in sessions.signOut(req, on: wisp.redirect(to: "/")) }
 // ```
 
+import crypto
 import datetime
 import http
 import strings
@@ -27,6 +26,7 @@ let sessionIdLength = 64
 /// Secure, under a `__Host-` name that other subdomains cannot set.
 pub struct Sessions {
     let store: any SessionStore & Send
+    let account: FindLogin
     let baseName: String = "session"
     let path: String = "/"
     let sameSite: String = "Lax"
@@ -44,10 +44,14 @@ struct FoundSession {
 }
 
 impl Sessions {
-    /// Sessions end after two hours without a request, or after seven days.
-    pub static func new<S: SessionStore>(_ store: S) -> Sessions {
-        Sessions(store: store, clock: wisp.systemClock())
+    /// `account` finds an account by its id, as it is stored now. It runs for every request
+    /// with a session of somebody. When its password has changed since, the session is none.
+    pub static func new<S: SessionStore>(_ store: S, _ account: FindLogin) -> Sessions {
+        Sessions(store: store, account: account, clock: wisp.systemClock())
     }
+
+    /// For a program without accounts.
+    pub static func forVisitors<S: SessionStore>(_ store: S) -> Sessions { Sessions.new(store) { _ in .ok(nil) } }
 
     /// End sessions after `idleSeconds` without a request, and `lifetimeSeconds`
     /// after sign-in however busy they are.
@@ -83,26 +87,80 @@ impl Sessions {
     /// The request's session, or `nil` when it has none that is still valid.
     /// Reading a session postpones its idle expiry.
     pub func current(_ req: wisp.Request) -> Result<Session?, wisp.Abort> {
-        guard let found = self.find(self.presented(req))? else { return .ok(nil) }
-        return .ok(.some(found.session))
+        (self.live(self.presented(req), postponing: true)).map { found in found.map { each in each.0.session } }
     }
 
-    /// Record that `principal` signed in, and give the browser a new id. An id
+    /// The account that is signed in, for `PasswordLogin.confirm` and for a new password:
+    /// `sessions.signIn(req, me.changed(to: stored), on: reply)`.
+    pub func account(_ req: wisp.Request) -> Result<StoredLogin?, wisp.Abort> {
+        self.live(self.presented(req), postponing: true).map { found in found.andThen { each in each.1 } }
+    }
+
+    /// Whether the caller is still signed in, for a socket to ask now and then.
+    /// Asking does not postpone the end.
+    pub func stillHolds(_ req: wisp.Request) -> Result<Bool, wisp.Abort> {
+        let found = self.live(self.presented(req), postponing: false)?
+        return .ok(req.principal.isSome && found.andThen { each in each.0.session.userId } == req.principal.map { who in who.id })
+    }
+
+    /// Where the caller is signed in, the hundred used last, newest first.
+    pub func all(_ req: wisp.Request) -> Result<[SignedIn], wisp.Abort> {
+        guard case let .some((here, login)) = self.signedIn(req)? else { return .err(wisp.Abort.unauthorized()) }
+        let kept = (self.store.list(userId: login.principal.id, now: wisp.epochSeconds(self.clock))?).filter { each in each.session.seal == login.seal() }
+        return .ok(kept.map { each in
+            SignedIn(id: each.key, browser: each.session.browser, since: each.session.createdAt, seenAt: each.session.seenAt, isThisOne: each.key == here.key)
+        }.sorted { a, b in a.seenAt > b.seenAt })
+    }
+
+    /// End one of the caller's sessions. False if they have none with this id.
+    pub func end(_ id: String, _ req: wisp.Request) -> Result<Bool, wisp.Abort> {
+        guard case let .some((_, login)) = self.signedIn(req)? else { return .err(wisp.Abort.unauthorized()) }
+        let session = self.store.load(id, now: wisp.epochSeconds(self.clock))?
+        if session.andThen({ each in each.userId }) != .some(login.principal.id) { return .ok(false) }
+        self.store.delete(id)?
+        return .ok(true)
+    }
+
+    func signedIn(_ req: wisp.Request) -> Result<(FoundSession, StoredLogin)?, wisp.Abort> {
+        guard let found = self.live(self.presented(req), postponing: true)? else { return .ok(nil) }
+        guard let login = found.1 else { return .ok(nil) }
+        return .ok(.some((found.0, login)))
+    }
+
+    // Also compares the seal, so a session from before a change of password is none.
+    func live(_ secret: String?, postponing: Bool) -> Result<(FoundSession, StoredLogin?)?, wisp.Abort> {
+        guard let found = self.find(secret, postponing: postponing)? else { return .ok(nil) }
+        guard let id = found.session.userId else { return .ok(.some((found, nil))) }
+        let account = self.account
+        guard let login = account(id)?, login.principal.id == id, login.seal() == found.session.seal else { return .ok(nil) }
+        return .ok(.some((found, .some(login))))
+    }
+
+    /// Record that somebody signed in, and give the browser a new id. Pass on the very `login`
+    /// that was checked. One that was looked up again could belong to a password that nobody
+    /// checked. An id
     /// planted before the sign-in is therefore worthless after it. Data from
     /// the visitor's session, such as a basket, moves along. A failed `reply`
     /// signs nobody in.
-    pub func signIn(_ req: wisp.Request, _ principal: wisp.Principal, on reply: wisp.Reply) -> wisp.Reply {
+    pub func signIn(_ req: wisp.Request, _ login: StoredLogin, on reply: wisp.Reply) -> wisp.Reply {
         if reply.isErr { return reply }
-        let old = self.find(self.latest(req, reply))?
+        let principal = login.principal
+        let old = self.find(self.latest(req, reply), postponing: false)?
         var data: [String: String] = [:]
         if let old {
             // Data left by another account must not leak into this one.
             let owner = old.session.userId ?? principal.id
             if owner == principal.id { data = old.session.data }
         }
-        let secret = self.start(.some(principal.id), data)?
+        let secret = self.start(req, .some(login), data)?
         if let old { self.store.delete(old.key)? }
-        return self.settingCookie(reply, self.cookie(secret, maxAge: self.lifetime))
+        let signedIn = self.settingCookie(reply, self.cookie(secret, maxAge: self.lifetime))
+        if login.seal().isEmpty { return signedIn }
+        // So that strangers who guess at this name cannot keep this browser out.
+        let nonce = crypto.randomHex(16).mapError { _ in wisp.Abort.internal("no randomness") }?
+        return wisp.withCookie(signedIn, wisp.Cookie(
+            name: knownCookie, value: knownValue(nonce, login.seal()), path: self.path, maxAgeSeconds: .some(31_536_000), secure: self.secure
+        ))
     }
 
     /// End the request's session and clear its cookie.
@@ -116,7 +174,7 @@ impl Sessions {
         }
     }
 
-    /// End every session of a user, for example after a password change.
+    /// End every session of a user. A new password does this by itself.
     pub func signOutEverywhere(userId: String) -> Result<Void, wisp.Abort> {
         self.store.deleteAll(userId: userId, except: nil)
     }
@@ -132,7 +190,7 @@ impl Sessions {
     /// `reply` stores nothing.
     pub func put(_ req: wisp.Request, _ values: [String: String], on reply: wisp.Reply) -> wisp.Reply {
         if reply.isErr { return reply }
-        if let found = self.find(self.latest(req, reply))? {
+        if case let .some((found, _)) = self.live(self.latest(req, reply), postponing: true)? {
             // False means it was signed out meanwhile, which should stand.
             _ = self.store.change(found.key) { data in
                 var data = data
@@ -143,26 +201,30 @@ impl Sessions {
             return reply
         }
         self.checkSize(values)?
-        let secret = self.start(nil, values)?
+        let secret = self.start(req, nil, values)?
         return self.settingCookie(reply, self.cookie(secret, maxAge: self.lifetime))
     }
 
     /// Forget one remembered value.
     pub func forget(_ req: wisp.Request, _ name: String) -> Result<Void, wisp.Abort> {
-        guard let found = self.find(self.presented(req))? else { return .ok(()) }
+        guard let found = self.find(self.presented(req), postponing: false)? else { return .ok(()) }
         _ = self.store.change(found.key) { data in .ok(data.removing(name)) }?
         return .ok(())
     }
 
-    func start(_ userId: String?, _ data: [String: String]) -> Result<String, wisp.Abort> {
+    func start(_ req: wisp.Request, _ login: StoredLogin?, _ data: [String: String]) -> Result<String, wisp.Abort> {
         let token = SecretToken.generate().mapError { _ in wisp.Abort.internal("no randomness for a session id") }?
         let now = wisp.epochSeconds(self.clock)
-        let session = Session(userId: userId, data: data, createdAt: now, expiresAt: self.expiry(createdAt: now, now: now))
+        let session = Session(
+            userId: login.map { each in each.principal.id }, data: data, createdAt: now, expiresAt: self.expiry(createdAt: now, now: now),
+            seal: login.map { each in each.seal() } ?? "", provedAt: if login.isSome { .some(now) } else { nil }, seenAt: now,
+            browser: if login.isSome { browserLabel(req.header("User-Agent") ?? "") } else { "" }
+        )
         self.store.create(token.hash, session, now: now)?
         return .ok(token.secret)
     }
 
-    func find(_ presented: String?) -> Result<FoundSession?, wisp.Abort> {
+    func find(_ presented: String?, postponing: Bool) -> Result<FoundSession?, wisp.Abort> {
         guard let secret = presented else { return .ok(nil) }
         let key = SecretToken.hash(of: secret)
         let now = wisp.epochSeconds(self.clock)
@@ -170,10 +232,11 @@ impl Sessions {
         // Checked here too, in case a store forgets to or the limits were lowered.
         if session.expiresAt <= now || session.createdAt.saturatingAdd(self.lifetime) <= now { return .ok(nil) }
         let later = self.expiry(createdAt: session.createdAt, now: now)
+        if !postponing { return .ok(.some(FoundSession(key: key, session: session))) }
         // Writing on every request would be wasteful, so wait for a tenth of the idle time.
-        if later - session.expiresAt > self.idle / 10 {
-            if !self.store.touch(key, expiresAt: later)? { return .ok(nil) }
-            return .ok(.some(FoundSession(key: key, session: session.copy(expiresAt: later))))
+        if later - session.expiresAt > self.idle / 10 || now - session.seenAt > self.idle / 10 {
+            if !self.store.touch(key, expiresAt: later, seenAt: now)? { return .ok(nil) }
+            return .ok(.some(FoundSession(key: key, session: session.copy(expiresAt: later, seenAt: now))))
         }
         return .ok(.some(FoundSession(key: key, session: session)))
     }
@@ -233,26 +296,18 @@ impl Sessions {
     }
 }
 
-/// Recognises callers by their session cookie. A stale cookie counts as none,
-/// since a browser cannot help sending it.
-pub struct SessionAuth {
-    let sessions: Sessions
-    let user: ((String) -> Result<wisp.Principal?, wisp.Abort>) & Send
+/// One place where somebody is signed in.
+pub struct SignedIn: Encode, Equatable, Debug {
+    /// For `Sessions.end`. It lets nobody in.
+    pub let id: String
+    pub let browser: String
+    pub let since: Int
+    pub let seenAt: Int
+    pub let isThisOne: Bool
 }
 
-impl SessionAuth {
-    /// `user` finds a person by id. It runs on every request with a session, so a
-    /// removed user or a withdrawn role takes effect at once.
-    pub static func new(_ sessions: Sessions, user: ((String) -> Result<wisp.Principal?, wisp.Abort>) & Send) -> SessionAuth {
-        SessionAuth(sessions: sessions, user: user)
-    }
-}
-
-impl Authenticator for SessionAuth {
+impl Authenticator for Sessions {
     func authenticate(_ req: wisp.Request) -> Result<wisp.Principal?, wisp.Abort> {
-        guard let session = self.sessions.current(req)? else { return .ok(nil) }
-        guard let id = session.userId else { return .ok(nil) }
-        let user = self.user
-        return user(id)
+        self.account(req).map { login in login.map { each in each.principal } }
     }
 }

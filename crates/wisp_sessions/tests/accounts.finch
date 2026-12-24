@@ -1,0 +1,173 @@
+// Signing in with accounts in a table, on every database. How to start PostgreSQL and
+// MySQL is written in crates/wisp_orm/tests/databases.finch.
+
+import crypto
+import http
+import mem
+import mysql
+import postgres
+import process
+import sql
+import sqlite
+import strings
+import wisp
+import wisp.auth
+import wisp_orm
+import wisp_sessions
+
+struct Person: Encode, Decode, Equatable, Debug {
+    let id: String
+    let name: String
+}
+
+impl wisp_orm.Model for Person {
+    static func table() -> String { "sign_in_people" }
+    static func key() -> wisp_orm.Key<Person, String> { wisp_orm.Key.of(Person.id()) }
+}
+
+impl Person {
+    static func id() -> wisp_orm.Column<Person, String> { wisp_orm.Column.named("id") }
+    static func name() -> wisp_orm.Column<Person, String> { wisp_orm.Column.named("name") }
+    static func password() -> wisp_orm.SecretColumn<Person, String> { wisp_orm.SecretColumn.named("password") }
+}
+
+struct Stored: Decode {
+    let id: String
+    let name: String
+    let password: mem.Secret<String>
+}
+
+// A session as the first version kept it.
+struct Earlier: Encode, Decode, Equatable, Debug {
+    let id: wisp_orm.Uuid = .unset
+    let token: String
+    let userId: String?
+    let data: [String: String]
+    let revision: Int = 0
+    let createdAt: Int
+    let expiresAt: Int
+}
+
+impl wisp_orm.Model for Earlier {
+    static func table() -> String { "wisp_sessions" }
+    static func key() -> wisp_orm.Key<Earlier, wisp_orm.Uuid> { wisp_orm.Key.generated(Earlier.id()) }
+}
+
+impl Earlier {
+    static func id() -> wisp_orm.Column<Earlier, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
+}
+
+struct People<DB: sql.SqlExecutor & Send> { let db: DB }
+
+impl<DB: sql.SqlExecutor & Send> People<DB> {
+    func one(_ query: wisp_orm.Query<Person>) -> Result<auth.StoredLogin?, wisp.Abort> {
+        let found = query.only<Stored>()
+            .revealing(Person.password())
+            .limit(1)
+            .fetch(self.db)
+            .orAbort()?
+        return .ok(found.first.map { row in auth.StoredLogin.new(wisp.Principal(id: row.id, name: row.name), name: row.name, password: row.password.expose()) })
+    }
+
+    func named(_ name: String) -> Result<auth.StoredLogin?, wisp.Abort> { self.one(Person.query().filter(Person.name().equals(name))) }
+
+    func withId(_ id: String) -> Result<auth.StoredLogin?, wisp.Abort> { self.one(Person.query().filter(Person.id().equals(id))) }
+
+    func set(_ id: String, _ password: String) -> Result<Void, wisp.Abort> {
+        Person.query()
+            .filter(Person.id().equals(id))
+            .update(self.db, [Person.password().to(mem.Secret(password))])
+            .orAbort().map { _ in () }
+    }
+
+    // Only if nothing changed meanwhile.
+    func renew(_ renewal: auth.Renewal) -> Result<Void, wisp.Abort> {
+        Person.query()
+            .filter(Person.id().equals(renewal.account))
+            .filter(Person.password().equals(mem.Secret(renewal.old)))
+            .update(self.db, [Person.password().to(mem.Secret(renewal.new))])
+            .orAbort().map { _ in () }
+    }
+}
+
+func asking(_ cookies: String = "") -> wisp.Request { wisp.Request.from(http.Request.get("/").withHeader("Cookie", cookies)) }
+
+func cookies(_ reply: wisp.Reply) -> String {
+    (reply.ok()?.headers?.getAll("Set-Cookie") ?? []).map { line in line.split(separator: ";").first ?? "" }.join("; ")
+}
+
+func signsIn<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, wisp.Abort> {
+    let people = People(db: db)
+    let cheap = crypto.Argon2Params.fastForTesting()
+    let old = crypto.hashPassword("correct horse battery", params: cheap).unwrapOr("")
+    _ = sql.exec(db, "INSERT INTO sign_in_people (id, name, password) VALUES (?, ?, ?)", params: [.text("7"), .text("admin"), .text(old)])
+        .orAbort()?
+    let passwords = auth.PasswordLogin.new(cost: crypto.Argon2Params(mCostKib: 2048, tCost: 1, pCost: 1)) { name in people.named(name) }.ok()!
+        .replacing([cheap], save: { renewal in people.renew(renewal) }).ok()!
+    let sessions = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(db)) { id in people.withId(id) }
+
+    // MySQL finds the row for both names.
+    #expect((passwords.check(asking(), name: "\u{e1}dmin", password: "correct horse battery")?).isNone)
+    let login = passwords.check(asking(), name: "ADMIN", password: "correct horse battery")?!
+    let first = asking(cookies(sessions.signIn(asking(), login, on: wisp.noContent())))
+    // The hash was made anew, and its owner stays signed in.
+    let renewed = people.withId("7")?!
+    #expect((passwords.check(asking(), name: "admin", password: "correct horse battery")?).isSome)
+    #expect((sessions.account(first)?).isSome && (sessions.all(first)?).count == 1)
+
+    people.set("7", passwords.hash("a completely new one")?)?
+    // Began before the change and comes after it.
+    people.renew(auth.Renewal(account: "7", old: old, new: old))?
+    #expect((passwords.check(asking(), name: "admin", password: "correct horse battery")?).isNone)
+    #expect((passwords.check(asking(), name: "admin", password: "a completely new one")?).isSome)
+    // Neither the session nor a sign-in with what was read before counts any more.
+    let late = asking(cookies(sessions.signIn(asking(), renewed, on: wisp.noContent())))
+    for req in [first, late] { #expect((sessions.account(req)?).isNone && (sessions.current(req)?).isNone) }
+    return .ok(())
+}
+
+func inDatabase<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for table in ["sign_in_people", "wisp_sessions", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
+    let table = wisp_orm.Table.new("sign_in_people")
+        .column("id", .string(40))
+        .column("name", .string(40))
+        .column("password", .string(200))
+        .key(["id"]).unique(["name"])
+    let all = wisp_sessions.migrations()
+    // Somebody was signed in when the second migration came.
+    _ = wisp_orm.Migrator.new([all[0]]).run(db)?
+    _ = Earlier(token: "before", userId: .some("7"), data: [:], createdAt: 5, expiresAt: 100).insert(db)?
+    #expect(wisp_orm.Migrator.new(all.appending(wisp_orm.Migration.new("people", [.create(table)]))).run(db) == .ok(["wisp_sessions_2", "people"]))
+    let before = wisp_sessions.DatabaseSessions.new(db)
+        .load("before", now: 10)
+        .unwrapOr(nil)
+    #expect(before == .some(auth.Session(userId: .some("7"), data: [:], createdAt: 5, expiresAt: 100)))
+    #expect(signsIn(db) == .ok(()))
+    return .ok(())
+}
+
+func port(_ name: String) -> Int? {
+    guard let text = process.envVar(name) else { return nil }
+    return strings.parseInt(text).ok()
+}
+
+@Test
+func signsInOnSqlite() { #expect(sqlite.openPool(":memory:", maxConnections: 1).andThen { pool in inDatabase(pool) } == .ok(())) }
+
+@Test
+func signsInOnPostgres() {
+    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
+    let pool = postgres.PostgresPool.create(config, maxConnections: 4)
+    #expect(inDatabase(pool) == .ok(()))
+    pool.close()
+}
+
+@Test
+func signsInOnMySql() {
+    guard let port = port("WISP_MYSQL_PORT") else { return }
+    let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
+    let pool = mysql.MySqlPool.create(config, maxConnections: 4)
+    #expect(inDatabase(pool) == .ok(()))
+    pool.close()
+}

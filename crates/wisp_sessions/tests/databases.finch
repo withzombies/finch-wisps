@@ -37,7 +37,7 @@ func contract<S: auth.SessionStore>(_ store: S) -> Result<Void, wisp.Abort> {
 
     // The same again is still a session that exists.
     store.create("t", session(nil, until: 100), now: 10)?
-    #expect(store.touch("t", expiresAt: 200) == .ok(true) && store.touch("t", expiresAt: 200) == .ok(true))
+    #expect(store.touch("t", expiresAt: 200, seenAt: 20) == .ok(true) && store.touch("t", expiresAt: 200, seenAt: 20) == .ok(true))
     #expect(store.load("t", now: 150).unwrapOr(nil)?.expiresAt == .some(200))
     #expect(store.change("t", { data in .ok(data) }) == .ok(true))
 
@@ -48,7 +48,7 @@ func contract<S: auth.SessionStore>(_ store: S) -> Result<Void, wisp.Abort> {
     // None of these brings back a session that ended.
     store.delete("t")?
     store.delete("t")?
-    #expect(store.touch("t", expiresAt: 300) == .ok(false) && store.change("t", setting("a", "1")) == .ok(false))
+    #expect(store.touch("t", expiresAt: 300, seenAt: 20) == .ok(false) && store.change("t", setting("a", "1")) == .ok(false))
     #expect(!holds(store, "t"))
 
     // Everything that was written at the same time is there afterwards.
@@ -68,12 +68,26 @@ func contract<S: auth.SessionStore>(_ store: S) -> Result<Void, wisp.Abort> {
     #expect(!holds(store, "a") && holds(store, "b") && holds(store, "c") && holds(store, "d"))
     store.deleteAll(userId: "wren", except: nil)?
     #expect(!holds(store, "b") && holds(store, "c") && holds(store, "d"))
+
+    // Newest first, all of what was stored, and nobody else's.
+    let full = auth.Session(userId: .some("owl"), data: ["a": "1"], createdAt: 5, expiresAt: 100, seal: "s", provedAt: .some(6), seenAt: 7, browser: "Firefox on Linux")
+    store.create("f", full, now: 10)?
+    #expect(store.load("f", now: 10) == .ok(.some(full)))
+    for n in 0..<120 { store.create(f"g{n}", full.copy(seenAt: 100 + n), now: 10)? }
+    store.create("ended", full.copy(expiresAt: 11, seenAt: 999), now: 10)?
+    store.create("other", full.copy(userId: .some("Owl"), seenAt: 999), now: 10)?
+    let listed = store.list(userId: "owl", now: 20)?
+    #expect(listed.count == auth.mostListed && listed.first?.key == .some("g119") && listed.last?.key == .some("g20"))
+    store.touch("f", expiresAt: 100, seenAt: 500)?
+    #expect((store.list(userId: "owl", now: 20)?).first?.key == .some("f"))
+    store.deleteAll(userId: "owl", except: nil)?
+    #expect(store.list(userId: "owl", now: 20) == .ok([]))
     return .ok(())
 }
 
 func inDatabase<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
     for table in ["wisp_sessions", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
-    _ = wisp_orm.Migrator.new([wisp_sessions.migration()]).run(db)?
+    _ = wisp_orm.Migrator.new(wisp_sessions.migrations()).run(db)?
     let store = wisp_sessions.DatabaseSessions.new(db)
     #expect(contract(store) == .ok(()))
 
@@ -87,7 +101,7 @@ func inDatabase<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlErr
     let meter = wisp_orm.Meter.over(db)
     let counted = wisp_sessions.DatabaseSessions.new(meter)
     #expect(counted.load("s3", now: 10).isOk && meter.count() == 1)
-    #expect(counted.touch("s3", expiresAt: 70).isOk && meter.count() == 2)
+    #expect(counted.touch("s3", expiresAt: 70, seenAt: 20).isOk && meter.count() == 2)
     #expect(counted.change("s3", setting("a", "1")).isOk && meter.count() == 4)
     #expect(counted.deleteAll(userId: "wren", except: nil).isOk && meter.count() == 5)
     #expect(counted.sweep().isOk && meter.count() == 6)
@@ -129,18 +143,21 @@ func onMySql() {
     pool.close()
 }
 
+func wren() -> auth.StoredLogin { auth.StoredLogin.withoutPassword(wisp.Principal(id: "7", name: "Wren")) }
+
+func wrenAlone(_ id: String) -> Result<auth.StoredLogin?, wisp.Abort> { .ok(if id == "7" { .some(wren()) } else { nil }) }
+
 // Signs in on a server, and visits another that opens the same file.
 func restart(_ file: String) -> Result<Void, sql.SqlError> {
     let first = sqlite.openPool(file, maxConnections: 2)?
-    _ = wisp_orm.Migrator.new([wisp_sessions.migration()]).run(first)?
-    let before = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(first))
-    let wren = wisp.Principal(id: "7", name: "Wren")
-    let reply = before.signIn(wisp.Request.from(http.Request.get("/")), wren, on: wisp.noContent())
+    _ = wisp_orm.Migrator.new(wisp_sessions.migrations()).run(first)?
+    let before = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(first), wrenAlone)
+    let reply = before.signIn(wisp.Request.from(http.Request.get("/")), wren(), on: wisp.noContent())
     let cookie = (reply.ok()?.headers?.get("Set-Cookie") ?? "").split(separator: ";").first ?? ""
     first.close()
 
     let second = sqlite.openPool(file, maxConnections: 2)?
-    let after = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(second))
+    let after = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(second), wrenAlone)
     let visit = wisp.Request.from(http.Request.get("/").withHeader("Cookie", cookie))
     #expect(after.current(visit).unwrapOr(nil)?.userId == .some("7"))
     second.close()

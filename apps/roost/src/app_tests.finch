@@ -44,7 +44,7 @@ impl Visitor {
 
 func somebody(_ site: Site, _ name: String) -> Visitor {
     let visitor = Visitor(site: site)
-    let reply = visitor.ask(.post, "/api/accounts", f"{{\"name\":\"{name}\",\"shown\":\"{name.uppercased()}\",\"password\":\"correct horse\"}}")
+    let reply = visitor.ask(.post, "/api/accounts", f"{{\"name\":\"{name}\",\"shown\":\"{name.uppercased()}\",\"password\":\"correct horse battery\"}}")
     #expect(reply.status == 201)
     return visitor.keeping(reply)
 }
@@ -59,7 +59,7 @@ func anAccountIsMadeAndSignsInAgain() {
     let wrong = nobody.ask(.post, "/api/session", "{\"name\":\"ada\",\"password\":\"wrong horse\"}")
     let unknown = nobody.ask(.post, "/api/session", "{\"name\":\"eve\",\"password\":\"wrong horse\"}")
     for reply in [wrong, unknown] { #expect(reply.status == 422 && reply.text().unwrapOr("").contains("do not belong together")) }
-    let back = nobody.ask(.post, "/api/session", "{\"name\":\" Ada \",\"password\":\"correct horse\"}")
+    let back = nobody.ask(.post, "/api/session", "{\"name\":\" Ada \",\"password\":\"correct horse battery\"}")
     #expect(back.status == 200 && nobody.keeping(back).ask(.get, "/api/me").status == 200)
 }
 
@@ -72,7 +72,7 @@ func everyMistakeInAFormIsNamed() {
     let text = reply.text().unwrapOr("")
     #expect(reply.status == 422 && ["\"name\"", "\"shown\"", "\"password\""].allSatisfy { field in text.contains("\"field\":" + field) })
     #expect(!text.contains("short"))
-    #expect(nobody.ask(.post, "/api/accounts", "{\"name\":\"Ada\",\"shown\":\"Other\",\"password\":\"correct horse\"}").text().unwrapOr("").contains("is taken"))
+    #expect(nobody.ask(.post, "/api/accounts", "{\"name\":\"Ada\",\"shown\":\"Other\",\"password\":\"correct horse battery\"}").text().unwrapOr("").contains("is taken"))
 }
 
 @Test
@@ -100,8 +100,8 @@ func codeOf(_ visitor: Visitor) -> String {
 func aRoomRemembersWhatItsHostSaid() {
     let site = site()
     let store = site.store
-    let ada = store.signUp(name: "ada", shown: "Ada", password: "correct horse").ok()!
-    let bob = f"{store.signUp(name: "bob", shown: "Bob", password: "correct horse").ok()!.id}"
+    let ada = store.signUp(name: "ada", shown: "Ada", password: "correct horse battery").ok()!
+    let bob = f"{store.signUp(name: "bob", shown: "Bob", password: "correct horse battery").ok()!.id}"
     let shut = store.openRoom(for: f"{ada.id}", title: "Board", isOpen: false).ok()!
     let open = store.openRoom(for: f"{ada.id}", title: "Coffee", isOpen: true).ok()!
     #expect(store.standing(shut, f"{ada.id}") == .ok(.host))
@@ -131,7 +131,7 @@ func nobodyGetsInWithoutAnAccountOrFromAnotherSite() {
 func overHttpsTheCookieNeverTravelsWithoutIt() {
     for isSecure in [true, false] {
         let site = site(overHttps: isSecure)
-        let reply = Visitor(site: site).ask(.post, "/api/accounts", "{\"name\":\"ada\",\"shown\":\"Ada\",\"password\":\"correct horse\"}")
+        let reply = Visitor(site: site).ask(.post, "/api/accounts", "{\"name\":\"ada\",\"shown\":\"Ada\",\"password\":\"correct horse battery\"}")
         let cookie = reply.headers.get("Set-Cookie") ?? ""
         #expect(reply.status == 201 && cookie.contains("HttpOnly") && cookie.contains("Secure") == isSecure)
         #expect(reply.headers.get("Strict-Transport-Security").isSome == isSecure)

@@ -11,6 +11,23 @@ pub struct Session: Encode, Decode, Equatable, Debug {
     pub let data: [String: String]
     pub let createdAt: Int
     pub let expiresAt: Int
+    /// The password it was started with, as `StoredLogin` stands for it.
+    pub let seal: String = ""
+    /// When its user last showed who they are, or nil for a visitor.
+    pub let provedAt: Int? = nil
+    /// When its browser was seen, give or take a tenth of the idle time.
+    pub let seenAt: Int = 0
+    /// Such as "Firefox on Linux".
+    pub let browser: String = ""
+}
+
+/// How many sessions `SessionStore.list` answers with at most.
+pub let mostListed = 100
+
+/// A session and the key it is stored under.
+pub struct StoredSession: Equatable, Debug {
+    pub let key: String
+    pub let session: Session
 }
 
 /// Storage for sessions. `key` is a hash of the browser's id, so reading the
@@ -33,9 +50,12 @@ pub trait SessionStore: Send {
     ) -> Result<Bool, wisp.Abort>
 
     /// Move the expiry of an existing session. Answers whether it existed.
-    func touch(_ key: String, expiresAt: Int) -> Result<Bool, wisp.Abort>
+    func touch(_ key: String, expiresAt: Int, seenAt: Int) -> Result<Bool, wisp.Abort>
 
     func delete(_ key: String) -> Result<Void, wisp.Abort>
+
+    /// The sessions of a user that have not ended, the hundred seen last, newest first.
+    func list(userId: String, now: Int) -> Result<[StoredSession], wisp.Abort>
 
     /// Delete every session of a user, apart from the one stored at `kept`.
     func deleteAll(userId: String, except kept: String?) -> Result<Void, wisp.Abort>
@@ -115,10 +135,18 @@ impl SessionStore for MemorySessionStore {
         return .ok(true)
     }
 
-    func touch(_ key: String, expiresAt: Int) -> Result<Bool, wisp.Abort> {
+    func touch(_ key: String, expiresAt: Int, seenAt: Int) -> Result<Bool, wisp.Abort> {
         guard let session = self.sessions[key] else { return .ok(false) }
-        self.put(key, session.copy(expiresAt: expiresAt))
+        self.put(key, session.copy(expiresAt: expiresAt, seenAt: seenAt))
         return .ok(true)
+    }
+
+    func list(userId: String, now: Int) -> Result<[StoredSession], wisp.Abort> {
+        var found: [StoredSession] = []
+        for (key, session) in self.sessions {
+            if session.userId == .some(userId) && session.expiresAt > now { found = found.appending(StoredSession(key: key, session: session)) }
+        }
+        return .ok(found.sorted { a, b in a.session.seenAt > b.session.seenAt }.prefix(mostListed))
     }
 
     func delete(_ key: String) -> Result<Void, wisp.Abort> {

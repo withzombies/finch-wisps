@@ -1,6 +1,6 @@
 # RFC 0009: Signing in with a password, and sessions that end with it
 
-**Status:** Accepted on 24 December 2026, not implemented. *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. It was compiled against changed copies of the packages, see [What was checked](#what-was-checked).
+**Status:** Accepted on 24 December 2026 and **implemented**, see [What was built](#what-was-built). *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. It was compiled against changed copies of the packages, see [What was checked](#what-was-checked).
 
 ## Summary
 
@@ -268,3 +268,14 @@ The table of accounts, the pages, sign-up, mailed links, the limit by address, a
 - **Run as a prototype**, on changed copies of `wisp` and `wisp_sessions`: both counts and the known browser, equal answers for unknown names, the seal with a late sign-in and with a new hash, the list and ending one in memory and on SQLite, recent proof, `stillHolds`, `next`, `localTarget` and the rule with three common passwords. The table of times. The examples above were compiled, some as parts of longer handlers.
 - **Not run:** the prototype on PostgreSQL and MySQL, several servers, real browsers, the limit of a hundred in the list, the full list of passwords. The tests of `auth` that exist were taken out of the copy and not adapted. The prototype had a simple count of its own, since RFC 0019 is not written.
 - **Read:** the linked pages, most through a tool that sums them up. The sources of Fortify, Rails, Devise and the Django ticket were read directly, Devise and Fortify in part.
+
+## What was built
+
+Everything above, with these differences:
+
+- **`wisp_sessions.migrations()` is a list**, of the first migration and the second. A program takes in all of them, so a later one needs no change there.
+- **The list of common passwords has the 84 of the 331 that say something**, such as rows of keys, and 110 shorter ones for programs that ask for fewer than 15 characters. The others are names, addresses and hashes of single people from old leaks. The list comes from SecLists, under the MIT licence, which its file names.
+- **Names that nobody has are counted in tables of their own.** The limits are the same.
+- **`seenAt` goes on to the end of a session.** Before, it stood still once the end could not be postponed any more.
+- **A test counts the hashes** through a closure that only this test replaces.
+- The tests of accounts and of the second migration ran on SQLite, PostgreSQL 17 and MySQL 8.4, where `ádmin` finds the row of `admin`. `localTarget` was compared with the URL parser of Node on a million short texts. None that it lets through leaves the site.

@@ -40,6 +40,14 @@ pub func redirect(to location: String, status: Int = 303) -> Reply {
     .ok(http.Answer.from(http.Response.statusOnly(status)).withHeader("Location", location))
 }
 
+/// `text` if it is a path of this site, and nil for everything else. Use it for a redirect to
+/// a page that a request names, since anybody can write a link with a `next` of their own.
+pub func localTarget(_ text: String) -> String? {
+    // Browsers take a backslash for a slash, and leave out tabs and line breaks.
+    let isPlain = text.utf8.toArray().allSatisfy { byte in byte > 32 && byte < 127 && byte != 92 }
+    return if isPlain && text.hasPrefix("/") && !text.hasPrefix("//") { .some(text) } else { nil }
+}
+
 /// Attributes for a `Set-Cookie` header.
 pub struct Cookie: Equatable, Debug {
     pub let name: String

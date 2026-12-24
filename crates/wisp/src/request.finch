@@ -55,6 +55,12 @@ impl Request {
 
     pub func method() -> http.Method { self.raw.method }
 
+    /// The path with its query, as it was sent.
+    pub func target() -> String {
+        guard let parts = strings.splitOnce(self.raw.url, separator: "?") else { return self.path }
+        return self.path + "?" + parts.1
+    }
+
     pub func query(_ name: String) -> String? { lookup(self.queryPairs, name) }
 
     pub func query(_ name: String, default fallback: String) -> String {

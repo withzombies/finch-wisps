@@ -1,0 +1,11 @@
+// What a list of sessions calls a browser. Neither the address nor the whole `User-Agent` is
+// kept, since both are personal data and tell their owner little.
+
+func browserLabel(_ agent: String) -> String {
+    // Edge, Opera and Chrome also name the ones after them.
+    let browsers = [("Edg", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("FxiOS/", "Firefox"), ("CriOS/", "Chrome"), ("Chrome/", "Chrome"), ("Safari/", "Safari")]
+    let systems = [("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows"), ("Mac OS X", "Mac"), ("CrOS", "ChromeOS"), ("Linux", "Linux")]
+    let browser = browsers.filter { each in agent.contains(each.0) }.first?.1 ?? "A browser"
+    guard let system = systems.filter({ each in agent.contains(each.0) }).first?.1 else { return browser }
+    return browser + " on " + system
+}

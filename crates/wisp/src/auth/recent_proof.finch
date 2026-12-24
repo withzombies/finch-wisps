@@ -1,0 +1,43 @@
+// Proof that is not old.
+
+import encoding
+import wisp
+
+/// Lets only those through who showed lately who they are, for what somebody at an open
+/// browser must not do. Put the page with the form behind it as well, so that the question
+/// comes before anybody has filled it in.
+///
+/// Signing in again is the proof: `sessions.signIn` with what `PasswordLogin.confirm` gave.
+/// Programs get a 403 with the field `password` and the code `proof`. A 401 would say that
+/// the session is over.
+pub struct RequireRecentProof {
+    let sessions: Sessions
+    let seconds: Int
+    let page: String? = nil
+}
+
+impl RequireRecentProof {
+    pub static func new(_ sessions: Sessions, withinSeconds: Int) -> RequireRecentProof { RequireRecentProof(sessions: sessions, seconds: withinSeconds) }
+
+    /// Send people who are reading pages to `page`, with `next` for the way back.
+    pub func redirecting(to page: String) -> RequireRecentProof { self.copy(page: .some(page)) }
+}
+
+impl wisp.Middleware for RequireRecentProof {
+    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
+        _ = req.user()?
+        let now = wisp.epochSeconds(self.sessions.clock)
+        let proved = (self.sessions.current(req)?).andThen { each in each.provedAt }
+        if let proved, proved <= now && now - proved < self.seconds { return next.call(req) }
+        if let page = self.page, req.wantsHtml() { return askAt(page, req) }
+        return .err(wisp.Abort.field("password", "is needed once more", code: "proof").copy(status: 403, reason: "confirm who you are first"))
+    }
+
+    func name() -> String { "require-recent-proof" }
+}
+
+// Only a GET can be repeated by going back to it.
+func askAt(_ page: String, _ req: wisp.Request) -> wisp.Reply {
+    guard req.method() == .get, let wanted = wisp.localTarget(req.target()) else { return wisp.redirect(to: page) }
+    return wisp.redirect(to: page + (if page.contains("?") { "&next=" } else { "?next=" }) + encoding.percentEncode(wanted))
+}

@@ -1,0 +1,130 @@
+// What somebody who is signed in can see and do: the list, proof, and going on.
+
+import http
+import wisp
+
+func empty(_ req: wisp.Request) -> wisp.Reply { wisp.noContent() }
+
+@Test
+func theListNamesBrowsersAndEndsThem() -> Result<Void, wisp.Abort> {
+    let store = MemorySessionStore.new()
+    let sessions = nestSessions(store).withClock(sessionClock(10_000))
+    let here = visit("10.0.0.1", cookiesOf(sessions.signIn(visit("10.0.0.1"), wrenLogin(), on: wisp.noContent())))
+    let there = visit("10.0.0.2", cookiesOf(sessions.withClock(sessionClock(9_000)).signIn(visit("10.0.0.2"), wrenLogin(), on: wisp.noContent())))
+    let owl = visit("10.0.0.3", cookiesOf(sessions.signIn(visit("10.0.0.3"), owlLogin(), on: wisp.noContent())))
+    let all = sessions.all(here)?
+    #expect(all.count == 2 && all[0].isThisOne && !all[1].isThisOne && all[1].browser == "Firefox on Linux")
+    #expect(all.map { each in each.seenAt } == [10_000, 9_000])
+    // Not by somebody else, and not by a stranger.
+    #expect(!(sessions.end(all[1].id, owl)?) && (sessions.current(there)?).isSome)
+    #expect(sessions.end(all[1].id, freshRequest()).err()?.status == .some(401) && sessions.all(freshRequest()).isErr)
+    #expect(sessions.end(all[1].id, here)? && !(sessions.end(all[1].id, here)?))
+    #expect((sessions.current(there)?).isNone && (sessions.all(here)?).count == 1)
+    return .ok(())
+}
+
+@Test
+func beingSeenIsNotedToTheEnd() -> Result<Void, wisp.Abort> {
+    let sessions = nestSessions(MemorySessionStore.new()).lasting(idleSeconds: 100, lifetimeSeconds: 250)
+    let at = { (second: Int) in sessions.withClock(sessionClock(second)) }
+    let req = following(at(0).signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
+    // From second 150 on, the end does not move any more.
+    for second in [90, 160, 180, 240] {
+        #expect((at(second).current(req)?)?.seenAt == .some(second))
+        #expect((at(second).all(req)?).first?.seenAt == .some(second))
+    }
+    return .ok(())
+}
+
+@Test
+func proofGrowsOld() -> Result<Void, wisp.Abort> {
+    let sessions = nestSessions(MemorySessionStore.new())
+    let cookies = cookiesOf(sessions.withClock(sessionClock(10_000)).signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
+    let asking = http.Request.get("/x?a=b").withHeader("Cookie", cookies)
+    let answer = { (second: Int, req: http.Request) in
+        let timed = sessions.withClock(sessionClock(second))
+        return authSend(wisp.Routes.new()
+                .use(Authenticate.using(timed))
+                .use(RequireRecentProof.new(timed, withinSeconds: 600).redirecting(to: "/confirm"))
+                .get("/x", empty).post("/x", empty), req)
+    }
+    #expect(answer(10_599, asking).status == 204 && answer(10_600, asking).status == 403)
+    #expect(authBody(answer(10_600, asking)).contains("\"code\":\"proof\""))
+    #expect(answer(10_600, http.Request.get("/x")).status == 401)
+    // A page goes to the form, and back only if that can be done with a link.
+    let page = answer(10_600, asking.withHeader("Accept", "text/html"))
+    #expect(page.status == 303 && page.headers.get("Location") == .some("/confirm?next=%2Fx%3Fa%3Db"))
+    let form = answer(10_600, http.Request.post("/x").withHeader("Cookie", cookies).withHeader("Accept", "text/html"))
+    #expect(form.headers.get("Location") == .some("/confirm"))
+
+    // Signing in again is the proof. The older cookie ends.
+    let again = cookiesOf(sessions.withClock(sessionClock(10_600)).signIn(wisp.Request.from(asking), wrenLogin(), on: wisp.noContent()))
+    #expect(answer(10_600, http.Request.get("/x").withHeader("Cookie", again)).status == 204)
+    #expect(answer(10_600, asking).status == 401)
+    return .ok(())
+}
+
+@Test
+func anOpenSocketDoesNotKeepASessionAlive() -> Result<Void, wisp.Abort> {
+    let sessions = nestSessions(MemorySessionStore.new())
+    let at = { (second: Int) in sessions.withClock(sessionClock(second)) }
+    let req = following(at(0).signIn(freshRequest(), wrenLogin(), on: wisp.noContent())).withPrincipal(authWren())
+    #expect(at(3_000).stillHolds(req)? && at(7_100).stillHolds(req)? && !(at(7_200).stillHolds(req)?))
+    #expect(!(sessions.stillHolds(freshRequest())?))
+    // Another account in the same browser is not the one the socket was opened for.
+    #expect(!(at(100).stillHolds(req.withPrincipal(wisp.Principal(id: "8", name: "Owl")))?))
+    return .ok(())
+}
+
+@Test
+func anAccountThatIsGoneHasNoSession() -> Result<Void, wisp.Abort> {
+    let store = MemorySessionStore.new()
+    let req = following(nestSessions(store).signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
+    let emptied = Sessions.forVisitors(store)
+    #expect((emptied.current(req)?).isNone && (emptied.authenticate(req)?).isNone)
+    // A lookup that fails signs nobody out.
+    let away = Sessions.new(store) { _ in .err(wisp.Abort.unavailable("database is away")) }
+    #expect(away.current(req).err()?.status == .some(503) && away.authenticate(req).isErr)
+    return .ok(())
+}
+
+// Everything works for somebody who has no password. The cookie for known browsers is left
+// out, since it only gives attempts at one.
+@Test
+func signingInNeedsNoPassword() -> Result<Void, wisp.Abort> {
+    let sessions = nestSessions(MemorySessionStore.new())
+    let reply = sessions.signIn(visit("10.0.0.1"), wrenLogin(), on: wisp.noContent())
+    #expect(cookiesSet(reply).count == 1)
+    let req = visit("10.0.0.1", cookiesOf(reply))
+    #expect((sessions.authenticate(req)?)?.id == .some("7") && ((sessions.current(req)?)?.provedAt).isSome)
+    let passwords = PasswordLogin.new(cost: cheap()) { _ in .ok(.some(wrenLogin())) }.ok()!
+    #expect(outcome(passwords.confirm(wrenLogin(), password: "")) == "wrong")
+    #expect(outcome(passwords.check(req, name: "", password: "")) == "wrong")
+    return .ok(())
+}
+
+@Test
+func readersAreToldTheWayBack() {
+    let routes = wisp.Routes.new()
+        .use(RequireUser.new().redirecting(to: "/login?lang=en"))
+        .get("/a/{x}", empty)
+        .post("/a/{x}", empty)
+    let page = authSend(routes, http.Request.get("/a/b?c=d&e=f").withHeader("Accept", "text/html"))
+    #expect(page.headers.get("Location") == .some("/login?lang=en&next=%2Fa%2Fb%3Fc%3Dd%26e%3Df"))
+    #expect(authSend(routes, http.Request.post("/a/b").withHeader("Accept", "text/html")).headers.get("Location") == .some("/login?lang=en"))
+}
+
+@Test
+func onlyPathsOfThisSite() {
+    for good in ["/", "/a?b=/c&d=//e", "/%2F/x", "/a//b"] { #expect(wisp.localTarget(good) == .some(good)) }
+    for bad in ["", "a", "//evil.test", "/\\evil.test", "/a\\b", "/\t/evil.test", "/\n/evil.test", " /a", "https://evil.test", "javascript:alert(1)", "/a b", "/\u{e9}", "/\u{7f}"] {
+        #expect(wisp.localTarget(bad).isNone)
+    }
+}
+
+@Test
+func browsersHaveShortNames() {
+    #expect(browserLabel("") == "A browser")
+    #expect(browserLabel("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0") == "Edge on Windows")
+    #expect(browserLabel("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1") == "Safari on iPhone")
+}

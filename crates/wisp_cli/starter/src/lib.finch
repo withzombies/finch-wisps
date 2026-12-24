@@ -14,7 +14,7 @@ import wisp_sessions
 
 /// Every migration there has ever been, oldest first. Add new ones at the end
 /// and never change one that was used.
-pub func migrator() -> wisp_orm.Migrator { wisp_orm.Migrator.new([sightings(), wisp_queue.migration(), wisp_sessions.migration()]) }
+pub func migrator() -> wisp_orm.Migrator { wisp_orm.Migrator.new([sightings(), wisp_queue.migration()].appending(contentsOf: wisp_sessions.migrations())) }
 
 /// To use another database, return a `postgres.PostgresPool` or a
 /// `mysql.MySqlPool` here. Nothing else has to change.
@@ -28,7 +28,7 @@ pub func files() -> Result<delivery.Assets, delivery.AssetError> { delivery.Asse
 pub func kernel<DB: sql.SqlExecutor & Send>(
     _ db: DB, files: delivery.Assets, overHttps: Bool
 ) -> Result<wisp.Kernel, StartError> {
-    let kept = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(db))
+    let kept = auth.Sessions.forVisitors(wisp_sessions.DatabaseSessions.new(db))
     let sessions = if overHttps { kept } else { kept.insecureForLocalWork() }
     let css = files.link("app.css").mapError { e in StartError.files(e) }?
     let routes = wisp.Routes.new()

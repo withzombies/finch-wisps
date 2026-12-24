@@ -122,6 +122,8 @@ Requests and responses are immutable values; layers pass on modified copies.
 
 **How often somebody may do something is an `Allowance`**, the same one in a handler (`spend`) and in front of routes (`RateLimit`). `traffic.spend([...])` takes from all or from none. When something did not count after all, such as a right password, call `giveBack()` on what it returned. How many at the same time is `Places`.
 
+**A `StoredLogin` is an account as it is stored now.** `PasswordLogin.check` answers with one, `Sessions.signIn` takes that very one, and `Sessions` looks the account up again at each request. The text that `PasswordLogin.hash` makes begins with a random mark, which each session keeps as its seal, so a new password ends every session and nobody has to delete any. Never look an account up a second time between the check and the sign-in. A redirect to an address that a request names goes through `wisp.localTarget`. `signingInNeedsNoPassword` keeps the way open for other ways in.
+
 **There is one idea of the client's address**, `req.clientIp()` in `client_address.finch`. It is what `TrustedProxies` accepted, or else the connection's own address, and nil if neither is known. `ByClientAddress` and `AccessLog` use it, so never read `X-Forwarded-For` yourself. Behind a proxy without `TrustedProxies`, everybody has the proxy's address and shares one allowance.
 
 `Routes.socket` registers a WebSocket. The group's middleware runs on the opening request, so a guard covers sockets as well as pages. `runOpening` shows middleware an accepted socket as a 101 response, whose headers it may extend. `Outbox` is the bounded queue between many senders and one slow reader. News that only counts when it is the latest is pushed `over` what it replaces.

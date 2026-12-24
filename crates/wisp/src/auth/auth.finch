@@ -3,7 +3,7 @@
 //
 // ```finch,ignore
 // let routes = wisp.Routes.new()
-//     .use(auth.Authenticate.using(auth.SessionAuth.new(sessions) { id in people.find(id) }).or(auth.BearerAuth.new { token in tokens.owner(of: token) }))
+//     .use(auth.Authenticate.using(sessions).or(auth.BearerAuth.new { token in tokens.owner(of: token) }))
 //     .get("/") { req in home(req.principal) }
 //     .group("/admin") { admin in admin.use(auth.RequireRole.new("admin")).get("/", dashboard) }
 // ```
@@ -69,14 +69,15 @@ impl RequireUser {
     /// when it comes from `BasicAuth.challenge()`.
     pub func challenging(_ challenge: String) -> RequireUser { self.copy(challenge: challenge) }
 
-    /// Send people who are reading pages to `path` instead of showing a 401.
+    /// Send people who are reading pages to `path` instead of showing a 401. `next` in the
+    /// query says where they wanted to go. Pass it through `wisp.localTarget` before use.
     pub func redirecting(to path: String) -> RequireUser { self.copy(loginPage: .some(path)) }
 }
 
 impl wisp.Middleware for RequireUser {
     func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
         if req.principal.isSome { return next.call(req) }
-        if let page = self.loginPage, req.wantsHtml() { return wisp.redirect(to: page) }
+        if let page = self.loginPage, req.wantsHtml() { return askAt(page, req) }
         return .err(challenged(self.challenge, "authentication required"))
     }
 

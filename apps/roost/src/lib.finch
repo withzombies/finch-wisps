@@ -20,7 +20,7 @@ import wisp_sessions
 pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overHttps: Bool, proxies: security.TrustedProxies? = nil) -> Result<wisp.Kernel, StartError> {
     let files = delivery.Assets.open(folder, at: wisp.Base.at("/assets")).mapError { e in StartError.files(e) }?
     let page = linked(fs.readString(folder + "/index.html").mapError { e in StartError.files(.files(e)) }?, files).mapError { e in StartError.files(e) }?
-    let kept = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(store.db))
+    let kept = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(store.db)) { id in store.login(withId: id).orAbort() }
         .lasting(idleSeconds: 604_800, lifetimeSeconds: 2_592_000)
     let accounts = web.Accounts.new(store, if overHttps { kept } else { kept.insecureForLocalWork() }).mapError { e in StartError.settings(e) }?
     let rooms = web.Rooms.new(store, hall)
@@ -38,7 +38,7 @@ pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overH
             inner.use(accounts.recognise()).use(auth.RequireUser.new()).socket("/socket") { req in
                 let who = (req.user()?).id
                 let room = rooms.find(req)?
-                let visitor = live.Visitor.new(who, isStillThere: { () in accounts.isSignedIn(req, who) })
+                let visitor = live.Visitor.new(who, isStillThere: { () in accounts.isStillSignedIn(req) })
                 return .ok(websocket.accept(req.raw) { channel in live.talk(channel, visitor, in: room.code, of: hall) })
             }
         }

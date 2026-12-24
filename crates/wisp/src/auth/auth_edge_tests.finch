@@ -12,10 +12,10 @@ func cookiesSet(_ reply: wisp.Reply) -> [String] { reply.ok()?.headers?.getAll("
 
 @Test
 func writingAfterSignInKeepsTheSignIn() {
-    let sessions = Sessions.new(MemorySessionStore.new())
+    let sessions = nestSessions(MemorySessionStore.new())
     let visitor = following(sessions.put(freshRequest(), ["basket": "seed"], on: wisp.noContent()))
     for start in [freshRequest(), visitor] {
-        let reply = sessions.put(start, ["flash": "welcome"], on: sessions.signIn(start, authWren(), on: wisp.noContent()))
+        let reply = sessions.put(start, ["flash": "welcome"], on: sessions.signIn(start, wrenLogin(), on: wisp.noContent()))
         #expect(cookiesSet(reply).count == 1)
         // A browser keeps the last cookie of a name.
         let last = (strings.splitOnce(cookiesSet(reply).last ?? "", separator: ";") ?? ("", "")).0
@@ -29,17 +29,17 @@ func writingAfterSignInKeepsTheSignIn() {
 @Test
 func signOutEndsASessionTheReplyJustStarted() {
     let store = MemorySessionStore.new()
-    let sessions = Sessions.new(store)
-    let reply = sessions.signOut(freshRequest(), on: sessions.signIn(freshRequest(), authWren(), on: wisp.noContent()))
+    let sessions = nestSessions(store)
+    let reply = sessions.signOut(freshRequest(), on: sessions.signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
     #expect(store.count() == 0)
     #expect(cookiesSet(reply).count == 1)
 }
 
 @Test
 func endlessSessionsDoNotOverflow() {
-    let sessions = Sessions.new(MemorySessionStore.new())
+    let sessions = nestSessions(MemorySessionStore.new())
         .lasting(idleSeconds: Int.max, lifetimeSeconds: Int.max)
-    let req = following(sessions.signIn(freshRequest(), authWren(), on: wisp.noContent()))
+    let req = following(sessions.signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
     #expect(sessions.current(req).unwrapOr(nil).isSome)
 }
 
@@ -130,13 +130,13 @@ func extremeTokenDatesDoNotTrap() {
 @Test
 func nestedCallsShareOneSession() {
     let store = MemorySessionStore.new()
-    let sessions = Sessions.new(store)
+    let sessions = nestSessions(store)
     // Two writes share one session.
     let both = sessions.put(freshRequest(), ["b": "2"], on: sessions.put(freshRequest(), ["a": "1"], on: wisp.noContent()))
     #expect(sessions.current(following(both)).unwrapOr(nil)?.data == .some(["a": "1", "b": "2"]))
     #expect(store.count() == 1)
     // Signing in keeps what the same reply just stored, under a new id.
-    let signedIn = sessions.signIn(freshRequest(), authWren(), on: both)
+    let signedIn = sessions.signIn(freshRequest(), wrenLogin(), on: both)
     #expect(cookiesSet(signedIn).count == 1 && cookiesSet(signedIn) != cookiesSet(both))
     #expect(sessions.current(following(signedIn)).unwrapOr(nil)?.data == .some(["a": "1", "b": "2"]))
     #expect(sessions.current(following(both)) == .ok(nil))
@@ -147,7 +147,7 @@ func nestedCallsShareOneSession() {
     #expect(left.isSome && (left?.userId).isNone && left?.data == .some(["flash": "bye"]))
     // Other cookies stay.
     let themed = wisp.withCookie(wisp.noContent(), wisp.Cookie(name: "theme", value: "dark"))
-    #expect(cookiesSet(sessions.signIn(freshRequest(), authWren(), on: themed)).count == 2)
+    #expect(cookiesSet(sessions.signIn(freshRequest(), wrenLogin(), on: themed)).count == 2)
 }
 
 // Answers as if every session ended between `load` and `touch`.
@@ -162,17 +162,18 @@ impl SessionStore for VanishingStore {
     func change(
         _ key: String, _ edit: (([String: String]) -> Result<[String: String], wisp.Abort>) & Send
     ) -> Result<Bool, wisp.Abort> { .ok(false) }
-    func touch(_ key: String, expiresAt: Int) -> Result<Bool, wisp.Abort> { .ok(false) }
+    func touch(_ key: String, expiresAt: Int, seenAt: Int) -> Result<Bool, wisp.Abort> { .ok(false) }
+    func list(userId: String, now: Int) -> Result<[StoredSession], wisp.Abort> { self.inner.list(userId: userId, now: now) }
     func delete(_ key: String) -> Result<Void, wisp.Abort> { self.inner.delete(key) }
     func deleteAll(userId: String, except kept: String?) -> Result<Void, wisp.Abort> { .ok(()) }
 }
 
 @Test
 func sessionsDoNotTrustTheStoreAboutTime() {
-    let sessions = Sessions.new(VanishingStore(inner: MemorySessionStore.new()))
+    let sessions = nestSessions(VanishingStore(inner: MemorySessionStore.new()))
         .lasting(idleSeconds: 100, lifetimeSeconds: 250)
     let at = { (second: Int) in sessions.withClock(sessionClock(second)) }
-    let req = following(at(0).signIn(freshRequest(), authWren(), on: wisp.noContent()))
+    let req = following(at(0).signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
     #expect(at(5).current(req).unwrapOr(nil).isSome)
     #expect(at(100).current(req) == .ok(nil))
     // Signed out while this request was postponing the expiry.
@@ -192,7 +193,7 @@ func memoryStoresForgetExpiredSessions() {
 @Test
 func failedRepliesStoreNothing() {
     let store = MemorySessionStore.new()
-    let sessions = Sessions.new(store).strictSameSite()
+    let sessions = nestSessions(store).strictSameSite()
     #expect(sessions.put(freshRequest(), ["a": "1"], on: .err(wisp.Abort.conflict("no"))).isErr && store.count() == 0)
     #expect(setCookie(sessions.put(freshRequest(), ["a": "1"], on: wisp.noContent())).hasSuffix("SameSite=Strict"))
 }
@@ -210,7 +211,8 @@ func overlongCredentialsAreRefusedUnread() {
     let long = strings.repeatString("p", count: 1025)
     let hashed = crypto.hashPassword(long, params: params).unwrapOr("")
     let passwords = loginsWith(hashed, params: params)
-    #expect(passwords.check(username: "wren", password: long) == .ok(nil))
+    #expect(passwords.hash(long).err()?.status == .some(422))
+    #expect(outcome(passwords.check(freshRequest(), name: "wren", password: long)) == "wrong")
 }
 
 @Test

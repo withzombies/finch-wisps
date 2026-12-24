@@ -1,0 +1,50 @@
+// An account as it is stored, which goes from the check of a password to the sign-in and is
+// asked for again at each request.
+
+import hash
+import strings
+import wisp
+
+/// An account as the application keeps it, for signing in. `Sessions` compares it at each
+/// request with what it was at the sign-in, so a new password ends every session.
+pub struct StoredLogin {
+    pub let principal: wisp.Principal
+    let name: String
+    let password: String?
+}
+
+/// Finds an account, by the name its owner signs in with or by its id.
+pub typealias FindLogin = ((String) -> Result<StoredLogin?, wisp.Abort>) & Send
+
+impl StoredLogin {
+    /// `name` is what the owner signs in with. Take it from the row, never what was typed.
+    /// `password` is what `PasswordLogin.hash` made, or a plain hash of Argon2.
+    pub static func new(_ principal: wisp.Principal, name: String, password: String) -> StoredLogin {
+        StoredLogin(principal: principal, name: name, password: .some(password))
+    }
+
+    /// Somebody who showed who they are in another way.
+    pub static func withoutPassword(_ principal: wisp.Principal) -> StoredLogin {
+        StoredLogin(principal: principal, name: "", password: nil)
+    }
+
+    /// The same account with another password, as `PasswordLogin.hash` made it.
+    pub func changed(to password: String) -> StoredLogin { self.copy(password: .some(password)) }
+
+    // Changes when a new password is chosen, and not when it is only hashed again. The hash
+    // begins with a random mark. One without it, from before there were marks, stands for
+    // itself.
+    func seal() -> String {
+        guard let password = self.password else { return "" }
+        let mark = strings.splitOnce(password, separator: "$")?.0 ?? ""
+        return if mark.isEmpty { hash.sha256Hex(password.utf8.toArray()).prefix(32) } else { mark }
+    }
+
+    func phc() -> String? {
+        self.password.map { text in "$" + (strings.splitOnce(text, separator: "$")?.1 ?? "") }
+    }
+}
+
+/// The form in which names are compared: without space around them, in small letters, and
+/// with one way to write an accent. Store names like this.
+pub func signInName(_ typed: String) -> String { typed.normalized(.nfc).trimmed().lowercased() }

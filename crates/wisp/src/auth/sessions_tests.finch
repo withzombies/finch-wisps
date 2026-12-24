@@ -4,29 +4,27 @@ import http
 import strings
 import wisp
 
-// The request a browser would send after receiving `reply`.
-
 func freshRequest() -> wisp.Request { wisp.Request.from(http.Request.get("/")) }
 
 @Test
 func sessionCookiesAreLockedDown() {
-    let sessions = Sessions.new(MemorySessionStore.new())
-    let cookie = setCookie(sessions.signIn(freshRequest(), authWren(), on: wisp.noContent()))
+    let sessions = nestSessions(MemorySessionStore.new())
+    let cookie = setCookie(sessions.signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
     #expect(cookie.hasPrefix("__Host-session="))
     #expect(cookie.hasSuffix("; Path=/; Max-Age=604800; HttpOnly; Secure; SameSite=Lax"))
     #expect(sessions.under("/app").cookieName() == "__Secure-session")
     #expect(sessions.insecureForLocalWork().named("s").cookieName() == "s")
-    let local = setCookie(sessions.insecureForLocalWork().signIn(freshRequest(), authWren(), on: wisp.noContent()))
+    let local = setCookie(sessions.insecureForLocalWork().signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
     #expect(!local.contains("Secure"))
 }
 
 @Test
 func signInWorksThroughRoutes() {
-    let sessions = Sessions.new(MemorySessionStore.new())
+    let sessions = nestSessions(MemorySessionStore.new())
     let routes = wisp.Routes.new()
-        .use(Authenticate.using(SessionAuth.new(sessions, user: authUser)))
+        .use(Authenticate.using(sessions))
         .get("/", whoami)
-        .post("/login") { req in sessions.signIn(req, authWren(), on: wisp.redirect(to: "/")) }
+        .post("/login") { req in sessions.signIn(req, wrenLogin(), on: wisp.redirect(to: "/")) }
         .post("/logout") { req in sessions.signOut(req, on: wisp.noContent()) }
     let login = authSend(routes, http.Request.post("/login"))
     let cookie = (strings.splitOnce(login.headers.get("Set-Cookie") ?? "", separator: ";") ?? ("", "")).0
@@ -40,26 +38,26 @@ func signInWorksThroughRoutes() {
 
 @Test
 func signingInReplacesThePlantedId() {
-    let sessions = Sessions.new(MemorySessionStore.new())
+    let sessions = nestSessions(MemorySessionStore.new())
     let visitor = following(sessions.put(freshRequest(), ["basket": "seed"], on: wisp.noContent()))
     #expect(sessions.current(visitor).unwrapOr(nil).isSome)
 
-    let signedIn = following(sessions.signIn(visitor, authWren(), on: wisp.noContent()))
+    let signedIn = following(sessions.signIn(visitor, wrenLogin(), on: wisp.noContent()))
     #expect(sessions.current(visitor) == .ok(nil))
     let session = sessions.current(signedIn).unwrapOr(nil)
     #expect(session?.userId == .some("7"))
     #expect(session?.data == .some(["basket": "seed"]))
 
     // Somebody else on the same browser does not inherit the data.
-    let other = following(sessions.signIn(signedIn, wisp.Principal(id: "8", name: "Owl"), on: wisp.noContent()))
+    let other = following(sessions.signIn(signedIn, owlLogin(), on: wisp.noContent()))
     #expect(sessions.current(other).unwrapOr(nil)?.data == .some([:]))
 }
 
 @Test
 func storesHoldOnlyHashes() {
     let store = MemorySessionStore.new()
-    let sessions = Sessions.new(store).withClock(sessionClock(100))
-    let req = following(sessions.signIn(freshRequest(), authWren(), on: wisp.noContent()))
+    let sessions = nestSessions(store).withClock(sessionClock(100))
+    let req = following(sessions.signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
     let secret = req.cookie(sessions.cookieName()) ?? ""
     #expect(secret.utf8.count == 64)
     #expect(store.load(secret, now: 100) == .ok(nil))
@@ -68,26 +66,26 @@ func storesHoldOnlyHashes() {
 
 @Test
 func sessionsExpireWhenIdleOrOld() {
-    let base = Sessions.new(MemorySessionStore.new())
+    let base = nestSessions(MemorySessionStore.new())
         .lasting(idleSeconds: 100, lifetimeSeconds: 250)
-    let req = following(base.withClock(sessionClock(0)).signIn(freshRequest(), authWren(), on: wisp.noContent()))
+    let req = following(base.withClock(sessionClock(0)).signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
     // Each visit postpones the idle limit but never the overall one.
     for second in [90, 180, 240] {
         #expect(base.withClock(sessionClock(second)).current(req).unwrapOr(nil).isSome)
     }
     #expect(base.withClock(sessionClock(250)).current(req) == .ok(nil))
 
-    let quiet = following(base.withClock(sessionClock(0)).signIn(freshRequest(), authWren(), on: wisp.noContent()))
+    let quiet = following(base.withClock(sessionClock(0)).signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
     #expect(base.withClock(sessionClock(100)).current(quiet) == .ok(nil))
 }
 
 @Test
 func failedRepliesSignNobodyIn() {
     let store = MemorySessionStore.new()
-    let sessions = Sessions.new(store)
-    #expect(sessions.signIn(freshRequest(), authWren(), on: .err(wisp.Abort.conflict("no"))).isErr)
+    let sessions = nestSessions(store)
+    #expect(sessions.signIn(freshRequest(), wrenLogin(), on: .err(wisp.Abort.conflict("no"))).isErr)
     #expect(store.count() == 0)
-    let req = following(sessions.signIn(freshRequest(), authWren(), on: wisp.noContent()))
+    let req = following(sessions.signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
     let failed = sessions.signOut(req, on: .err(wisp.Abort.conflict("no")))
     #expect(failed.err()?.headers?.first?.name == .some("Set-Cookie"))
     #expect(store.count() == 0)
@@ -95,10 +93,10 @@ func failedRepliesSignNobodyIn() {
 
 @Test
 func usersCanEndTheirOtherSessions() {
-    let sessions = Sessions.new(MemorySessionStore.new())
-    let here = following(sessions.signIn(freshRequest(), authWren(), on: wisp.noContent()))
-    let there = following(sessions.signIn(freshRequest(), authWren(), on: wisp.noContent()))
-    let owl = following(sessions.signIn(freshRequest(), wisp.Principal(id: "8", name: "Owl"), on: wisp.noContent()))
+    let sessions = nestSessions(MemorySessionStore.new())
+    let here = following(sessions.signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
+    let there = following(sessions.signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
+    let owl = following(sessions.signIn(freshRequest(), owlLogin(), on: wisp.noContent()))
     #expect(sessions.signOutElsewhere(here, userId: "7").isOk)
     #expect(sessions.current(here).unwrapOr(nil).isSome && sessions.current(there) == .ok(nil))
     #expect(sessions.signOutEverywhere(userId: "7").isOk)
@@ -107,7 +105,7 @@ func usersCanEndTheirOtherSessions() {
 
 @Test
 func rememberedValuesAreBoundedAndForgettable() {
-    let sessions = Sessions.new(MemorySessionStore.new())
+    let sessions = nestSessions(MemorySessionStore.new())
     let req = following(sessions.put(freshRequest(), ["a": "1", "b": "2"], on: wisp.noContent()))
     #expect(sessions.forget(req, "a").isOk)
     #expect(sessions.put(req, ["c": "3"], on: wisp.noContent()).isOk)
@@ -117,7 +115,7 @@ func rememberedValuesAreBoundedAndForgettable() {
 
 @Test
 func requestsAtOnceLoseNothing() {
-    let sessions = Sessions.new(MemorySessionStore.new())
+    let sessions = nestSessions(MemorySessionStore.new())
     let req = following(sessions.put(freshRequest(), ["start": "1"], on: wisp.noContent()))
     withScope { scope in
         for n in 0..<50 {
@@ -151,6 +149,6 @@ func aFullStoreDropsVisitorsFirst() {
 func lateWritesDoNotReviveASession() {
     let store = MemorySessionStore.new()
     #expect(store.change("gone", { _ in .ok(["a": "1"]) }) == .ok(false))
-    #expect(store.touch("gone", expiresAt: 99) == .ok(false))
+    #expect(store.touch("gone", expiresAt: 99, seenAt: 9) == .ok(false))
     #expect(store.count() == 0)
 }

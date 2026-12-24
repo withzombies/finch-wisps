@@ -2,9 +2,7 @@
 
 import crypto
 import http
-import time
 import wisp
-import wisp.traffic
 
 func authWren() -> wisp.Principal { wisp.Principal(id: "7", name: "Wren", roles: ["editor"]) }
 
@@ -16,14 +14,12 @@ func ownerOf(_ token: String) -> Result<wisp.Principal?, wisp.Abort> {
     }
 }
 
-func authUser(_ id: String) -> Result<wisp.Principal?, wisp.Abort> { .ok(if id == "7" { .some(authWren()) } else { nil }) }
-
 // Wren's account has the password with this hash.
 func loginsWith(_ hash: String, params: crypto.Argon2Params) -> PasswordLogin {
-    PasswordLogin.new(params: params) { name in
+    PasswordLogin.new(cost: params) { name in
         match name {
-            case "wren" => .ok(.some(StoredLogin.new(authWren(), passwordHash: hash)))
-            case "damaged" => .ok(.some(StoredLogin.new(authWren(), passwordHash: "not a hash")))
+            case "wren" => .ok(.some(StoredLogin.new(authWren(), name: "wren", password: hash)))
+            case "damaged" => .ok(.some(StoredLogin.new(authWren(), name: "damaged", password: "not a hash")))
             case _ => .ok(nil)
         }
     }.ok()!
@@ -102,7 +98,7 @@ func readersArePointedToTheLoginPage() {
         .use(RequireUser.new().redirecting(to: "/login"))
         .get("/", whoami)
     let page = authSend(routes, http.Request.get("/").withHeader("Accept", "text/html"))
-    #expect(page.status == 303 && page.headers.get("Location") == .some("/login"))
+    #expect(page.status == 303 && page.headers.get("Location") == .some("/login?next=%2F"))
     #expect(authSend(routes, http.Request.get("/")).status == 401)
 }
 
@@ -127,41 +123,6 @@ func basicCredentialsNameTheCaller() {
         #expect(response.status == 401)
         #expect(response.headers.get("WWW-Authenticate") == .some("Basic realm=\"the nest\", charset=\"UTF-8\""))
     }
-}
-
-@Test
-func unknownNamesCostAsMuchAsWrongPasswords() {
-    let passwords = authPasswords(crypto.Argon2Params.interactive())
-    let wrong = quickestCheck(passwords, "wren")
-    let unknown = quickestCheck(passwords, "owl")
-    let damaged = quickestCheck(passwords, "damaged")
-    // Skipping the hash would be thousands of times faster, so wide margins
-    // catch a mistake without failing on a busy machine.
-    #expect(unknown * 3 > wrong && wrong * 3 > unknown)
-    #expect(damaged * 3 > wrong)
-}
-
-func quickestCheck(_ passwords: PasswordLogin, _ name: String) -> Int {
-    var best = Int.max
-    for _ in 0..<5 {
-        let clock = wisp.systemClock()
-        let began = clock.nowInstant().toEpochMillis().unwrapOr(0)
-        #expect(passwords.check(username: name, password: "wrong") == .ok(nil))
-        let took = (clock.nowInstant().toEpochMillis().unwrapOr(0)) - began
-        if took < best { best = took }
-    }
-    return best
-}
-
-@Test
-func guessingIsThrottledPerName() {
-    let passwords = authPasswords(crypto.Argon2Params.fastForTesting())
-        .throttled(by: traffic.Allowance.new("guesses", 2, per: time.Duration.hours(1)))
-    #expect(passwords.check(username: "wren", password: "correct horse").isOk)
-    #expect(passwords.check(username: "wren", password: "a") == .ok(nil))
-    #expect(passwords.check(username: "WREN ", password: "b") == .ok(nil))
-    #expect(passwords.check(username: "wren", password: "correct horse").err()?.status == .some(429))
-    #expect(passwords.check(username: "owl", password: "a") == .ok(nil))
 }
 
 enum NestAction { case look

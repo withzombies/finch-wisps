@@ -10,7 +10,7 @@ let log = ""; server.stderr.on("data", (d) => { log = (log + d).slice(-20000); }
 while (!(await fetch(site).then((r) => r.ok, () => false))) await sleep(100);
 const post = (path, body, Cookie = "") => fetch(site + path, { method: "POST", headers: { Origin: site, "Content-Type": "application/json", Cookie }, body: JSON.stringify(body) });
 let count = 0;
-const account = async (shown) => (await post("/api/accounts", { name: `s${++count}`, shown, password: "correct horse" })).headers.get("set-cookie").split(";")[0];
+const account = async (shown) => (await post("/api/accounts", { name: `s${++count}`, shown, password: "correct horse battery" })).headers.get("set-cookie").split(";")[0];
 const room = async (Cookie, isOpen = true) => (await (await post("/api/rooms", { title: "Room", isOpen }, Cookie)).json()).code;
 const until = async (what, look, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { const got = look(); if (got) return got; await sleep(20); } throw new Error(`never happened: ${what}`); };
 const check = (what, isTrue) => { if (!isTrue) throw new Error(what); };

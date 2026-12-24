@@ -4,10 +4,10 @@ Keeps the sessions of `wisp.auth` in the program's database, on SQLite, PostgreS
 
 ```finch,ignore
 let store = wisp_sessions.DatabaseSessions.new(db)
-let sessions = auth.Sessions.new(store).lasting(idleSeconds: 7_200, lifetimeSeconds: 604_800)
+let sessions = auth.Sessions.new(store) { id in people.withId(id) }.lasting(idleSeconds: 7_200, lifetimeSeconds: 604_800)
 ```
 
-Add `wisp_sessions.migration()` to the migrations of the program. Everything else is as with the store in memory.
+Add all of `wisp_sessions.migrations()` to the migrations of the program. Everything else is as with the store in memory.
 
 - **Call `store.sweep()` about once an hour**, for example with the timetable of `wisp_queue`. Nobody can use a session that has ended, but its row stays until then.
 - **Do not keep secrets in a session.** Its data is plain text in the table. The secret in the browser's cookie is not there, only a hash of it.

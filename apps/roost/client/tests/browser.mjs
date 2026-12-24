@@ -43,7 +43,7 @@ class Page {
   // Somebody with an account of their own, already signed in unless `isSignedIn` is false.
   static async open(url, name, { from = browser, isSignedIn = true, home = site } = {}) {
     const page = new Page(); page.name = name; page.account = `p${++accounts}`; page.run = await from.open(home);
-    if (isSignedIn) same(`${name} has an account`, await page.run(`fetch("/api/accounts", { method: "POST", headers: { "Content-Type": "application/json" }, body: ${JSON.stringify(JSON.stringify({ name: page.account, shown: name, password: "correct horse" }))} }).then((r) => r.status)`), 201);
+    if (isSignedIn) same(`${name} has an account`, await page.run(`fetch("/api/accounts", { method: "POST", headers: { "Content-Type": "application/json" }, body: ${JSON.stringify(JSON.stringify({ name: page.account, shown: name, password: "correct horse battery" }))} }).then((r) => r.status)`), 201);
     await page.go(url);
     return page;
   }
@@ -80,9 +80,9 @@ const scenarios = {
     const ada = await Page.open(site, "Ada", { isSignedIn: false });
     await ada.press("I am new here");
     await ada.type("#name", "A"); await ada.type("#password", "short"); await ada.submit("#name");
-    await until("every mistake", async () => { const text = await ada.text(); return text.includes("must be 2 to 32") && text.includes("is required") && text.includes("at least 10"); });
+    await until("every mistake", async () => { const text = await ada.text(); return text.includes("must be 2 to 32") && text.includes("is required") && text.includes("at least 15"); });
     if (pictures) await ada.run.picture(`${pictures}/account.png`);
-    await ada.type("#name", "ada"); await ada.type("#shown", "Ada"); await ada.type("#password", "correct horse"); await ada.submit("#name");
+    await ada.type("#name", "ada"); await ada.type("#shown", "Ada"); await ada.type("#password", "correct horse battery"); await ada.submit("#name");
     await until("home", async () => (await ada.text()).includes("Hello, Ada"));
     await ada.type("#code", "nonsense"); await ada.submit("#code");
     await until("a word about the code", async () => (await ada.text()).includes("not a link or code"));
@@ -413,7 +413,7 @@ const scenarios = {
     await ada.run(`(() => { Object.defineProperty(navigator, "maxTouchPoints", { get: () => 5 }); HTMLVideoElement.prototype.webkitSupportsPresentationMode = () => true; let shown = null; Object.defineProperty(document, "pictureInPictureElement", { get: () => shown, configurable: true });
       window.old = ${film}[0]; window.peer0 = call.link.peer; HTMLVideoElement.prototype.requestPictureInPicture = async function () { if (window.refuses) throw new Error("no"); window.held = ${film}.length; shown = this; }; document.exitPictureInPicture = async () => { const video = shown; shown = null; video.dispatchEvent(new Event("leavepictureinpicture")); }; })()`);
     await ada.press("Small window"); same("let go before it opens", await ada.run(`[held, old.readyState]`), [0, "ended"]);
-    await until("Bob sees that", () => bob.run(`!document.querySelector(".large video")`)); same("a word", (await ada.text(".notice")).includes("small window is open"), true); await until("Ada is heard", async () => (await bob.sound()) > 10);
+    await until("Bob sees that", () => bob.run(`!document.querySelector(".large video")`)); await until("a word", async () => (await ada.text(".notice")).includes("small window is open")); await until("Ada is heard", async () => (await bob.sound()) > 10);
     await ada.press("Small window"); await bob.see("Ada"); same("the same call", await ada.run("call.link.peer === peer0"), true); same("no more to say", await ada.text(".notice"), "");
     // One that was off stays off, and a camera that does not come at once is asked for again.
     await ada.press("Camera"); await ada.press("Small window"); await ada.run(`void (window.ask = navigator.mediaDevices.getUserMedia, navigator.mediaDevices.getUserMedia = async () => { throw new Error("no"); })`);
@@ -464,7 +464,7 @@ const scenarios = {
     await ada.press("Let in Bob"); await bob.see("Ada"); same("not shown again", await bob.run("call.screen === null"), true);
     // Signing out elsewhere leads to the door, and from there back here.
     await bob.run(`fetch("/api/session", { method: "DELETE" }).then((r) => r.status)`); await bob.press("Sign in"); await until("the door", async () => (await bob.text()).includes("Sign in to Roost"));
-    await bob.type("#name", bob.account); await bob.type("#password", "correct horse"); await bob.submit("#name"); await until("the lobby", async () => (await bob.text("h1")) === "Weekly");
+    await bob.type("#name", bob.account); await bob.type("#password", "correct horse battery"); await bob.submit("#name"); await until("the lobby", async () => (await bob.text("h1")) === "Weekly");
     return [ada, bob];
   },
   "a phone's screen has room for everything": async () => {
@@ -487,7 +487,7 @@ const scenarios = {
     await until("the door", async () => (await bob.text()).includes("Sign in to Roost"));
     await bob.type("#name", ada.account); await bob.type("#password", "wrong horse"); await bob.submit("#name");
     await until("a word about it", async () => (await bob.text()).includes("do not belong together"));
-    await bob.type("#password", "correct horse"); await bob.submit("#name");
+    await bob.type("#password", "correct horse battery"); await bob.submit("#name");
     await until("the lobby", async () => (await bob.text("h1")) === "Planning");
     return [ada, bob];
   },

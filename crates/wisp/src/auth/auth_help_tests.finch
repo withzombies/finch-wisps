@@ -10,8 +10,26 @@ func sessionClock(_ seconds: Int) -> datetime.FixedClock {
     datetime.FixedClock.utc(datetime.Instant.fromEpochSeconds(seconds))
 }
 
+func wrenLogin() -> StoredLogin { StoredLogin.withoutPassword(authWren()) }
+
+func owlLogin() -> StoredLogin { StoredLogin.withoutPassword(wisp.Principal(id: "8", name: "Owl")) }
+
+// Of Wren and Owl, who have no passwords and get in some other way.
+func nestSessions<S: SessionStore>(_ store: S) -> Sessions {
+    Sessions.new(store) { id in
+        .ok(if id == "7" {
+            .some(wrenLogin())
+        } else if id == "8" {
+            .some(owlLogin())
+        } else {
+            nil
+        })
+    }
+}
+
 func setCookie(_ reply: wisp.Reply) -> String { reply.ok()?.headers?.get("Set-Cookie") ?? "" }
 
+// The request a browser would send after receiving `reply`.
 func following(_ reply: wisp.Reply) -> wisp.Request {
     let pair = strings.splitOnce(setCookie(reply), separator: ";") ?? ("", "")
     return wisp.Request.from(http.Request.get("/").withHeader("Cookie", pair.0))

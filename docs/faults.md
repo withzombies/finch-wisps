@@ -14,7 +14,6 @@ Found on 24 December 2026 at `90d5b11` with Finch `2704fca6`. Those that were re
 | `wisp_queue`: an entry of the timetable that changes from `.hourly` to `.daily` under one name never comes again | Run | `wisp_queue` 0001 |
 | **Security** | | |
 | Starter: HSTS is never sent | Read | 0008 |
-| `PasswordLogin`: anybody can lock out anybody by guessing. A sign-in that began before a new password outlives it. On MySQL `ádmin` is `admin` | Run | 0009, 0019 |
 | `Policy`: its example tells strangers which things exist | Run | 0017 |
 | `html.RefusedForm`: its debug text shows a typed password | Read | 0006 |
 | Folio: `quotable` lets U+202E through, which turns text around | Run | `wisp_mail` 0001 |

@@ -1,0 +1,26 @@
+// A second cookie, for browsers in which somebody has signed in before. It lets nobody in. It
+// only gives them attempts of their own, so that strangers who guess at the name cannot keep
+// the owner out. It holds a random number and an HMAC of it, whose key is the mark of the
+// password, so it needs no table and is worthless once the password changes.
+
+import encoding
+import hash
+import strings
+import wisp
+
+let knownCookie = "known-browser"
+
+func knownValue(_ nonce: String, _ seal: String) -> String {
+    nonce + "." + hash.hmacSha256Hex(key: seal.utf8.toArray(), data: ("known " + nonce).utf8.toArray())
+}
+
+// The browser's own number, if somebody signed in to this account since
+// its password was chosen.
+func knownBrowser(_ req: wisp.Request, _ login: StoredLogin?) -> String? {
+    guard let login, let value = req.cookie(knownCookie), let parts = strings.splitOnce(value, separator: ".") else { return nil }
+    let seal = login.seal()
+    if seal.isEmpty || value.utf8.count != 97 { return nil }
+    guard let tag = encoding.decodeHex(parts.1).ok() else { return nil }
+    let isOurs = hash.verifyHmacSha256(key: seal.utf8.toArray(), data: ("known " + parts.0).utf8.toArray(), expectedTag: tag)
+    return if isOurs { .some(parts.0) } else { nil }
+}

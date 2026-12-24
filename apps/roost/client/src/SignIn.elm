@@ -102,7 +102,7 @@ view model =
 
                     else
                         "current-password"
-                , hint = hint "At least 10 characters."
+                , hint = hint "At least 15 characters."
                 , value = model.password
                 , problem = problem "password"
                 , onInput = PasswordTyped

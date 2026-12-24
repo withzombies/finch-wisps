@@ -3,10 +3,10 @@
 //
 // ```finch,ignore
 // let store = wisp_sessions.DatabaseSessions.new(db)
-// let sessions = auth.Sessions.new(store)
+// let sessions = auth.Sessions.new(store) { id in people.withId(id) }
 // ```
 //
-// Add `migration()` to the program's migrations, and call `sweep` now and then.
+// Add `migrations()` to the program's migrations, and call `sweep` now and then.
 
 import datetime
 import sql
@@ -45,7 +45,11 @@ impl<DB: sql.SqlExecutor & Send> auth.SessionStore for DatabaseSessions<DB> {
             owner: session.userId.map(ownerOf),
             data: session.data,
             createdAt: session.createdAt,
-            expiresAt: session.expiresAt
+            expiresAt: session.expiresAt,
+            seal: session.seal,
+            provedAt: session.provedAt,
+            seenAt: session.seenAt,
+            browser: session.browser
         )
         _ = row.insert(self.db).orAbort()?
         return .ok(())
@@ -56,9 +60,17 @@ impl<DB: sql.SqlExecutor & Send> auth.SessionStore for DatabaseSessions<DB> {
             .filter(SessionRow.expiresAt().above(now))
             .first(self.db)
             .orAbort()?
-        return .ok(row.map { row in
-            auth.Session(userId: row.userId, data: row.data, createdAt: row.createdAt, expiresAt: row.expiresAt)
-        })
+        return .ok(row.map { row in row.session() })
+    }
+
+    func list(userId: String, now: Int) -> Result<[auth.StoredSession], wisp.Abort> {
+        SessionRow.query()
+            .filter(SessionRow.owner().equals(ownerOf(userId)))
+            .filter(SessionRow.expiresAt().above(now))
+            .sorted(by: SessionRow.seenAt().descending())
+            .limit(auth.mostListed)
+            .fetch(self.db)
+            .orAbort().map { rows in rows.map { row in auth.StoredSession(key: row.token, session: row.session()) } }
     }
 
     // Without a lock. If the row was changed since it was read, the update finds
@@ -80,9 +92,9 @@ impl<DB: sql.SqlExecutor & Send> auth.SessionStore for DatabaseSessions<DB> {
         }
     }
 
-    func touch(_ key: String, expiresAt: Int) -> Result<Bool, wisp.Abort> {
+    func touch(_ key: String, expiresAt: Int, seenAt: Int) -> Result<Bool, wisp.Abort> {
         self.one(key)
-            .update(self.db, [SessionRow.expiresAt().to(expiresAt)])
+            .update(self.db, [SessionRow.expiresAt().to(expiresAt), SessionRow.seenAt().to(seenAt)])
             .orAbort().map { count in count > 0 }
     }
 

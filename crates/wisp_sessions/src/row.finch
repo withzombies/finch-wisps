@@ -1,6 +1,7 @@
 // The table behind the store.
 
 import hash
+import wisp.auth
 import wisp_orm
 
 // Times are seconds since 1970.
@@ -18,6 +19,10 @@ struct SessionRow: Encode, Decode, Equatable, Debug {
     let revision: Int = 0
     let createdAt: Int
     let expiresAt: Int
+    let seal: String = ""
+    let provedAt: Int? = nil
+    let seenAt: Int = 0
+    let browser: String = ""
 }
 
 impl wisp_orm.Model for SessionRow {
@@ -26,6 +31,14 @@ impl wisp_orm.Model for SessionRow {
 }
 
 impl SessionRow {
+    func session() -> auth.Session {
+        auth.Session(
+            userId: self.userId, data: self.data, createdAt: self.createdAt, expiresAt: self.expiresAt,
+            seal: self.seal, provedAt: self.provedAt, seenAt: self.seenAt, browser: self.browser
+        )
+    }
+
+    static func seenAt() -> wisp_orm.Column<SessionRow, Int> { wisp_orm.Column.named("seen_at") }
     static func id() -> wisp_orm.Column<SessionRow, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
     static func token() -> wisp_orm.Column<SessionRow, String> { wisp_orm.Column.named("token") }
     static func owner() -> wisp_orm.OptionalColumn<SessionRow, String> { wisp_orm.OptionalColumn.named("owner") }
@@ -36,8 +49,25 @@ impl SessionRow {
 
 func ownerOf(_ userId: String) -> String { hash.sha256Hex(userId.utf8.toArray()) }
 
-/// Makes the table.
-pub func migration() -> wisp_orm.Migration {
+/// Makes the table. Take in all of them, since a later version may bring another.
+///
+/// ```finch,ignore
+/// wisp_orm.Migrator.new([birds()].appending(contentsOf: wisp_sessions.migrations()))
+/// ```
+pub func migrations() -> [wisp_orm.Migration] { [beginnings(), signIns()] }
+
+// What a list of sessions shows, and which password one was started with. Sessions from
+// before it have no seal, so whoever has a password signs in once more.
+func signIns() -> wisp_orm.Migration {
+    wisp_orm.Migration.new("wisp_sessions_2", [
+        .addColumn("wisp_sessions", wisp_orm.NewColumn.of("seal", .string(32)).defaults(to: "")),
+        .addColumn("wisp_sessions", wisp_orm.NewColumn.of("proved_at", .integer).optional()),
+        .addColumn("wisp_sessions", wisp_orm.NewColumn.of("seen_at", .integer).defaults(to: 0)),
+        .addColumn("wisp_sessions", wisp_orm.NewColumn.of("browser", .string(64)).defaults(to: "")),
+    ])
+}
+
+func beginnings() -> wisp_orm.Migration {
     let table = wisp_orm.Table.new("wisp_sessions")
         .id(.uuid)
         .column("token", .string(64))

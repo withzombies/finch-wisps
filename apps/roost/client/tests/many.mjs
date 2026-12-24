@@ -16,7 +16,7 @@ process.on("exit", () => server.kill("SIGKILL"));
 while (!(await fetch(site).then((r) => r.ok, () => false))) { if (server.exitCode !== null) throw new Error("the server did not start: " + log); await sleep(100); }
 const post = (path, body, headers) => fetch(site + path, { method: "POST", headers: { Origin: site, "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
 // An account may have ten pages.
-const Cookies = await Promise.all(Array.from({ length: Math.ceil(people / 10) }, async (_, n) => (await post("/api/accounts", { name: `many${n}`, shown: `Many ${n}`, password: "correct horse" })).headers.get("set-cookie").split(";")[0]));
+const Cookies = await Promise.all(Array.from({ length: Math.ceil(people / 10) }, async (_, n) => (await post("/api/accounts", { name: `many${n}`, shown: `Many ${n}`, password: "correct horse battery" })).headers.get("set-cookie").split(";")[0]));
 const { code } = await (await post("/api/rooms", { title: "Everybody", isOpen: true }, { Cookie: Cookies[0] })).json();
 
 const sockets = [], heard = {}; let closed = 0, bytes = 0;

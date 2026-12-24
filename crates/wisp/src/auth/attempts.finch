@@ -1,0 +1,57 @@
+// How often a password may be tried.
+//
+// Two counts are needed. Without the one for the account in all, whoever has many addresses
+// guesses for ever. With it, strangers could keep the owner out, so a browser in which
+// somebody has signed in before has a count of its own and does not touch that one.
+
+import datetime
+import time
+import wisp
+import wisp.traffic
+
+struct Attempts {
+    let accounts: Tries
+    // Names that nobody has are counted the same way, so an answer tells nothing. They have
+    // tables of their own, since whoever invents names could push real accounts out.
+    let strangers: Tries
+    let knownBrowsers: traffic.Allowance
+    let confirmations: traffic.Allowance
+}
+
+struct Tries {
+    let each: traffic.Allowance
+    let inAll: traffic.Allowance
+}
+
+func aFew() -> traffic.Allowance { traffic.Allowance.new("guesses", 10, per: time.Duration.minutes(5)) }
+
+// About 36,600 a year.
+func inAll() -> traffic.Allowance { traffic.Allowance.new("guesses", 100, per: time.Duration.hours(24)) }
+
+impl Attempts {
+    static func usual() -> Attempts {
+        Attempts(
+            accounts: Tries(each: aFew(), inAll: inAll()), strangers: Tries(each: aFew(), inAll: inAll()),
+            knownBrowsers: aFew(), confirmations: aFew()
+        )
+    }
+
+    func withClock<C: datetime.Clock>(_ clock: C) -> Attempts {
+        let set = { (tries: Tries) in Tries(each: tries.each.withClock(clock), inAll: tries.inAll.withClock(clock)) }
+        return Attempts(
+            accounts: set(self.accounts), strangers: set(self.strangers),
+            knownBrowsers: self.knownBrowsers.withClock(clock), confirmations: self.confirmations.withClock(clock)
+        )
+    }
+
+    // `name` counts only if there is no account.
+    func claims(_ req: wisp.Request, _ found: StoredLogin?, name: String) -> [traffic.Claim] {
+        if let browser = knownBrowser(req, found) { return [self.knownBrowsers.of(browser)] }
+        let tries = if found.isSome { self.accounts } else { self.strangers }
+        let who = found.map { login in login.principal.id } ?? name
+        // Visitors without a known address cannot be told apart.
+        guard let visitor = traffic.ByClientAddress.new()
+            .key(req) else { return [tries.inAll.of(who)] }
+        return [tries.each.of(traffic.keyOf([visitor, who])), tries.inAll.of(who)]
+    }
+}
