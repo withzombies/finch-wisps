@@ -34,16 +34,16 @@ struct Egg: Encode, Decode, Equatable, Debug {
 }
 
 impl Egg {
-    static func id() -> Column<Egg, Int> { Column.named("id") }
-    static func size() -> Column<Egg, Size> { Column.named("size") }
-    static func tip() -> OptionalColumn<Egg, Cents> { OptionalColumn.named("tip") }
-    static func marks() -> Column<Egg, [Float64]> { Column.named("marks") }
-    static func price() -> Column<Egg, Cents> { Column.named("price") }
+    static let id = Column<Egg, Int>(name: "id")
+    static let size = Column<Egg, Size>(name: "size")
+    static let tip = OptionalColumn<Egg, Cents>(name: "tip")
+    static let marks = Column<Egg, [Float64]>(name: "marks")
+    static let price = Column<Egg, Cents>(name: "price")
 }
 
 impl Model for Egg {
     static func table() -> String { "eggs" }
-    static func key() -> Key<Egg, Int> { Key.generated(Egg.id()) }
+    static func key() -> Key<Egg, Int> { Key.generated(Egg.id) }
     static func columns() -> Result<[String], sql.SqlError> { .ok(["id", "size", "tip", "marks", "price"]) }
 }
 
@@ -60,25 +60,25 @@ func basket(_ test: (sqlite.SqliteDb) -> Result<Void, sql.SqlError>) {
 func eggs<DB: sql.SqlExecutor>(_ db: DB, _ filter: Filter<Egg>) -> Result<[Int], sql.SqlError> {
     Egg.query()
         .filter(filter)
-        .sorted(by: Egg.id().ascending())
+        .sorted(by: Egg.id.ascending())
         .fetchAll(db).map { found in found.map { egg in egg.id } }
 }
 
 @Test
 func enumsAndWrappersAreFoundAsTheyWereSaved() {
     basket { db in
-        #expect((eggs(db, Egg.size().equals(.large))?) == [2] && (eggs(db, Egg.size().equals(.odd(3)))?) == [3])
-        #expect((eggs(db, Egg.size().equals(.odd(4)))?) == [] && (eggs(db, Egg.size().differs(.small))?) == [2, 3])
-        #expect((eggs(db, Egg.size().among([.small, .odd(3)]))?) == [1, 3])
-        #expect((eggs(db, Egg.price().above(Cents(value: 20)))?) == [2, 3] && (eggs(db, Egg.tip().atMost(Cents(value: 5)))?) == [2])
+        #expect((eggs(db, Egg.size.equals(.large))?) == [2] && (eggs(db, Egg.size.equals(.odd(3)))?) == [3])
+        #expect((eggs(db, Egg.size.equals(.odd(4)))?) == [] && (eggs(db, Egg.size.differs(.small))?) == [2, 3])
+        #expect((eggs(db, Egg.size.among([.small, .odd(3)]))?) == [1, 3])
+        #expect((eggs(db, Egg.price.above(Cents(value: 20)))?) == [2, 3] && (eggs(db, Egg.tip.atMost(Cents(value: 5)))?) == [2])
         _ = Egg.query()
-            .filter(Egg.id().equals(1))
-            .update(db, [Egg.size().to(.odd(1)), Egg.tip().to(.some(Cents(value: 1))), Egg.price().plus(Cents(value: 2))])?
+            .filter(Egg.id.equals(1))
+            .update(db, [Egg.size.to(.odd(1)), Egg.tip.to(.some(Cents(value: 1))), Egg.price.plus(Cents(value: 2))])?
         #expect((Egg.find(db, 1)?) == .some(Egg(id: 1, size: .odd(1), tip: .some(Cents(value: 1)), price: Cents(value: 22))))
         _ = Egg.query()
-            .filter(Egg.id().equals(2))
-            .update(db, [Egg.tip().to(nil)])?
-        #expect((eggs(db, Egg.tip().isMissing())?) == [2, 3])
+            .filter(Egg.id.equals(2))
+            .update(db, [Egg.tip.to(nil)])?
+        #expect((eggs(db, Egg.tip.isMissing())?) == [2, 3])
         return .ok(())
     }
 }
@@ -87,13 +87,13 @@ func enumsAndWrappersAreFoundAsTheyWereSaved() {
 @Test
 func anotherTypeThatIsSavedAlikeFits() {
     basket { db in
-        #expect((eggs(db, Column<Egg, Int>.named("price").equals(25))?) == [3])
-        #expect((eggs(db, OptionalColumn<Egg, Int>.named("tip").equals(5))?) == [2])
-        #expect((eggs(db, Column<Egg, Cents>.named("id").equals(Cents(value: 2)))?) == [2])
-        #expect((eggs(db, Column<Egg, String>.named("size").contains("odd"))?) == [3])
-        #expect((eggs(db, Column<Egg, String>.named("marks").equals("[]"))?) == [1, 2, 3])
+        #expect((eggs(db, Column<Egg, Int>(name: "price").equals(25))?) == [3])
+        #expect((eggs(db, OptionalColumn<Egg, Int>(name: "tip").equals(5))?) == [2])
+        #expect((eggs(db, Column<Egg, Cents>(name: "id").equals(Cents(value: 2)))?) == [2])
+        #expect((eggs(db, Column<Egg, String>(name: "size").contains("odd"))?) == [3])
+        #expect((eggs(db, Column<Egg, String>(name: "marks").equals("[]"))?) == [1, 2, 3])
         let none: Cents? = nil
-        #expect((eggs(db, Column<Egg, Cents?>.named("tip").equals(none))?) == [1, 3])
+        #expect((eggs(db, Column<Egg, Cents?>(name: "tip").equals(none))?) == [1, 3])
         return .ok(())
     }
 }
@@ -102,20 +102,20 @@ func anotherTypeThatIsSavedAlikeFits() {
 func aTypeThatDoesNotFitSendsNothing() {
     basket { db in
         let meter = Meter<sqlite.SqliteDb>.over(db)
-        let price = Column<Egg, String>.named("price")
+        let price = Column<Egg, String>(name: "price")
         let why = sql.SqlError.syntax("the column eggs.price is declared as text, but its field is an integer")
         let all = Egg.query()
         let wrong = all.filter(price.equals("20"))
         #expect(wrong.fetchAll(meter) == .err(why) && wrong.first(meter) == .err(why) && wrong.count(meter) == .err(why))
         #expect(wrong.exists(meter) == .err(why) && wrong.limit(1).fetch(meter) == .err(why) && wrong.delete(meter) == .err(why))
         #expect(wrong.page(meter, number: 1).err() == .some(why) && wrong.part(meter, after: nil).err() == .some(why))
-        #expect(wrong.each(meter) { _ in .ok(()) } == .err(why) && wrong.update(meter, [Egg.tip().to(nil)]) == .err(why))
+        #expect(wrong.each(meter) { _ in .ok(()) } == .err(why) && wrong.update(meter, [Egg.tip.to(nil)]) == .err(why))
         #expect(all.filter(.neither([.every([price.among([])])])).count(meter) == .err(why))
         #expect(all.sorted(by: price.descending()).fetchAll(meter) == .err(why) && all.most(meter, price) == .err(why))
         #expect(all.everyRow().update(meter, [price.to("20")]) == .err(why))
         // Either side of a selection.
-        #expect(all.filter(price.within(all.selecting(Column<Egg, String>.named("size")))).count(meter) == .err(why))
-        #expect(all.filter(Column<Egg, String>.named("size").within(all.selecting(price))).count(meter) == .err(why))
+        #expect(all.filter(price.within(all.selecting(Column<Egg, String>(name: "size")))).count(meter) == .err(why))
+        #expect(all.filter(Column<Egg, String>(name: "size").within(all.selecting(price))).count(meter) == .err(why))
         #expect(meter.count() == 0 && (all.count(db)?) == 3)
         return .ok(())
     }
@@ -125,15 +125,15 @@ func aTypeThatDoesNotFitSendsNothing() {
 func anotherValueOrNone() {
     basket { db in
         // Only 2 has a tip, and it is 5.
-        #expect((eggs(db, Egg.tip().differs(Cents(value: 5)))?) == [1, 3])
-        #expect((eggs(db, Egg.tip().differs(Cents(value: 6)))?) == [1, 2, 3])
-        #expect((eggs(db, .neither([Egg.tip().differs(Cents(value: 5))]))?) == [2])
+        #expect((eggs(db, Egg.tip.differs(Cents(value: 5)))?) == [1, 3])
+        #expect((eggs(db, Egg.tip.differs(Cents(value: 6)))?) == [1, 2, 3])
+        #expect((eggs(db, .neither([Egg.tip.differs(Cents(value: 5))]))?) == [2])
         // Also where the column is not declared as one that may be null.
-        let plain = Column<Egg, Cents>.named("tip")
+        let plain = Column<Egg, Cents>(name: "tip")
         #expect((eggs(db, plain.differs(Cents(value: 5)))?) == [1, 3] && (eggs(db, .neither([plain.differs(Cents(value: 5))]))?) == [2])
-        #expect((eggs(db, .every([Egg.id().above(1), .either([plain.differs(Cents(value: 5)), Egg.id().equals(2)])]))?) == [2, 3])
+        #expect((eggs(db, .every([Egg.id.above(1), .either([plain.differs(Cents(value: 5)), Egg.id.equals(2)])]))?) == [2, 3])
         // To leave out those without one, say so.
-        #expect((eggs(db, .every([Egg.tip().differs(Cents(value: 6)), Egg.tip().isPresent()]))?) == [2])
+        #expect((eggs(db, .every([Egg.tip.differs(Cents(value: 6)), Egg.tip.isPresent()]))?) == [2])
         return .ok(())
     }
 }
@@ -147,7 +147,7 @@ func aClientMayNameTheOrder() {
                 .sorted(by: order)
                 .fetchAll(db).map { found in found.map { egg in egg.id } }
         }
-        let orders = [Egg.price().ascending(), Egg.id().descending()]
+        let orders = [Egg.price.ascending(), Egg.id.descending()]
         #expect((ids(Egg.order(named: "price", among: orders))?) == [1, 3, 2])
         #expect((ids(Egg.order(named: "price", among: orders, reversed: true))?) == [2, 3, 1])
         #expect((ids(Egg.order(named: "id", among: orders))?) == [3, 2, 1] && (ids(Egg.order(named: "id", among: orders, reversed: true))?) == [1, 2, 3])
@@ -155,7 +155,7 @@ func aClientMayNameTheOrder() {
         for name in ["", "nmae", "size", "price DESC", "price; DROP TABLE eggs", "eggs.price", "\"price\""] {
             #expect(Egg.order(named: name, among: orders).isNone)
         }
-        #expect(Bird.order(named: "commonName", among: [Bird.commonName().ascending()]) == Bird.order(named: "common_name", among: [Bird.commonName().ascending()]))
+        #expect(Bird.order(named: "commonName", among: [Bird.commonName.ascending()]) == Bird.order(named: "common_name", among: [Bird.commonName.ascending()]))
         return .ok(())
     }
 }
@@ -164,14 +164,14 @@ func aClientMayNameTheOrder() {
 func sumsHaveTheTypeOfTheirColumn() {
     basket { db in
         let all = Egg.query()
-        let total: Cents? = all.sum(db, Egg.price())?
-        let first: Int? = all.least(db, Egg.id())?
+        let total: Cents? = all.sum(db, Egg.price)?
+        let first: Int? = all.least(db, Egg.id)?
         // As text, where the JSON of `odd` comes after the names.
-        let last: Size? = all.most(db, Egg.size())?
+        let last: Size? = all.most(db, Egg.size)?
         #expect(total == .some(Cents(value: 75)) && first == .some(1) && last == .some(.odd(3)))
-        #expect((all.least(db, Egg.price())?) == .some(Cents(value: 20)) && (all.sum(db, Egg.tip())?) == .some(Cents(value: 5)))
-        let tipless = all.filter(Egg.tip().isMissing())
-        #expect((tipless.sum(db, Egg.tip())?).isNone && (tipless.least(db, Egg.tip())?).isNone && (tipless.most(db, Egg.tip())?).isNone)
+        #expect((all.least(db, Egg.price)?) == .some(Cents(value: 20)) && (all.sum(db, Egg.tip)?) == .some(Cents(value: 5)))
+        let tipless = all.filter(Egg.tip.isMissing())
+        #expect((tipless.sum(db, Egg.tip)?).isNone && (tipless.least(db, Egg.tip)?).isNone && (tipless.most(db, Egg.tip)?).isNone)
         return .ok(())
     }
 }
@@ -180,10 +180,10 @@ func sumsHaveTheTypeOfTheirColumn() {
 func aSumThatArrivesAsTextIsANumber() {
     let db = sql.MockSqlDb.create(dialect: .postgres)
     db.expectQuery(#"SELECT SUM("price")"#, columns: ["sum"], rows: [[.text("75")]])
-    #expect(Egg.query().sum(db, Egg.price()) == .ok(.some(Cents(value: 75))))
+    #expect(Egg.query().sum(db, Egg.price) == .ok(.some(Cents(value: 75))))
     // Too large for an Int.
     db.expectQuery(#"SELECT SUM("id")"#, columns: ["sum"], rows: [[.text("9223372036854775808")]])
-    #expect(Egg.query().sum(db, Egg.id()) == .err(.typeMismatch("SUM of eggs.id", "an integer")))
+    #expect(Egg.query().sum(db, Egg.id) == .err(.typeMismatch("SUM of eggs.id", "an integer")))
 }
 
 @Test
@@ -193,11 +193,11 @@ func aValueThatCannotBeWrittenSendsNothing() {
         // JSON has no word for this.
         let bad = [0.0 / 0.0]
         let all = Egg.query()
-        for filter in [Egg.marks().equals(bad), Egg.marks().differs(bad), Egg.marks().among([[1.0], bad]), .either([Egg.id().equals(1), Egg.marks().equals(bad)]), .neither([Egg.marks().equals(bad)])] {
+        for filter in [Egg.marks.equals(bad), Egg.marks.differs(bad), Egg.marks.among([[1.0], bad]), .either([Egg.id.equals(1), Egg.marks.equals(bad)]), .neither([Egg.marks.equals(bad)])] {
             let query = all.filter(filter)
             #expect(f"{query.count(meter).err()!r}".contains("cannot write a row") && query.delete(meter).isErr && query.fetchAll(meter).isErr)
         }
-        #expect(all.everyRow().update(meter, [Egg.price().to(Cents(value: 1)), Egg.marks().to(bad)]).isErr)
+        #expect(all.everyRow().update(meter, [Egg.price.to(Cents(value: 1)), Egg.marks.to(bad)]).isErr)
         #expect(meter.count() == 0 && (all.count(db)?) == 3)
         return .ok(())
     }
@@ -245,7 +245,7 @@ struct Bill: Encode, Decode, Equatable, Debug {
 
 impl Model for Bill {
     static func table() -> String { "bills" }
-    static func key() -> Key<Bill, Int> { Key.generated(Column<Bill, Int>.named("id")) }
+    static func key() -> Key<Bill, Int> { Key.generated(Column<Bill, Int>(name: "id")) }
 }
 
 func bills(_ test: (sqlite.SqliteDb) -> Result<Void, sql.SqlError>) {
@@ -261,10 +261,10 @@ func bills(_ test: (sqlite.SqliteDb) -> Result<Void, sql.SqlError>) {
 func aTypeMayReadMoreThanItWrites() {
     bills { db in
         let all = Bill.query()
-        let total = Column<Bill, Int>.named("total")
-        #expect((all.filter(Column<Bill, String>.named("code").contains("b")).count(db)?) == 1)
+        let total = Column<Bill, Int>(name: "total")
+        #expect((all.filter(Column<Bill, String>(name: "code").contains("b")).count(db)?) == 1)
         #expect((all.filter(total.equals(4)).count(db)?) == 1 && (all.sum(db, total)?) == .some(10))
-        #expect((all.filter(OptionalColumn<Bill, Int>.named("total").differs(4)).count(db)?) == 1)
+        #expect((all.filter(OptionalColumn<Bill, Int>(name: "total").differs(4)).count(db)?) == 1)
         return .ok(())
     }
 }
@@ -273,9 +273,9 @@ func aTypeMayReadMoreThanItWrites() {
 func numbersOfAnotherSortFit() {
     bills { db in
         let all = Bill.query()
-        #expect((all.filter(Column<Bill, Float64>.named("total").above(4.5)).count(db)?) == 1)
+        #expect((all.filter(Column<Bill, Float64>(name: "total").above(4.5)).count(db)?) == 1)
         // How many are paid.
-        #expect((all.sum(db, Column<Bill, Int>.named("is_paid"))?) == .some(2))
+        #expect((all.sum(db, Column<Bill, Int>(name: "is_paid"))?) == .some(2))
         return .ok(())
     }
 }
@@ -284,7 +284,7 @@ func numbersOfAnotherSortFit() {
 func nothingIsAddedToARecord() {
     bills { db in
         let meter = Meter<sqlite.SqliteDb>.over(db)
-        let fee = Column<Bill, Fee>.named("fee")
+        let fee = Column<Bill, Fee>(name: "fee")
         #expect(Bill.query().keyed(1).update(meter, [fee.plus(Fee(value: 1))]) == .err(.typeMismatch("bills.fee", "a number to add, and not JSON")))
         #expect(meter.count() == 0 && (Bill.query().filter(fee.equals(Fee(value: 9))).count(db)?) == 2)
         return .ok(())
@@ -302,15 +302,15 @@ struct Parcel: Encode, Decode, Equatable, Debug {
 }
 
 impl Parcel {
-    static func id() -> Column<Parcel, Int> { Column.named("id") }
-    static func weight() -> Column<Parcel, Weight> { Column.named("weight") }
-    static func label() -> Column<Parcel, Label> { Column.named("label") }
-    static func note() -> Column<Parcel, String> { Column.named("note") }
+    static let id = Column<Parcel, Int>(name: "id")
+    static let weight = Column<Parcel, Weight>(name: "weight")
+    static let label = Column<Parcel, Label>(name: "label")
+    static let note = Column<Parcel, String>(name: "note")
 }
 
 impl Model for Parcel {
     static func table() -> String { "parcels" }
-    static func key() -> Key<Parcel, Int> { Key.generated(Parcel.id()) }
+    static func key() -> Key<Parcel, Int> { Key.generated(Parcel.id) }
 }
 
 // As JSON, 9 grams would be more than 10. Text in JSON is in its right order.
@@ -324,17 +324,17 @@ func jsonWithNumbersIsNotComparedBySize() {
         let meter = Meter<sqlite.SqliteDb>.over(db)
         let all = Parcel.query()
         let nine = Weight(grams: 9)
-        for filter in [Parcel.weight().above(nine), Parcel.weight().below(nine), Parcel.weight().atLeast(nine), Parcel.weight().atMost(nine)] {
+        for filter in [Parcel.weight.above(nine), Parcel.weight.below(nine), Parcel.weight.atLeast(nine), Parcel.weight.atMost(nine)] {
             #expect(all.filter(filter).count(meter).isErr)
         }
-        #expect(all.keyed(1).update(meter, [Parcel.weight().raised(to: nine)]).isErr && all.keyed(1).update(meter, [Parcel.weight().lowered(to: nine)]).isErr)
-        #expect(meter.count() == 0 && all.most(db, Parcel.weight()).isErr && all.least(db, Parcel.weight()).isErr)
+        #expect(all.keyed(1).update(meter, [Parcel.weight.raised(to: nine)]).isErr && all.keyed(1).update(meter, [Parcel.weight.lowered(to: nine)]).isErr)
+        #expect(meter.count() == 0 && all.most(db, Parcel.weight).isErr && all.least(db, Parcel.weight).isErr)
         // Whether it is the same does not depend on that.
-        #expect((all.filter(Parcel.weight().equals(nine)).count(db)?) == 1 && (all.filter(Parcel.weight().among([nine])).count(db)?) == 1)
-        #expect((all.filter(Parcel.weight().differs(nine)).count(db)?) == 1)
-        #expect((all.filter(Parcel.label().above(Label(text: "a \"1\""))).count(db)?) == 1 && (all.most(db, Parcel.label())?) == .some(Label(text: "b")))
+        #expect((all.filter(Parcel.weight.equals(nine)).count(db)?) == 1 && (all.filter(Parcel.weight.among([nine])).count(db)?) == 1)
+        #expect((all.filter(Parcel.weight.differs(nine)).count(db)?) == 1)
+        #expect((all.filter(Parcel.label.above(Label(text: "a \"1\""))).count(db)?) == 1 && (all.most(db, Parcel.label)?) == .some(Label(text: "b")))
         // Text that only looks like it.
-        #expect((all.filter(Parcel.note().above("{1}")).count(db)?) == 1 && (all.most(db, Parcel.note())?) == .some("{2}"))
+        #expect((all.filter(Parcel.note.above("{1}")).count(db)?) == 1 && (all.most(db, Parcel.note)?) == .some("{2}"))
         return .ok(())
     }
     #expect(done == .ok(()))

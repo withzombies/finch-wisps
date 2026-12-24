@@ -8,13 +8,13 @@ struct Chick: Encode, Decode, Equatable, Debug {
 
 impl Model for Chick {
     static func table() -> String { "chicks" }
-    static func key() -> Key<Chick, Uuid> { Key.generated(Chick.id()) }
+    static func key() -> Key<Chick, Uuid> { Key.generated(Chick.id) }
 }
 
 impl Chick {
-    static func id() -> Column<Chick, Uuid> { Column.named("id") }
-    static func nestId() -> Column<Chick, Uuid> { Column.named("nest_id") }
-    static func twinId() -> OptionalColumn<Chick, Uuid> { OptionalColumn.named("twin_id") }
+    static let id = Column<Chick, Uuid>(name: "id")
+    static let nestId = Column<Chick, Uuid>(name: "nest_id")
+    static let twinId = OptionalColumn<Chick, Uuid>(name: "twin_id")
 }
 
 let written = "01a2a464-1a27-77ae-8ef0-b7e9f2f821eb"
@@ -65,9 +65,9 @@ func chicks(_ db: sqlite.SqliteDb) -> Result<Void, sql.SqlError> {
     // One that was made before is kept.
     let own = Uuid.fresh()?
     #expect((Chick(id: own, nestId: chick.nestId).insert(db)?).id == own)
-    #expect((Chick(nestId: chick.nestId).insert(db, with: [Chick.twinId().to(.some(own))])?).twinId == .some(own))
+    #expect((Chick(nestId: chick.nestId).insert(db, with: [Chick.twinId.to(.some(own))])?).twinId == .some(own))
     let sent = Input<Chick>.read(f"{{\"nestId\":\"{own}\"}}")
-        .take(Chick.nestId())
+        .take(Chick.nestId)
         .record()
     #expect(sent.map { chick in chick.id } == .ok(.unset))
     return .ok(())

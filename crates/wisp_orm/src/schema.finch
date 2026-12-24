@@ -94,7 +94,7 @@ pub struct Table: Equatable, Debug {
 impl Table {
     pub static func new(_ name: String) -> Table { Table(name: name) }
 
-    /// The key. Its model says `Key.generated(Bird.id())` for both kinds.
+    /// The key. Its model says `Key.generated(Bird.id)` for both kinds.
     pub func id(_ kind: IdKind, _ name: String = "id") -> Table {
         match kind {
             case .counted => self.column(NewColumn.of(name, .id))

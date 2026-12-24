@@ -30,11 +30,11 @@ impl<DB: sql.SqlExecutor & Send> DatabaseSessions<DB> {
     /// them any more, so this only makes room. Once an hour is enough.
     pub func sweep() -> Result<Int, sql.SqlError> {
         SessionRow.query()
-            .filter(SessionRow.expiresAt().atMost(wisp.epochSeconds(self.clock)))
+            .filter(SessionRow.expiresAt.atMost(wisp.epochSeconds(self.clock)))
             .delete(self.db)
     }
 
-    func one(_ key: String) -> wisp_orm.Query<SessionRow> { SessionRow.query().filter(SessionRow.token().equals(key)) }
+    func one(_ key: String) -> wisp_orm.Query<SessionRow> { SessionRow.query().filter(SessionRow.token.equals(key)) }
 }
 
 impl<DB: sql.SqlExecutor & Send> auth.SessionStore for DatabaseSessions<DB> {
@@ -57,7 +57,7 @@ impl<DB: sql.SqlExecutor & Send> auth.SessionStore for DatabaseSessions<DB> {
 
     func load(_ key: String, now: Int) -> Result<auth.Session?, wisp.Abort> {
         let row = self.one(key)
-            .filter(SessionRow.expiresAt().above(now))
+            .filter(SessionRow.expiresAt.above(now))
             .first(self.db)
             .orAbort()?
         return .ok(row.map { row in row.session() })
@@ -65,9 +65,9 @@ impl<DB: sql.SqlExecutor & Send> auth.SessionStore for DatabaseSessions<DB> {
 
     func list(userId: String, now: Int) -> Result<[auth.StoredSession], wisp.Abort> {
         SessionRow.query()
-            .filter(SessionRow.owner().equals(ownerOf(userId)))
-            .filter(SessionRow.expiresAt().above(now))
-            .sorted(by: SessionRow.seenAt().descending())
+            .filter(SessionRow.owner.equals(ownerOf(userId)))
+            .filter(SessionRow.expiresAt.above(now))
+            .sorted(by: SessionRow.seenAt.descending())
             .limit(auth.mostListed)
             .fetch(self.db)
             .orAbort().map { rows in rows.map { row in auth.StoredSession(key: row.token, session: row.session()) } }
@@ -85,8 +85,8 @@ impl<DB: sql.SqlExecutor & Send> auth.SessionStore for DatabaseSessions<DB> {
                 .orAbort()? else { return .ok(false) }
             let data = edit(row.data)?
             let count = self.one(key)
-                .filter(SessionRow.revision().equals(row.revision))
-                .update(self.db, [SessionRow.data().to(data), SessionRow.revision().to(row.revision + 1)])
+                .filter(SessionRow.revision.equals(row.revision))
+                .update(self.db, [SessionRow.data.to(data), SessionRow.revision.to(row.revision + 1)])
                 .orAbort()?
             if count > 0 { return .ok(true) }
         }
@@ -94,15 +94,15 @@ impl<DB: sql.SqlExecutor & Send> auth.SessionStore for DatabaseSessions<DB> {
 
     func touch(_ key: String, expiresAt: Int, seenAt: Int) -> Result<Bool, wisp.Abort> {
         self.one(key)
-            .update(self.db, [SessionRow.expiresAt().to(expiresAt), SessionRow.seenAt().to(seenAt)])
+            .update(self.db, [SessionRow.expiresAt.to(expiresAt), SessionRow.seenAt.to(seenAt)])
             .orAbort().map { count in count > 0 }
     }
 
     func delete(_ key: String) -> Result<Void, wisp.Abort> { self.one(key).delete(self.db).orAbort().map { _ in () } }
 
     func deleteAll(userId: String, except kept: String?) -> Result<Void, wisp.Abort> {
-        let theirs = SessionRow.query().filter(SessionRow.owner().equals(ownerOf(userId)))
-        let ending = if let kept { theirs.filter(SessionRow.token().differs(kept)) } else { theirs }
+        let theirs = SessionRow.query().filter(SessionRow.owner.equals(ownerOf(userId)))
+        let ending = if let kept { theirs.filter(SessionRow.token.differs(kept)) } else { theirs }
         return ending.delete(self.db).orAbort().map { _ in () }
     }
 }

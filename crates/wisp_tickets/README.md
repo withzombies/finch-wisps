@@ -41,7 +41,7 @@ Add all of `wisp_tickets.migrations()` to the migrations of the program, and cal
    _ = resets.look(db, token)?                  // hashing is slow, so not for made-up links
    let hashed = passwords.hash(password)?
    resets.spend(db, token) { tx, reset in
-       Account.query().keyed(reset.account).update(tx, [Account.password().to(mem.Secret(hashed))]).orAbort()
+       Account.query().keyed(reset.account).update(tx, [Account.password.to(mem.Secret(hashed))]).orAbort()
    }?
    ```
 

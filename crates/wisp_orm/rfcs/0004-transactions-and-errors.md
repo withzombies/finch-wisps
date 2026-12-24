@@ -156,7 +156,7 @@ let saved = account.save(db).unlessTaken([Account.byName().taken(), Account.byMa
 `unlessTaken` works on the result of any statement: `insert`, `save`, `update`, `upsert`. It answers with `Result<Result<T, wisp_input.Refused>, SqlError>`, as `req.readForm` does. The inner error is what the *user* can repair, and `.orAbort()` makes it a 422 with the field. Any other error stays outside.
 
 - **Matching.** If the violation has columns, they must be those of the key. If it has a name, it must be the one that `Table.unique` gives such an index (`accounts_name_unique`), or that of the primary key. The table must fit too, if it is known.
-- An index made by hand has another name. Then write `Key.of(Account.name()).index("people_name_key")`. The planned check of models against the database can verify this.
+- An index made by hand has another name. Then write `Key.of(Account.name).index("people_name_key")`. The planned check of models against the database can verify this.
 - A violation that fits no key stays the `SqlError` it was. **It never guesses.**
 - `field:` is by default the last column of the key, written as in the struct.
 - Foreign keys get no such method, because SQLite does not say which one it was. They stay a 409.

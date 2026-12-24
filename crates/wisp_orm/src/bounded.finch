@@ -53,7 +53,7 @@ impl<M: Model> Query<M> {
 impl<M: Model, Row: Decode> Only<M, Row> {
     /// Allows `Row` this column too, best in a `mem.Secret`. Without this, naming a
     /// secret column is an error and nothing is sent.
-    pub func revealing<V: Encode & Decode>(_ column: SecretColumn<M, V>) -> Only<M, Row> { self.copy(revealed: self.revealed.appending(column.ref.name)) }
+    pub func revealing<V: Encode & Decode>(_ column: SecretColumn<M, V>) -> Only<M, Row> { self.copy(revealed: self.revealed.appending(column.ref().name)) }
 
     /// Like the methods of `Query` with these names.
     pub func limit(_ count: Int) -> Bounded<M, Row> { Bounded(source: self, count: count.max(0), isStrict: false) }

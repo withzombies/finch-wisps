@@ -71,7 +71,7 @@ impl<J: Encode & Decode> Timetable<J> {
             }
             if last.slot >= slot { continue }
             let isMine = sql.withTransaction(db) { tx in
-                if (beat.filter(Beat.slot().below(slot)).update(tx, [Beat.slot().to(slot)])?) == 0 { return .ok(false) }
+                if (beat.filter(Beat.slot.below(slot)).update(tx, [Beat.slot.to(slot)])?) == 0 { return .ok(false) }
                 return self.queue.push(tx, moment.job)
             }?
             if isMine { queued = queued.appending(moment.name) }

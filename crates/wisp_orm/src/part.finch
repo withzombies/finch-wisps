@@ -3,7 +3,7 @@
 // part comes as fast as the first.
 //
 // ```finch,ignore
-// let birds = Bird.query().sorted(by: Bird.name().ascending())
+// let birds = Bird.query().sorted(by: Bird.name.ascending())
 // let from = birds.cursor(req.query("after")).mapError { e in Abort.badRequest(f"{e}") }?
 // let part = birds.part(db, after: from, size: 50).orAbort()?
 // return wisp.json(part)      // {"items": [...], "next": "eyJv..."}

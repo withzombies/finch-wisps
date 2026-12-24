@@ -5,7 +5,7 @@ import sql
 
 /// The columns that name a row of `M`, which together hold a `K`.
 ///
-/// `Key.of(Beat.name())`, or `Key.of(Grant.document(), Grant.person())` for a key
+/// `Key.of(Beat.name)`, or `Key.of(Grant.document, Grant.person)` for a key
 /// of the type `(String, Int)`.
 pub struct Key<M, K>: Equatable, Debug {
     let refs: [Ref]
@@ -16,27 +16,27 @@ impl<M, K> Key<M, K> {
     /// A new row gets its key when it is inserted. Until then a number is 0 and a
     /// `Uuid` is `.unset`. The database counts numbers up, and a UUID is made here.
     pub static func generated<C: Named>(_ column: C) -> Key<M, K> where C.Owner == M, C.Base == K {
-        Key(refs: [column.base().ref], isGenerated: true)
+        Key(refs: [column.base().ref()], isGenerated: true)
     }
 
     pub static func of<C: Named>(_ column: C) -> Key<M, K> where C.Owner == M, C.Base == K {
-        Key(refs: [column.base().ref])
+        Key(refs: [column.base().ref()])
     }
 
     pub static func of<A: Named, B: Named>(_ a: A, _ b: B) -> Key<M, K> where A.Owner == M, B.Owner == M, K == (A.Base, B.Base) {
-        Key(refs: [a.base().ref, b.base().ref])
+        Key(refs: [a.base().ref(), b.base().ref()])
     }
 
     pub static func of<A: Named, B: Named, C: Named>(_ a: A, _ b: B, _ c: C) -> Key<M, K>
         where A.Owner == M, B.Owner == M, C.Owner == M, K == (A.Base, B.Base, C.Base)
     {
-        Key(refs: [a.base().ref, b.base().ref, c.base().ref])
+        Key(refs: [a.base().ref(), b.base().ref(), c.base().ref()])
     }
 
     /// One more column, for a key of four or more. The value nests as well, so
     /// `Key<Seat, (Int, Int, Int)>.of(a, b, c).and(d)` takes `((a, b, c), d)`.
     pub func and<C: Named>(_ column: C) -> Key<M, (K, C.Base)> where C.Owner == M {
-        Key(refs: self.refs.appending(column.base().ref))
+        Key(refs: self.refs.appending(column.base().ref()))
     }
 }
 

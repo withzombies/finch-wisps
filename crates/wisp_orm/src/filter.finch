@@ -3,7 +3,7 @@
 import sql
 
 /// Which rows of `M`. The methods of its columns make most of them, as in
-/// `Bird.weight().below(20.0)`.
+/// `Bird.weight.below(20.0)`.
 pub enum Filter<M>: Equatable, Debug {
     case test(Test)
     case every([Filter<M>])

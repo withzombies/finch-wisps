@@ -10,20 +10,20 @@
 // }
 //
 // impl Bird {
-//     static func id() -> Column<Bird, Uuid> { Column.named("id") }
-//     static func name() -> Column<Bird, String> { Column.named("name") }
-//     static func weight() -> OptionalColumn<Bird, Float64> { OptionalColumn.named("weight") }
+//     static let id = Column<Bird, Uuid>(name: "id")
+//     static let name = Column<Bird, String>(name: "name")
+//     static let weight = OptionalColumn<Bird, Float64>(name: "weight")
 // }
 //
 // impl Model for Bird {
 //     static func table() -> String { "birds" }
-//     static func key() -> Key<Bird, Uuid> { Key.generated(Bird.id()) }
+//     static func key() -> Key<Bird, Uuid> { Key.generated(Bird.id) }
 // }
 //
 // let wren = Bird(name: "Wren", weight: .some(9.5)).insert(db)?
 // let light = Bird.query()
-//     .filter(Bird.weight().below(20.0))
-//     .sorted(by: Bird.name().ascending())
+//     .filter(Bird.weight.below(20.0))
+//     .sorted(by: Bird.name.ascending())
 //     .limit(50)
 //     .fetch(db)?
 // ```

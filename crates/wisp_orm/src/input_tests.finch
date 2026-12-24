@@ -7,14 +7,14 @@ func said<T>(_ result: Result<T, wisp_input.Refused>) -> String {
     }
 }
 
-func sent(_ body: String) -> Input<Bird> { Input<Bird>.read(body).take(Bird.commonName()).take(Bird.weight()).take(Bird.plumage()) }
+func sent(_ body: String) -> Input<Bird> { Input<Bird>.read(body).take(Bird.commonName).take(Bird.weight).take(Bird.plumage) }
 
 @Test
 func aNewRecordTakesWhatAClientMaySet() {
-    let bird = sent(#"{"commonName": "Wren", "weight": 9, "plumage": {"case": "banded", "data": {"_0": 3}}}"#).record(with: [Bird.isWild().to(false)])
+    let bird = sent(#"{"commonName": "Wren", "weight": 9, "plumage": {"case": "banded", "data": {"_0": 3}}}"#).record(with: [Bird.isWild.to(false)])
     #expect(bird == .ok(Bird(commonName: "Wren", isWild: false, weight: .some(9.0), plumage: .banded(3))))
     // The program has the last word, and defaults fill the rest.
-    #expect(sent(#"{"commonName": "Wren"}"#).record(with: [Bird.commonName().to("Owl")]) == .ok(Bird(commonName: "Owl")))
+    #expect(sent(#"{"commonName": "Wren"}"#).record(with: [Bird.commonName.to("Owl")]) == .ok(Bird(commonName: "Owl")))
 }
 
 @Test(arguments: [
@@ -39,27 +39,27 @@ struct Letter: Encode, Decode, Equatable, Debug {
 
 impl Model for Letter {
     static func table() -> String { "letters" }
-    static func key() -> Key<Letter, Uuid> { Key.generated(Column<Letter, Uuid>.named("id")) }
+    static func key() -> Key<Letter, Uuid> { Key.generated(Column<Letter, Uuid>(name: "id")) }
 }
 
 @Test
 func everyMissingFieldIsNamed() {
-    let read = { (body: String) in Input<Letter>.read(body).take(Column<Letter, String>.named("to")).take(Column<Letter, Int>.named("pages")) }
+    let read = { (body: String) in Input<Letter>.read(body).take(Column<Letter, String>(name: "to")).take(Column<Letter, Int>(name: "pages")) }
     #expect(said(read("{}").record()) == "to required, from required, pages required")
     #expect(said(read(#"{"pages": "x"}"#).record()) == "pages type, to required, from required")
-    #expect(said(read(#"{"to": "a", "pages": 1}"#).record(with: [Column<Letter, Uuid>.named("from").to(.unset)])) == "from type")
-    #expect(read(#"{"to": "a", "pages": 1}"#).record(with: [Column<Letter, Uuid>.named("from").to(Uuid.parse(someUuid) ?? .unset)]).isOk)
+    #expect(said(read(#"{"to": "a", "pages": 1}"#).record(with: [Column<Letter, Uuid>(name: "from").to(.unset)])) == "from type")
+    #expect(read(#"{"to": "a", "pages": 1}"#).record(with: [Column<Letter, Uuid>(name: "from").to(Uuid.parse(someUuid) ?? .unset)]).isOk)
 }
 
 @Test
 func aRuleDecidesWhatIsSaved() {
     let read = { (body: String) in
         Input<Bird>.read(body)
-            .take(Bird.commonName(), wisp_input.length(from: 1, to: 5))
-            .take(Bird.weight(), { grams in if grams > 0.0 { .ok(grams) } else { .err(wisp_input.Problem.of("range", "must be more than 0")) } })
+            .take(Bird.commonName, wisp_input.length(from: 1, to: 5))
+            .take(Bird.weight, { grams in if grams > 0.0 { .ok(grams) } else { .err(wisp_input.Problem.of("range", "must be more than 0")) } })
     }
     #expect(read(#"{"commonName": " Wren ", "weight": 9}"#).record() == .ok(Bird(commonName: "Wren", weight: .some(9.0))))
-    #expect(read(#"{"weight": null}"#).changes() == .ok([Bird.weight().to(nil)]))
+    #expect(read(#"{"weight": null}"#).changes() == .ok([Bird.weight.to(nil)]))
     #expect(said(read(#"{"commonName": " ", "weight": 0}"#).changes()) == "commonName required, weight range")
 }
 
@@ -67,7 +67,7 @@ func aRuleDecidesWhatIsSaved() {
 @Test
 func aPartialUpdateTouchesOnlyWhatWasSent() {
     aviary { db in
-        let wren = Bird.query().filter(Bird.commonName().equals("Wren"))
+        let wren = Bird.query().filter(Bird.commonName.equals("Wren"))
         #expect(sent("{}").changes() == .ok([]))
         #expect((wren.update(db, sent(#"{"plumage": {"case": "banded", "data": {"_0": 1}}}"#).changes().unwrapOr([]))?) == 1)
         #expect((wren.first(db)?)?.weight == .some(9.0))
@@ -81,7 +81,7 @@ func aPartialUpdateTouchesOnlyWhatWasSent() {
 @Test
 func unknownFieldsMayBePassedOver() {
     let input = Input<Bird>.read(#"{"commonName": "Wren", "id": 7}"#, ignoringUnknownKeys: true)
-        .take(Bird.commonName())
+        .take(Bird.commonName)
     #expect(input.record() == .ok(Bird(commonName: "Wren")))
 }
 
@@ -89,14 +89,14 @@ func unknownFieldsMayBePassedOver() {
 @Test
 func nothingIsLostOnTheWay() {
     let large = Input<Person>.read(#"{"id": 9007199254740993, "name": "\u00e9\"\\"}"#)
-        .take(Person.id())
-        .take(Person.name())
+        .take(Person.id)
+        .take(Person.name)
         .record()
     #expect(large == .ok(Person(id: 9_007_199_254_740_993, name: "\u{e9}\"\\")))
-    #expect(Input<Person>.read(#"{"id": 1.5, "name": "a"}"#).take(Person.id()).take(Person.name()).record().isErr)
+    #expect(Input<Person>.read(#"{"id": 1.5, "name": "a"}"#).take(Person.id).take(Person.name).record().isErr)
 }
 
 @Test
 func aNewRecordCannotBeAddedTo() {
-    #expect(said(Input<Person>.read(#"{"name": "a"}"#).take(Person.name()).record(with: [Person.id().plus(1)])) == "id fixed")
+    #expect(said(Input<Person>.read(#"{"name": "a"}"#).take(Person.name).record(with: [Person.id.plus(1)])) == "id invalid")
 }

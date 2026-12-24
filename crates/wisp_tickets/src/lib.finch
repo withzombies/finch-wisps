@@ -86,7 +86,7 @@ impl<T: Ticket> Tickets<T> {
             // Changes nothing, but holds all links of the owner, and in one order. Two
             // callers with two of these links would otherwise wait for each other.
             _ = self.of(row.owner)
-                .update(tx, [Row.expiresAt().plus(0)])
+                .update(tx, [Row.expiresAt.plus(0)])
                 .orAbort()?
             // Only one caller deletes the row, on any number of servers.
             if self.live(token)
@@ -107,15 +107,15 @@ impl<T: Ticket> Tickets<T> {
 
     func of(_ owner: String) -> wisp_orm.Query<Row> {
         Row.query()
-            .filter(Row.purpose().equals(T.purpose()))
-            .filter(Row.owner().equals(owner))
+            .filter(Row.purpose.equals(T.purpose()))
+            .filter(Row.owner.equals(owner))
     }
 
     func live(_ token: String) -> wisp_orm.Query<Row> {
         Row.query()
-            .filter(Row.token().equals(auth.SecretToken.hash(of: token)))
-            .filter(Row.purpose().equals(T.purpose()))
-            .filter(Row.expiresAt().above(wisp.epochSeconds(self.clock)))
+            .filter(Row.token.equals(auth.SecretToken.hash(of: token)))
+            .filter(Row.purpose.equals(T.purpose()))
+            .filter(Row.expiresAt.above(wisp.epochSeconds(self.clock)))
     }
 
     func opened<DB: sql.SqlExecutor>(_ db: DB, _ row: Row) -> Result<T, wisp.Abort> {
@@ -132,7 +132,7 @@ impl<T: Ticket> Tickets<T> {
 /// this only makes room. Once an hour is enough.
 pub func sweep<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, sql.SqlError> {
     Row.query()
-        .filter(Row.expiresAt().atMost(wisp.epochSeconds(wisp.systemClock())))
+        .filter(Row.expiresAt.atMost(wisp.epochSeconds(wisp.systemClock())))
         .delete(db)
 }
 

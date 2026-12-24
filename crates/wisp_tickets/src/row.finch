@@ -19,15 +19,15 @@ struct Row: Encode, Decode, Equatable {
 
 impl wisp_orm.Model for Row {
     static func table() -> String { "wisp_tickets" }
-    static func key() -> wisp_orm.Key<Row, wisp_orm.Uuid> { wisp_orm.Key.generated(Row.id()) }
+    static func key() -> wisp_orm.Key<Row, wisp_orm.Uuid> { wisp_orm.Key.generated(Row.id) }
 }
 
 impl Row {
-    static func id() -> wisp_orm.Column<Row, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
-    static func token() -> wisp_orm.Column<Row, String> { wisp_orm.Column.named("token") }
-    static func purpose() -> wisp_orm.Column<Row, String> { wisp_orm.Column.named("purpose") }
-    static func owner() -> wisp_orm.Column<Row, String> { wisp_orm.Column.named("owner") }
-    static func expiresAt() -> wisp_orm.Column<Row, Int> { wisp_orm.Column.named("expires_at") }
+    static let id = wisp_orm.Column<Row, wisp_orm.Uuid>(name: "id")
+    static let token = wisp_orm.Column<Row, String>(name: "token")
+    static let purpose = wisp_orm.Column<Row, String>(name: "purpose")
+    static let owner = wisp_orm.Column<Row, String>(name: "owner")
+    static let expiresAt = wisp_orm.Column<Row, Int>(name: "expires_at")
 }
 
 /// Makes the table. Take in all of them, since a later version may bring another.

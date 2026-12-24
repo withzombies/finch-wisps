@@ -2,7 +2,7 @@
 // with one or two queries, never one query for each record.
 //
 // ```finch,ignore
-// let nests = HasMany<Bird, Nest>.by(Nest.birdId())
+// let nests = HasMany<Bird, Nest>.by(Nest.birdId)
 // let found = nests.load(db, for: birds)?
 // for bird in birds { print(f"{bird.name}: {found.of(bird).count} nests") }
 // ```
@@ -44,7 +44,7 @@ let unlimited: Int = 9_223_372_036_854_775_807
 
 impl<One: Model, Many: Model> HasMany<One, Many> {
     pub static func by<C: Named>(_ foreignKey: C) -> HasMany<One, Many> where C.Owner == Many, C.Base == One.Id {
-        HasMany(foreignKey: foreignKey.base().ref)
+        HasMany(foreignKey: foreignKey.base().ref())
     }
 
     /// Those of one record, to be narrowed down further.
@@ -121,7 +121,7 @@ impl<Many: Model, One: Model> Owners<Many, One> {
 
 impl<Many: Model, One: Model> BelongsTo<Many, One> {
     pub static func by<C: Named>(_ foreignKey: C) -> BelongsTo<Many, One> where C.Owner == Many, C.Base == One.Id {
-        BelongsTo(foreignKey: foreignKey.base().ref)
+        BelongsTo(foreignKey: foreignKey.base().ref())
     }
 
     pub func load<DB: sql.SqlExecutor>(_ db: DB, for all: [Many]) -> Result<Owners<Many, One>, sql.SqlError> {

@@ -22,13 +22,13 @@ struct Person: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Person {
     static func table() -> String { "sign_in_people" }
-    static func key() -> wisp_orm.Key<Person, String> { wisp_orm.Key.of(Person.id()) }
+    static func key() -> wisp_orm.Key<Person, String> { wisp_orm.Key.of(Person.id) }
 }
 
 impl Person {
-    static func id() -> wisp_orm.Column<Person, String> { wisp_orm.Column.named("id") }
-    static func name() -> wisp_orm.Column<Person, String> { wisp_orm.Column.named("name") }
-    static func password() -> wisp_orm.SecretColumn<Person, String> { wisp_orm.SecretColumn.named("password") }
+    static let id = wisp_orm.Column<Person, String>(name: "id")
+    static let name = wisp_orm.Column<Person, String>(name: "name")
+    static let password = wisp_orm.SecretColumn<Person, String>(name: "password")
 }
 
 struct Stored: Decode {
@@ -50,11 +50,11 @@ struct Earlier: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Earlier {
     static func table() -> String { "wisp_sessions" }
-    static func key() -> wisp_orm.Key<Earlier, wisp_orm.Uuid> { wisp_orm.Key.generated(Earlier.id()) }
+    static func key() -> wisp_orm.Key<Earlier, wisp_orm.Uuid> { wisp_orm.Key.generated(Earlier.id) }
 }
 
 impl Earlier {
-    static func id() -> wisp_orm.Column<Earlier, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
+    static let id = wisp_orm.Column<Earlier, wisp_orm.Uuid>(name: "id")
 }
 
 struct People<DB: sql.SqlExecutor & Send> { let db: DB }
@@ -62,30 +62,30 @@ struct People<DB: sql.SqlExecutor & Send> { let db: DB }
 impl<DB: sql.SqlExecutor & Send> People<DB> {
     func one(_ query: wisp_orm.Query<Person>) -> Result<auth.StoredLogin?, wisp.Abort> {
         let found = query.only<Stored>()
-            .revealing(Person.password())
+            .revealing(Person.password)
             .limit(1)
             .fetch(self.db)
             .orAbort()?
         return .ok(found.first.map { row in auth.StoredLogin.new(wisp.Principal(id: row.id, name: row.name), name: row.name, password: row.password.expose()) })
     }
 
-    func named(_ name: String) -> Result<auth.StoredLogin?, wisp.Abort> { self.one(Person.query().filter(Person.name().equals(name))) }
+    func named(_ name: String) -> Result<auth.StoredLogin?, wisp.Abort> { self.one(Person.query().filter(Person.name.equals(name))) }
 
-    func withId(_ id: String) -> Result<auth.StoredLogin?, wisp.Abort> { self.one(Person.query().filter(Person.id().equals(id))) }
+    func withId(_ id: String) -> Result<auth.StoredLogin?, wisp.Abort> { self.one(Person.query().filter(Person.id.equals(id))) }
 
     func set(_ id: String, _ password: String) -> Result<Void, wisp.Abort> {
         Person.query()
-            .filter(Person.id().equals(id))
-            .update(self.db, [Person.password().to(mem.Secret(password))])
+            .filter(Person.id.equals(id))
+            .update(self.db, [Person.password.to(mem.Secret(password))])
             .orAbort().map { _ in () }
     }
 
     // Only if nothing changed meanwhile.
     func renew(_ renewal: auth.Renewal) -> Result<Void, wisp.Abort> {
         Person.query()
-            .filter(Person.id().equals(renewal.account))
-            .filter(Person.password().equals(mem.Secret(renewal.old)))
-            .update(self.db, [Person.password().to(mem.Secret(renewal.new))])
+            .filter(Person.id.equals(renewal.account))
+            .filter(Person.password.equals(mem.Secret(renewal.old)))
+            .update(self.db, [Person.password.to(mem.Secret(renewal.new))])
             .orAbort().map { _ in () }
     }
 }

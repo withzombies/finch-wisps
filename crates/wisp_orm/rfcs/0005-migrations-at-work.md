@@ -95,7 +95,7 @@ For a small table, use `.run("UPDATE …", [])` in the migration. For a large on
 func fillGrams<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     Bird.query().filter(Bird.grams().isMissing()).each(db, size: 1_000) { birds in
         let ids = birds.map { bird in bird.id }
-        _ = Bird.query().filter(Bird.id().among(ids)).update(db, [Bird.grams().sql("kilos * 1000")])?
+        _ = Bird.query().filter(Bird.id.among(ids)).update(db, [Bird.grams().sql("kilos * 1000")])?
         tasks.sleep(milliseconds: 20)
         return .ok(())
     }

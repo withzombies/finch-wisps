@@ -49,7 +49,7 @@ A model is a type, and Finch has no list of types. What a model expects is a val
 /// What the program needs of the database.
 pub func tables() -> [any wisp_orm.Expecting] {
     [
-        Account.expected().secret(Account.passwordHash()).unique(Account.byName()),
+        Account.expected().secret(Account.passwordHash).unique(Account.byName()),
         Room.expected().unique(Room.byCode()),
         Answer.expected(),
         nests(),        // a HasMany

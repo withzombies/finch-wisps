@@ -94,7 +94,7 @@ impl<M: Model> Query<M> {
 
     /// One column of these rows, for `within` of a column that holds the same.
     pub func selecting<C: Named>(_ column: C) -> Selection<C.Base> where C.Owner == M {
-        Selection(picked: self.picking(column.base().ref))
+        Selection(picked: self.picking(column.base().ref()))
     }
 
     func picking(_ ref: Ref) -> Picked {

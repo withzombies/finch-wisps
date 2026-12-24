@@ -16,14 +16,14 @@ pub struct Room: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Room {
     static func table() -> String { "rooms" }
-    static func key() -> wisp_orm.Key<Room, wisp_orm.Uuid> { wisp_orm.Key.generated(Room.id()) }
+    static func key() -> wisp_orm.Key<Room, wisp_orm.Uuid> { wisp_orm.Key.generated(Room.id) }
 }
 
 impl Room {
-    static func id() -> wisp_orm.Column<Room, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
-    static func code() -> wisp_orm.Column<Room, String> { wisp_orm.Column.named("code") }
-    static func owner() -> wisp_orm.Column<Room, wisp_orm.Uuid> { wisp_orm.Column.named("owner") }
-    static func byCode() -> wisp_orm.Key<Room, String> { wisp_orm.Key.of(Room.code()) }
+    static let id = wisp_orm.Column<Room, wisp_orm.Uuid>(name: "id")
+    static let code = wisp_orm.Column<Room, String>(name: "code")
+    static let owner = wisp_orm.Column<Room, wisp_orm.Uuid>(name: "owner")
+    static func byCode() -> wisp_orm.Key<Room, String> { wisp_orm.Key.of(Room.code) }
 }
 
 /// What a host last said about somebody.
@@ -35,12 +35,12 @@ struct Answer: Encode, Decode, Equatable {
 
 impl wisp_orm.Model for Answer {
     static func table() -> String { "answers" }
-    static func key() -> wisp_orm.Key<Answer, (wisp_orm.Uuid, wisp_orm.Uuid)> { wisp_orm.Key.of(Answer.room(), Answer.person()) }
+    static func key() -> wisp_orm.Key<Answer, (wisp_orm.Uuid, wisp_orm.Uuid)> { wisp_orm.Key.of(Answer.room, Answer.person) }
 }
 
 impl Answer {
-    static func room() -> wisp_orm.Column<Answer, wisp_orm.Uuid> { wisp_orm.Column.named("room") }
-    static func person() -> wisp_orm.Column<Answer, wisp_orm.Uuid> { wisp_orm.Column.named("person") }
+    static let room = wisp_orm.Column<Answer, wisp_orm.Uuid>(name: "room")
+    static let person = wisp_orm.Column<Answer, wisp_orm.Uuid>(name: "person")
 }
 
 pub enum RoomError: Equatable, Debug {
@@ -65,7 +65,7 @@ impl Store {
 
     pub func room(_ code: String) -> Result<Room?, sql.SqlError> {
         Room.query()
-            .filter(Room.code().equals(code))
+            .filter(Room.code.equals(code))
             .limit(1)
             .fetch(self.db)
             .map { found in found.first }
@@ -75,8 +75,8 @@ impl Store {
     pub func rooms(of owner: String) -> Result<[Room], sql.SqlError> {
         guard let owner = wisp_orm.Uuid.parse(owner) else { return .ok([]) }
         return Room.query()
-            .filter(Room.owner().equals(owner))
-            .sorted(by: Room.id().descending())
+            .filter(Room.owner.equals(owner))
+            .sorted(by: Room.id.descending())
             .limit(100)
             .fetch(self.db)
     }
@@ -85,8 +85,8 @@ impl Store {
     pub func closeRoom(_ code: String, of owner: String) -> Result<Bool, sql.SqlError> {
         guard let owner = wisp_orm.Uuid.parse(owner) else { return .ok(false) }
         return Room.query()
-            .filter(Room.code().equals(code))
-            .filter(Room.owner().equals(owner))
+            .filter(Room.code.equals(code))
+            .filter(Room.owner.equals(owner))
             .delete(self.db)
             .map { count in count > 0 }
     }

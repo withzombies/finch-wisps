@@ -139,19 +139,19 @@ impl<M: Model> Query<M> {
     }
 
     func over<DB: sql.SqlExecutor, V: Encode & Decode>(_ db: DB, _ function: String, _ column: Column<M, V>) -> Result<V?, sql.SqlError> {
-        (Shape.of<M>()?).check(column.ref)?
-        let found = self.compute(db, function + "(" + db.dialect().quoteIdentifier(column.ref.name) + ")")?
+        (Shape.of<M>()?).check(column.ref())?
+        let found = self.compute(db, function + "(" + db.dialect().quoteIdentifier(column.ref().name) + ")")?
         if found.isNull() { return .ok(nil) }
         // PostgreSQL and MySQL sum integers as decimals, which arrive as text. As
         // JSON that is a number.
         let value: Result<V, DecodeError> = valueFrom(found)
         if let value = value.ok() {
             if hasNumbersInJson(value, found) {
-                return .err(.typeMismatch(f"{function} of {M.table()}.{column.ref.name}", "values that are saved as numbers, and not JSON with numbers in it"))
+                return .err(.typeMismatch(f"{function} of {M.table()}.{column.ref().name}", "values that are saved as numbers, and not JSON with numbers in it"))
             }
             return .ok(.some(value))
         }
-        return .err(.typeMismatch(f"{function} of {M.table()}.{column.ref.name}", kindOf<V>()))
+        return .err(.typeMismatch(f"{function} of {M.table()}.{column.ref().name}", kindOf<V>()))
     }
 
     func compute<DB: sql.SqlExecutor>(_ db: DB, _ expression: String) -> Result<sql.SqlValue, sql.SqlError> {

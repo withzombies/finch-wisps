@@ -2,7 +2,7 @@
 
 - Package: `wisp_orm`
 - Date: 2026-12-22
-- Status: built. Where it came out otherwise than first proposed, the text says so
+- Status: built. Where it came out otherwise than first proposed, the text says so. Since 24 December 2026 columns are constants, `Bird.weight` instead of `Bird.weight()`
 
 ## Summary
 

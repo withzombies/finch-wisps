@@ -40,17 +40,17 @@ func partsAreTheWholeListInAnyOrder() {
         _ = insertAll(db, crowded(60))?
         for first in [false, true] {
             for second in [false, true] {
-                let byWeight = Bird.query().sorted(by: inOrder(Bird.weight(), descending: first))
-                let mixed = byWeight.sorted(by: inOrder(Bird.isWild(), descending: second))
+                let byWeight = Bird.query().sorted(by: inOrder(Bird.weight, descending: first))
+                let mixed = byWeight.sorted(by: inOrder(Bird.isWild, descending: second))
                 for size in [1, 2, 7, 62, 63, 64] {
                     #expect((walk(db, byWeight, size)?) && (walk(db, mixed, size)?))
-                    #expect((walk(db, mixed.sorted(by: Bird.id().descending()), size)?))
+                    #expect((walk(db, mixed.sorted(by: Bird.id.descending()), size)?))
                 }
-                #expect((walk(db, Bird.query().sorted(by: inOrder(Bird.commonName(), descending: first)), 10)?))
-                #expect((walk(db, mixed.filter(.either([Bird.id().below(20), Bird.isWild().equals(true)])), 4)?))
+                #expect((walk(db, Bird.query().sorted(by: inOrder(Bird.commonName, descending: first)), 10)?))
+                #expect((walk(db, mixed.filter(.either([Bird.id.below(20), Bird.isWild.equals(true)])), 4)?))
             }
         }
-        #expect((walk(db, Bird.query(), 10)?) && (walk(db, Bird.query().filter(Bird.id().equals(99_999)), 10)?))
+        #expect((walk(db, Bird.query(), 10)?) && (walk(db, Bird.query().filter(Bird.id.equals(99_999)), 10)?))
         return .ok(())
     }
 }
@@ -58,7 +58,7 @@ func partsAreTheWholeListInAnyOrder() {
 @Test
 func whatChangesMeanwhileMovesNothing() {
     aviary { db in
-        let byName = Bird.query().sorted(by: Bird.commonName().ascending())
+        let byName = Bird.query().sorted(by: Bird.commonName.ascending())
         let first = byName.part(db, after: nil, size: 2)?
         #expect(names(first.items) == "Finch Owl")
         // One before the place, and the very row that the cursor stands on.
@@ -73,10 +73,10 @@ func whatChangesMeanwhileMovesNothing() {
 @Test
 func onlyACursorOfThisListIsTaken() {
     aviary { db in
-        let byName = Bird.query().sorted(by: Bird.commonName().ascending())
+        let byName = Bird.query().sorted(by: Bird.commonName.ascending())
         guard let next = (byName.part(db, after: nil, size: 1)?).next else { return .err(.unexpectedRowCount(0)) }
         #expect(byName.cursor(nil) == .ok(nil) && byName.cursor(.some(next.text())) == .ok(.some(next)))
-        let others = [Bird.query(), Bird.query().sorted(by: Bird.commonName().descending()), byName.sorted(by: Bird.weight().ascending())]
+        let others = [Bird.query(), Bird.query().sorted(by: Bird.commonName.descending()), byName.sorted(by: Bird.weight.ascending())]
         for other in others {
             #expect(other.cursor(.some(next.text())).isErr && other.part(db, after: .some(next)).isErr)
         }
@@ -88,7 +88,7 @@ func onlyACursorOfThisListIsTaken() {
         // Values are only ever values.
         let hostile = byName.cursor(seal([.text("' OR 1=1 --"), .int(0)], plan).ok()).unwrapOr(nil)
         #expect(hostile.isSome && names((byName.part(db, after: hostile)?).items) == "Finch Owl Wren")
-        #expect(Bird.query().sorted(by: Bird.nmae().ascending()).part(db, after: nil).isErr)
+        #expect(Bird.query().sorted(by: Bird.nmae.ascending()).part(db, after: nil).isErr)
         return .ok(())
     }
 }
@@ -111,8 +111,8 @@ func partsWithFewerColumns() {
     aviary { db in
         _ = insertAll(db, crowded(30))?
         let byWeight = Bird.query()
-            .sorted(by: Bird.weight().ascending())
-            .sorted(by: Bird.isWild().ascending())
+            .sorted(by: Bird.weight.ascending())
+            .sorted(by: Bird.isWild.ascending())
         var found: [Name] = []
         var next: Cursor<Bird>? = nil
         while true {
@@ -121,7 +121,7 @@ func partsWithFewerColumns() {
             next = part.next
             if next.isNone { break }
         }
-        #expect(found == (byWeight.sorted(by: Bird.id().ascending()).fetchAll(db)?).map { bird in Name(commonName: bird.commonName) })
+        #expect(found == (byWeight.sorted(by: Bird.id.ascending()).fetchAll(db)?).map { bird in Name(commonName: bird.commonName) })
         return .ok(())
     }
 }

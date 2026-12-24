@@ -25,24 +25,24 @@ struct Member: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Flock {
     static func table() -> String { "wisp_flocks" }
-    static func key() -> wisp_orm.Key<Flock, wisp_orm.Uuid> { wisp_orm.Key.generated(Flock.id()) }
+    static func key() -> wisp_orm.Key<Flock, wisp_orm.Uuid> { wisp_orm.Key.generated(Flock.id) }
 }
 
 impl Flock {
-    static func id() -> wisp_orm.Column<Flock, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
-    static func name() -> wisp_orm.Column<Flock, String> { wisp_orm.Column.named("name") }
-    static func byName() -> wisp_orm.Key<Flock, String> { wisp_orm.Key.of(Flock.name()) }
+    static let id = wisp_orm.Column<Flock, wisp_orm.Uuid>(name: "id")
+    static let name = wisp_orm.Column<Flock, String>(name: "name")
+    static func byName() -> wisp_orm.Key<Flock, String> { wisp_orm.Key.of(Flock.name) }
 }
 
 impl wisp_orm.Model for Member {
     static func table() -> String { "wisp_members" }
-    static func key() -> wisp_orm.Key<Member, wisp_orm.Uuid> { wisp_orm.Key.generated(Member.id()) }
+    static func key() -> wisp_orm.Key<Member, wisp_orm.Uuid> { wisp_orm.Key.generated(Member.id) }
 }
 
 impl Member {
-    static func id() -> wisp_orm.Column<Member, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
-    static func flockId() -> wisp_orm.Column<Member, wisp_orm.Uuid> { wisp_orm.Column.named("flock_id") }
-    static func friendId() -> wisp_orm.OptionalColumn<Member, wisp_orm.Uuid> { wisp_orm.OptionalColumn.named("friend_id") }
+    static let id = wisp_orm.Column<Member, wisp_orm.Uuid>(name: "id")
+    static let flockId = wisp_orm.Column<Member, wisp_orm.Uuid>(name: "flock_id")
+    static let friendId = wisp_orm.OptionalColumn<Member, wisp_orm.Uuid>(name: "friend_id")
 }
 
 func migrator() -> wisp_orm.Migrator {
@@ -80,25 +80,25 @@ func rows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let own = wisp_orm.Uuid.fresh()?
     #expect((wisp_orm.insertAll(db, [Flock(name: "south"), Flock(id: own, name: "east"), Flock(name: "west")])?) == 3)
     let all = Flock.query()
-        .sorted(by: Flock.id().ascending())
+        .sorted(by: Flock.id.ascending())
         .fetchAll(db)?
     #expect(all.count == 4 && !all.contains(where: { flock in flock.id == .unset }) && all.contains(Flock(id: own, name: "east")))
     // Every database sorts them as text.
     #expect(all.map { flock in f"{flock.id}" } == all.map { flock in f"{flock.id}" }.sorted())
-    #expect((Flock.query().filter(Flock.id().among([north.id, own])).count(db)?) == 2 && (Flock.query().filter(Flock.id().above(all[1].id)).count(db)?) == 2)
+    #expect((Flock.query().filter(Flock.id.among([north.id, own])).count(db)?) == 2 && (Flock.query().filter(Flock.id.above(all[1].id)).count(db)?) == 2)
     return .ok(())
 }
 
 // A row that is there keeps the id that others know it by.
 func again<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let north = Flock.query()
-        .filter(Flock.name().equals("north"))
+        .filter(Flock.name.equals("north"))
         .first(db)?
     Flock(name: "north", size: 7).upsert(db, conflict: Flock.byName())?
     #expect(!(Flock(name: "north", size: 8).insertUnlessTaken(db, conflict: Flock.byName())?))
     wisp_orm.upsertAll(db, [Flock(name: "north", size: 9), Flock(name: "far", size: 1), Flock(name: "far", size: 2)], conflict: Flock.byName())?
-    #expect((Flock.query().filter(Flock.name().equals("north")).first(db)?) == north.map { flock in flock.copy(size: 9) })
-    #expect((Flock.query().filter(Flock.name().equals("far")).fetchAll(db)?).map { flock in flock.size } == [2])
+    #expect((Flock.query().filter(Flock.name.equals("north")).first(db)?) == north.map { flock in flock.copy(size: 9) })
+    #expect((Flock.query().filter(Flock.name.equals("far")).fetchAll(db)?).map { flock in flock.size } == [2])
     Flock(name: "new").upsert(db, conflict: Flock.key())?
     #expect((Flock.query().count(db)?) == 6)
     return .ok(())
@@ -106,16 +106,16 @@ func again<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 
 func related<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let flocks = Flock.query()
-        .sorted(by: Flock.name().ascending())
+        .sorted(by: Flock.name.ascending())
         .limit(2)
         .fetch(db)?
     let first = Member(flockId: flocks[0].id).insert(db)?
     _ = wisp_orm.insertAll(db, [Member(flockId: flocks[0].id, friendId: .some(first.id)), Member(flockId: flocks[1].id)])?
-    let members = wisp_orm.HasMany<Flock, Member>.by(Member.flockId())
+    let members = wisp_orm.HasMany<Flock, Member>.by(Member.flockId)
     let found = members.load(db, for: flocks)?
     #expect(flocks.map { flock in found.of(flock).count } == [2, 1])
-    #expect((Member.query().filter(Member.friendId().equals(first.id)).count(db)?) == 1 && (Member.query().filter(Member.friendId().isMissing()).count(db)?) == 2)
-    let homes = wisp_orm.BelongsTo<Member, Flock>.by(Member.flockId()).load(db, for: [first])?
+    #expect((Member.query().filter(Member.friendId.equals(first.id)).count(db)?) == 1 && (Member.query().filter(Member.friendId.isMissing()).count(db)?) == 2)
+    let homes = wisp_orm.BelongsTo<Member, Flock>.by(Member.flockId).load(db, for: [first])?
     #expect(homes.of(first) == .some(flocks[0]))
     let visits = wisp_orm.ManyToMany<Flock, Member>.through("wisp_visits", "flock_id", "member_id")
     visits.attach(db, flocks[1], [first])?
@@ -132,7 +132,7 @@ func related<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 
 func parts<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     _ = wisp_orm.insertAll(db, [0, 1, 2, 3, 4, 5, 6, 7, 8].map { n in Flock(name: f"part {n}", size: n % 2) })?
-    let query = Flock.query().sorted(by: Flock.id().descending())
+    let query = Flock.query().sorted(by: Flock.id.descending())
     var ids: [wisp_orm.Uuid] = []
     var next: wisp_orm.Cursor<Flock>? = nil
     while true {

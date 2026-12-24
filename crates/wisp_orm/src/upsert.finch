@@ -3,8 +3,8 @@
 import sql
 
 /// Which of two rows stays, in the order of these columns: the first one decides,
-/// and the next only if both are equal in it. `Winner.greatest(Fact.stamp())`,
-/// or `Winner.greatest(Fact.stamp()).and(Fact.node())`.
+/// and the next only if both are equal in it. `Winner.greatest(Fact.stamp)`,
+/// or `Winner.greatest(Fact.stamp).and(Fact.node)`.
 ///
 /// It takes no `OptionalColumn`: a comparison with null is never true, so a row
 /// without a value could never be replaced.
@@ -14,11 +14,11 @@ pub struct Winner<M>: Equatable, Debug {
 }
 
 impl<M> Winner<M> {
-    pub static func greatest<V: Encode & Decode>(_ column: Column<M, V>) -> Winner<M> { Winner(refs: [column.ref], isGreatest: true) }
-    pub static func least<V: Encode & Decode>(_ column: Column<M, V>) -> Winner<M> { Winner(refs: [column.ref], isGreatest: false) }
+    pub static func greatest<V: Encode & Decode>(_ column: Column<M, V>) -> Winner<M> { Winner(refs: [column.ref()], isGreatest: true) }
+    pub static func least<V: Encode & Decode>(_ column: Column<M, V>) -> Winner<M> { Winner(refs: [column.ref()], isGreatest: false) }
 
     /// Compared where the columns before it are equal.
-    pub func and<V: Encode & Decode>(_ column: Column<M, V>) -> Winner<M> { self.copy(refs: self.refs.appending(column.ref)) }
+    pub func and<V: Encode & Decode>(_ column: Column<M, V>) -> Winner<M> { self.copy(refs: self.refs.appending(column.ref())) }
 }
 
 /// Save many records as `upsert` does, 500 in a statement. If several have the same

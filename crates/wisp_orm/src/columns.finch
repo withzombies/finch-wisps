@@ -3,11 +3,11 @@
 //
 // ```finch,ignore
 // impl Bird {
-//     static func name() -> Column<Bird, String> { Column.named("name") }
-//     static func weight() -> OptionalColumn<Bird, Float64> { OptionalColumn.named("weight") }
+//     static let name = Column<Bird, String>(name: "name")
+//     static let weight = OptionalColumn<Bird, Float64>(name: "weight")
 // }
 //
-// Bird.query().filter(Bird.weight().below(20.0)).sorted(by: Bird.name().ascending())
+// Bird.query().filter(Bird.weight.below(20.0)).sorted(by: Bird.name.ascending())
 // ```
 //
 // The name and the type are written once. Whether they fit the struct is seen
@@ -17,12 +17,14 @@ import sql
 
 /// A column of `M` whose field is a `V`.
 pub struct Column<M, V: Encode & Decode>: Equatable, Debug {
-    let ref: Ref
+    /// The one in the database, such as `common_name`.
+    pub let name: String
 }
 
 /// A column of `M` whose field is a `V?`.
 pub struct OptionalColumn<M, V: Encode & Decode>: Equatable, Debug {
-    let ref: Ref
+    /// The one in the database, such as `common_name`.
+    pub let name: String
 }
 
 // A column without its types.
@@ -35,19 +37,18 @@ struct Ref: Equatable, Debug {
 }
 
 impl<M, V: Encode & Decode> Column<M, V> {
-    /// `name` is the one in the database, such as `common_name`.
-    pub static func named(_ name: String) -> Column<M, V> { Column(ref: Ref(name: name, kind: kindOf<V>())) }
+    func ref() -> Ref { Ref(name: self.name, kind: kindOf<V>()) }
 
-    pub func to(_ value: V) -> Change<M> { Change(ref: self.ref, value: cellOf(value)) }
+    pub func to(_ value: V) -> Change<M> { Change(ref: self.ref(), value: cellOf(value)) }
 }
 
 impl<M, V: Encode & Decode> OptionalColumn<M, V> {
-    pub static func named(_ name: String) -> OptionalColumn<M, V> { OptionalColumn(ref: Ref(name: name, kind: kindOf<V>())) }
+    func ref() -> Ref { Ref(name: self.name, kind: kindOf<V>()) }
 
-    pub func isMissing() -> Filter<M> { .test(Test(condition: .compare(self.ref, .equals, .nullValue))) }
-    pub func isPresent() -> Filter<M> { .test(Test(condition: .compare(self.ref, .differs, .nullValue))) }
+    pub func isMissing() -> Filter<M> { .test(Test(condition: .compare(self.ref(), .equals, .nullValue))) }
+    pub func isPresent() -> Filter<M> { .test(Test(condition: .compare(self.ref(), .differs, .nullValue))) }
 
-    pub func to(_ value: V?) -> Change<M> { Change(ref: self.ref, value: cellOf(value)) }
+    pub func to(_ value: V?) -> Change<M> { Change(ref: self.ref(), value: cellOf(value)) }
 }
 
 /// What both kinds of column can do. Of these comparisons only `differs` finds a
@@ -62,15 +63,15 @@ pub trait Named {
     /// Whether it is one that may be null.
     func isOptional() -> Bool { false }
 
-    func equals(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .equals, value) }
+    func equals(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref(), .equals, value) }
 
     /// Rows with another value or none.
-    func differs(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref, .differs, value) }
+    func differs(_ value: Self.Base) -> Filter<Self.Owner> { compare(self.base().ref(), .differs, value) }
 
-    func below(_ value: Self.Base) -> Filter<Self.Owner> { rank(self.base().ref, .less, value) }
-    func atMost(_ value: Self.Base) -> Filter<Self.Owner> { rank(self.base().ref, .atMost, value) }
-    func above(_ value: Self.Base) -> Filter<Self.Owner> { rank(self.base().ref, .more, value) }
-    func atLeast(_ value: Self.Base) -> Filter<Self.Owner> { rank(self.base().ref, .atLeast, value) }
+    func below(_ value: Self.Base) -> Filter<Self.Owner> { rank(self.base().ref(), .less, value) }
+    func atMost(_ value: Self.Base) -> Filter<Self.Owner> { rank(self.base().ref(), .atMost, value) }
+    func above(_ value: Self.Base) -> Filter<Self.Owner> { rank(self.base().ref(), .more, value) }
+    func atLeast(_ value: Self.Base) -> Filter<Self.Owner> { rank(self.base().ref(), .atLeast, value) }
 
     /// Rows with one of these values.
     func among(_ values: [Self.Base]) -> Filter<Self.Owner> {
@@ -81,28 +82,28 @@ pub trait Named {
                 case let .err(error) => { return .test(Test(condition: .broken(error))) }
             }
         }
-        return .test(Test(condition: .among(self.base().ref, cells)))
+        return .test(Test(condition: .among(self.base().ref(), cells)))
     }
 
     /// Rows whose value another query finds, as in
-    /// `Bird.id().within(Nest.query().selecting(Nest.birdId()))`.
+    /// `Bird.id.within(Nest.query().selecting(Nest.birdId))`.
     func within(_ selection: Selection<Self.Base>) -> Filter<Self.Owner> {
-        .test(Test(condition: .within(self.base().ref, selection.picked)))
+        .test(Test(condition: .within(self.base().ref(), selection.picked)))
     }
 
     /// Set it to this unless what is there is greater. A row without a value gets
     /// this one. With `lowered`, the lesser one stays.
-    func raised(to value: Self.Base) -> Change<Self.Owner> { Change(ref: self.base().ref, value: rankedCell(value), how: .raise) }
-    func lowered(to value: Self.Base) -> Change<Self.Owner> { Change(ref: self.base().ref, value: rankedCell(value), how: .lower) }
+    func raised(to value: Self.Base) -> Change<Self.Owner> { Change(ref: self.base().ref(), value: rankedCell(value), how: .raise) }
+    func lowered(to value: Self.Base) -> Change<Self.Owner> { Change(ref: self.base().ref(), value: rankedCell(value), how: .lower) }
 
     /// Set it to what this SQL gives, with `?` for each value, as in
-    /// `Bird.name().sql("UPPER(name)")`. Never put anything from a client in the text.
+    /// `Bird.name.sql("UPPER(name)")`. Never put anything from a client in the text.
     func sql(_ text: String, _ values: [sql.SqlValue] = []) -> Change<Self.Owner> {
-        Change(ref: self.base().ref, value: .ok(.nullValue), how: .raw(text, values))
+        Change(ref: self.base().ref(), value: .ok(.nullValue), how: .raw(text, values))
     }
 
-    func ascending() -> Order<Self.Owner> { Order(ref: self.base().ref) }
-    func descending() -> Order<Self.Owner> { Order(ref: self.base().ref, isDescending: true) }
+    func ascending() -> Order<Self.Owner> { Order(ref: self.base().ref()) }
+    func descending() -> Order<Self.Owner> { Order(ref: self.base().ref(), isDescending: true) }
 }
 
 impl<M, V: Encode & Decode> Named for Column<M, V> {
@@ -110,7 +111,7 @@ impl<M, V: Encode & Decode> Named for Column<M, V> {
 }
 
 impl<M, V: Encode & Decode> Named for OptionalColumn<M, V> {
-    func base() -> Column<M, V> { Column(ref: self.ref) }
+    func base() -> Column<M, V> { Column(name: self.name) }
     func isOptional() -> Bool { true }
 }
 
@@ -119,9 +120,9 @@ impl<M, V: Encode & Decode> Named for OptionalColumn<M, V> {
 pub trait Searched {
     associatedtype Owner
     func base() -> Column<Self.Owner, String>
-    func contains(_ text: String) -> Filter<Self.Owner> { compare(self.base().ref, .contains, text) }
-    func startsWith(_ text: String) -> Filter<Self.Owner> { compare(self.base().ref, .startsWith, text) }
-    func endsWith(_ text: String) -> Filter<Self.Owner> { compare(self.base().ref, .endsWith, text) }
+    func contains(_ text: String) -> Filter<Self.Owner> { compare(self.base().ref(), .contains, text) }
+    func startsWith(_ text: String) -> Filter<Self.Owner> { compare(self.base().ref(), .startsWith, text) }
+    func endsWith(_ text: String) -> Filter<Self.Owner> { compare(self.base().ref(), .endsWith, text) }
 }
 
 impl<M> Searched for Column<M, String> {
@@ -129,7 +130,7 @@ impl<M> Searched for Column<M, String> {
 }
 
 impl<M> Searched for OptionalColumn<M, String> {
-    func base() -> Column<M, String> { Column(ref: self.ref) }
+    func base() -> Column<M, String> { Column(name: self.name) }
 }
 
 /// What a database can add up. For a type of your own, write
@@ -155,7 +156,7 @@ pub trait Counted {
     /// Add to a number where it is, so that others can do so at the same time. A
     /// row without a value stays without.
     func plus(_ amount: Self.Base) -> Change<Self.Owner> {
-        Change(ref: self.base().ref, value: cellOf(amount), how: .add)
+        Change(ref: self.base().ref(), value: cellOf(amount), how: .add)
     }
 }
 
@@ -164,7 +165,7 @@ impl<M, V: Amount> Counted for Column<M, V> {
 }
 
 impl<M, V: Amount> Counted for OptionalColumn<M, V> {
-    func base() -> Column<M, V> { Column(ref: self.ref) }
+    func base() -> Column<M, V> { Column(name: self.name) }
 }
 
 pub struct Order<M>: Equatable, Debug {

@@ -14,14 +14,14 @@ struct Bird: Encode, Decode, Equatable {
 }
 
 impl Bird {
-    static func id() -> wisp_orm.Column<Bird, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
-    static func name() -> wisp_orm.Column<Bird, String> { wisp_orm.Column.named("name") }
-    static func weight() -> wisp_orm.OptionalColumn<Bird, Float64> { wisp_orm.OptionalColumn.named("weight") }
+    static let id = wisp_orm.Column<Bird, wisp_orm.Uuid>(name: "id")
+    static let name = wisp_orm.Column<Bird, String>(name: "name")
+    static let weight = wisp_orm.OptionalColumn<Bird, Float64>(name: "weight")
 }
 
 impl wisp_orm.Model for Bird {
     static func table() -> String { "birds" }
-    static func key() -> wisp_orm.Key<Bird, wisp_orm.Uuid> { wisp_orm.Key.generated(Bird.id()) }
+    static func key() -> wisp_orm.Key<Bird, wisp_orm.Uuid> { wisp_orm.Key.generated(Bird.id) }
 }
 
 func main() -> Result<Void, sql.SqlError> {
@@ -35,8 +35,8 @@ func main() -> Result<Void, sql.SqlError> {
     let wren = Bird(name: "Wren", weight: .some(9.5)).insert(db)?
     wren.copy(weight: .some(9.0)).save(db)?
     let light = Bird.query()
-        .filter(Bird.weight().below(20.0))
-        .sorted(by: Bird.name().ascending())
+        .filter(Bird.weight.below(20.0))
+        .sorted(by: Bird.name.ascending())
         .limit(50)
         .fetch(db)?
     print(f"{light.count} light birds, the first with id {wren.id}")
@@ -48,24 +48,24 @@ There is no mapping to write. The compiler makes `Encode` and `Decode`, and `wis
 
 ## Columns
 
-Declare the columns that you filter, sort or change, one line for each. The others need nothing. `bird.weight` is the value and `Bird.weight()` is the column. Use an `OptionalColumn` for a field that may be null. A plain `Column` there finds the same rows, but has no `isMissing` and cannot be set to nil.
+Declare the columns that you filter, sort or change, one line for each. The others need nothing. `bird.weight` is the value and `Bird.weight` is the column. Use an `OptionalColumn` for a field that may be null. A plain `Column` there finds the same rows, but has no `isMissing` and cannot be set to nil.
 
 A column knows its model and its type, so most mistakes do not compile:
 
 ```finch,compile_fail
-let light = Bird.query().filter(Bird.weight().below("20"))
+let light = Bird.query().filter(Bird.weight.below("20"))
 ```
 
 ```text
 error[E0371]: type mismatch in argument: expected `Float64`, found `String`
    |
-23 |     let light = Bird.query().filter(Bird.weight().below("20"))
+23 |     let light = Bird.query().filter(Bird.weight.below("20"))
    |                                                         ^^^^ expected `Float64`, found `String`
 ```
 
 **MySQL compares text without regard to capitals and accents**, so there `equals("wren")` finds `Wren` as well, and a unique index refuses the second of the two. SQLite and PostgreSQL tell them apart. Where that matters, compare a hash of the text.
 
-A misspelt `Bird.wieght()` gives `` type `Bird` has no static method or case `wieght` ``. A column of another model gives `` expected `Filter<Bird>`, found `Filter<Nest>` ``.
+A misspelt `Bird.wieght` gives `` type `Bird` has no static method or case `wieght` ``. A column of another model gives `` expected `Filter<Bird>`, found `Filter<Nest>` ``.
 
 The compiler cannot compare the declaration with the struct. That happens when a statement is made, and nothing is sent if they differ. A wrong name is `.columnNotFound("birds.nmae")`. A wrong type is `.syntax("the column birds.name is declared as an integer, but its field is text")`. Only text and numbers are told apart, because databases do compare numbers of two sorts. So `Column<Bird, Int>` on a Boolean field adds up to the number of rows that are true.
 
@@ -93,15 +93,15 @@ A model has functions named `key`, `table`, `columns`, `query`, `order` and `fin
 
 | The key is | Write |
 | --- | --- |
-| A UUID | `Key.generated(Bird.id())`, a field `let id: wisp_orm.Uuid = .unset`, and `.id(.uuid)` in the table |
-| A number that the database counts up | `Key.generated(Bird.id())`, a field `let id: Int = 0`, and `.id(.counted)` in the table |
-| A value of your own | `Key.of(Beat.name())` |
-| Two or three columns together | `Key.of(Grant.document(), Grant.person())` |
+| A UUID | `Key.generated(Bird.id)`, a field `let id: wisp_orm.Uuid = .unset`, and `.id(.uuid)` in the table |
+| A number that the database counts up | `Key.generated(Bird.id)`, a field `let id: Int = 0`, and `.id(.counted)` in the table |
+| A value of your own | `Key.of(Beat.name)` |
+| Two or three columns together | `Key.of(Grant.document, Grant.person)` |
 
 ```finch,ignore
 impl wisp_orm.Model for Grant {
     static func table() -> String { "grants" }
-    static func key() -> wisp_orm.Key<Grant, (String, Int)> { wisp_orm.Key.of(Grant.document(), Grant.person()) }
+    static func key() -> wisp_orm.Key<Grant, (String, Int)> { wisp_orm.Key.of(Grant.document, Grant.person) }
 }
 
 let grant = Grant.find(db, ("letter", 7))?
@@ -127,18 +127,18 @@ impl wisp_orm.KeyValue for Size {
 
 ```finch,ignore
 impl Bird {
-    static func byName() -> wisp_orm.Key<Bird, String> { wisp_orm.Key.of(Bird.name()) }
+    static func byName() -> wisp_orm.Key<Bird, String> { wisp_orm.Key.of(Bird.name) }
 }
 
 Bird(name: "Wren", weight: .some(9.5)).upsert(db, conflict: Bird.byName())?
 ```
 
-The type has to be written out, so `conflict: Key.of(Bird.name())` does not compile. Without a name, write `Key<Bird, String>.of(Bird.name())`.
+The type has to be written out, so `conflict: Key.of(Bird.name)` does not compile. Without a name, write `Key<Bird, String>.of(Bird.name)`.
 
 To keep the newer of two rows, say what decides. The answer is whether this record was saved. It is one statement on every database, so it does not matter in which order several servers send theirs:
 
 ```finch,ignore
-let isNews = fact.upsert(db, conflict: Fact.key(), keep: wisp_orm.Winner.greatest(Fact.stamp()).and(Fact.node()))?
+let isNews = fact.upsert(db, conflict: Fact.key(), keep: wisp_orm.Winner.greatest(Fact.stamp).and(Fact.node))?
 ```
 
 If both are equal in that, the old row stays. `Winner` takes no `OptionalColumn`, because no comparison with null is true and a row without a value would stay for ever. `upsertAll(db, records, conflict:)` saves many, also with `keep:`. Several with the same key are saved one after another, in the order given.
@@ -149,14 +149,14 @@ Each method answers with a new query, so one can be shared and narrowed in sever
 
 | To | Write |
 | --- | --- |
-| Compare | `.filter(Bird.weight().atLeast(10.0))`, `.filter(Bird.name().startsWith(text))` |
-| Find rows without a value, or with one | `.filter(Bird.weight().isMissing())`, `.filter(Bird.weight().isPresent())` |
-| Choose among values | `.filter(Bird.id().among(ids))` |
-| Choose among what another query finds | `.filter(Bird.id().within(Nest.query().selecting(Nest.birdId())))` |
-| Accept one of several conditions | `.filter(.either([Bird.isWild().equals(true), Bird.weight().above(50.0)]))` |
-| Refuse several conditions | `.filter(.neither([Bird.weight().below(20.0)]))` |
-| Apply an optional search field | `.when(search) { query, text in query.filter(Bird.name().contains(text)) }` |
-| Sort by two columns | `.sorted(by: Bird.weight().descending()).sorted(by: Bird.name().ascending())` |
+| Compare | `.filter(Bird.weight.atLeast(10.0))`, `.filter(Bird.name.startsWith(text))` |
+| Find rows without a value, or with one | `.filter(Bird.weight.isMissing())`, `.filter(Bird.weight.isPresent())` |
+| Choose among values | `.filter(Bird.id.among(ids))` |
+| Choose among what another query finds | `.filter(Bird.id.within(Nest.query().selecting(Nest.birdId)))` |
+| Accept one of several conditions | `.filter(.either([Bird.isWild.equals(true), Bird.weight.above(50.0)]))` |
+| Refuse several conditions | `.filter(.neither([Bird.weight.below(20.0)]))` |
+| Apply an optional search field | `.when(search) { query, text in query.filter(Bird.name.contains(text)) }` |
+| Sort by two columns | `.sorted(by: Bird.weight.descending()).sorted(by: Bird.name.ascending())` |
 | Read one row by its key | `.find(db, 3)` on the model, or `.keyed(3)` on a query |
 | Read the first rows | `.limit(50).fetch(db)` |
 | Read all, or get an error if there are too many | `.atMost(1_000).fetch(db)` |
@@ -165,10 +165,10 @@ Each method answers with a new query, so one can be shared and narrowed in sever
 | Get one page and the total | `.page(db, number: 2, size: 20)` |
 | Go on where a list stopped, in any order | `.part(db, after: cursor, size: 50)` |
 | Work through a whole table | `.each(db, size: 500) { birds in ... }` |
-| Change rows without reading them | `.update(db, [Bird.sightings().plus(1), Bird.weight().to(nil)])` |
-| Raise or lower a value, unless it is already past that | `.update(db, [Bird.sightings().raised(to: 9)])`, `lowered(to:)` |
-| Set what SQL works out | `.update(db, [Bird.name().sql("UPPER(name)")])` |
-| Add up, or find the least and the most | `.sum(db, Bird.sightings())`, `.least(db, Bird.weight())`, `.most(db, Bird.weight())` |
+| Change rows without reading them | `.update(db, [Bird.sightings.plus(1), Bird.weight.to(nil)])` |
+| Raise or lower a value, unless it is already past that | `.update(db, [Bird.sightings.raised(to: 9)])`, `lowered(to:)` |
+| Set what SQL works out | `.update(db, [Bird.name.sql("UPPER(name)")])` |
+| Add up, or find the least and the most | `.sum(db, Bird.sightings)`, `.least(db, Bird.weight)`, `.most(db, Bird.weight)` |
 | Change or delete a whole table | `.everyRow().delete(db)` |
 | Use SQL that is missing here | `.filter(.raw("length(name) > ?", [.int(3)]))` |
 
@@ -193,7 +193,7 @@ Values are always sent apart from the SQL. Only the text of `.raw` is taken as i
 A client may choose an order by the name of its column, among those that you list. The answer is nil for any other name:
 
 ```finch,ignore
-let order = Bird.order(named: req.query("sort") ?? "name", among: [Bird.name().ascending(), Bird.weight().descending()])
+let order = Bird.order(named: req.query("sort") ?? "name", among: [Bird.name.ascending(), Bird.weight.descending()])
     .orNotFound("sort order")?
 let birds = Bird.query().sorted(by: order).limit(50).fetch(db).orAbort()?
 ```
@@ -207,7 +207,7 @@ A list rarely needs the long text of each row. Declare a struct with the fields 
 ```finch,ignore
 struct BirdLine: Encode, Decode { let id: Int; let name: String }
 
-let lines = Bird.query().sorted(by: Bird.name().ascending()).only<BirdLine>().limit(50).fetch(db)?
+let lines = Bird.query().sorted(by: Bird.name.ascending()).only<BirdLine>().limit(50).fetch(db)?
 ```
 
 There is nothing to convert, and the result can be sent as JSON. `only` comes after filters and orders, which may use the other columns, and before `limit`, `atMost`, `fetchAll`, `page` or `part`. A field that is no column of the model is an error, and nothing is sent. A field that is an enum needs a default.
@@ -219,18 +219,18 @@ There is nothing to convert, and the result can be sent as JSON. `only` comes af
 ```finch,ignore
 func create<DB: sql.SqlExecutor>(_ db: DB, _ me: Int, _ req: wisp.Request) -> wisp.Reply {
     let bird = wisp_orm.Input<Bird>.read(req.text()?)
-        .take(Bird.name(), wisp_input.length(from: 1, to: 100))
-        .take(Bird.weight())
-        .record(with: [Bird.ownerId().to(me)]).orAbort()?
+        .take(Bird.name, wisp_input.length(from: 1, to: 100))
+        .take(Bird.weight)
+        .record(with: [Bird.ownerId.to(me)]).orAbort()?
     return wisp.json(bird.insert(db).orAbort()?, status: 201)
 }
 
 func patch<DB: sql.SqlExecutor>(_ db: DB, _ me: Int, _ id: Int, _ req: wisp.Request) -> wisp.Reply {
     let changes = wisp_orm.Input<Bird>.read(req.text()?)
-        .take(Bird.name(), wisp_input.length(from: 1, to: 100))
-        .take(Bird.weight())
+        .take(Bird.name, wisp_input.length(from: 1, to: 100))
+        .take(Bird.weight)
         .changes().orAbort()?
-    let mine = Bird.query().keyed(id).filter(Bird.ownerId().equals(me))
+    let mine = Bird.query().keyed(id).filter(Bird.ownerId.equals(me))
     let count = mine.update(db, changes).orAbort()?
     if count == 0 && !(mine.exists(db).orAbort()?) { return .err(wisp.Abort.notFound("bird")) }
     return wisp.json(["changed": count])
@@ -253,11 +253,11 @@ Leave a password's hash out of the model, and declare it as a `SecretColumn`. Th
 struct Account: Encode, Decode { let id: Int = 0; let name: String }
 
 impl Account {
-    static func passwordHash() -> wisp_orm.SecretColumn<Account, String> { wisp_orm.SecretColumn.named("password_hash") }
+    static let passwordHash = wisp_orm.SecretColumn<Account, String>(name: "password_hash")
 }
 
-let ada = Account(name: "ada").insert(db, with: [Account.passwordHash().to(mem.Secret(hash))])?
-_ = Account.query().keyed(ada.id).update(db, [Account.passwordHash().to(mem.Secret(newer))])?
+let ada = Account(name: "ada").insert(db, with: [Account.passwordHash.to(mem.Secret(hash))])?
+_ = Account.query().keyed(ada.id).update(db, [Account.passwordHash.to(mem.Secret(newer))])?
 ```
 
 The one place that needs it reads it into a struct of its own. Without `revealing` that is an error, and nothing is sent:
@@ -266,12 +266,12 @@ The one place that needs it reads it into a struct of its own. Without `revealin
 struct Login: Decode { let id: Int; let passwordHash: mem.Secret<String> }
 
 let login = Account.query()
-    .filter(Account.name().equals("ada"))
-    .only<Login>().revealing(Account.passwordHash())
+    .filter(Account.name.equals("ada"))
+    .only<Login>().revealing(Account.passwordHash)
     .limit(1).fetch(db)?
 ```
 
-`Account.tokenHash().equals(mem.Secret(hash))` finds the row of a token. A secret column cannot be sorted by, or compared in any other way. The debug text of a change or a query shows `[REDACTED]` in place of the value. As the struct has no such field, only the database notices a wrong name.
+`Account.tokenHash.equals(mem.Secret(hash))` finds the row of a token. A secret column cannot be sorted by, or compared in any other way. The debug text of a change or a query shows `[REDACTED]` in place of the value. As the struct has no such field, only the database notices a wrong name.
 
 `insert`, `upsert` and `insertUnlessTaken` take any column in `with`. It counts more than the record's own field.
 
@@ -286,7 +286,7 @@ struct Account: Encode, Decode { let id: Int = 0; let passwordHash: mem.Secret<S
 `page` counts every row, and the database reads all the pages before the one you ask for. `part` does neither, so it suits long lists and endless scrolling:
 
 ```finch,ignore
-let birds = Bird.query().sorted(by: Bird.name().ascending())
+let birds = Bird.query().sorted(by: Bird.name.ascending())
 let from = birds.cursor(req.query("after")).mapError { e in wisp.Abort.badRequest(f"{e}") }?
 let part = birds.part(db, after: from, size: 50).orAbort()?
 return wisp.json(part)      // {"items": [...], "next": "eyJv..."}
@@ -301,14 +301,14 @@ return wisp.json(part)      // {"items": [...], "next": "eyJv..."}
 ## Relations
 
 ```finch,ignore
-let nests = wisp_orm.HasMany<Bird, Nest>.by(Nest.birdId())
+let nests = wisp_orm.HasMany<Bird, Nest>.by(Nest.birdId)
 let found = nests.load(db, for: birds)?            // one query, however many birds
 for bird in birds { print(found.of(bird).count) }
 
 let few = nests.load(db, for: birds, atMost: 5_000)?   // an error if all of them together have more
 let counts = nests.count(db, for: birds)?              // only how many, for counts.of(bird)
 
-let breeding = Bird.query().filter(nests.having(Nest.query().filter(Nest.eggs().above(0))))
+let breeding = Bird.query().filter(nests.having(Nest.query().filter(Nest.eggs.above(0))))
 ```
 
 The foreign key must have the type of the key it points at. A text column here does not compile. An `OptionalColumn` is fine.
@@ -316,7 +316,7 @@ The foreign key must have the type of the key it points at. A text column here d
 `BelongsTo` goes the other way, and `ManyToMany` works through a table of pairs, with `attach`, `detach` and `set`. That table has no model, so its name and columns are strings:
 
 ```finch,ignore
-let owner = wisp_orm.BelongsTo<Nest, Bird>.by(Nest.birdId())
+let owner = wisp_orm.BelongsTo<Nest, Bird>.by(Nest.birdId)
 let tags = wisp_orm.ManyToMany<Bird, Tag>.through("bird_tags", "bird_id", "tag_id")
 ```
 

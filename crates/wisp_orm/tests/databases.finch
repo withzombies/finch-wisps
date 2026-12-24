@@ -32,16 +32,16 @@ struct Bird: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Bird {
     static func table() -> String { "wisp_birds" }
-    static func key() -> wisp_orm.Key<Bird, Int> { wisp_orm.Key.generated(Bird.id()) }
+    static func key() -> wisp_orm.Key<Bird, Int> { wisp_orm.Key.generated(Bird.id) }
 }
 
 impl Bird {
-    static func id() -> wisp_orm.Column<Bird, Int> { wisp_orm.Column.named("id") }
-    static func commonName() -> wisp_orm.Column<Bird, String> { wisp_orm.Column.named("common_name") }
-    static func isWild() -> wisp_orm.Column<Bird, Bool> { wisp_orm.Column.named("is_wild") }
-    static func weight() -> wisp_orm.OptionalColumn<Bird, Float64> { wisp_orm.OptionalColumn.named("weight") }
-    static func sightings() -> wisp_orm.Column<Bird, Int> { wisp_orm.Column.named("sightings") }
-    static func byName() -> wisp_orm.Key<Bird, String> { wisp_orm.Key.of(Bird.commonName()) }
+    static let id = wisp_orm.Column<Bird, Int>(name: "id")
+    static let commonName = wisp_orm.Column<Bird, String>(name: "common_name")
+    static let isWild = wisp_orm.Column<Bird, Bool>(name: "is_wild")
+    static let weight = wisp_orm.OptionalColumn<Bird, Float64>(name: "weight")
+    static let sightings = wisp_orm.Column<Bird, Int>(name: "sightings")
+    static func byName() -> wisp_orm.Key<Bird, String> { wisp_orm.Key.of(Bird.commonName) }
 }
 
 struct Nest: Encode, Decode, Equatable, Debug {
@@ -52,13 +52,13 @@ struct Nest: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Nest {
     static func table() -> String { "wisp_nests" }
-    static func key() -> wisp_orm.Key<Nest, Int> { wisp_orm.Key.generated(Nest.id()) }
+    static func key() -> wisp_orm.Key<Nest, Int> { wisp_orm.Key.generated(Nest.id) }
 }
 
 impl Nest {
-    static func id() -> wisp_orm.Column<Nest, Int> { wisp_orm.Column.named("id") }
-    static func birdId() -> wisp_orm.Column<Nest, Int> { wisp_orm.Column.named("bird_id") }
-    static func place() -> wisp_orm.Column<Nest, String> { wisp_orm.Column.named("place") }
+    static let id = wisp_orm.Column<Nest, Int>(name: "id")
+    static let birdId = wisp_orm.Column<Nest, Int>(name: "bird_id")
+    static let place = wisp_orm.Column<Nest, String>(name: "place")
 }
 
 struct Person: Encode, Decode, Equatable, Debug {
@@ -68,7 +68,7 @@ struct Person: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Person {
     static func table() -> String { "wisp_people" }
-    static func key() -> wisp_orm.Key<Person, Int> { wisp_orm.Key.generated(wisp_orm.Column<Person, Int>.named("id")) }
+    static func key() -> wisp_orm.Key<Person, Int> { wisp_orm.Key.generated(wisp_orm.Column<Person, Int>(name: "id")) }
 }
 
 /// Unique in two ways.
@@ -81,13 +81,13 @@ struct Ring: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Ring {
     static func table() -> String { "wisp_rings" }
-    static func key() -> wisp_orm.Key<Ring, Int> { wisp_orm.Key.generated(wisp_orm.Column<Ring, Int>.named("id")) }
+    static func key() -> wisp_orm.Key<Ring, Int> { wisp_orm.Key.generated(wisp_orm.Column<Ring, Int>(name: "id")) }
 }
 
 impl Ring {
-    static func code() -> wisp_orm.Column<Ring, String> { wisp_orm.Column.named("code") }
-    static func byCode() -> wisp_orm.Key<Ring, String> { wisp_orm.Key.of(Ring.code()) }
-    static func byBird() -> wisp_orm.Key<Ring, String> { wisp_orm.Key.of(wisp_orm.OptionalColumn<Ring, String>.named("bird")) }
+    static let code = wisp_orm.Column<Ring, String>(name: "code")
+    static func byCode() -> wisp_orm.Key<Ring, String> { wisp_orm.Key.of(Ring.code) }
+    static func byBird() -> wisp_orm.Key<Ring, String> { wisp_orm.Key.of(wisp_orm.OptionalColumn<Ring, String>(name: "bird")) }
 }
 
 /// What a person may do with a document. Two columns name a row.
@@ -99,13 +99,13 @@ struct Grant: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Grant {
     static func table() -> String { "wisp_grants" }
-    static func key() -> wisp_orm.Key<Grant, (Int, String)> { wisp_orm.Key.of(Grant.person(), Grant.document()) }
+    static func key() -> wisp_orm.Key<Grant, (Int, String)> { wisp_orm.Key.of(Grant.person, Grant.document) }
 }
 
 impl Grant {
-    static func document() -> wisp_orm.Column<Grant, String> { wisp_orm.Column.named("document") }
-    static func person() -> wisp_orm.Column<Grant, Int> { wisp_orm.Column.named("person") }
-    static func role() -> wisp_orm.Column<Grant, String> { wisp_orm.Column.named("role") }
+    static let document = wisp_orm.Column<Grant, String>(name: "document")
+    static let person = wisp_orm.Column<Grant, Int>(name: "person")
+    static let role = wisp_orm.Column<Grant, String>(name: "role")
 }
 
 func migrator() -> wisp_orm.Migrator {
@@ -153,7 +153,7 @@ func rows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     #expect((Bird.find(db, saved.id)?) == .some(saved))
     #expect((wisp_orm.insertAll(db, [Bird(commonName: "Finch", weight: .some(15.0)), Bird(commonName: "Wren", weight: .some(9.0)), Bird(commonName: "Owl", isWild: false)])?) == 3)
     guard let owl = Bird.query()
-        .filter(Bird.commonName().equals("Owl"))
+        .filter(Bird.commonName.equals("Owl"))
         .first(db)? else { return .err(.unexpectedRowCount(0)) }
     #expect(!owl.isWild && owl.weight.isNone)
     owl.copy(weight: .some(300.0)).save(db)?
@@ -161,10 +161,10 @@ func rows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     #expect(owl.copy(weight: .some(300.0)).save(db) == .ok(()))
     #expect(owl.copy(id: 99_999).save(db) == .err(.unexpectedRowCount(0)))
     Bird(commonName: "Wren", weight: .some(8.0)).upsert(db, conflict: Bird.byName())?
-    #expect((Bird.query().filter(Bird.commonName().equals("Wren")).first(db)?)?.weight == .some(8.0) && (Bird.query().count(db)?) == 4)
+    #expect((Bird.query().filter(Bird.commonName.equals("Wren")).first(db)?)?.weight == .some(8.0) && (Bird.query().count(db)?) == 4)
     #expect(!(Bird(commonName: "Wren", weight: .some(1.0)).insertUnlessTaken(db, conflict: Bird.byName())?))
-    #expect((Bird(commonName: "Emu").insertUnlessTaken(db, conflict: Bird.byName())?) && (Bird.query().filter(Bird.commonName().equals("Emu")).delete(db)?) == 1)
-    #expect((Bird.query().filter(Bird.commonName().equals("Wren")).first(db)?)?.weight == .some(8.0))
+    #expect((Bird(commonName: "Emu").insertUnlessTaken(db, conflict: Bird.byName())?) && (Bird.query().filter(Bird.commonName.equals("Emu")).delete(db)?) == 1)
+    #expect((Bird.query().filter(Bird.commonName.equals("Wren")).first(db)?)?.weight == .some(8.0))
     let twice = Bird(commonName: "Wren").insert(db)
     #expect(match twice {
         case .err(.constraint(_)) => true
@@ -176,46 +176,46 @@ func rows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 
 func finchOwlWren() -> wisp_orm.Query<Bird> {
     Bird.query()
-        .filter(Bird.commonName().among(["Finch", "Owl", "Wren"]))
-        .sorted(by: Bird.commonName().ascending())
+        .filter(Bird.commonName.among(["Finch", "Owl", "Wren"]))
+        .sorted(by: Bird.commonName.ascending())
 }
 
 func questions<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let all = finchOwlWren()
-    #expect(names(all.filter(Bird.weight().below(15.0)).fetchAll(db)?) == "Wren")
-    #expect(names(all.filter(Bird.isWild().equals(false)).fetchAll(db)?) == "Owl")
-    #expect(names(all.filter(.either([Bird.isWild().equals(false), Bird.weight().atLeast(15.0)])).fetchAll(db)?) == "Finch Owl")
-    #expect(names(all.filter(.neither([Bird.commonName().equals("Owl")])).fetchAll(db)?) == "Finch Wren")
-    #expect(names(all.filter(Bird.commonName().contains("in")).fetchAll(db)?) == "Finch" && names(all.filter(Bird.commonName().contains("%")).fetchAll(db)?) == "")
-    #expect((Bird.query().filter(Bird.commonName().contains("\\ é")).count(db)?) == 1)
+    #expect(names(all.filter(Bird.weight.below(15.0)).fetchAll(db)?) == "Wren")
+    #expect(names(all.filter(Bird.isWild.equals(false)).fetchAll(db)?) == "Owl")
+    #expect(names(all.filter(.either([Bird.isWild.equals(false), Bird.weight.atLeast(15.0)])).fetchAll(db)?) == "Finch Owl")
+    #expect(names(all.filter(.neither([Bird.commonName.equals("Owl")])).fetchAll(db)?) == "Finch Wren")
+    #expect(names(all.filter(Bird.commonName.contains("in")).fetchAll(db)?) == "Finch" && names(all.filter(Bird.commonName.contains("%")).fetchAll(db)?) == "")
+    #expect((Bird.query().filter(Bird.commonName.contains("\\ é")).count(db)?) == 1)
     #expect(names(all.filter(.raw("length(common_name) = ?", [.int(3)])).fetchAll(db)?) == "Owl")
     #expect(names(all.atMost(3).fetch(db)?) == "Finch Owl Wren" && all.atMost(2).fetch(db).isErr && names(all.limit(1).skipping(1).fetch(db)?) == "Owl")
     let page = all.page(db, number: 2, size: 2)?
     #expect(names(page.items) == "Wren" && page.total == 3)
-    #expect((all.update(db, [Bird.sightings().plus(2)])?) == 3 && (all.exists(db)?))
-    #expect((all.sum(db, Bird.sightings())?) == .some(6))
-    #expect((all.most(db, Bird.weight())?) == .some(300.0))
-    #expect(Bird.query().filter(wisp_orm.Column<Bird, Int>.named("nmae").equals(1)).count(db) == .err(.columnNotFound("wisp_birds.nmae")))
+    #expect((all.update(db, [Bird.sightings.plus(2)])?) == 3 && (all.exists(db)?))
+    #expect((all.sum(db, Bird.sightings)?) == .some(6))
+    #expect((all.most(db, Bird.weight)?) == .some(300.0))
+    #expect(Bird.query().filter(wisp_orm.Column<Bird, Int>(name: "nmae").equals(1)).count(db) == .err(.columnNotFound("wisp_birds.nmae")))
     return .ok(())
 }
 
 func related<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let birds = finchOwlWren().fetchAll(db)?
     _ = wisp_orm.insertAll(db, [Nest(birdId: birds[0].id, place: "oak"), Nest(birdId: birds[0].id, place: "elm"), Nest(birdId: birds[2].id, place: "ivy")])?
-    let nests = wisp_orm.HasMany<Bird, Nest>.by(Nest.birdId())
+    let nests = wisp_orm.HasMany<Bird, Nest>.by(Nest.birdId)
     let found = nests.load(db, for: birds)?
     #expect(birds.map { bird in found.of(bird).map { nest in nest.place }.join("+") } == ["oak+elm", "", "ivy"])
-    #expect(names(Bird.query().filter(nests.having(Nest.query().filter(Nest.place().equals("ivy")))).fetchAll(db)?) == "Wren")
+    #expect(names(Bird.query().filter(nests.having(Nest.query().filter(Nest.place.equals("ivy")))).fetchAll(db)?) == "Wren")
     let homeless = Bird.query()
-        .filter(.neither([nests.having(Nest.query()), Bird.weight().below(1.0)]))
-    #expect(names(homeless.filter(Bird.commonName().equals("Owl")).fetchAll(db)?) == "Owl")
-    let owners = wisp_orm.BelongsTo<Nest, Bird>.by(Nest.birdId()).load(db, for: found.of(birds[2]))?
+        .filter(.neither([nests.having(Nest.query()), Bird.weight.below(1.0)]))
+    #expect(names(homeless.filter(Bird.commonName.equals("Owl")).fetchAll(db)?) == "Owl")
+    let owners = wisp_orm.BelongsTo<Nest, Bird>.by(Nest.birdId).load(db, for: found.of(birds[2]))?
     #expect(owners.of(found.of(birds[2])[0]) == .some(birds[2]))
     let seen = wisp_orm.ManyToMany<Person, Bird>.through("wisp_sightings", "person_id", "bird_id")
     let people = Person.query().fetchAll(db)?
     seen.attach(db, people[0], birds)?
     seen.attach(db, people[0], [birds[1]])?
-    #expect(names((seen.load(db, for: people, from: Bird.query().sorted(by: Bird.commonName().descending()))?).of(people[0])) == "Wren Owl Finch")
+    #expect(names((seen.load(db, for: people, from: Bird.query().sorted(by: Bird.commonName.descending()))?).of(people[0])) == "Wren Owl Finch")
     sql.withTransaction(db) { tx in seen.set(tx, people[0], [birds[1]]) }?
     #expect(names((seen.load(db, for: people)?).of(people[0])) == "Owl")
     written(db)?
@@ -250,23 +250,23 @@ func parts<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let weights: [Float64?] = [nil, .some(0.1), .some(0.1 + 0.2), .some(-1.0 / 3.0), nil, .some(0.1), .some(1.0e300)]
     let birds = weights.enumerated().map { pair in Bird(commonName: f"part {pair.0}", isWild: pair.0 % 2 == 0, weight: pair.1) }
     _ = wisp_orm.insertAll(db, birds)?
-    let ours = Bird.query().filter(Bird.commonName().startsWith("part "))
+    let ours = Bird.query().filter(Bird.commonName.startsWith("part "))
     guard let one = ours.first(db)? else { return .err(.unexpectedRowCount(0)) }
     let places = ["ivy", "Ivy", "ivy ", "", "écorce", "ecorce", "Ecorce", "a_b", "a b", "🐦", "ivy", "Z", "'"]
     _ = wisp_orm.insertAll(db, places.map { place in Nest(birdId: one.id, place: place) })?
-    let nests = Nest.query().filter(Nest.birdId().equals(one.id))
+    let nests = Nest.query().filter(Nest.birdId.equals(one.id))
     for size in [1, 2, 5] {
         for first in [false, true] {
-            #expect((walks(db, nests.sorted(by: way(Nest.place(), first)), [Nest.id().ascending()], size)?))
+            #expect((walks(db, nests.sorted(by: way(Nest.place, first)), [Nest.id.ascending()], size)?))
             for second in [false, true] {
-                let byWeight = ours.sorted(by: way(Bird.weight(), first))
-                #expect((walks(db, byWeight.sorted(by: way(Bird.isWild(), second)), [Bird.id().ascending()], size)?))
-                let byKind = ours.sorted(by: way(Bird.isWild(), first))
-                #expect((walks(db, byKind.sorted(by: way(Bird.weight(), second)), [Bird.id().ascending()], size)?))
+                let byWeight = ours.sorted(by: way(Bird.weight, first))
+                #expect((walks(db, byWeight.sorted(by: way(Bird.isWild, second)), [Bird.id.ascending()], size)?))
+                let byKind = ours.sorted(by: way(Bird.isWild, first))
+                #expect((walks(db, byKind.sorted(by: way(Bird.weight, second)), [Bird.id.ascending()], size)?))
             }
         }
     }
-    let lights = ours.sorted(by: Bird.weight().ascending()).only<Light>()
+    let lights = ours.sorted(by: Bird.weight.ascending()).only<Light>()
     let light = lights.part(db, after: nil, size: 3)?
     let rest = lights.part(db, after: light.next, size: 9)?
     #expect(light.items.count == 3 && rest.items.count == 4 && rest.next.isNone)
@@ -333,7 +333,7 @@ func rings<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     // Both rows are in the way.
     #expect(isTaken(Ring(code: "b", bird: .some("Wren"), note: "bad").upsert(db, conflict: Ring.byCode())))
     // A number that is taken, with a new code.
-    let byCode = Ring.query().sorted(by: Ring.code().ascending())
+    let byCode = Ring.query().sorted(by: Ring.code.ascending())
     let ids = byCode.fetchAll(db)?
     #expect(isTaken(Ring(id: ids[0].id, code: "d", bird: nil, note: "bad").upsert(db, conflict: Ring.byCode())))
     // No value is never the same as another.
@@ -373,8 +373,8 @@ func grants<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     #expect((Grant(document: "d", person: 0, role: "reader").insertUnlessTaken(db, conflict: Grant.key())?))
     // Each of these reached its own row, and none that shares half of its key.
     #expect((Grant.find(db, (0, "a"))?) == .some(editor))
-    let byKey = [Grant.person().ascending(), Grant.document().ascending()]
-    #expect(keys(Grant.query().filter(Grant.role().differs("reader")).sorted(by: byKey[0]).fetchAll(db)?) == "0a 1a 9c")
+    let byKey = [Grant.person.ascending(), Grant.document.ascending()]
+    #expect(keys(Grant.query().filter(Grant.role.differs("reader")).sorted(by: byKey[0]).fetchAll(db)?) == "0a 1a 9c")
     for size in [1, 2, 3, 9, 100] {
         var seen: [Grant] = []
         Grant.query().each(db, size: size) { some in
@@ -385,9 +385,9 @@ func grants<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
         #expect(keys(seen) == "0a 0b 0c 0d 1a 1b 2a 7 9c")
         #expect((walks(db, Grant.query(), byKey, size)?))
         for descending in [false, true] {
-            #expect((walks(db, Grant.query().sorted(by: way(Grant.role(), descending)), byKey, size)?))
+            #expect((walks(db, Grant.query().sorted(by: way(Grant.role, descending)), byKey, size)?))
             // Half of the key is in the order already, and only the rest is added.
-            #expect((walks(db, Grant.query().sorted(by: way(Grant.document(), descending)), [Grant.person().ascending()], size)?))
+            #expect((walks(db, Grant.query().sorted(by: way(Grant.document, descending)), [Grant.person.ascending()], size)?))
         }
     }
     let pages = [1, 2, 3, 4].map { number in Grant.query().page(db, number: number, size: 4) }
@@ -422,7 +422,7 @@ func costs<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     }
     #expect(undone.isErr && meter.count() == 2)
     return Ring.query()
-        .filter(Ring.code().among(["f", "h", "i"]))
+        .filter(Ring.code.among(["f", "h", "i"]))
         .delete(db)
         .map { count in #expect(count == 1) }
 }

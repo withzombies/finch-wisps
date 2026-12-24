@@ -16,14 +16,14 @@ pub struct Account: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Account {
     static func table() -> String { "accounts" }
-    static func key() -> wisp_orm.Key<Account, wisp_orm.Uuid> { wisp_orm.Key.generated(Account.id()) }
+    static func key() -> wisp_orm.Key<Account, wisp_orm.Uuid> { wisp_orm.Key.generated(Account.id) }
 }
 
 impl Account {
-    static func id() -> wisp_orm.Column<Account, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
-    static func name() -> wisp_orm.Column<Account, String> { wisp_orm.Column.named("name") }
-    static func passwordHash() -> wisp_orm.SecretColumn<Account, String> { wisp_orm.SecretColumn.named("password_hash") }
-    static func byName() -> wisp_orm.Key<Account, String> { wisp_orm.Key.of(Account.name()) }
+    static let id = wisp_orm.Column<Account, wisp_orm.Uuid>(name: "id")
+    static let name = wisp_orm.Column<Account, String>(name: "name")
+    static let passwordHash = wisp_orm.SecretColumn<Account, String>(name: "password_hash")
+    static func byName() -> wisp_orm.Key<Account, String> { wisp_orm.Key.of(Account.name) }
 
     pub func principal() -> wisp.Principal { wisp.Principal(id: f"{self.id}", name: self.shown) }
 }
@@ -45,25 +45,25 @@ impl Store {
     /// The caller has checked what somebody typed. `password` is what `PasswordLogin.hash` made.
     pub func signUp(name: String, shown: String, password: String) -> Result<Account, SignUpError> {
         let account = Account(id: wisp_orm.Uuid.fresh().mapError { _ in SignUpError.noRandomness }?, name: name, shown: shown)
-        let isNew = account.insertUnlessTaken(self.db, conflict: Account.byName(), with: [Account.passwordHash().to(mem.Secret(password))])
+        let isNew = account.insertUnlessTaken(self.db, conflict: Account.byName(), with: [Account.passwordHash.to(mem.Secret(password))])
             .mapError { e in SignUpError.database(e) }?
         return if isNew { .ok(account) } else { .err(.taken) }
     }
 
     /// For signing in.
     pub func login(named name: String) -> Result<auth.StoredLogin?, sql.SqlError> {
-        self.login(Account.query().filter(Account.name().equals(name)))
+        self.login(Account.query().filter(Account.name.equals(name)))
     }
 
     /// For a session.
     pub func login(withId id: String) -> Result<auth.StoredLogin?, sql.SqlError> {
         guard let id = wisp_orm.Uuid.parse(id) else { return .ok(nil) }
-        return self.login(Account.query().filter(Account.id().equals(id)))
+        return self.login(Account.query().filter(Account.id.equals(id)))
     }
 
     func login(_ query: wisp_orm.Query<Account>) -> Result<auth.StoredLogin?, sql.SqlError> {
         let found = query.only<Login>()
-            .revealing(Account.passwordHash())
+            .revealing(Account.passwordHash)
             .limit(1)
             .fetch(self.db)?
         return .ok(found.first.map { login in

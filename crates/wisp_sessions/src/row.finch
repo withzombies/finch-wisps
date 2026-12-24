@@ -27,7 +27,7 @@ struct SessionRow: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for SessionRow {
     static func table() -> String { "wisp_sessions" }
-    static func key() -> wisp_orm.Key<SessionRow, wisp_orm.Uuid> { wisp_orm.Key.generated(SessionRow.id()) }
+    static func key() -> wisp_orm.Key<SessionRow, wisp_orm.Uuid> { wisp_orm.Key.generated(SessionRow.id) }
 }
 
 impl SessionRow {
@@ -38,13 +38,13 @@ impl SessionRow {
         )
     }
 
-    static func seenAt() -> wisp_orm.Column<SessionRow, Int> { wisp_orm.Column.named("seen_at") }
-    static func id() -> wisp_orm.Column<SessionRow, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
-    static func token() -> wisp_orm.Column<SessionRow, String> { wisp_orm.Column.named("token") }
-    static func owner() -> wisp_orm.OptionalColumn<SessionRow, String> { wisp_orm.OptionalColumn.named("owner") }
-    static func data() -> wisp_orm.Column<SessionRow, [String: String]> { wisp_orm.Column.named("data") }
-    static func revision() -> wisp_orm.Column<SessionRow, Int> { wisp_orm.Column.named("revision") }
-    static func expiresAt() -> wisp_orm.Column<SessionRow, Int> { wisp_orm.Column.named("expires_at") }
+    static let seenAt = wisp_orm.Column<SessionRow, Int>(name: "seen_at")
+    static let id = wisp_orm.Column<SessionRow, wisp_orm.Uuid>(name: "id")
+    static let token = wisp_orm.Column<SessionRow, String>(name: "token")
+    static let owner = wisp_orm.OptionalColumn<SessionRow, String>(name: "owner")
+    static let data = wisp_orm.Column<SessionRow, [String: String]>(name: "data")
+    static let revision = wisp_orm.Column<SessionRow, Int>(name: "revision")
+    static let expiresAt = wisp_orm.Column<SessionRow, Int>(name: "expires_at")
 }
 
 func ownerOf(_ userId: String) -> String { hash.sha256Hex(userId.utf8.toArray()) }

@@ -75,8 +75,8 @@ impl<J: Encode & Decode> JobQueue<J> {
     /// Jobs that were given up, the latest first.
     pub func failures<DB: sql.SqlExecutor>(_ db: DB, limit: Int = 100) -> Result<[Failure], sql.SqlError> {
         self.given()
-            .sorted(by: Entry.failedAt().descending())
-            .sorted(by: Entry.id().ascending())
+            .sorted(by: Entry.failedAt.descending())
+            .sorted(by: Entry.id.ascending())
             .limit(limit)
             .fetch(db)
             .map { entries in entries.map { each in each.given() } }
@@ -84,34 +84,34 @@ impl<J: Encode & Decode> JobQueue<J> {
 
     /// Try jobs again that were given up. Answers with how many.
     pub func revive<DB: sql.SqlExecutor>(_ db: DB, _ ids: [Int]) -> Result<Int, sql.SqlError> {
-        self.given().filter(Entry.id().among(ids)).update(db, [
-            Entry.failedAt().to(nil),
-            Entry.attempts().to(0),
-            Entry.dueAt().to(now()),
-            Entry.leasedUntil().to(0)
+        self.given().filter(Entry.id.among(ids)).update(db, [
+            Entry.failedAt.to(nil),
+            Entry.attempts.to(0),
+            Entry.dueAt.to(now()),
+            Entry.leasedUntil.to(0)
         ])
     }
 
     /// Delete jobs that were given up before this moment.
     pub func forget<DB: sql.SqlExecutor>(_ db: DB, failedBefore: Int) -> Result<Int, sql.SqlError> {
         self.given()
-            .filter(Entry.failedAt().below(failedBefore))
+            .filter(Entry.failedAt.below(failedBefore))
             .delete(db)
     }
 
-    func all() -> wisp_orm.Query<Entry> { Entry.query().filter(Entry.queue().equals(self.name)) }
-    func waiting() -> wisp_orm.Query<Entry> { self.all().filter(Entry.failedAt().isMissing()) }
-    func given() -> wisp_orm.Query<Entry> { self.all().filter(Entry.failedAt().isPresent()) }
+    func all() -> wisp_orm.Query<Entry> { Entry.query().filter(Entry.queue.equals(self.name)) }
+    func waiting() -> wisp_orm.Query<Entry> { self.all().filter(Entry.failedAt.isMissing()) }
+    func given() -> wisp_orm.Query<Entry> { self.all().filter(Entry.failedAt.isPresent()) }
 
     // The job that is due longest, if any, now belonging to the caller.
     func take<DB: sql.SqlExecutor>(_ db: DB) -> Result<Entry?, sql.SqlError> {
         let at = now()
         // More than one, because others may take the first ones meanwhile.
         let due = self.waiting()
-            .filter(Entry.dueAt().atMost(at))
-            .filter(Entry.leasedUntil().atMost(at))
-            .sorted(by: Entry.dueAt().ascending())
-            .sorted(by: Entry.id().ascending())
+            .filter(Entry.dueAt.atMost(at))
+            .filter(Entry.leasedUntil.atMost(at))
+            .sorted(by: Entry.dueAt.ascending())
+            .sorted(by: Entry.id.ascending())
             .limit(8)
             .fetch(db)?
         for entry in due {
@@ -119,9 +119,9 @@ impl<J: Encode & Decode> JobQueue<J> {
                 .ok() else { return .err(.connection("no random numbers")) }
             // Matches only if nobody has written to it since.
             let mine = self.held(entry).update(db, [
-                Entry.token().to(token),
-                Entry.leasedUntil().to(at + self.leaseMs),
-                Entry.attempts().plus(1)
+                Entry.token.to(token),
+                Entry.leasedUntil.to(at + self.leaseMs),
+                Entry.attempts.plus(1)
             ])?
             if mine == 1 { return .ok(.some(entry.copy(attempts: entry.attempts + 1, token: token, leasedUntil: at + self.leaseMs))) }
         }
@@ -132,35 +132,35 @@ impl<J: Encode & Decode> JobQueue<J> {
     func held(_ entry: Entry) -> wisp_orm.Query<Entry> {
         Entry.query()
             .keyed(entry.id)
-            .filter(Entry.token().equals(entry.token))
-            .filter(Entry.attempts().equals(entry.attempts))
+            .filter(Entry.token.equals(entry.token))
+            .filter(Entry.attempts.equals(entry.attempts))
     }
 
     // False when somebody else has it by now.
     func renew<DB: sql.SqlExecutor>(_ db: DB, _ entry: Entry) -> Result<Bool, sql.SqlError> {
         self.held(entry)
-            .update(db, [Entry.leasedUntil().to(now() + self.leaseMs)]).map { count in count > 0 }
+            .update(db, [Entry.leasedUntil.to(now() + self.leaseMs)]).map { count in count > 0 }
     }
 
     func settle<DB: sql.SqlExecutor>(_ db: DB, _ entry: Entry, _ outcome: Outcome) -> Result<Void, sql.SqlError> {
-        let free = Entry.leasedUntil().to(0)
+        let free = Entry.leasedUntil.to(0)
         let count = match outcome {
             case .done => self.held(entry).delete(db)?
             case let .willRetry(why, pause) => self.held(entry).update(db, [
                 free,
-                Entry.dueAt().to(now() + pause),
-                Entry.error().to(.some(why))
+                Entry.dueAt.to(now() + pause),
+                Entry.error.to(.some(why))
             ])?
             // Its key is free again, or the same job could never be queued.
             case let .failed(why) => self.held(entry).update(db, [
                 free,
-                Entry.failedAt().to(.some(now())),
-                Entry.error().to(.some(why)),
-                Entry.onlyOne().to(nil)
+                Entry.failedAt.to(.some(now())),
+                Entry.error.to(.some(why)),
+                Entry.onlyOne.to(nil)
             ])?
             // As if it had not been begun.
             case .interrupted => self.held(entry)
-                .update(db, [free, Entry.attempts().plus(-1)])?
+                .update(db, [free, Entry.attempts.plus(-1)])?
             case .lost => 1
         }
         return if count > 0 { .ok(()) } else { .err(.unexpectedRowCount(0)) }

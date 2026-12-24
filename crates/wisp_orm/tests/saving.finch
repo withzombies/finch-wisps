@@ -22,18 +22,18 @@ struct Fact: Encode, Decode, Equatable, Debug {
 }
 
 impl Fact {
-    static func kind() -> wisp_orm.Column<Fact, String> { wisp_orm.Column.named("kind") }
-    static func name() -> wisp_orm.Column<Fact, String> { wisp_orm.Column.named("name") }
-    static func value() -> wisp_orm.Column<Fact, String> { wisp_orm.Column.named("value") }
-    static func stamp() -> wisp_orm.Column<Fact, Int> { wisp_orm.Column.named("stamp") }
-    static func node() -> wisp_orm.Column<Fact, String> { wisp_orm.Column.named("node") }
-    static func newest() -> wisp_orm.Winner<Fact> { wisp_orm.Winner.greatest(Fact.stamp()).and(Fact.node()) }
-    static func oldest() -> wisp_orm.Winner<Fact> { wisp_orm.Winner.least(Fact.stamp()).and(Fact.node()) }
+    static let kind = wisp_orm.Column<Fact, String>(name: "kind")
+    static let name = wisp_orm.Column<Fact, String>(name: "name")
+    static let value = wisp_orm.Column<Fact, String>(name: "value")
+    static let stamp = wisp_orm.Column<Fact, Int>(name: "stamp")
+    static let node = wisp_orm.Column<Fact, String>(name: "node")
+    static func newest() -> wisp_orm.Winner<Fact> { wisp_orm.Winner.greatest(Fact.stamp).and(Fact.node) }
+    static func oldest() -> wisp_orm.Winner<Fact> { wisp_orm.Winner.least(Fact.stamp).and(Fact.node) }
 }
 
 impl wisp_orm.Model for Fact {
     static func table() -> String { "wisp_facts" }
-    static func key() -> wisp_orm.Key<Fact, (String, String)> { wisp_orm.Key.of(Fact.kind(), Fact.name()) }
+    static func key() -> wisp_orm.Key<Fact, (String, String)> { wisp_orm.Key.of(Fact.kind, Fact.name) }
 }
 
 /// Has a number of its own, and is unique in two more ways.
@@ -46,17 +46,17 @@ struct Tag: Encode, Decode, Equatable, Debug {
 }
 
 impl Tag {
-    static func id() -> wisp_orm.Column<Tag, Int> { wisp_orm.Column.named("id") }
-    static func label() -> wisp_orm.Column<Tag, String> { wisp_orm.Column.named("label") }
-    static func uses() -> wisp_orm.Column<Tag, Int> { wisp_orm.Column.named("uses") }
-    static func best() -> wisp_orm.OptionalColumn<Tag, Int> { wisp_orm.OptionalColumn.named("best") }
-    static func byCode() -> wisp_orm.Key<Tag, String> { wisp_orm.Key.of(wisp_orm.OptionalColumn<Tag, String>.named("code")) }
-    static func byLabel() -> wisp_orm.Key<Tag, String> { wisp_orm.Key.of(Tag.label()) }
+    static let id = wisp_orm.Column<Tag, Int>(name: "id")
+    static let label = wisp_orm.Column<Tag, String>(name: "label")
+    static let uses = wisp_orm.Column<Tag, Int>(name: "uses")
+    static let best = wisp_orm.OptionalColumn<Tag, Int>(name: "best")
+    static func byCode() -> wisp_orm.Key<Tag, String> { wisp_orm.Key.of(wisp_orm.OptionalColumn<Tag, String>(name: "code")) }
+    static func byLabel() -> wisp_orm.Key<Tag, String> { wisp_orm.Key.of(Tag.label) }
 }
 
 impl wisp_orm.Model for Tag {
     static func table() -> String { "wisp_tags" }
-    static func key() -> wisp_orm.Key<Tag, Int> { wisp_orm.Key.generated(Tag.id()) }
+    static func key() -> wisp_orm.Key<Tag, Int> { wisp_orm.Key.generated(Tag.id) }
 }
 
 struct Use: Encode, Decode, Equatable, Debug {
@@ -66,17 +66,17 @@ struct Use: Encode, Decode, Equatable, Debug {
 }
 
 impl Use {
-    static func id() -> wisp_orm.Column<Use, Int> { wisp_orm.Column.named("id") }
-    static func tagId() -> wisp_orm.OptionalColumn<Use, Int> { wisp_orm.OptionalColumn.named("tag_id") }
-    static func place() -> wisp_orm.Column<Use, String> { wisp_orm.Column.named("place") }
+    static let id = wisp_orm.Column<Use, Int>(name: "id")
+    static let tagId = wisp_orm.OptionalColumn<Use, Int>(name: "tag_id")
+    static let place = wisp_orm.Column<Use, String>(name: "place")
 }
 
 impl wisp_orm.Model for Use {
     static func table() -> String { "wisp_uses" }
-    static func key() -> wisp_orm.Key<Use, Int> { wisp_orm.Key.generated(Use.id()) }
+    static func key() -> wisp_orm.Key<Use, Int> { wisp_orm.Key.generated(Use.id) }
 }
 
-func uses() -> wisp_orm.HasMany<Tag, Use> { wisp_orm.HasMany<Tag, Use>.by(Use.tagId()) }
+func uses() -> wisp_orm.HasMany<Tag, Use> { wisp_orm.HasMany<Tag, Use>.by(Use.tagId) }
 func pairs() -> wisp_orm.ManyToMany<Tag, Use> { wisp_orm.ManyToMany<Tag, Use>.through("wisp_tag_uses", "tag_id", "use_id") }
 
 func column(_ name: String, _ kind: wisp_orm.Kind) -> wisp_orm.NewColumn { wisp_orm.NewColumn.of(name, kind) }
@@ -191,15 +191,15 @@ func many<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
         wisp_orm.upsertAll(meter, tags.prefix(count), conflict: Tag.byCode())?
         #expect(meter.count() == statements && (Tag.query().count(db)?) == count)
     }
-    let first = Tag.query().sorted(by: Tag.id().ascending()).first(db)?
+    let first = Tag.query().sorted(by: Tag.id.ascending()).first(db)?
     // With and without a number of their own.
     wisp_orm.upsertAll(db, [Tag(code: .some("c0"), label: "l0", uses: 5), Tag(id: 9000, code: .some("own"), label: "own")], conflict: Tag.byCode())?
-    #expect((Tag.query().sorted(by: Tag.id().ascending()).first(db)?) == first?.copy(uses: 5) && (Tag.find(db, 9000)?).isSome)
+    #expect((Tag.query().sorted(by: Tag.id.ascending()).first(db)?) == first?.copy(uses: 5) && (Tag.find(db, 9000)?).isSome)
 
     // Another index is in the way, so nothing of the statement is saved.
     let bad = wisp_orm.upsertAll(db, [Tag(code: .some("new"), label: "new"), Tag(code: .some("zz"), label: "l1", uses: 9)], conflict: Tag.byCode())
     #expect(match bad { case .err(.constraint(_)) => true case _ => false })
-    #expect((Tag.query().count(db)?) == 502 && (Tag.query().filter(Tag.uses().equals(9)).count(db)?) == 0)
+    #expect((Tag.query().count(db)?) == 502 && (Tag.query().filter(Tag.uses.equals(9)).count(db)?) == 0)
     // On SQLite and MySQL a transaction goes on after that. PostgreSQL ends it.
     let after = sql.withTransaction(db) { tx in
         #expect(Tag(code: .some("zz"), label: "l1").upsert(tx, conflict: Tag.byCode()).isErr)
@@ -212,8 +212,8 @@ func many<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     #expect((Tag.query().count(db)?) == 504 && meter.count() == 1)
     #expect(match Tag(code: nil, label: "x").upsert(db, conflict: Tag.byCode()) { case .err(.constraint(_)) => true case _ => false })
     // The row keeps its number, and an old one that wins is no new number.
-    #expect(Tag(code: .some("z"), label: "x", uses: 1).upsert(db, conflict: Tag.byLabel(), keep: wisp_orm.Winner.greatest(Tag.uses()))?)
-    #expect(!(Tag(code: .some("z"), label: "x", uses: 1).upsert(db, conflict: Tag.byLabel(), keep: wisp_orm.Winner.greatest(Tag.uses()))?))
+    #expect(Tag(code: .some("z"), label: "x", uses: 1).upsert(db, conflict: Tag.byLabel(), keep: wisp_orm.Winner.greatest(Tag.uses))?)
+    #expect(!(Tag(code: .some("z"), label: "x", uses: 1).upsert(db, conflict: Tag.byLabel(), keep: wisp_orm.Winner.greatest(Tag.uses))?))
     _ = Tag.query().everyRow().delete(db)?
     return .ok(())
 }
@@ -222,15 +222,15 @@ func raising<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let tag = Tag(code: nil, label: "r", uses: 5).insert(db)?
     let row = Tag.query().keyed(tag.id)
     let steps: [(wisp_orm.Change<Tag>, Int, Int?)] = [
-        (Tag.uses().raised(to: 3), 5, nil), (Tag.uses().raised(to: 7), 7, nil), (Tag.uses().lowered(to: 9), 7, nil), (Tag.uses().lowered(to: 2), 2, nil),
-        (Tag.best().raised(to: 4), 2, .some(4)), (Tag.best().raised(to: 3), 2, .some(4)), (Tag.best().to(nil), 2, nil), (Tag.best().lowered(to: 6), 2, .some(6)),
-        (Tag.uses().sql("uses * ? + ?", [.int(10), .int(1)]), 21, .some(6))
+        (Tag.uses.raised(to: 3), 5, nil), (Tag.uses.raised(to: 7), 7, nil), (Tag.uses.lowered(to: 9), 7, nil), (Tag.uses.lowered(to: 2), 2, nil),
+        (Tag.best.raised(to: 4), 2, .some(4)), (Tag.best.raised(to: 3), 2, .some(4)), (Tag.best.to(nil), 2, nil), (Tag.best.lowered(to: 6), 2, .some(6)),
+        (Tag.uses.sql("uses * ? + ?", [.int(10), .int(1)]), 21, .some(6))
     ]
     for (change, uses, best) in steps {
         #expect((row.update(db, [change])?) == 1)
         #expect((row.first(db)?) == .some(tag.copy(uses: uses, best: best)))
     }
-    #expect((row.update(db, [Tag.label().sql("UPPER(label)"), Tag.uses().to(0)])?) == 1 && (row.first(db)?)?.label == .some("R"))
+    #expect((row.update(db, [Tag.label.sql("UPPER(label)"), Tag.uses.to(0)])?) == 1 && (row.first(db)?)?.label == .some("R"))
     _ = Tag.query().everyRow().delete(db)?
     return .ok(())
 }
@@ -239,14 +239,14 @@ func counting<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     var tags: [Tag] = []
     for n in 0..<1200 { tags = tags.appending(Tag(code: nil, label: f"t{n}", uses: n % 3)) }
     _ = wisp_orm.insertAll(db, tags)?
-    let all = Tag.query().sorted(by: Tag.id().ascending()).fetchAll(db)?
+    let all = Tag.query().sorted(by: Tag.id.ascending()).fetchAll(db)?
     let places: [Use] = all.flatMap { tag in [Use(tagId: .some(tag.id), place: "p0"), Use(tagId: .some(tag.id), place: "p1")].prefix(tag.uses) }
     _ = wisp_orm.insertAll(db, places.appending(Use(tagId: nil)))?
 
     let meter = wisp_orm.Meter<DB>.over(db)
     let counts = uses().count(meter, for: all)?
     #expect(all.allSatisfy { tag in counts.of(tag) == tag.uses } && meter.count() == 3)
-    let some = uses().count(db, for: all, from: Use.query().filter(Use.place().equals("p1")))?
+    let some = uses().count(db, for: all, from: Use.query().filter(Use.place.equals("p1")))?
     #expect(all.allSatisfy { tag in some.of(tag) == if tag.uses == 2 { 1 } else { 0 } })
 
     // For all of them together, over several statements.
@@ -255,7 +255,7 @@ func counting<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     #expect(uses().load(db, for: [], atMost: 0).isOk && uses().load(db, for: all, atMost: 0).isErr)
 
     let used = Use.query()
-        .sorted(by: Use.id().ascending())
+        .sorted(by: Use.id.ascending())
         .limit(3)
         .fetch(db)?
     pairs().attach(db, all[0], used)?

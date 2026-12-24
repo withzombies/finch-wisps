@@ -15,7 +15,7 @@ A field of the type `datetime.Instant` is accepted today, and then sorted and co
 struct Bird: Encode, Decode { let id: Uuid = .unset; let name: String; let seen: datetime.Instant }
 
 Table.new("birds").id(.uuid).column("name", .string(100)).column("seen", .instant).index(["seen", "id"])
-Bird.query().filter(Bird.seen().below(noon)).sorted(by: Bird.seen().ascending())
+Bird.query().filter(Bird.seen.below(noon)).sorted(by: Bird.seen.ascending())
 ```
 
 ## Motivation
@@ -77,7 +77,7 @@ SQLite's `unixepoch(seen)` reads the text as it is, and so does `seen::timestamp
 
 ```finch,ignore
 func rename<DB: sql.SqlExecutor>(_ db: DB, _ id: Uuid, _ name: String, at now: datetime.Instant) -> Result<Int, sql.SqlError> {
-    Bird.query().keyed(id).update(db, [Bird.name().to(name), Bird.changedAt().raised(to: now)])
+    Bird.query().keyed(id).update(db, [Bird.name.to(name), Bird.changedAt().raised(to: now)])
 }
 ```
 

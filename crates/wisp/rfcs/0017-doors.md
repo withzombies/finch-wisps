@@ -20,7 +20,7 @@ I tried to turn the door into a type of the framework. It compiles, but adds not
 
 ## Motivation
 
-**Forgetting is silent.** Roost closes a room with a query that names the owner ([rooms.finch:85](../../../apps/roost/src/storage/rooms.finch#L85)). I removed that one line, `.filter(Room.owner().equals(owner))`, from a copy. It still compiles, and then anybody who is signed in can close any room whose link they have. Roost happens to have a test for this route. Nothing makes it have one for the next.
+**Forgetting is silent.** Roost closes a room with a query that names the owner ([rooms.finch:85](../../../apps/roost/src/storage/rooms.finch#L85)). I removed that one line, `.filter(Room.owner.equals(owner))`, from a copy. It still compiles, and then anybody who is signed in can close any room whose link they have. Roost happens to have a test for this route. Nothing makes it have one for the next.
 
 The database is not the only power. The handler also holds the hall, and `hall.end(code, …)` ends a call without asking who wants that ([rooms_api.finch:49](../../../apps/roost/src/web/rooms_api.finch#L49)). It is right only because it stands below the query.
 
@@ -182,7 +182,7 @@ Asking the door again with the same request is not enough: `req.principal` is fr
 
 ### Rows of one person
 
-`wisp_orm` needs nothing. A query is a value, so `Member` can begin each one with `Room.query().filter(Room.owner().equals(id))`, in one private function. Nor does the standard library: who may do what is a matter of taste, and here it is about web applications.
+`wisp_orm` needs nothing. A query is a value, so `Member` can begin each one with `Room.query().filter(Room.owner.equals(id))`, in one private function. Nor does the standard library: who may do what is a matter of taste, and here it is about web applications.
 
 ## Drawbacks
 

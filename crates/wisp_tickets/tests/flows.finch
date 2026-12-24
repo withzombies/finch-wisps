@@ -22,14 +22,14 @@ struct Account: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Account {
     static func table() -> String { "accounts" }
-    static func key() -> wisp_orm.Key<Account, wisp_orm.Uuid> { wisp_orm.Key.generated(Account.id()) }
+    static func key() -> wisp_orm.Key<Account, wisp_orm.Uuid> { wisp_orm.Key.generated(Account.id) }
 }
 
 impl Account {
-    static func id() -> wisp_orm.Column<Account, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
-    static func address() -> wisp_orm.Column<Account, String> { wisp_orm.Column.named("address") }
-    static func isConfirmed() -> wisp_orm.Column<Account, Bool> { wisp_orm.Column.named("is_confirmed") }
-    static func password() -> wisp_orm.SecretColumn<Account, String> { wisp_orm.SecretColumn.named("password") }
+    static let id = wisp_orm.Column<Account, wisp_orm.Uuid>(name: "id")
+    static let address = wisp_orm.Column<Account, String>(name: "address")
+    static let isConfirmed = wisp_orm.Column<Account, Bool>(name: "is_confirmed")
+    static let password = wisp_orm.SecretColumn<Account, String>(name: "password")
 }
 
 struct Stored: Decode {
@@ -54,7 +54,7 @@ func stored<DB: sql.SqlExecutor>(_ db: DB, _ filter: wisp_orm.Filter<Account>) -
     Account.query()
         .filter(filter)
         .only<Stored>()
-        .revealing(Account.password())
+        .revealing(Account.password)
         .limit(1)
         .fetch(db).map { rows in rows.first }
 }
@@ -67,12 +67,12 @@ struct Invitation: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Invitation {
     static func table() -> String { "invitations" }
-    static func key() -> wisp_orm.Key<Invitation, wisp_orm.Uuid> { wisp_orm.Key.generated(Invitation.id()) }
+    static func key() -> wisp_orm.Key<Invitation, wisp_orm.Uuid> { wisp_orm.Key.generated(Invitation.id) }
 }
 
 impl Invitation {
-    static func id() -> wisp_orm.Column<Invitation, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
-    static func member() -> wisp_orm.OptionalColumn<Invitation, wisp_orm.Uuid> { wisp_orm.OptionalColumn.named("member") }
+    static let id = wisp_orm.Column<Invitation, wisp_orm.Uuid>(name: "id")
+    static let member = wisp_orm.OptionalColumn<Invitation, wisp_orm.Uuid>(name: "member")
 }
 
 // MARK: What the links are for
@@ -85,7 +85,7 @@ impl wisp_tickets.Ticket for Reset {
     func owner() -> String { self.account.description() }
     // A new password or a new address ends every link that is out.
     func seal<DB: sql.SqlExecutor>(_ db: DB) -> Result<String?, sql.SqlError> {
-        .ok((stored(db, Account.id().equals(self.account))?).map { a in a.login().seal() + " " + a.address })
+        .ok((stored(db, Account.id.equals(self.account))?).map { a in a.login().seal() + " " + a.address })
     }
 }
 
@@ -100,7 +100,7 @@ impl wisp_tickets.Ticket for NewAddress {
     static func lastsSeconds() -> Int { 86_400 }
     func owner() -> String { self.account.description() }
     func seal<DB: sql.SqlExecutor>(_ db: DB) -> Result<String?, sql.SqlError> {
-        .ok((stored(db, Account.id().equals(self.account))?).map { a in a.login().seal() })
+        .ok((stored(db, Account.id.equals(self.account))?).map { a in a.login().seal() })
     }
 }
 
@@ -111,7 +111,7 @@ impl wisp_tickets.Ticket for Entrance {
     static func lastsSeconds() -> Int { 900 }
     func owner() -> String { self.account.description() }
     func seal<DB: sql.SqlExecutor>(_ db: DB) -> Result<String?, sql.SqlError> {
-        .ok((stored(db, Account.id().equals(self.account))?).map { a in a.address })
+        .ok((stored(db, Account.id.equals(self.account))?).map { a in a.address })
     }
 }
 
@@ -140,13 +140,13 @@ impl Post {
     // To the address as it is stored, not as it was typed. Nobody gets a letter if there is no
     // account, and the page has said the same long ago.
     func reset(typed: String) -> Result<Letter?, sql.SqlError> {
-        guard let account = stored(self.db, Account.address().equals(typed))? else { return .ok(nil) }
+        guard let account = stored(self.db, Account.address.equals(typed))? else { return .ok(nil) }
         let token = wisp_tickets.Tickets<Reset>.new().issue(self.db, Reset(account: account.id))?
         return .ok(token.map { t in Letter(to: account.address, token: t.expose()) })
     }
 
     func entrance(typed: String) -> Result<Letter?, sql.SqlError> {
-        guard let account = stored(self.db, Account.address().equals(typed))? else { return .ok(nil) }
+        guard let account = stored(self.db, Account.address.equals(typed))? else { return .ok(nil) }
         let token = wisp_tickets.Tickets<Entrance>.new()
             .issue(self.db, Entrance(account: account.id))?
         return .ok(token.map { t in Letter(to: account.address, token: t.expose()) })
@@ -180,11 +180,11 @@ impl Site {
         Site(
             db: db,
             passwords: auth.PasswordLogin.new(cost: crypto.Argon2Params.fastForTesting) { name in
-                (stored(db, Account.address().equals(name)).orAbort()).map { found in found.map { a in a.login() } }
+                (stored(db, Account.address.equals(name)).orAbort()).map { found in found.map { a in a.login() } }
             }.ok()!,
             sessions: auth.Sessions.new(auth.MemorySessionStore.new()) { id in
                 guard let id = wisp_orm.Uuid.parse(id) else { return .ok(nil) }
-                return (stored(db, Account.id().equals(id)).orAbort()).map { found in found.map { a in a.login() } }
+                return (stored(db, Account.id.equals(id)).orAbort()).map { found in found.map { a in a.login() } }
             }
         )
     }
@@ -199,7 +199,7 @@ impl Site {
         resets.spend(self.db, token) { tx, reset in
             Account.query()
                 .keyed(reset.account)
-                .update(tx, [Account.password().to(mem.Secret(hashed)), Account.isConfirmed().to(true)])
+                .update(tx, [Account.password.to(mem.Secret(hashed)), Account.isConfirmed.to(true)])
                 .orAbort()
         }?
         return wisp.noContent()
@@ -212,7 +212,7 @@ impl Site {
         wisp_tickets.Tickets<NewAddress>.new().spend(self.db, token) { tx, new in
             Account.query()
                 .keyed(new.account)
-                .update(tx, [Account.address().to(new.address), Account.isConfirmed().to(true)])
+                .update(tx, [Account.address.to(new.address), Account.isConfirmed.to(true)])
                 .orAbort()
         }?
         return wisp.noContent()
@@ -227,10 +227,10 @@ impl Site {
             if !account.isConfirmed {
                 _ = Account.query()
                     .keyed(account.id)
-                    .update(tx, [Account.password().to(mem.Secret("")), Account.isConfirmed().to(true)])
+                    .update(tx, [Account.password.to(mem.Secret("")), Account.isConfirmed.to(true)])
                     .orAbort()?
             }
-            return (stored(tx, Account.id().equals(account.id)).orAbort()?).orNotFound("account").map { found in found.login() }
+            return (stored(tx, Account.id.equals(account.id)).orAbort()?).orNotFound("account").map { found in found.login() }
         }?
         return self.sessions.signIn(req, login, on: wisp.noContent())
     }
@@ -241,7 +241,7 @@ impl Site {
         wisp_tickets.Tickets<Welcome>.new().spend(self.db, token) { tx, welcome in
             Invitation.query()
                 .keyed(welcome.invitation)
-                .update(tx, [Invitation.member().to(wisp_orm.Uuid.parse(me.id))])
+                .update(tx, [Invitation.member.to(wisp_orm.Uuid.parse(me.id))])
                 .orAbort()
         }?
         return wisp.noContent()
@@ -285,7 +285,7 @@ func account(_ site: Site, _ address: String, confirmed: Bool) -> Account {
         .insert(site.db)
         .ok()!
     let hashed = site.passwords.hash("the first password").ok()!
-    #expect(Account.query().keyed(account.id).update(site.db, [Account.password().to(mem.Secret(hashed))]).isOk)
+    #expect(Account.query().keyed(account.id).update(site.db, [Account.password.to(mem.Secret(hashed))]).isOk)
     return account
 }
 
@@ -300,7 +300,7 @@ func aForgottenPassword() {
     #expect(post.reset(typed: "nobody@example.org") == .ok(nil))
     let letter = post.reset(typed: "ada@example.org").ok()!!
     let second = post.reset(typed: "ada@example.org").ok()!!
-    let before = stored(db, Account.id().equals(ada.id)).ok()!!.login()
+    let before = stored(db, Account.id.equals(ada.id)).ok()!!.login()
     let signedIn = site.sessions.signIn(wisp.Request.from(http.Request.get("/")), before, on: wisp.noContent())
     let old = (signedIn.ok()?.headers?.get("Set-Cookie") ?? "").split(separator: ";").first ?? ""
 
@@ -341,7 +341,7 @@ func signingInByMail() {
     let site = Site.open(db)
     // Made by a stranger, who chose the password and waits.
     let ada = account(site, "ada@example.org", confirmed: false)
-    let stranger = site.sessions.signIn(wisp.Request.from(http.Request.get("/")), stored(db, Account.id().equals(ada.id)).ok()!!.login(), on: wisp.noContent())
+    let stranger = site.sessions.signIn(wisp.Request.from(http.Request.get("/")), stored(db, Account.id.equals(ada.id)).ok()!!.login(), on: wisp.noContent())
     let theirs = (stranger.ok()?.headers?.get("Set-Cookie") ?? "").split(separator: ";").first ?? ""
     let letter = Post(db: db).entrance(typed: "ada@example.org").ok()!!
     let reply = site.ask("/enter", f"{{\"token\":\"{letter.token}\"}}")

@@ -12,15 +12,15 @@ pub struct Sighting: Encode, Decode, Equatable, Debug {
 
 impl wisp_orm.Model for Sighting {
     static func table() -> String { "sightings" }
-    static func key() -> wisp_orm.Key<Sighting, wisp_orm.Uuid> { wisp_orm.Key.generated(Sighting.id()) }
+    static func key() -> wisp_orm.Key<Sighting, wisp_orm.Uuid> { wisp_orm.Key.generated(Sighting.id) }
 }
 
 // The columns, for queries such as
-// `Sighting.query().filter(Sighting.bird().equals("Wren"))`.
+// `Sighting.query().filter(Sighting.bird.equals("Wren"))`.
 impl Sighting {
-    static func id() -> wisp_orm.Column<Sighting, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
-    static func bird() -> wisp_orm.Column<Sighting, String> { wisp_orm.Column.named("bird") }
-    static func place() -> wisp_orm.Column<Sighting, String> { wisp_orm.Column.named("place") }
+    static let id = wisp_orm.Column<Sighting, wisp_orm.Uuid>(name: "id")
+    static let bird = wisp_orm.Column<Sighting, String>(name: "bird")
+    static let place = wisp_orm.Column<Sighting, String>(name: "place")
 }
 
 func sightings() -> wisp_orm.Migration {
@@ -35,7 +35,7 @@ func sightings() -> wisp_orm.Migration {
 // An id begins with the time it was made, so the newest come first.
 func latest<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Sighting], sql.SqlError> {
     Sighting.query()
-        .sorted(by: Sighting.id().descending())
+        .sorted(by: Sighting.id.descending())
         .limit(50)
         .fetch(db)
 }
