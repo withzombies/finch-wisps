@@ -41,9 +41,39 @@ impl<DB: sql.SqlExecutor> Meter<DB> {
     /// Each text once, in the order they were first sent.
     pub func statements() -> [Sent] { self.tally.sent() }
 
-    func pass(_ text: String) -> Result<Void, sql.SqlError> {
+    /// The statements so far that read a whole table to choose or to sort rows, as SQLite plans
+    /// them now. A few rows are enough to ask, or none:
+    ///
+    /// ```finch,ignore
+    /// #expect(meter.scans() == .ok([]))
+    /// ```
+    ///
+    /// A statement that wants the whole table, such as `fetchAll` without a filter, is not named.
+    /// PostgreSQL and MySQL plan by the number of rows, so there this is an error. Do not run
+    /// `ANALYZE` before, since then SQLite does too.
+    pub func scans() -> Result<[Sent], sql.SqlError> {
+        if self.db.dialect() != .sqlite { return .err(.syntax("only SQLite can say how it would read a table with few rows")) }
+        var found: [Sent] = []
+        for sent in self.statements() {
+            if !isAsking(sent.text) { continue }
+            let plan = (self.db.query("EXPLAIN QUERY PLAN " + sent.text, params: self.tally.shapes(sent.text))?).rows
+            var isReadWhole = false
+            var isSorted = false
+            for row in plan {
+                let step = row.textAt(3)?
+                // Not a list of values, nor the result of a query inside.
+                if step.hasPrefix("SCAN ") && !step.contains("CONSTANT ROW") && !step.hasPrefix("SCAN (") { isReadWhole = true }
+                if step.contains("USE TEMP B-TREE FOR ORDER BY") { isSorted = true }
+            }
+            // Without a look for WHERE, reading along the key until enough rows fit seems fine.
+            if isReadWhole && (isSorted || sent.text.contains(" WHERE ")) { found = found.appending(sent) }
+        }
+        return .ok(found)
+    }
+
+    func pass(_ text: String, _ params: [sql.SqlValue]) -> Result<Void, sql.SqlError> {
         // Refusing a ROLLBACK would leave the transaction open.
-        if isControl(text) || self.tally.admit(text, self.repeats) { return .ok(()) }
+        if isControl(text) || self.tally.admit(text, params, self.repeats) { return .ok(()) }
         return .err(.syntax(f"sent {self.repeats ?? 0} times already, so probably in a loop: {text}"))
     }
 }
@@ -52,12 +82,12 @@ impl<DB: sql.SqlExecutor> sql.SqlExecutor for Meter<DB> {
     func dialect() -> sql.SqlDialect { self.db.dialect() }
 
     func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        self.pass(sqlText)?
+        self.pass(sqlText, params)?
         return self.db.execute(sqlText, params: params)
     }
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.pass(sqlText)?
+        self.pass(sqlText, params)?
         return self.db.query(sqlText, params: params)
     }
 
@@ -70,7 +100,7 @@ impl<DB: sql.SqlExecutor> sql.SqlExecutor for Meter<DB> {
         _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
         _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
     ) -> Result<T, E> {
-        if let refused = self.pass(sqlText).err() { return .err(mapError(refused)) }
+        if let refused = self.pass(sqlText, params).err() { return .err(mapError(refused)) }
         return self.db.withRows(sqlText, params: params, mapError: mapError, body)
     }
 
@@ -83,21 +113,44 @@ actor Tally {
     var count: Int = 0
     var texts: [String] = []
     var times: [String: Int] = [:]
+    // What to ask for a plan with, see `shape`.
+    var shapes: [String: [sql.SqlValue]] = [:]
 }
 
 impl Tally {
-    func admit(_ text: String, _ most: Int?) -> Bool {
+    func admit(_ text: String, _ params: [sql.SqlValue], _ most: Int?) -> Bool {
         let before = self.times[text] ?? 0
         if let most, before >= most { return false }
-        if before == 0 { self.texts = self.texts.appending(text) }
+        let now = params.map { value in shape(value) }
+        if before == 0 {
+            self.texts = self.texts.appending(text)
+            self.shapes[text] = now
+        } else if let known = self.shapes[text], known != now && known.count == now.count {
+            // The same text looked for a beginning once, and for a part the other time.
+            self.shapes[text] = known.enumerated().map { each in if each.1 == now[each.0] { each.1 } else { sql.SqlValue.nullValue } }
+        }
         self.times[text] = before + 1
         self.count += 1
         return true
     }
 
+    func shapes(_ text: String) -> [sql.SqlValue] { self.shapes[text] ?? [] }
+
     func total() -> Int { self.count }
 
     func sent() -> [Sent] { self.texts.map { text in Sent(text: text, times: self.times[text] ?? 0) } }
+}
+
+// Plans do not depend on values, except that LIKE uses an index only for a text that begins with
+// a letter. So this keeps that much of a value and nothing that anyone has written.
+func shape(_ value: sql.SqlValue) -> sql.SqlValue {
+    if case let .text(text) = value, text.hasSuffix("%") && !text.hasPrefix("%") { return .text("a%") }
+    return .nullValue
+}
+
+func isAsking(_ text: String) -> Bool {
+    let first = text.trimmed().split(separator: " ").first ?? ""
+    return ["SELECT", "WITH", "UPDATE", "DELETE", "INSERT"].contains(first.uppercased())
 }
 
 func isControl(_ text: String) -> Bool {

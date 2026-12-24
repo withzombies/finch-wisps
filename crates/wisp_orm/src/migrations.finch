@@ -4,17 +4,18 @@
 // let migrations = [
 //     Migration.new("2026_12_21_birds", [.create(Table.new("birds").id(.uuid).column("name", .string(100)))]),
 //     Migration.new("2026_12_22_weights", [.addColumn("birds", NewColumn.of("weight", .real).optional())]),
+//     Migration.online("2026_12_23_by_name", .addIndex("birds", Index.on(["name"]))),
 // ]
 // _ = Migrator.new(migrations).run(db)?
 // ```
 //
-// Several servers may start at once and all call `run`. The first to write down
-// a migration's name makes it, and the others wait for that or skip it. MySQL
-// ends a transaction at each change to a table, so there a lock is held for the
-// whole run, and a name is written down once its steps are done.
+// Several servers may start at once and all call `run`. One makes the migrations and
+// the others wait, see giving_way.finch. On SQLite and PostgreSQL the first to write down
+// a migration's name makes it, so nothing is made twice even where that lock does not
+// hold, as behind PgBouncer. MySQL ends a transaction at each change to a table, so there
+// a name is written down once its steps are done. What was made is in ledger.finch.
 
 import sql
-import tasks
 import time
 
 pub struct Migration: Equatable, Debug {
@@ -23,6 +24,27 @@ pub struct Migration: Equatable, Debug {
     pub let steps: [Step]
     /// What takes it back, when that cannot be worked out from the steps.
     pub let undo: [Step] = []
+    /// Whether it is made while people read and write. See `online`.
+    pub let isOnline: Bool = false
+}
+
+/// The steps that need no transaction.
+pub enum OnlineStep: Equatable, Debug {
+    case addIndex(String, Index)
+    case dropIndex(String, Index)
+    /// Must do no harm when it is run twice, because the program can stop after it and before
+    /// it is written down.
+    case run(String, [sql.SqlValue])
+}
+
+impl OnlineStep {
+    func step() -> Step {
+        match self {
+            case let .addIndex(table, index) => .addIndex(table, index)
+            case let .dropIndex(table, index) => .dropIndex(table, index)
+            case let .run(text, values) => .run(text, values)
+        }
+    }
 }
 
 impl Migration {
@@ -30,16 +52,22 @@ impl Migration {
         Migration(name: name, steps: steps, undo: undo)
     }
 
-    /// The steps that take it back, last one first, or nil if one of them has
-    /// thrown something away and `undo` is empty.
-    pub func reversed() -> [Step]? {
-        if !self.undo.isEmpty { return .some(self.undo) }
+    /// One step outside a transaction, for a large table that is in use. PostgreSQL builds the
+    /// index `CONCURRENTLY`, and people go on writing. If it fails, for instance because two rows
+    /// have the same value in a unique index, nothing is left behind and `run` can try again.
+    pub static func online(_ name: String, _ step: OnlineStep, undo: OnlineStep? = nil) -> Migration {
+        Migration(name: name, steps: [step.step()], undo: undo.map { back in [back.step()] }.unwrapOr([]), isOnline: true)
+    }
+
+    // What takes it back, or nil if a step has thrown something away and `undo` is empty.
+    func reversed() -> Migration? {
+        if !self.undo.isEmpty { return .some(self.copy(steps: self.undo)) }
         var back: [Step] = []
         for step in self.steps {
             guard let undone = step.undone() else { return nil }
             back = [undone].appending(contentsOf: back)
         }
-        return .some(back)
+        return .some(self.copy(steps: back))
     }
 }
 
@@ -47,25 +75,56 @@ pub enum MigrationState: Equatable, Debug {
     case waiting
     /// In which run it was made. `rollBack` takes back a whole run.
     case made(Int)
+    /// Made in that run, and its steps were changed since. The database has what they said then.
+    case edited(Int)
     /// The database had it, but the program does not know it. The program may
     /// be older than the database.
     case unknown(Int)
 }
 
-pub struct Migrator {
-    let migrations: [Migration]
+/// Why a program should not start yet.
+pub enum NotReady: Equatable, Debug {
+    /// The names of the migrations that are not made.
+    case waiting([String])
+    case database(sql.SqlError)
 }
 
-let ledger = "wisp_migrations"
+impl Display for NotReady {
+    func description() -> String {
+        match self {
+            case let .waiting(names) => "not migrated yet: " + names.join(", ")
+            case let .database(error) => error.description()
+        }
+    }
+}
+
+pub struct Migrator {
+    let migrations: [Migration]
+    let patience: Patience
+}
 
 impl Migrator {
     /// Every migration there has ever been, oldest first. Each needs its own name.
-    pub static func new(_ migrations: [Migration]) -> Migrator { Migrator(migrations: migrations) }
+    pub static func new(_ migrations: [Migration]) -> Migrator {
+        Migrator(migrations: migrations, patience: Patience(wait: time.Duration.seconds(5), tries: 10))
+    }
+
+    /// How long a change may wait for people who use the table, and how often it is tried. While
+    /// it waits, everybody who comes later waits behind it. So it gives up after `each`, lets them
+    /// pass for as long, and tries again. Without this, ten times 5 seconds. SQLite needs none of it.
+    ///
+    /// An index that PostgreSQL builds online holds up nobody, and waits as long as it has to.
+    pub func waitingForLocks(_ each: time.Duration, tries: Int) -> Migrator {
+        self.copy(patience: Patience(wait: time.Duration.milliseconds(each.asMilliseconds().max(1)), tries: tries.max(1)))
+    }
 
     /// Make every migration that this database lacks, and answer with their
     /// names. Each is made as a whole or not at all, except on MySQL, which
     /// cannot take back a change to a table. There the steps before the one that
     /// failed stay, and have to be undone by hand before trying again.
+    ///
+    /// While one server does this, the others wait, however long it takes. For a large
+    /// database, run it before the servers start.
     pub func run<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
         self.checkNames()?
         return alone(db) { db in
@@ -75,39 +134,83 @@ impl Migrator {
             var done: [String] = []
             for migration in self.migrations {
                 if states[migration.name].isSome { continue }
-                if patiently({ claim(db, migration, batch) })? { done = done.appending(migration.name) }
+                if patiently({ self.make(db, migration, batch) })? { done = done.appending(migration.name) }
             }
             return .ok(done)
         }
     }
 
+    // Whether this call made it, and not another server at the same time.
+    func make<DB: sql.SqlExecutor>(_ db: DB, _ migration: Migration, _ batch: Int) -> Result<Bool, sql.SqlError> {
+        // SQLite has one writer at a time, with or without a transaction.
+        if db.dialect() == .mysql || (migration.isOnline && db.dialect() == .postgres) {
+            performOutside(db, migration, self.patience)?
+            return note(db, migration, batch).execute(db).map { _ in true }
+        }
+        var isTaken = false
+        let result = self.patience.givingWay(migration.name) {
+            sql.withTransaction(db) { tx in
+                // Writing the name comes first: a second server waits there until the first is done.
+                match note(tx, migration, batch).execute(tx) {
+                    case .ok(_) => {}
+                    case let .err(error) => {
+                        if case .constraint(_) = error { isTaken = true }
+                        return .err(error)
+                    }
+                }
+                self.patience.limit(tx)?
+                return perform(tx, migration.steps)
+            }
+        }
+        if isTaken { return .ok(false) }
+        return result.map { _ in true }
+    }
+
     /// Take back the latest run, last migration first. Nothing happens if one
     /// of them cannot be taken back or is unknown to this program.
+    ///
+    /// For your own machine, and for the minutes after a release. Later it would delete what
+    /// people have entered since, so write a new migration instead.
     pub func rollBack<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
         self.checkNames()?
         return alone(db) { db in
             prepare(db)?
             let plan = self.wayBack(made(db)?)?
-            for (migration, steps) in plan { takeBack(db, migration, steps)? }
-            return .ok(plan.map { each in each.0.name })
+            for migration in plan { self.takeBack(db, migration)? }
+            return .ok(plan.map { each in each.name })
+        }
+    }
+
+    func takeBack<DB: sql.SqlExecutor>(_ db: DB, _ back: Migration) -> Result<Void, sql.SqlError> {
+        if db.dialect() == .mysql || (back.isOnline && db.dialect() == .postgres) {
+            performOutside(db, back, self.patience)?
+            return forget(db, back).execute(db).map { _ in () }
+        }
+        return self.patience.givingWay(back.name) {
+            sql.withTransaction(db) { tx in
+                // Someone else took it back a moment ago.
+                if (forget(tx, back).execute(tx)?).rowsAffected == 0 { return .ok(()) }
+                self.patience.limit(tx)?
+                return perform(tx, back.steps)
+            }
         }
     }
 
     // What to do to take back the latest run.
-    func wayBack(_ states: [String: Int]) -> Result<[(Migration, [Step])], sql.SqlError> {
+    func wayBack(_ states: [String: Int]) -> Result<[Migration], sql.SqlError> {
         let batch = latest(states)
         for name in states.keys() {
             if states[name] == .some(batch) && !self.migrations.contains(where: { each in each.name == name }) {
                 return .err(.syntax(f"{name} is not a migration of this program"))
             }
         }
-        var plan: [(Migration, [Step])] = []
+        var plan: [Migration] = []
         for migration in self.migrations.reversed() {
             if states[migration.name] != .some(batch) { continue }
-            guard let steps = migration.reversed() else {
+            guard let back = migration.reversed() else {
                 return .err(.syntax(f"{migration.name} cannot be taken back, because it does not say how"))
             }
-            plan = plan.appending((migration, steps))
+            plan = plan.appending(back)
         }
         return .ok(plan)
     }
@@ -115,11 +218,17 @@ impl Migrator {
     /// Every migration in order, then those only the database knows. It only reads.
     pub func status<DB: sql.SqlExecutor>(_ db: DB) -> Result<[(String, MigrationState)], sql.SqlError> {
         self.checkNames()?
-        let states = if isPrepared(db)? { made(db)? } else { [:] }
+        let columns = (found(db, ledger)?).columns.map { column in column.name }
+        let states: [String: Int] = if columns.isEmpty { [:] } else { made(db)? }
+        let kept: [String: String] = if columns.contains("mark") { marks(db)? } else { [:] }
         var result: [(String, MigrationState)] = []
         for migration in self.migrations {
             let state: MigrationState = if let batch = states[migration.name] {
-                .made(batch)
+                if let old = kept[migration.name], old != mark(migration) {
+                    .edited(batch)
+                } else {
+                    .made(batch)
+                }
             } else {
                 .waiting
             }
@@ -132,6 +241,34 @@ impl Migrator {
         return .ok(result)
     }
 
+    /// An error that names every migration that waits, for a program to ask before it starts. One
+    /// that only the database knows is fine, since during a release the older version sees it too.
+    pub func ready<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, NotReady> {
+        let states = self.status(db).mapError { e in NotReady.database(e) }?
+        let waiting = states.filter { each in each.1 == .waiting }.map { each in each.0 }
+        return if waiting.isEmpty { .ok(()) } else { .err(.waiting(waiting)) }
+    }
+
+    /// The lines that `run` would send now, for reading before it does. A line `-- careful:` says
+    /// what a step does to people who work meanwhile. It cannot say that of `.run`.
+    pub func sqlOfWaiting<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
+        let waiting = (self.status(db)?).filter { each in each.1 == .waiting }.map { each in each.0 }
+        let dialect = db.dialect()
+        var lines: [String] = []
+        // Nobody uses these yet.
+        var fresh: [String] = []
+        for migration in self.migrations {
+            if !waiting.contains(migration.name) { continue }
+            lines = lines.appending("-- " + migration.name)
+            for step in migration.steps {
+                if let remark = step.remark(dialect, fresh), !migration.isOnline { lines = lines.appending("-- careful: " + remark) }
+                fresh = step.stillFresh(fresh)
+                for each in step.statements(dialect, isOnline: migration.isOnline) { lines = lines.appending(each.text() + ";") }
+            }
+        }
+        return .ok(lines)
+    }
+
     func checkNames() -> Result<Void, sql.SqlError> {
         var seen: [String: Bool] = [:]
         for migration in self.migrations {
@@ -140,134 +277,19 @@ impl Migrator {
         }
         return .ok(())
     }
-
-    /// The SQL of every migration, for reading before it is run.
-    pub func text(_ dialect: sql.SqlDialect) -> [String] {
-        self.migrations.flatMap { migration in migration.steps.flatMap { step in step.statements(dialect).map { each in each.text() } } }
-    }
-}
-
-// SQLite answers at once that a database is locked, unless the connection was
-// told to wait, and another server may be making the same migrations.
-func patiently<T>(_ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-    for _ in 0..<100 {
-        let result = body()
-        guard case let .err(.connection(why)) = result, why.contains("locked") else { return result }
-        tasks.sleep(time.Duration.milliseconds(100))
-    }
-    return body()
-}
-
-func prepare<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
-    let table = Statement.over(db.dialect())
-        .add("CREATE TABLE IF NOT EXISTS ")
-        .name(ledger)
-        .add(" (")
-        .name("name")
-        .add(" VARCHAR(255) NOT NULL PRIMARY KEY, ")
-        .name("batch")
-        .add(" BIGINT NOT NULL)")
-    match table.execute(db) {
-        case .ok(_) => { return .ok(()) }
-        // PostgreSQL can fail here when two servers create it at once.
-        case let .err(error) => { return if made(db).isOk { .ok(()) } else { .err(error) } }
-    }
-}
-
-func isPrepared<DB: sql.SqlExecutor>(_ db: DB) -> Result<Bool, sql.SqlError> {
-    let start = Statement.over(db.dialect()).add(match db.dialect() {
-        case .sqlite => "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = "
-        case .postgres => "SELECT 1 WHERE to_regclass("
-        case .mysql => "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = "
-    }).value(.text(ledger))
-    let found = (if db.dialect() == .postgres { start.add(") IS NOT NULL") } else { start }).query(db)?
-    return .ok(!found.rows.isEmpty)
-}
-
-// The run in which each migration was made.
-func made<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String: Int], sql.SqlError> {
-    let result = Statement.over(db.dialect())
-        .add("SELECT ")
-        .names(["name", "batch"])
-        .add(" FROM ")
-        .name(ledger)
-        .query(db)?
-    var states: [String: Int] = [:]
-    for row in result.rows { states[row.textAt(0)?] = row.intAt(1)? }
-    return .ok(states)
-}
-
-func latest(_ states: [String: Int]) -> Int { states.values().reduce(0) { most, each in most.max(each) } }
-
-// Runs `body` on one connection, while no other server does the same on MySQL.
-func alone<DB: sql.SqlExecutor, T>(_ db: DB, _ body: (DB) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-    if db.dialect() != .mysql { return body(db) }
-    // The name is for the whole server, which may have many databases.
-    let name = "CONCAT('wisp_migrations.', LEFT(DATABASE(), 40))"
-    return db.pinned { db in
-        let lock = db.query(f"SELECT GET_LOCK({name}, 300)", params: [])?
-        if lock.rows.first?.values != .some([.int(1)]) { return .err(.transaction("another server is still migrating")) }
-        let result = body(db)
-        // Without this the connection would keep it in the pool.
-        let freed = db.query(f"SELECT RELEASE_LOCK({name})", params: [])
-        if result.isOk, let error = freed.err() { return .err(error) }
-        return result
-    }
-}
-
-// Whether this call made it, and not another server at the same time. Writing
-// the name comes first: a second server waits there until the first is done.
-func claim<DB: sql.SqlExecutor>(_ db: DB, _ migration: Migration, _ batch: Int) -> Result<Bool, sql.SqlError> {
-    let note = Statement.over(db.dialect())
-        .add("INSERT INTO ")
-        .name(ledger)
-        .add(" (")
-        .names(["name", "batch"])
-        .add(") VALUES (")
-        .values([.text(migration.name), .int(batch)]).add(")")
-    if db.dialect() == .mysql {
-        perform(db, migration.steps)?
-        return note.execute(db).map { _ in true }
-    }
-    var isTaken = false
-    let result = sql.withTransaction(db) { tx in
-        match note.execute(tx) {
-            case .ok(_) => {}
-            case let .err(error) => {
-                if case .constraint(_) = error { isTaken = true }
-                return .err(error)
-            }
-        }
-        return perform(tx, migration.steps)
-    }
-    if isTaken { return .ok(false) }
-    return result.map { _ in true }
-}
-
-func takeBack<DB: sql.SqlExecutor>(_ db: DB, _ migration: Migration, _ steps: [Step]) -> Result<Void, sql.SqlError> {
-    let forget = Statement.over(db.dialect())
-        .add("DELETE FROM ")
-        .name(ledger)
-        .add(" WHERE ")
-        .name("name")
-        .add(" = ")
-        .value(.text(migration.name))
-    if db.dialect() == .mysql {
-        perform(db, steps)?
-        return forget.execute(db).map { _ in () }
-    }
-    return sql.withTransaction(db) { tx in
-        // Someone else took it back a moment ago.
-        if (forget.execute(tx)?).rowsAffected == 0 { return .ok(()) }
-        return perform(tx, steps)
-    }
 }
 
 func perform<DB: sql.SqlExecutor>(_ db: DB, _ steps: [Step]) -> Result<Void, sql.SqlError> {
+    performEach(db, steps) { statement in statement.execute(db).map { _ in () } }
+}
+
+func performEach<DB: sql.SqlExecutor>(
+    _ db: DB, _ steps: [Step], _ send: (Statement) -> Result<Void, sql.SqlError>
+) -> Result<Void, sql.SqlError> {
     for step in steps {
         checkPragma(step, db.dialect())?
         if case let .dropColumn(table, column) = step { free(db, table, column)? }
-        for statement in step.statements(db.dialect()) { _ = statement.execute(db)? }
+        for statement in step.statements(db.dialect()) { send(statement)? }
     }
     return .ok(())
 }

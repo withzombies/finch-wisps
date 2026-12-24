@@ -336,6 +336,8 @@ let page = birdsPage(meter)?
 
 The same text sent an eleventh time is an error that names it. Without `repeats` it only counts, and `meter.statements()` lists each text with how often it was sent. Use it in tests, or give each request its own. Batches repeat their text for every 500 records, so allow for that where thousands are expected.
 
+**On SQLite, `meter.scans()` names the statements that read a whole table** to choose or to sort rows. A few rows are enough, or none, so it fits in the test of a page: `#expect(meter.scans() == .ok([]))`. `fetchAll` without a filter wants the whole table and is not named. PostgreSQL and MySQL decide by the number of rows, so there it is an error. The indexes are the same on all three, except that MySQL needs none of its own for `startsWith`.
+
 `load`, `count`, `insertAll`, `upsertAll`, `attach` and `detach` take one statement for every 500 records, and `ManyToMany.load` two. `src/meter_tests.finch` checks these and the others.
 
 ## Migrations
@@ -343,6 +345,71 @@ The same text sent an eleventh time is an error that names it. Without `repeats`
 A migration is a list of steps, and steps are values, so most can be taken back without writing how. A step that throws something away needs `undo`. The columns here are `NewColumn`s with plain names, because a migration describes the table as it was that day, and the struct may change later. `references` makes an index too, unless the key or an index of the new table begins with that column, or you say `indexed: false`. `dropColumn` takes the column's foreign key and its own index with it on every database. `run` is safe when several servers start at once. On SQLite and PostgreSQL a migration is made as a whole or not at all. MySQL cannot take back changes to tables. There a migration that fails is not recorded, but the steps before the failure stay and have to be undone by hand.
 
 **An index for `startsWith`** is one of its own, `.index(startsWith: "name")` or the step `.addIndex("birds", wisp_orm.Index.startsWith("name"))`. An ordinary index does not help with that on SQLite, nor on PostgreSQL with most collations. It makes no difference to what is found. `equals` and `sorted` need the ordinary one. MySQL uses either.
+
+**An index with directions** is `wisp_orm.Index.on(["place", "id"]).descending(["id"])`, for the step or for `.indexed(by:)` of a new table. Only a list that goes up by one column and down by another needs it, since every index can be read backwards as a whole.
+
+`migrator.status(db)` says which are made, and `ready(db)` is an error that names those that are not, for a program to ask before it starts. Both only read. A migration that was changed after it was made is `.edited`. `run` goes on in spite of it, since the change was made. With `wisp_cli`, the commands `migrate:status` and `check` say all this.
+
+### While people work
+
+Something that only adds a table or an optional column disturbs nobody. The rest can stop a site in three ways.
+
+**It waits for a table that is in use, and everybody who comes later waits behind it.** So a migration gives up after 5 seconds, lets them pass for as long and tries again, ten times in all. `migrator.waitingForLocks(time.Duration.seconds(2), tries: 30)` changes that.
+
+**It reads a long table while nobody may write.** Build an index beside the people who write:
+
+```finch,ignore
+wisp_orm.Migration.online("2027_01_10_by_place", .addIndex("sightings", wisp_orm.Index.on(["place", "seen"])))
+```
+
+- It is one step, outside a transaction: `.addIndex`, `.dropIndex` or `.run`. If it fails, for instance because two rows have the same value in a unique index, nothing is left of it. Repair the rows and migrate again. The same after a crash.
+- Your own SQL goes in too, such as `.run("ALTER TABLE birds VALIDATE CONSTRAINT heavy", [])`. It must do no harm when it is run twice.
+- PostgreSQL says `CONCURRENTLY`. It waits for every transaction that is open, without a limit, and holds up nobody meanwhile. It needs a direct connection, not PgBouncer in transaction mode. On MySQL the limit above holds, since people do wait there while it begins and ends.
+- An index can take long, and other servers wait until it is there. So for a large database, migrate before the servers start.
+
+`migrate:sql`, or `migrator.sqlOfWaiting(db)`, prints what would be sent now, with a remark where it hurts:
+
+```text
+-- 7_flocks
+-- careful: nobody can write to birds until the index is built. Migration.online avoids that
+CREATE INDEX "birds_flock_index" ON "birds" ("flock");
+-- careful: servers of the last version still ask for birds.place
+ALTER TABLE "birds" RENAME COLUMN "place" TO "spot";
+```
+
+It knows nothing about SQL of your own in `.run`.
+
+**It removes what servers of the last version still use.** During a release, old and new servers share the database. **A migration may remove only what the release before it no longer used.**
+
+| To | Releases |
+| --- | --- |
+| Add a column that is optional or has a default | One. First the migration, then the servers |
+| Drop a column | Two. The first stops using it, the second drops it |
+| Rename a column, or change its type | Three, and then drop the old one |
+
+To rename:
+
+1. Add the new column as optional. The program writes both and reads the old one. When no older server is left, fill the new column.
+2. The program reads the new one and still writes both, because servers of the first release read the old one.
+3. The program uses only the new one. The old one must allow null before that, or inserts fail.
+4. Drop the old one with the release after.
+
+Reading "the new one, or the old one if it is null" does not save a release: it can show an old value. If the site may be away for a minute, stop the servers and use `.renameColumn`.
+
+**To fill a column of a large table**, write a function and a command for it. In a migration, one `UPDATE` would hold every row until its end:
+
+```finch,ignore
+func fillGrams<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    Bird.query().filter(Bird.grams.isMissing()).each(db, size: 1_000) { birds in
+        let ids = birds.map { bird in bird.id }
+        _ = Bird.query().filter(Bird.id.among(ids)).update(db, [Bird.grams.sql("kilos * 1000")])?
+        tasks.sleep(time.Duration.milliseconds(20))
+        return .ok(())
+    }
+}
+```
+
+Each part is a transaction of its own, and the filter says what is left, so after a failure it goes on where it stopped.
 
 ## Models and tables
 
@@ -364,6 +431,7 @@ func theModelsFitTheTables() {
 - Each `Difference` prints as a line, such as `birds.weight holds bigint, but its field is a real number`. On PostgreSQL and MySQL that column would save 9.5 as 10, and the test finds it on SQLite too.
 - A column that no field knows is a difference only if every insert would fail for it. A Boolean in a whole-number column is none on SQLite and MySQL.
 - **It does not see** lengths, types that this package never makes, such as `jsonb`, or a `Column` that no list here names. It reads no rows.
+- **Rows that are there already** are not looked at. If an enum loses a case, its rows cannot be read any more. On a copy of the real data, `Bird.query().each(db, size: 500) { _ in .ok(()) }` reads every row and names the first that does not fit. Renaming a case needs an `UPDATE` in a migration.
 - `wisp_queue.tables()`, `wisp_sessions.tables()` and `wisp_tickets.tables()` are for the same list.
 
 ## In a wisp handler

@@ -1,0 +1,169 @@
+// The table in which a database keeps the migrations that were made.
+
+import hash
+import sql
+
+let ledger = "wisp_migrations"
+
+func prepare<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let table = Statement.over(db.dialect())
+        .add("CREATE TABLE IF NOT EXISTS ")
+        .name(ledger)
+        .add(" (")
+        .name("name")
+        .add(" VARCHAR(255) NOT NULL PRIMARY KEY, ")
+        .name("batch")
+        .add(" BIGINT NOT NULL, ")
+        .name("mark")
+        .add(" VARCHAR(80))")
+    // PostgreSQL can fail here when two servers create it at once.
+    if let error = table.execute(db).err(), made(db).isErr { return .err(error) }
+    if hasMarks(db)? { return .ok(()) }
+    // An older version of this package made it.
+    let added = Statement.over(db.dialect())
+        .add("ALTER TABLE ")
+        .name(ledger)
+        .add(" ADD COLUMN ")
+        .name("mark")
+        .add(" VARCHAR(80)")
+        .execute(db)
+    // Another server may have been faster.
+    return if hasMarks(db)? { .ok(()) } else { added.map { _ in () } }
+}
+
+func hasMarks<DB: sql.SqlExecutor>(_ db: DB) -> Result<Bool, sql.SqlError> {
+    found(db, ledger).map { table in table.columns.contains(where: { column in column.name == "mark" }) }
+}
+
+// The run in which each migration was made.
+func made<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String: Int], sql.SqlError> {
+    let result = Statement.over(db.dialect())
+        .add("SELECT ")
+        .names(["name", "batch"])
+        .add(" FROM ")
+        .name(ledger)
+        .query(db)?
+    var states: [String: Int] = [:]
+    for row in result.rows { states[row.textAt(0)?] = row.intAt(1)? }
+    return .ok(states)
+}
+
+func latest(_ states: [String: Int]) -> Int { states.values().reduce(0) { most, each in most.max(each) } }
+
+func note<DB: sql.SqlExecutor>(_ db: DB, _ migration: Migration, _ batch: Int) -> Statement {
+    Statement.over(db.dialect())
+        .add("INSERT INTO ")
+        .name(ledger)
+        .add(" (")
+        .names(["name", "batch", "mark"])
+        .add(") VALUES (")
+        .values([.text(migration.name), .int(batch), .text(mark(migration))]).add(")")
+}
+
+func forget<DB: sql.SqlExecutor>(_ db: DB, _ migration: Migration) -> Statement {
+    Statement.over(db.dialect())
+        .add("DELETE FROM ")
+        .name(ledger)
+        .add(" WHERE ")
+        .name("name")
+        .add(" = ")
+        .value(.text(migration.name))
+}
+
+// Those that can be compared with what `mark` says today.
+func marks<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String: String], sql.SqlError> {
+    let result = Statement.over(db.dialect())
+        .add("SELECT ")
+        .names(["name", "mark"])
+        .add(" FROM ")
+        .name(ledger)
+        .add(" WHERE ")
+        .name("mark")
+        .add(" LIKE '1:%'")
+        .query(db)?
+    var marks: [String: String] = [:]
+    for row in result.rows { marks[row.textAt(0)?] = row.textAt(1)? }
+    return .ok(marks)
+}
+
+// Tells whether the steps were changed after they were made. It is made of a text of its own,
+// and not of the SQL or the debug text, since those change with this package and with Finch.
+// The number says how `told` writes it, so a change to `told` needs the next one. What takes a
+// migration back is not part of it, nor whether it is online.
+func mark(_ migration: Migration) -> String {
+    "1:" + hash.sha256Hex(migration.steps.map { step in told(step) }.join("\n").utf8.toArray())
+}
+
+func told(_ step: Step) -> String {
+    match step {
+        case let .create(table) => "create " + quoted(table.name) + " (" + table.columns.map { column in toldColumn(column) }.join(", ") + ") key " + toldNames(table.keys) + " " + table.indexes.map { index in toldIndex(index) }.join(", ")
+        case let .drop(table) => "drop " + quoted(table)
+        case let .rename(old, new) => "rename " + toldNames([old, new])
+        case let .addColumn(table, column) => "add column " + quoted(table) + " " + toldColumn(column)
+        case let .dropColumn(table, column) => "drop column " + toldNames([table, column])
+        case let .renameColumn(table, old, new) => "rename column " + toldNames([table, old, new])
+        case let .addIndex(table, index) => "add " + quoted(table) + " " + toldIndex(index)
+        case let .dropIndex(table, index) => "drop " + quoted(table) + " " + toldIndex(index)
+        case let .run(text, values) => "run " + quoted(text) + " " + values.map { value in toldValue(value) }.join(", ")
+    }
+}
+
+// With its length, so that no name can look like two.
+func quoted(_ text: String) -> String { f"{text.utf8.count}:{text}" }
+
+func toldNames(_ names: [String]) -> String { "[" + names.map { name in quoted(name) }.join(" ") + "]" }
+
+func toldIndex(_ index: Index) -> String {
+    let kind = if index.isUnique {
+        "unique "
+    } else if index.isForStart {
+        "start "
+    } else {
+        "index "
+    }
+    return kind + toldNames(index.columns) + (if index.falling.isEmpty {
+        ""
+    } else {
+        " falling " + toldNames(index.falling)
+    })
+}
+
+func toldColumn(_ column: NewColumn) -> String {
+    var text = quoted(column.name) + " " + toldKind(column.kind)
+    if column.isOptional { text += " optional" }
+    if let value = column.initial { text += " default " + toldValue(value) }
+    if let reference = column.reference {
+        let end = match reference.onDelete {
+            case .refuse => " refuse"
+            case .cascade => " cascade"
+            case .clear => " clear"
+        }
+        text += " references " + toldNames([reference.table, reference.column]) + end
+        if !column.isIndexed { text += " without index" }
+    }
+    return text
+}
+
+func toldKind(_ kind: Kind) -> String {
+    match kind {
+        case .id => "id"
+        case .integer => "integer"
+        case .real => "real"
+        case .boolean => "boolean"
+        case .text => "text"
+        case let .string(size) => f"string {size}"
+        case .uuid => "uuid"
+        case .bytes => "bytes"
+    }
+}
+
+func toldValue(_ value: sql.SqlValue) -> String {
+    match value {
+        case .nullValue => "null"
+        case let .bool(isOn) => if isOn { "true" } else { "false" }
+        case let .int(number) => f"int {number}"
+        case let .float(number) => f"real {number}"
+        case let .text(text) => "text " + quoted(text)
+        case let .blob(bytes) => "bytes " + sql.hexLower(bytes)
+    }
+}

@@ -7,7 +7,7 @@ import wisp_cli
 func main() -> Result<Void, wisp_cli.Failure> {
     wisp_cli.Console.new("starter", about: "Which birds people saw", starter.settings)
         .site(starter.program)
-        .database(starter.migrator(), starter.open)
+        .database(starter.migrator(), expecting: starter.tables(), starter.open)
         .jobs(starter.queue(), starter.open)
         .run()
 }

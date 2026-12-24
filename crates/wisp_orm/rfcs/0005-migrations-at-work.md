@@ -1,8 +1,14 @@
 # RFC 0005: Migrations while people are working
 
-**Status:** Accepted as a whole on 24 December 2026, with the recommended answers, including what is for large tables on PostgreSQL. Not implemented yet. *Today* means Wisps `90d5b11`, with the Finch installed on 24 December 2026, SQLite 3.54, PostgreSQL 17 and MySQL 8.4. Examples marked `ignore` show the proposed syntax.
+**Status:** Implemented on 24 December 2026, accepted as a whole with the recommended answers. How to use it is in the README under [While people work](../README.md#while-people-work). *Today* means Wisps `90d5b11`, with the Finch installed on 24 December 2026, SQLite 3.54, PostgreSQL 17 and MySQL 8.4. Examples marked `ignore` show the proposed syntax.
 
-**Repaired already, on 24 December 2026:** `PRAGMA foreign_keys` in a migration is refused. All the rest is only proposed.
+**Built differently, after more tests:**
+
+- **On MySQL the limit for locks also holds for an index that is built online.** While it waited behind an open transaction, a read of one row took 2.9 s. PostgreSQL alone holds up nobody there, so only it waits without a limit.
+- **The remark on a new reference is about its index.** An optional column with a reference took PostgreSQL 1 ms on 3 million rows, since there is nothing to check. The index that comes with it reads them all, while nobody can read the table. So `indexed: false` ends the remark. On MySQL it stands in any case.
+- `waitingForLocks` takes a `time.Duration`.
+- A new table takes an index with directions through `indexed(by:)`.
+- The tests break the connection in the middle of a build instead of killing the program. The database sees the same. They are in `tests/online.finch`, with 200,000 rows.
 
 ## Summary
 

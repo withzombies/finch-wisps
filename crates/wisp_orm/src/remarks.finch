@@ -1,0 +1,42 @@
+// What a step does to the people who work meanwhile, for `sqlOfWaiting`.
+//
+// A remark must be true each time, or people stop reading them. It must have a test that shows
+// the harm, in tests/online.finch.
+
+import sql
+
+impl Step {
+    // `fresh` are the tables that these migrations have made themselves.
+    func remark(_ dialect: sql.SqlDialect, _ fresh: [String]) -> String? {
+        match self {
+            case let .addIndex(table, _) if dialect == .postgres && !fresh.contains(table) =>
+                .some(f"nobody can write to {table} until the index is built. Migration.online avoids that")
+            // The reference alone takes no time there, if the column is optional.
+            case let .addColumn(table, column) if dialect == .postgres && column.reference.isSome && column.isIndexed && !fresh.contains(table) =>
+                .some(f"nobody can read {table} until the index for {column.name} is built. Say `indexed: false`, and add the index with Migration.online")
+            case let .addColumn(table, column) if dialect == .mysql && column.reference.isSome && !fresh.contains(table) =>
+                .some(f"nobody can write to {table} while all its rows are copied")
+            case let .rename(old, _) if !fresh.contains(old) => .some(f"servers of the last version still ask for {old}")
+            case let .renameColumn(table, old, _) if !fresh.contains(table) => .some(f"servers of the last version still ask for {table}.{old}")
+            case let .dropColumn(table, column) if !fresh.contains(table) => .some(f"servers of the last version may still ask for {table}.{column}")
+            case let .drop(table) if !fresh.contains(table) => .some(f"servers of the last version may still ask for {table}")
+            case _ => nil
+        }
+    }
+
+    func stillFresh(_ fresh: [String]) -> [String] {
+        match self {
+            case let .create(table) => fresh.appending(table.name)
+            case let .rename(old, new) if fresh.contains(old) => fresh.appending(new)
+            case _ => fresh
+        }
+    }
+
+    func indexed() -> (String, Index)? {
+        match self {
+            case let .addIndex(table, index) => .some((table, index))
+            case let .dropIndex(table, index) => .some((table, index))
+            case _ => nil
+        }
+    }
+}

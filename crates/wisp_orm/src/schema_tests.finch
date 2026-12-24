@@ -1,3 +1,4 @@
+import sql
 import sqlite
 import fs
 import tempfile
@@ -21,6 +22,10 @@ func birdTableSteps() -> [Step] {
 
 func plan() -> [Migration] {
     [Migration.new("1-birds", birdTableSteps()), Migration.new("2-eggs", [.addColumn("nests", NewColumn.of("eggs", .integer).defaults(to: 0))])]
+}
+
+func lines(_ dialect: sql.SqlDialect) -> [String] {
+    plan().flatMap { migration in migration.steps.flatMap { step in step.statements(dialect).map { each in each.text() } } }
 }
 
 func states(_ status: [(String, MigrationState)]) -> [MigrationState] { status.map { each in each.1 } }
@@ -85,7 +90,69 @@ func whatIsThrownAwayNeedsAnUndo() {
     #expect(gone.reversed().isNone)
     #expect(gone.copy(undo: [.addColumn(birds, NewColumn.of("c", .text).optional())]).reversed().isSome)
     let index = Index(columns: ["a"])
-    #expect(Migration.new("y", [.rename("a", to: "b"), .addIndex("b", index)]).reversed() == .some([.dropIndex("b", index), .rename("b", to: "a")]))
+    #expect(Migration.new("y", [.rename("a", to: "b"), .addIndex("b", index)]).reversed().map { back in back.steps } == .some([.dropIndex("b", index), .rename("b", to: "a")]))
+}
+
+// The number in a mark says how it is made. If one of these changes, every migration of every
+// program looks edited, so give the new way a new number in ledger.finch instead.
+@Test
+func marksStayTheSame() {
+    #expect(plan().map { migration in mark(migration) } == ["1:96893f5fdc7116f8739cd4bbe30eddea824b084721ecef589cdb8df5af052153", "1:b5364772b194e3326706db252c134d704ffd00557935f28b1756752d9d038227"])
+    let odd = Migration.new("odd", [
+        .rename("a", to: "b"), .renameColumn("b", "c", to: "d"), .dropColumn("b", "é"), .drop("b"), .dropIndex("b", Index.startsWith("d")),
+        .addIndex("b", Index.on(["d", "e"]).descending(["e"])),
+        .run("UPDATE b SET x = ?", [.nullValue, .bool(false), .int(-3), .float(0.1), .text("a\nb"), .blob([0, 255])])
+    ])
+    #expect(mark(odd) == "1:96b166869d8401fbe001e541dedc5916087ca9614c20f82dec46a114eca5c483")
+    // Taking it back differently does not change what was made, nor making it online.
+    #expect(mark(odd.copy(undo: [.drop("b")], isOnline: true)) == mark(odd))
+    #expect(told(.rename("a 1:b", to: "c")) != told(.rename("a", to: "b 1:c")))
+}
+
+@Test
+func whatWasChangedAfterwardsIsNamed() {
+    let done = sqlite.inMemory().andThen { db in
+        let before = Migrator.new(plan())
+        #expect(before.ready(db) == .err(.waiting(["1-birds", "2-eggs"])))
+        // As older versions of this package made it.
+        _ = db.execBatch("CREATE TABLE wisp_migrations (name VARCHAR(255) NOT NULL PRIMARY KEY, batch BIGINT NOT NULL); INSERT INTO wisp_migrations VALUES ('0-old', 1)")?
+        let old = Migration.new("0-old", [.drop("nothing")])
+        let all = Migrator.new([old].appending(contentsOf: plan()))
+        #expect(states(all.status(db)?) == [.made(1), .waiting, .waiting])
+        #expect((all.run(db)?).count == 2 && all.ready(db) == .ok(()))
+        let edited = Migrator.new([
+            old.copy(steps: []), plan()[0].copy(steps: [.create(Table.new("birds"))]), plan()[1]
+        ])
+        #expect(states(edited.status(db)?) == [.made(1), .edited(2), .made(2)])
+        // The change was made, and stopping a release helps nobody.
+        #expect(edited.run(db) == .ok([]) && edited.ready(db) == .ok(()))
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}
+
+@Test
+func onlyWhatWaitsIsPrintedWithRemarks() {
+    let done = sqlite.inMemory().andThen { db in
+        let more = plan().appending(Migration.new("3-more", [
+            .create(Table.new("eggs").id(.counted)), .rename("eggs", to: "clutches"), .drop("clutches"),
+            .renameColumn("nests", "eggs", to: "count"), .addIndex("birds", Index.on(["wild", "name"]).descending(["name"]))
+        ]))
+        _ = Migrator.new(plan()).run(db)?
+        let lines = Migrator.new(more).sqlOfWaiting(db)?
+        #expect(lines[0] == "-- 3-more" && lines.filter { line in line.hasPrefix("-- careful") } == ["-- careful: servers of the last version still ask for nests.eggs"])
+        #expect(lines.last!.hasSuffix(#" ON "birds" ("wild", "name" DESC);"#) && Migrator.new(plan()).sqlOfWaiting(db) == .ok([]))
+        _ = Migrator.new(more).run(db)?
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+    let risky: [Step] = [
+        .addIndex("birds", Index.on(["name"])), .addColumn("birds", NewColumn.of("nest", .integer).optional().references("nests")),
+        .addColumn("birds", NewColumn.of("nest", .integer).optional().references("nests", indexed: false))
+    ]
+    let has = { (dialect: sql.SqlDialect) -> [Bool] in risky.map { step in step.remark(dialect, []).isSome } }
+    #expect(has(.postgres) == [true, true, false] && has(.mysql) == [false, true, true] && has(.sqlite) == [false, false, false])
+    #expect(risky.allSatisfy { step in step.remark(.postgres, ["birds"]).isNone })
 }
 
 // How many migrations a server made that starts with this database.
@@ -112,15 +179,14 @@ func serversThatStartTogetherMakeEachOnce() {
 
 @Test
 func eachDatabaseGetsItsOwnTables() {
-    let migrator = Migrator.new(plan())
-    #expect(migrator.text(.postgres) == [
+    #expect(lines(.postgres) == [
         #"CREATE TABLE "birds" ("id" BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "name" VARCHAR(100) NOT NULL, "note" VARCHAR(40) NOT NULL DEFAULT 'it''s \ new', "wild" BOOLEAN NOT NULL DEFAULT TRUE, "weight" DOUBLE PRECISION)"#,
         #"CREATE UNIQUE INDEX "birds_name_unique" ON "birds" ("name")"#,
         #"CREATE TABLE "nests" ("id" BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "bird_id" BIGINT NOT NULL REFERENCES "birds" ("id") ON DELETE CASCADE)"#,
         #"CREATE INDEX "nests_bird_id_index" ON "nests" ("bird_id")"#,
         #"ALTER TABLE "nests" ADD COLUMN "eggs" BIGINT NOT NULL DEFAULT 0"#
     ])
-    let mysql = migrator.text(.mysql)
+    let mysql = lines(.mysql)
     #expect(mysql[0].contains(#"DEFAULT 'it''s \\ new'"#) && mysql[2].hasSuffix("BIGINT NOT NULL, FOREIGN KEY (`bird_id`) REFERENCES `birds` (`id`) ON DELETE CASCADE)"))
     let long = indexName("a_rather_long_table_name_for_birds", Index(columns: ["a_rather_long_column_name", "another"]))
     #expect(long.utf8.count <= 60 && long.hasPrefix("index_"))

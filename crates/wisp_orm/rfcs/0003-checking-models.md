@@ -1,10 +1,8 @@
 # RFC 0003: Checking models against the database
 
-**Status:** Partly implemented. `differences` was accepted and built on 24 December 2026. What it does is in the README under "Models and tables".
+**Status:** Implemented on 24 December 2026. What it does is in the README under "Models and tables", "Migrations" and "Finding a query in a loop", and in that of `wisp_cli` under "Before a release".
 
-**Built differently:** a reference to a table that does not exist is a case of its own, `.pointsNowhere`. Two models that speak of the same mistake report it once.
-
-**Accepted on 24 December 2026, not implemented yet:** warnings about waiting migrations beyond what `serve` refuses today, findings in the command `check`, marks for edited migrations, and `meter.scans()`.
+**Built differently:** `scans` needs a little of the values after all. SQLite uses the index for `startsWith` only if the pattern begins with a letter, so with null every such query looked like a scan. `Meter` therefore remembers whether a text was a pattern of that form, and nothing else of it. `ready` has an error of its own, `NotReady`. A reference to a table that does not exist is a case of its own, `.pointsNowhere`. Two models that speak of the same mistake report it once.
 
 *Today* means `90d5b11` (24 December 2026). Code marked `ignore` shows the proposal. It was compiled in a prototype outside the repository, unless the text says otherwise.
 

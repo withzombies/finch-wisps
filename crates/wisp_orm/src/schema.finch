@@ -82,9 +82,24 @@ pub struct Index: Equatable, Debug {
     pub let isUnique: Bool = false
     /// Whether it is for `startsWith`. See `Index.startsWith`.
     pub let isForStart: Bool = false
+    /// Those that are sorted from the last to the first.
+    pub let falling: [String] = []
 }
 
 impl Index {
+    pub static func on(_ columns: [String]) -> Index { Index(columns: columns) }
+
+    /// No two rows may have the same values in these columns.
+    pub static func unique(_ columns: [String]) -> Index { Index(columns: columns, isUnique: true) }
+
+    /// Sorts some of its columns from the last to the first. A database can read an index backwards
+    /// as a whole, so this is only for lists that sort by one column up and by another down.
+    pub func descending(_ columns: [String]) -> Index {
+        // Each must be a column of this index.
+        precondition(columns.allSatisfy { column in self.columns.contains(column) })
+        return self.copy(falling: columns)
+    }
+
     /// For `Bird.name.startsWith(text)`, on one column with text. An ordinary index does not
     /// help with that on SQLite, nor on PostgreSQL with most collations, and the whole table
     /// would be read. It changes nothing in what is found. Searching for equal text needs an
@@ -115,15 +130,16 @@ impl Table {
     pub func column(_ column: NewColumn) -> Table { self.copy(columns: self.columns.appending(column)) }
     pub func column(_ name: String, _ kind: Kind) -> Table { self.column(NewColumn.of(name, kind)) }
     pub func key(_ columns: [String]) -> Table { self.copy(keys: columns) }
-    pub func index(_ columns: [String]) -> Table { self.copy(indexes: self.indexes.appending(Index(columns: columns))) }
+    pub func index(_ columns: [String]) -> Table { self.indexed(by: Index.on(columns)) }
+
+    /// `Table.new("birds")….indexed(by: Index.on(["place", "seen"]).descending(["seen"]))`
+    pub func indexed(by index: Index) -> Table { self.copy(indexes: self.indexes.appending(index)) }
 
     /// An index for `startsWith`, see `Index.startsWith`.
-    pub func index(startsWith column: String) -> Table { self.copy(indexes: self.indexes.appending(Index.startsWith(column))) }
+    pub func index(startsWith column: String) -> Table { self.indexed(by: Index.startsWith(column)) }
 
     /// No two rows may have the same values in these columns.
-    pub func unique(_ columns: [String]) -> Table {
-        self.copy(indexes: self.indexes.appending(Index(columns: columns, isUnique: true)))
-    }
+    pub func unique(_ columns: [String]) -> Table { self.indexed(by: Index.unique(columns)) }
 }
 
 /// One step of a migration.
@@ -158,7 +174,8 @@ impl Step {
         }
     }
 
-    func statements(_ dialect: sql.SqlDialect) -> [Statement] {
+    // Online means without a transaction around it, and only for an index does it say more.
+    func statements(_ dialect: sql.SqlDialect, isOnline: Bool = false) -> [Statement] {
         let statement = Statement.over(dialect)
         match self {
             case let .create(table) => {
@@ -218,21 +235,33 @@ impl Step {
             }
             case let .addIndex(table, index) => {
                 statement.add(if index.isUnique { "CREATE UNIQUE INDEX " } else { "CREATE INDEX " })
-                    .name(indexName(table, index))
+                if isOnline && dialect == .postgres { statement.add("CONCURRENTLY ") }
+                statement.name(indexName(table, index))
                     .add(" ON ")
                     .name(table)
                     .add(" (")
-                    .names(index.columns)
-                    .add(match (index.isForStart, dialect) {
-                        // As its LIKE compares, which knows no capitals.
-                        case (true, .sqlite) => " COLLATE NOCASE)"
-                        case (true, .postgres) => " text_pattern_ops)"
-                        case _ => ")"
-                    })
+                for (at, column) in index.columns.enumerated() {
+                    if at > 0 { statement.add(", ") }
+                    statement.name(column)
+                    if index.falling.contains(column) { statement.add(" DESC") }
+                }
+                statement.add(match (index.isForStart, dialect) {
+                    // As its LIKE compares, which knows no capitals.
+                    case (true, .sqlite) => " COLLATE NOCASE)"
+                    case (true, .postgres) => " text_pattern_ops)"
+                    case _ => ")"
+                })
+                if isOnline && dialect == .mysql { statement.add(refusing) }
             }
             case let .dropIndex(table, index) => {
-                _ = statement.add("DROP INDEX ").name(indexName(table, index))
+                _ = statement.add(if isOnline && dialect == .postgres {
+                    "DROP INDEX CONCURRENTLY "
+                } else {
+                    "DROP INDEX "
+                })
+                    .name(indexName(table, index))
                 if dialect == .mysql { _ = statement.add(" ON ").name(table) }
+                if isOnline && dialect == .mysql { _ = statement.add(refusing) }
                 statement
             }
             case let .run(text, values) => {
@@ -245,6 +274,9 @@ impl Step {
     }
 }
 
+// Then MySQL answers with an error where it would have to stop people from writing.
+let refusing = " ALGORITHM=INPLACE LOCK=NONE"
+
 // The same name every time, so that a later step can find the index.
 func indexName(_ table: String, _ index: Index) -> String {
     let name = table + "_" + index.columns.join("_") + (if index.isUnique {
@@ -255,8 +287,10 @@ func indexName(_ table: String, _ index: Index) -> String {
         "_index"
     })
     // PostgreSQL cuts a name after 63 bytes and MySQL refuses one over 64.
-    if name.utf8.count <= 60 { return name }
-    return "index_" + hash.sha256Hex(name.utf8.toArray()).prefix(40)
+    if name.utf8.count <= 60 && index.falling.isEmpty { return name }
+    // One with directions can stand beside the plain one.
+    let whole = if index.falling.isEmpty { name } else { name + "|" + index.falling.join("|") }
+    return "index_" + hash.sha256Hex(whole.utf8.toArray()).prefix(40)
 }
 
 // With a name that nobody else gives, so a migration can still add its own.

@@ -4,8 +4,8 @@
 | --- | --- |
 | [0001 Bounded queries, typed columns, one struct](0001-bounded-and-typed.md) | Implemented |
 | [0002 Times in a database](0002-times.md) | Accepted |
-| [0003 Checking models against the database](0003-checking-models.md) | `differences` is implemented. The rest is accepted |
+| [0003 Checking models against the database](0003-checking-models.md) | Implemented |
 | [0004 Nested transactions and the causes of SQL errors](0004-transactions-and-errors.md) | Accepted. Part 1 is for Finch |
-| [0005 Migrations while people are working](0005-migrations-at-work.md) | Accepted |
+| [0005 Migrations while people are working](0005-migrations-at-work.md) | Implemented |
 
 The proposals of all packages and the order between them are in [the index of `wisp`](../../wisp/rfcs/README.md).

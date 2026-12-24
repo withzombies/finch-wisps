@@ -46,7 +46,12 @@ impl<S> Console<S> {
 
     /// Add `migrate`, `migrate:status`, `migrate:sql` and `migrate:undo`. From then on nothing
     /// starts while a migration waits.
-    pub func database<DB: sql.SqlExecutor, E: Display>(_ migrator: wisp_orm.Migrator, _ open: (S) -> Result<DB, E>) -> Console<S> {
+    ///
+    /// `check` also names migrations that were changed after they were made, and what does not fit
+    /// between the tables and the models in `expecting`, see `wisp_orm.differences`.
+    pub func database<DB: sql.SqlExecutor, E: Display>(
+        _ migrator: wisp_orm.Migrator, expecting models: [any wisp_orm.Expecting] = [], _ open: (S) -> Result<DB, E>
+    ) -> Console<S> {
         self
             .adding("migrate", about: "Bring the tables up to date") { reading, _ in
                 let made = migrator.run(open(reading.value).orClosed()?).orFail()?
@@ -61,8 +66,9 @@ impl<S> Console<S> {
                 print(migrationTable(migrator.status(open(reading.value).orClosed()?).orFail()?))
                 return .ok(())
             }
-            .adding("migrate:sql", about: "Print the statements of all migrations") { reading, _ in
-                print(migrator.text((open(reading.value).orClosed()?).dialect()).map { line in line + ";" }.join("\n"))
+            .adding("migrate:sql", about: "Print what migrate would send now, with remarks") { reading, _ in
+                let lines = migrator.sqlOfWaiting(open(reading.value).orClosed()?).orFail()?
+                print(if lines.isEmpty { "nothing to do" } else { lines.join("\n") })
                 return .ok(())
             }
             .adding(
@@ -96,6 +102,8 @@ impl<S> Console<S> {
                     case let .err(why) => [Finding.stop("migrations", why.description())]
                 }
             }
+        // A server goes on without these, since neither is without doubt.
+            .looking { reading in open(reading.value).ok().map { db in tableFindings(db, migrator, models) }.unwrapOr([]) }
     }
 
     /// Add `jobs`, `jobs:retry` and `jobs:forget` for one queue.
@@ -198,12 +206,30 @@ func routeTable(_ routes: [wisp.RouteInfo]) -> String {
     return columns(routes.map { route in [route.method, route.path, route.name, route.middleware.join(", ")] })
 }
 
+// What was found once nothing waits any more, and nothing otherwise.
+func tableFindings<DB: sql.SqlExecutor>(_ db: DB, _ migrator: wisp_orm.Migrator, _ models: [any wisp_orm.Expecting]) -> [Finding] {
+    guard let states = migrator.status(db)
+        .ok(), states.allSatisfy({ each in each.1 != .waiting }) else { return [] }
+    let edited = states.filter { each in
+        match each.1 {
+            case .edited(_) => true
+            case _ => false
+        }
+    }.map { each in Finding.stop("migrations", f"{each.0} was changed after it was made, so other databases may differ. Undo the change, and write a new migration") }
+    let different = match wisp_orm.differences(db, models) {
+        case let .ok(all) => all.map { each in Finding.stop("tables", each.description()) }
+        case let .err(error) => [Finding.stop("tables", error.description())]
+    }
+    return edited.appending(contentsOf: different)
+}
+
 func migrationTable(_ states: [(String, wisp_orm.MigrationState)]) -> String {
     if states.isEmpty { return "no migrations" }
     return columns(states.map { each in
         let state = match each.1 {
             case .waiting => "waiting"
             case let .made(run) => f"made in run {run}"
+            case let .edited(run) => f"made in run {run}, and changed since"
             case let .unknown(run) => f"made in run {run}, but unknown to this program"
         }
         return [each.0, state]
@@ -215,7 +241,7 @@ func latest(_ states: [(String, wisp_orm.MigrationState)]) -> [String] {
     let runs = states.map { each in
         match each.1 {
             case .waiting => (each.0, 0)
-            case let .made(run) => (each.0, run)
+            case let .made(run) | .edited(run) => (each.0, run)
             case let .unknown(run) => (each.0, run)
         }
     }

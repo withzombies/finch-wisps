@@ -133,3 +133,48 @@ func rowsReadOneByOneCountAsOneStatement() {
         return .ok(())
     }
 }
+
+// SQLite says that the words of its plans may change, so here is one query of each sort.
+@Test
+func queriesThatReadAWholeTableAreNamed() {
+    let done = sqlite.inMemory().andThen { db in
+        let table = Table.new("birds")
+            .id(.counted)
+            .column("common_name", .text)
+            .column("songs", .text)
+            .column("plumage", .text)
+            .column("is_wild", .boolean)
+            .column(NewColumn.of("weight", .real).optional())
+        _ = Migrator.new([Migration.new("1", [.create(table.index(startsWith: "common_name").index(["weight"]))])])
+            .run(db)?
+        let meter = Meter<sqlite.SqliteDb>.over(db)
+        let all = Bird.query()
+        _ = Bird(commonName: "Wren").insert(meter)?
+        _ = insertAll(meter, [Bird(commonName: "Tit"), Bird(commonName: "Emu")])?
+        _ = Bird.find(meter, 1)?
+        _ = all.fetchAll(meter)?
+        _ = all.count(meter)?
+        _ = all.sorted(by: Bird.id.descending()).limit(50).fetch(meter)?
+        _ = all.sorted(by: Bird.weight.ascending()).part(meter, after: nil, size: 5)?
+        _ = all.filter(Bird.commonName.startsWith("50%"))
+            .limit(5)
+            .fetch(meter)?
+        #expect(meter.scans() == .ok([]))
+        _ = all.filter(Bird.isWild.equals(true))
+            .sorted(by: Bird.id.descending())
+            .limit(50)
+            .fetch(meter)?
+        #expect((meter.scans()?).count == 1)
+        _ = all.sorted(by: Bird.isWild.ascending())
+            .limit(50)
+            .fetch(meter)?
+        #expect((meter.scans()?).count == 2)
+        // The same text as `startsWith`, with another pattern.
+        _ = all.filter(Bird.commonName.contains("mu"))
+            .limit(5)
+            .fetch(meter)?
+        #expect((meter.scans()?).count == 3)
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}

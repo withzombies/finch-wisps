@@ -1,0 +1,289 @@
+// Migrations beside people who use the tables, on PostgreSQL and MySQL. SQLite has one writer
+// at a time, and readers never wait there. How to start both is written in databases.finch.
+//
+// The tests of one database run one after another, in `alongside`, since all use one table of
+// migrations.
+
+import mysql
+import postgres
+import process
+import sql
+import strings
+import tasks
+import time
+import wisp_orm
+
+let rows = 200_000
+
+func ms(_ count: Int) -> time.Duration { time.Duration.milliseconds(count) }
+
+func port(_ name: String) -> Int? {
+    guard let text = process.envVar(name) else { return nil }
+    return strings.parseInt(text).ok()
+}
+
+func birds() -> wisp_orm.Migration {
+    wisp_orm.Migration.new("1_birds", [
+        .create(wisp_orm.Table.new("onl_flocks").id(.counted)),
+        .create(wisp_orm.Table.new("onl_birds").id(.counted).column("name", .string(100)).column("place", .integer))
+    ])
+}
+
+func migrator(_ more: [wisp_orm.Migration]) -> wisp_orm.Migrator {
+    wisp_orm.Migrator.new([birds()].appending(contentsOf: more))
+        .waitingForLocks(ms(1_000), tries: 10)
+}
+
+func weight() -> wisp_orm.Migration {
+    wisp_orm.Migration.new("2_weight", [.addColumn("onl_birds", wisp_orm.NewColumn.of("weight", .real).optional())])
+}
+
+func byPlace() -> wisp_orm.Migration {
+    wisp_orm.Migration.online("3_place", .addIndex("onl_birds", wisp_orm.Index.on(["place", "id"]).descending(["id"])))
+}
+
+func byName() -> wisp_orm.Migration { wisp_orm.Migration.online("4_name", .addIndex("onl_birds", wisp_orm.Index.unique(["name"]))) }
+
+func after() -> wisp_orm.Migration { wisp_orm.Migration.new("5_after", [.create(wisp_orm.Table.new("onl_after").id(.counted))]) }
+
+func run<DB: sql.SqlExecutor>(_ db: DB, _ text: String) -> Result<Void, sql.SqlError> { db.query(text, params: []).map { _ in () } }
+
+func number<DB: sql.SqlExecutor>(_ db: DB, _ text: String) -> Result<Int, sql.SqlError> { (db.query(text, params: [])?).rows[0].intAt(0) }
+
+// The indexes of the birds beside the key, and how many of them are broken.
+func indexes<DB: sql.SqlExecutor>(_ db: DB) -> Result<(Int, Int), sql.SqlError> {
+    if db.dialect() == .mysql {
+        let all = number(db, "SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'onl_birds' AND index_name <> 'PRIMARY'")?
+        return .ok((all, 0))
+    }
+    let from = "SELECT count(*) FROM pg_index WHERE indrelid = 'onl_birds'::regclass AND NOT indisprimary"
+    return .ok((number(db, from)?, number(db, from + " AND NOT indisvalid")?))
+}
+
+func fresh<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for table in ["onl_after", "onl_birds", "onl_flocks", "wisp_migrations"] { run(db, "DROP TABLE IF EXISTS " + table)? }
+    _ = migrator([]).run(db)?
+    run(db, "INSERT INTO onl_flocks (id) VALUES (1)")?
+    return if db.dialect() == .mysql {
+        db.pinned { db in
+            run(db, "SET SESSION cte_max_recursion_depth = 1000000")?
+            return run(db, f"INSERT INTO onl_birds (name, place) WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n < {rows}) SELECT CONCAT('n', n), n % 100 FROM g")
+        }
+    } else {
+        run(db, f"INSERT INTO onl_birds (name, place) SELECT 'n' || g, g % 100 FROM generate_series(1, {rows}) g")
+    }
+}
+
+// Does `body` while a transaction has read the table, or changed a row of it, for so long.
+func besideSomeone<DB: sql.SqlExecutor & Send>(_ db: DB, millis: Int, writing: Bool, _ body: () -> Result<Void, sql.SqlError>) -> Result<Void, sql.SqlError> {
+    let begun = Atomic(0)
+    var result: Result<Void, sql.SqlError> = .ok(())
+    withScope { scope in
+        scope.spawn {
+            let done: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+                run(tx, if writing { "UPDATE onl_birds SET place = place + 0 WHERE id = 1" } else { "SELECT id FROM onl_birds WHERE id = 1" })?
+                _ = begun.add(1)
+                tasks.sleep(ms(millis))
+                return .ok(())
+            }
+            #expect(done == .ok(()))
+        }
+        while begun.read() == 0 { tasks.sleep(ms(5)) }
+        result = body()
+    }
+    return result
+}
+
+// The longest that one of the reads waited which `body` had beside it.
+func longestRead<DB: sql.SqlExecutor & Send>(_ db: DB, _ body: () -> Result<Void, sql.SqlError>) -> Result<Int, sql.SqlError> {
+    let isOver = Atomic(0)
+    let longest = Atomic(0)
+    var done: Result<Void, sql.SqlError> = .ok(())
+    withScope { scope in
+        scope.spawn {
+            while isOver.read() == 0 {
+                let start = time.elapsed().asMilliseconds()
+                let read = number(db, "SELECT COUNT(*) FROM onl_birds WHERE id = 2")
+                #expect(read == .ok(1))
+                let took = time.elapsed().asMilliseconds() - start
+                if took > longest.read() { _ = longest.add(took - longest.read()) }
+                tasks.sleep(ms(20))
+            }
+        }
+        done = body()
+        _ = isOver.add(1)
+    }
+    done?
+    return .ok(longest.read())
+}
+
+// People who come later wait for the limit and no longer, and the change is made in the end.
+func givesWay<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    fresh(db)?
+    let waited = longestRead(db) {
+        besideSomeone(db, millis: 3_500, writing: false) { migrator([weight()]).run(db).map { made in #expect(made == ["2_weight"]) } }
+    }?
+    print(f"  the longest read took {waited} ms")
+    #expect(waited > 500 && waited < 1_900)
+    // After the last try it says so, and nothing is left.
+    let hasty = migrator([weight(), wisp_orm.Migration.new("x", [.dropColumn("onl_birds", "weight")])]).waitingForLocks(ms(300), tries: 2)
+    return besideSomeone(db, millis: 4_000, writing: false) {
+        let error = hasty.run(db).err()
+        #expect(f"{error!r}".contains("x found its table in use 2 times"))
+        #expect((hasty.status(db)?).last?.1 == .some(.waiting))
+        return .ok(())
+    }
+}
+
+func together<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    fresh(db)?
+    let all = migrator([weight(), byPlace(), after()])
+    let count = Atomic(0)
+    besideSomeone(db, millis: 2_000, writing: true) {
+        withScope { scope in
+            for _ in 0..<4 {
+                scope.spawn {
+                    let made = all.run(db)
+                    if let error = made.err() { print(f"a server failed: {error}") }
+                    _ = count.add(made.unwrapOr([]).count)
+                }
+            }
+        }
+        return .ok(())
+    }?
+    #expect(count.read() == 3 && indexes(db)? == (1, 0))
+    #expect((all.rollBack(db)?) == ["5_after", "3_place", "2_weight"] && indexes(db)? == (0, 0))
+    return .ok(())
+}
+
+// A unique index over rows that are not.
+func leavesNothing<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    fresh(db)?
+    run(db, "UPDATE onl_birds SET name = 'n2' WHERE id = 1")?
+    let all = migrator([byName()])
+    let error = all.run(db).err()
+    #expect(match error { case .some(.constraint(_)) => true case _ => false })
+    #expect(indexes(db)? == (0, 0) && (all.status(db)?)[1].1 == .waiting)
+    run(db, "UPDATE onl_birds SET name = 'n1' WHERE id = 1")?
+    #expect((all.run(db)?) == ["4_name"] && indexes(db)? == (1, 0))
+    // Only the note was missing.
+    run(db, "DELETE FROM wisp_migrations WHERE name = '4_name'")?
+    #expect((all.run(db)?) == ["4_name"] && indexes(db)? == (1, 0))
+    return .ok(())
+}
+
+// The connection breaks while the index is built, as when the program is killed.
+func survivesABreak<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let all = migrator([byName()])
+    for wait in [0, 60, 150] {
+        fresh(db)?
+        besideSomeone(db, millis: 1_000, writing: true) {
+            par let broken = all.run(db)
+            let find = if db.dialect() == .postgres {
+                "SELECT COALESCE(max(pid), 0) FROM pg_stat_activity WHERE query LIKE 'CREATE UNIQUE INDEX%' AND state = 'active' AND pid <> pg_backend_pid()"
+            } else {
+                "SELECT CAST(COALESCE(MAX(id), 0) AS SIGNED) FROM information_schema.processlist WHERE info LIKE 'CREATE UNIQUE INDEX%'"
+            }
+            var id = 0
+            while id == 0 { id = number(db, find)? }
+            // The last time, after the other transaction has ended and the rows are being read.
+            tasks.sleep(ms(if wait == 150 { 1_000 } else { wait }))
+            run(db, if db.dialect() == .postgres { f"SELECT pg_terminate_backend({id})" } else { f"KILL {id}" })?
+            if let error = broken.err() { print(f"  broken after {wait} ms: {error}, broken indexes left: {(indexes(db)?).1}") }
+            return .ok(())
+        }?
+        _ = all.run(db)?
+        #expect(indexes(db)? == (1, 0) && all.ready(db) == .ok(()))
+        #expect(number(db, "SELECT COUNT(*) FROM wisp_migrations WHERE name = '4_name'")? == 1)
+    }
+    return .ok(())
+}
+
+// Whether somebody else may do that before a transaction with these statements has ended.
+func isFree<DB: sql.SqlExecutor & Send>(_ db: DB, during sent: [String], to other: String) -> Result<Bool, sql.SqlError> {
+    let begun = Atomic(0)
+    let asked = Atomic(0)
+    var answer: Result<Void, sql.SqlError> = .ok(())
+    withScope { scope in
+        scope.spawn {
+            let undone: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+                for each in sent { run(tx, each)? }
+                _ = begun.add(1)
+                while asked.read() == 0 { tasks.sleep(ms(5)) }
+                return .err(.unexpectedRowCount(0))
+            }
+            #expect(undone == .err(.unexpectedRowCount(0)))
+        }
+        while begun.read() == 0 { tasks.sleep(ms(5)) }
+        answer = sql.withTransaction(db) { next in
+            run(next, "SET LOCAL lock_timeout = 100")?
+            return run(next, other)
+        }
+        _ = asked.add(1)
+    }
+    if let error = answer.err() {
+        #expect(f"{error}".contains("55P03"))
+        return .ok(false)
+    }
+    return .ok(true)
+}
+
+// What each remark of `sqlOfWaiting` says about a step.
+func remarksAreTrue<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    fresh(db)?
+    let flock = wisp_orm.NewColumn.of("flock_id", .integer).optional()
+    let index = wisp_orm.Step.addIndex("onl_birds", wisp_orm.Index.on(["name"]))
+    let reference = wisp_orm.Step.addColumn("onl_birds", flock.references("onl_flocks"))
+    let alone = wisp_orm.Step.addColumn("onl_birds", flock.references("onl_flocks", indexed: false))
+    let isCareful = { (step: wisp_orm.Step) -> Result<Bool, sql.SqlError> in
+        migrator([wisp_orm.Migration.new("careful", [step])]).sqlOfWaiting(db).map { lines in lines.contains(where: { line in line.hasPrefix("-- careful:") }) }
+    }
+    if db.dialect() == .postgres {
+        #expect(isCareful(index)? && isCareful(reference)? && !(isCareful(alone)?))
+        let lines = (migrator([wisp_orm.Migration.new("careful", [index, reference])]).sqlOfWaiting(db)?).filter { line in line.hasPrefix("CREATE") || line.hasPrefix("ALTER") }
+        #expect(!(isFree(db, during: lines.prefix(1), to: "UPDATE onl_birds SET place = 1 WHERE id = 3")?) && isFree(db, during: lines.prefix(1), to: "SELECT id FROM onl_birds WHERE id = 3")?)
+        #expect(!(isFree(db, during: lines.dropFirst(1), to: "SELECT id FROM onl_birds WHERE id = 3")?))
+    } else {
+        #expect(!(isCareful(index)?) && isCareful(reference)? && isCareful(alone)?)
+        // It refuses to add one while people write.
+        let refused = run(db, "ALTER TABLE onl_birds ADD COLUMN f BIGINT, ADD FOREIGN KEY (f) REFERENCES onl_flocks (id), ALGORITHM=INPLACE, LOCK=NONE").err()
+        #expect(f"{refused!r}".contains("ALGORITHM=INPLACE is not supported"))
+    }
+    return .ok(())
+}
+
+func alongside<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    print("gives way")
+    givesWay(db)?
+    print("together")
+    together(db)?
+    print("leaves nothing")
+    leavesNothing(db)?
+    print("survives a break")
+    survivesABreak(db)?
+    print("remarks")
+    remarksAreTrue(db)?
+    // What a pool gets back is as it was.
+    let limit = if db.dialect() == .postgres {
+        "SELECT setting::int FROM pg_settings WHERE name = 'lock_timeout'"
+    } else {
+        "SELECT @@SESSION.lock_wait_timeout = @@GLOBAL.lock_wait_timeout"
+    }
+    #expect(number(db, limit)? == (if db.dialect() == .postgres { 0 } else { 1 }))
+    for table in ["onl_after", "onl_birds", "onl_flocks", "wisp_migrations"] { run(db, "DROP TABLE IF EXISTS " + table)? }
+    return .ok(())
+}
+
+@Test
+func besidePeopleOnPostgres() {
+    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
+    #expect(alongside(postgres.PostgresPool.create(config, maxConnections: 8)) == .ok(()))
+}
+
+@Test
+func besidePeopleOnMySql() {
+    guard let port = port("WISP_MYSQL_PORT") else { return }
+    let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
+    #expect(alongside(mysql.MySqlPool.create(config, maxConnections: 8)) == .ok(()))
+}

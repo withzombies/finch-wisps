@@ -1,0 +1,56 @@
+// Steps outside a transaction: all of MySQL's, and online ones on PostgreSQL.
+//
+// There is no "half done" in the table of migrations, since the database knows better. Before
+// it builds an index, a run looks for it by its name. PostgreSQL leaves half an index behind
+// when it is stopped, which slows every change and, if it is unique, refuses rows.
+
+import sql
+
+func performOutside<DB: sql.SqlExecutor>(_ db: DB, _ migration: Migration, _ patience: Patience) -> Result<Void, sql.SqlError> {
+    let sending = { (statement: Statement) -> Result<Void, sql.SqlError> in statement.execute(db).map { _ in () } }
+    // PostgreSQL holds up nobody while it waits to build an index, and with a limit it would
+    // begin again and again. MySQL lets nobody read the table while it waits to begin or end.
+    if db.dialect() == .postgres, let step = migration.steps.first, let (table, index) = step.indexed() {
+        return Patience.limiting(nil, db) { performIndex(db, step, table, index) { statement in sending(statement) } }
+    }
+    return Patience.limiting(.some(patience), db) {
+        // Only the statement is tried again, since those before it stay.
+        let patient = { (statement: Statement) -> Result<Void, sql.SqlError> in
+            patience.givingWay(migration.name) { statement.execute(db).map { _ in () } }
+        }
+        if migration.isOnline, let step = migration.steps.first, let (table, index) = step.indexed() {
+            return performIndex(db, step, table, index, patient)
+        }
+        return performEach(db, migration.steps, patient)
+    }
+}
+
+func performIndex<DB: sql.SqlExecutor>(
+    _ db: DB, _ step: Step, _ table: String, _ index: Index, _ send: (Statement) -> Result<Void, sql.SqlError>
+) -> Result<Void, sql.SqlError> {
+    let isWhole = wholeIndex(db, table, index)?
+    let work = step.statements(db.dialect(), isOnline: true)[0]
+    if case .dropIndex(_, _) = step { return if isWhole.isNone { .ok(()) } else { send(work) } }
+    // Only the note was missing.
+    if isWhole == .some(true) { return .ok(()) }
+    let drop = Step.dropIndex(table, index)
+    if isWhole.isSome { send(drop.statements(db.dialect(), isOnline: true)[0])? }
+    let result = send(work)
+    // The first error is the one to tell.
+    if result.isErr && wholeIndex(db, table, index) == .ok(.some(false)) { _ = send(drop.statements(db.dialect(), isOnline: true)[0]) }
+    return result
+}
+
+// Whether the index is there, and whole.
+func wholeIndex<DB: sql.SqlExecutor>(_ db: DB, _ table: String, _ index: Index) -> Result<Bool?, sql.SqlError> {
+    let isPostgres = db.dialect() == .postgres
+    let text = if isPostgres {
+        "SELECT i.indisvalid::int FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = ? AND i.indrelid = to_regclass(?)"
+    } else {
+        "SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE() AND index_name = ? AND table_name = ? LIMIT 1"
+    }
+    let place = if isPostgres { db.dialect().quoteIdentifier(table) } else { table }
+    let rows = (db.query(text, params: [.text(indexName(table, index)), .text(place)])?).rows
+    guard let row = rows.first else { return .ok(nil) }
+    return .ok(.some(row.intAt(0)? == 1))
+}

@@ -1,0 +1,100 @@
+// How servers that migrate at the same time take turns, and how a migration lets the people
+// who use a table go first.
+
+import sql
+import tasks
+import time
+
+struct Patience {
+    let wait: time.Duration
+    let tries: Int
+}
+
+impl Patience {
+    // From here to the end of this transaction, PostgreSQL gives up waiting for a table.
+    func limit<DB: sql.SqlExecutor>(_ tx: DB) -> Result<Void, sql.SqlError> {
+        if tx.dialect() != .postgres { return .ok(()) }
+        return tx.execute(f"SET LOCAL lock_timeout = {self.wait.asMilliseconds()}", params: []).map { _ in () }
+    }
+
+    // Does `body` with a limit for one connection, and puts back what was there. PostgreSQL
+    // counts in milliseconds and MySQL in seconds. Without a `Patience`, there is no limit.
+    static func limiting<DB: sql.SqlExecutor, T>(
+        _ patience: Patience?, _ db: DB, _ body: () -> Result<T, sql.SqlError>
+    ) -> Result<T, sql.SqlError> {
+        let millis = patience.map { each in each.wait.asMilliseconds() }
+        let (read, set, value) = match db.dialect() {
+            case .sqlite => { return body() }
+            case .postgres => ("SELECT current_setting('lock_timeout')", "SET lock_timeout = ", f"{millis ?? 0}")
+            // It takes no 0, and a year is the most.
+            case .mysql => ("SELECT CONCAT(@@SESSION.lock_wait_timeout)", "SET SESSION lock_wait_timeout = ", f"{millis.map { each in (each + 999) / 1_000 } ?? 31_536_000}")
+        }
+        let before = (db.query(read, params: [])?).rows[0].textAt(0)?
+        _ = db.query(set + value, params: [])?
+        let result = body()
+        let back = db.query(set + (if db.dialect() == .postgres { "'" + before + "'" } else { before }), params: [])
+        if result.isOk, let error = back.err() { return .err(error) }
+        return result
+    }
+
+    // Tries again what waited too long, with a pause in which the others get on.
+    func givingWay<T>(_ name: String, _ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        for _ in 1..<self.tries {
+            let result = body()
+            guard let error = result.err(), waitedTooLong(error) else { return result }
+            tasks.sleep(self.wait)
+        }
+        return body().mapError { error in
+            if waitedTooLong(error) {
+                .server(f"{name} found its table in use {self.tries} times: {error}")
+            } else {
+                error
+            }
+        }
+    }
+}
+
+// TODO: `.lockTimeout`, once `sql` has it. See rfcs/0004-transactions-and-errors.md.
+func waitedTooLong(_ error: sql.SqlError) -> Bool {
+    match error {
+        case let .server(text) => text.contains("55P03")
+        case let .transaction(text) => text.contains("1205")
+        case _ => false
+    }
+}
+
+// SQLite answers at once that a database is locked, unless the connection was
+// told to wait, and another server may be making the same migrations.
+func patiently<T>(_ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+    for _ in 0..<100 {
+        let result = body()
+        guard case let .err(.connection(why)) = result, why.contains("locked") else { return result }
+        tasks.sleep(time.Duration.milliseconds(100))
+    }
+    return body()
+}
+
+// Runs `body` on one connection, while no other server does the same. SQLite sees to that by
+// itself. The lock ends with the connection, so a program that was killed does not keep it.
+func alone<DB: sql.SqlExecutor, T>(_ db: DB, _ body: (DB) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+    // Asked again and again. A server that waits inside one statement would hold up
+    // CREATE INDEX CONCURRENTLY, which waits for every statement, and neither would end.
+    let (take, free) = match db.dialect() {
+        case .sqlite => { return body(db) }
+        // Any number does, as long as nobody else uses it. Each database has its own.
+        case .postgres => ("SELECT pg_try_advisory_lock(873465102934)::int", "SELECT pg_advisory_unlock(873465102934)::int")
+        // The name is for the whole server, which may have many databases.
+        case .mysql => (
+            "SELECT GET_LOCK(CONCAT('wisp_migrations.', LEFT(DATABASE(), 40)), 0)",
+            "SELECT RELEASE_LOCK(CONCAT('wisp_migrations.', LEFT(DATABASE(), 40)))"
+        )
+    }
+    return db.pinned { db in
+        while (db.query(take, params: [])?).rows.first?.values != .some([.int(1)]) { tasks.sleep(time.Duration.milliseconds(200)) }
+        let result = body(db)
+        // Without this the connection would keep it in the pool.
+        let freed = db.query(free, params: [])
+        if result.isOk, let error = freed.err() { return .err(error) }
+        return result
+    }
+}

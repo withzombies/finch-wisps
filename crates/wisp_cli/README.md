@@ -57,7 +57,7 @@ func birds(_ s: wisp_cli.Settings) -> Birds {
 func main() -> Result<Void, wisp_cli.Failure> {
     wisp_cli.Console.new("birds", about: "Who saw which bird", birds)
         .site(program)
-        .database(migrator(), open)
+        .database(migrator(), expecting: tables(), open)
         .jobs(queue(), open)
         .command("greet", about: "Say hello", options: { spec in spec.arg(cli.Arg.required("name")) }, action: { settings, given in
             print("Hello, " + given.arg("name"))
@@ -80,6 +80,7 @@ func main() -> Result<Void, wisp_cli.Failure> {
 | `command` | one of your own |
 
 - `usually("serve")` names the command to do if none is given.
+- `migrate:sql` prints what `migrate` would send now, with a remark above each step that people would notice. [Migrations while people work](../wisp_orm/README.md#while-people-work) says what to do about it.
 - `migrate:undo` deletes tables with their data, so it only says what it would do until you add `--yes`.
 - `serve` does not migrate, and refuses to start while a migration waits. So does `jobs:work`, and a command of your own with `starting: true`.
 - `jobs` and `worker` can be used once in a program, for one queue. The server can do the jobs itself, as in the starter, or another process with `worker`: `.worker(queue(), timetable(), wisp_queue.Shift.new(), performer: crew, open: open)`. The second is for jobs that need much memory or could trap, since a trap ends the whole process.
@@ -94,6 +95,7 @@ stop  migrations: 2_places is not made. Run birds migrate
 warn  open-write: POST /signup has no guard
 ```
 
+- With `expecting: tables()` it compares the models with the tables, once no migration waits, as [`wisp_orm.differences`](../wisp_orm/README.md#models-and-tables) does in a test. It also names migrations that were changed after they were made. Neither keeps a server from starting.
 - It makes the program to look at its routes, so making it must not take a port or start work. That belongs in `beside`.
 - A route that anyone may write to stands behind `wisp.OpenToAll`. A closure that refuses says so with `use("editors only", guards: true)`.
 - `.check { settings in [wisp_cli.Finding.warn("mail", "…")] }` adds a finding of your own.

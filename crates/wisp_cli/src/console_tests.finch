@@ -59,6 +59,34 @@ func migrationsAreMadeAndUndone() {
     #expect(broken.run(["migrate"]).isErr)
 }
 
+struct Bird: Encode, Decode {
+    let id: Int = 0
+    let name: String
+}
+
+impl wisp_orm.Model for Bird {
+    static func table() -> String { "birds" }
+    static func key() -> wisp_orm.Key<Bird, Int> { wisp_orm.Key.generated(wisp_orm.Column<Bird, Int>(name: "id")) }
+}
+
+@Test
+func checkComparesTablesWithModels() {
+    let db = office().ok()!
+    let migrator = { (table: wisp_orm.Table) -> wisp_orm.Migrator in wisp_orm.Migrator.new([wisp_orm.Migration.new("1_birds", [.create(table)])]) }
+    let bare = wisp_orm.Table.new("birds").id(.counted)
+    let whole = bare.column("name", .text)
+    let models: [any wisp_orm.Expecting] = [Bird.expected()]
+    // While something waits, there is only that to say.
+    #expect(tableFindings(db, migrator(bare), models) == [])
+    #expect(migrator(bare).run(db).isOk)
+    let found = tableFindings(db, migrator(whole), models)
+    #expect(found.map { each in each.name } == ["migrations", "tables"] && found[1].message.contains("name") && migrationTable(migrator(whole).status(db).unwrapOr([])).contains("changed since"))
+    let console = plain().database(migrator(whole), expecting: models, { _ in lent(db) })
+        .command("work", about: "Work", starting: true) { _, _ in .ok(()) }
+    #expect(console.run(["work"]).isOk && console.run(["check"]).isErr)
+    #expect(db.execute("ALTER TABLE birds ADD COLUMN name TEXT NOT NULL DEFAULT ''", params: []).isOk && tableFindings(db, migrator(bare), models) == [])
+}
+
 enum Work: Encode, Decode { case fail }
 
 struct Crew {}
