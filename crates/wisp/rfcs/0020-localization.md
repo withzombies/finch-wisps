@@ -2,11 +2,17 @@
 
 **Status:** Proposed, not implemented. For the Finch team, written from the side of `wisp`, a web framework, which you need not know. *Today* means Finch's source at `925013a7` and the installed `finchc 0.1.0` (24 December 2026). Code marked `ignore` shows the proposal. A prototype of stages 1 to 3 was run, see [What was checked](#what-was-checked).
 
+**Decided by Ryan on 24 December 2026**, while the rest stays proposed:
+
+- **Nothing that Finch has today changes with a locale.** f-strings, `fmt`, `sorted()`, `uppercased()` and the names of months do the same on every machine, whatever its language is.
+- **The default is `en-US`.** Another language is only used where a program asks for it.
+- **Sorting by the rules of a language belongs in `intl`**, not in `sorted()`.
+
 ## Summary
 
 Finch can print one kind of date and one kind of number: English ones. This proposes a module `intl` and a command `finch texts`.
 
-1. **`intl.Locale` is a value.** It writes dates, numbers and lists, and knows plurals. There is no current locale. It wraps ICU4X, the Rust library of the Unicode project.
+1. **`intl.Locale` is a value.** It writes dates, numbers and lists, and knows plurals. There is no current locale, and the default is `en-US`. It wraps ICU4X, the Rust library of the Unicode project.
 2. **Texts live in files, one for each language.** `finch texts` checks them and writes Finch functions with typed arguments. A missing or wrong translation stops the build.
 3. **f-strings do not change.** `{}` never depends on a language.
 
@@ -51,14 +57,14 @@ import intl
 import process
 
 func main() -> Result<Void, intl.LocaleError> {
-    let wanted = intl.Locale.ofUser { name in process.envVar(name) }     // Result<Locale, LocaleError>?
-    let locale = match wanted { case let .some(found) => found?  case nil => intl.Locale.of("en")? }
-    print(locale.whole(1234567))
+    print(intl.Locale.standard().whole(1234567))                         // en-US, on every machine
+    let user = intl.Locale.ofUser { name in process.envVar(name) }?      // only because the program asks
+    print(user.whole(1234567))
     return .ok(())
 }
 ```
 
-`ofUser` reads `LC_ALL`, `LC_MESSAGES` and `LANG`, in this order. It answers `nil` for `C` and `POSIX`, and an error for a language it does not have. **It never picks English by itself.** That is a line in the program.
+`ofUser` reads `LC_ALL`, `LC_MESSAGES` and `LANG`, in this order. It answers `en-US` if none is set, and for `C` and `POSIX`. A language that it does not have is an error, so that a program does not switch to English without a word. **Nothing calls `ofUser` by itself.** (`standard` and this answer came with the decision above, and were not in the prototype.)
 
 `Locale.of("de_DE")` is `.malformed("de_DE")`, and `tlh` is `.noData("tlh")`. Language and region are separate wishes. `en-SE` writes English words and Swedish numbers: `24 December 2026`, `12 345,5`.
 
@@ -155,7 +161,8 @@ let words = texts.best(for: intl.Locale.wishes(header)) ?? texts.En.new()     //
 pub enum LocaleError: Equatable, Debug, Display { case malformed(String)  case noData(String) }
 impl Locale {
     pub static func of(_ tag: String) -> Result<Locale, LocaleError>
-    pub static func ofUser(_ variable: (String) -> String?) -> Result<Locale, LocaleError>?
+    pub static func standard() -> Locale                                     // en-US
+    pub static func ofUser(_ variable: (String) -> String?) -> Result<Locale, LocaleError>
     pub static func wishes(_ header: String) -> [Locale]                     // RFC 9110, best first
     pub func best(among those: [Locale]) -> Locale?                          // nil if none fits
 }
@@ -306,7 +313,7 @@ The smallest useful first stage is `Locale`, `plural`, `whole` and `date`. The p
 
 1. **Does the linker drop unused code in release builds?** Recommended: yes, first, and also without the rest of this RFC.
 2. **ICU4X, or tables of our own?** Recommended: ICU4X, only its stable crates.
-3. **Is there no current locale at all, also not for a command line program?** Recommended: yes. `ofUser` is one line in `main`.
+3. **Is there no current locale at all, also not for a command line program?** Answered: there is none. The default is `en-US`, and `ofUser` is one line in `main`.
 4. **Texts in files with generated functions, or sentences in the code as in Swift?** Recommended: files. The language does not have to change.
 5. **MessageFormat 2, although translation tools do not read it yet?** Recommended: yes, with PO for the exchange.
 6. **Is a missing translation an error unless the language is listed as unfinished?** Recommended: yes.
