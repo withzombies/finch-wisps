@@ -4,6 +4,7 @@
 //! A page has a microphone, a camera and a fixed number of places for what others
 //! send. Who fills a place changes without the page being told.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::LazyLock;
@@ -21,6 +22,8 @@ pub struct Peer {
     camera: Option<Mid>,
     pictures: Vec<Place>,
     voices: Vec<Place>,
+    /// Whom places should show that the page has not named yet, by kind and number.
+    early: HashMap<(bool, usize), i64>,
     packet: Vec<u8>,
     destination: String,
     frame: Option<Frame>,
@@ -90,7 +93,7 @@ impl Peer {
             .enable_bwe(Some(Bitrate::kbps(1500)))
             .build(now);
         rtc.add_local_candidate(Candidate::host(here, "udp").map_err(text)?);
-        Ok(Peer { rtc, here, camera: None, pictures: vec![], voices: vec![], packet: vec![], destination: String::new(), frame: None, asked: 0, estimate: 0, until: now, is_broken: false, microphone: None, offer: String::new(), pending: None })
+        Ok(Peer { rtc, here, camera: None, pictures: vec![], voices: vec![], early: HashMap::new(), packet: vec![], destination: String::new(), frame: None, asked: 0, estimate: 0, until: now, is_broken: false, microphone: None, offer: String::new(), pending: None })
     }
 
     /// The other side, as a browser would be: one that sends sound and a camera in
@@ -186,7 +189,10 @@ impl Peer {
                 }
                 Output::Event(event) => match event {
                     Event::MediaAdded(m) => {
-                        let place = Place { mid: m.mid, wanted: None, shown: None, needs_whole: true, shift: 0, last: None };
+                        let is_video = m.kind == MediaKind::Video;
+                        let number = self.places(is_video).len();
+                        let wanted = if m.direction.is_sending() { self.early.remove(&(is_video, number)) } else { None };
+                        let place = Place { mid: m.mid, wanted, shown: None, needs_whole: true, shift: 0, last: None };
                         match (m.kind, m.direction.is_sending()) {
                             (MediaKind::Audio, true) => self.voices.push(place),
                             (MediaKind::Video, true) => self.pictures.push(place),
@@ -222,12 +228,15 @@ impl Peer {
         self.rtc.bwe().set_bitrate((least as u64).into(), (desired as u64).into());
     }
 
-    /// Whom a place should show from now on. The one before stays until then.
+    /// Whom a place should show from now on. The one before stays until then. This may
+    /// come before the page has named the place.
     pub fn aim(&mut self, is_video: bool, place: i64, source: i64) {
-        if let Some(p) = self.places(is_video).get_mut(place as usize) { p.wanted = Some(source) }
+        let number = place as usize;
+        if let Some(p) = self.places(is_video).get_mut(number) { p.wanted = Some(source) } else { self.early.insert((is_video, number), source); }
     }
 
     pub fn clear(&mut self, is_video: bool, place: i64) {
+        self.early.remove(&(is_video, place as usize));
         if let Some(p) = self.places(is_video).get_mut(place as usize) { p.wanted = None; p.shown = None; }
     }
 
@@ -290,6 +299,7 @@ impl Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn a_panic_ends_one_connection_only() {
@@ -298,5 +308,38 @@ mod tests {
         assert!(peer.careful::<()>(|_| panic!("on purpose")).is_err());
         assert!(peer.next().is_err() && peer.tick().is_err() && peer.receive("127.0.0.1:1", &[1]).is_err());
         assert!(Peer::open("127.0.0.1:5000").unwrap().next().is_ok());
+    }
+
+    fn pass_on(from: &mut Peer, address: &str, to: &mut Peer) {
+        from.tick().unwrap();
+        loop {
+            match from.next().unwrap() {
+                0 => return,
+                1 => to.receive(address, from.packet()).unwrap(),
+                _ => {}
+            }
+        }
+    }
+
+    // Somebody may speak already while another page is still connecting.
+    #[test]
+    fn a_place_can_be_given_away_before_it_has_a_name() {
+        let mut caller = Peer::calling("127.0.0.1:5001", 2, 3).unwrap();
+        let mut peer = Peer::open("127.0.0.1:5000").unwrap();
+        for (is_video, place, source) in [(false, 0, 7), (false, 1, 8), (true, 1, 9)] { peer.aim(is_video, place, source) }
+        peer.clear(false, 1);
+        let answer = peer.accept(&caller.offer().to_string()).unwrap();
+        caller.answered(&answer).unwrap();
+        // The places get their names once both are connected.
+        let late = Instant::now() + Duration::from_secs(20);
+        while peer.voices.is_empty() {
+            assert!(Instant::now() < late);
+            pass_on(&mut caller, "127.0.0.1:5001", &mut peer);
+            pass_on(&mut peer, "127.0.0.1:5000", &mut caller);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let wanted = |list: &Vec<Place>| list.iter().map(|p| p.wanted).collect::<Vec<_>>();
+        assert_eq!(wanted(&peer.voices), [Some(7), None, None]);
+        assert_eq!(wanted(&peer.pictures), [None, Some(9)]);
     }
 }
