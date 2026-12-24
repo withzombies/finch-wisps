@@ -4,6 +4,7 @@ import json
 import log
 import sql
 import tasks
+import time
 import trace
 
 /// Does the jobs of a queue. It holds what they need, such as a mailer.
@@ -188,7 +189,7 @@ impl<J: Encode & Decode> JobQueue<J> {
                 case .err(.unexpectedRowCount(_)) => { return }
                 case let .err(error) => {
                     shift.log.trouble(self.name, error)
-                    tasks.sleep(milliseconds: pause)
+                    tasks.sleep(time.Duration.milliseconds(pause))
                 }
             }
         }
@@ -253,7 +254,7 @@ func unless<T>(_ stop: tasks.Cancellation, _ body: () -> Result<T, Bool>) -> Res
 
 func rest(_ ms: Int, unless stop: tasks.Cancellation) {
     let _: Result<Void, tasks.CancellationError<Never>> = tasks.withCancellation(stop) {
-        tasks.sleep(milliseconds: ms)
+        tasks.sleep(time.Duration.milliseconds(ms))
         return .ok(())
     }
 }

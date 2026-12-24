@@ -2,6 +2,7 @@
 // answer at all. Readiness says it can do useful work.
 
 import tasks
+import time
 import wisp
 
 struct NamedCheck {
@@ -86,7 +87,7 @@ impl Health {
 
     func run(_ entry: NamedCheck) -> CheckResult {
         let check = entry.check
-        let outcome = tasks.withTimeout(milliseconds: self.timeoutMs) { check() }
+        let outcome = tasks.withTimeout(time.Duration.milliseconds(self.timeoutMs)) { check() }
         return match outcome {
             case .ok(_) => CheckResult(name: entry.name, ok: true)
             case let .err(error) => {

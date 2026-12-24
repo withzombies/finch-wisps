@@ -2,6 +2,7 @@
 
 import http
 import tasks
+import time
 import wisp
 
 // Signs in whoever the X-User header names.
@@ -61,7 +62,7 @@ func keysBelongToOneCallerAndOneRequest() {
 func ofTwoAtOnceOnlyOneRuns() {
     let orders = Counted()
     let router = shop(Idempotency.new(), orders) { n in
-        tasks.sleep(milliseconds: 500)
+        tasks.sleep(time.Duration.milliseconds(500))
         return counted(n)
     }
     let codes = [1, 2, 3].parMap(limit: 3) { _ in router.handle(order("k")).status }
@@ -92,7 +93,7 @@ func cancelledRequestsReleaseTheKey() {
         .use(Timeout.milliseconds(100))
         .use(Idempotency.new())
         .post("/orders") { _ in
-            if orders.count.add(1) == 1 { tasks.sleep(milliseconds: 60_000) }
+            if orders.count.add(1) == 1 { tasks.sleep(time.Duration.minutes(1)) }
             return wisp.text("done")
         }
         .build().ok()!

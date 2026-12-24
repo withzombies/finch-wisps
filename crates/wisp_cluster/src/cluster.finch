@@ -14,6 +14,7 @@ import http
 import log
 import random
 import tasks
+import time
 import tls
 import websocket
 
@@ -111,7 +112,7 @@ impl Cluster {
 
     func beat() -> Result<Void, Never> {
         while true {
-            tasks.sleep(milliseconds: self.settings.heartbeatMs)
+            tasks.sleep(time.Duration.milliseconds(self.settings.heartbeatMs))
             self.beacon.ring()
         }
         return .ok(())
@@ -124,7 +125,7 @@ impl Cluster {
             if self.peers.failed(address, error.description()) { self.say(.warn, f"no link to {address}: " + error.description()) }
             pause = if lasted { 100 } else { (pause * 2).min(self.settings.maxPauseMs) }
             // Spread out, so nodes that lost each other do not return in step.
-            tasks.sleep(milliseconds: pause / 2 + random.int(in: 0..<pause).unwrapOr(0))
+            tasks.sleep(time.Duration.milliseconds(pause / 2 + random.int(in: 0..<pause).unwrapOr(0)))
         }
         return .ok(())
     }
@@ -133,7 +134,7 @@ impl Cluster {
     func visit(_ address: String) -> (LinkError, Bool) {
         // A mixed list is fine, but settings for TLS are refused without it.
         let trust = if address.hasPrefix("wss://") { self.settings.tlsConfig } else { nil }
-        let options = websocket.Options(tlsConfig: trust, timeoutMs: self.settings.timeoutMs, maxMessageBytes: maxPushBytes)
+        let options = websocket.Options(tlsConfig: trust, timeout: time.Duration.milliseconds(self.settings.timeoutMs), maxMessageBytes: maxPushBytes)
         let opened = dialable(address).mapError { e in LinkError.refused(e) }.andThen { url in
             websocket.connect(url, options: options).mapError { e in LinkError.connection(e.description()) }
         }

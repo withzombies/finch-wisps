@@ -214,11 +214,11 @@ func aSlowUploadAndOneThatBreaksOffLeaveNothing() {
             #expect(slow.unwrapOr("").contains("408"))
             let left = io.withConnection(host) { socket in
                 socket.writeAll(begun)?
-                while leftIn(folder) == 0 { tasks.sleep(milliseconds: 1) }
+                while leftIn(folder) == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
                 return .ok(())
             }
             #expect(left.isOk)
-            while leftIn(folder) > 0 { tasks.sleep(milliseconds: 1) }
+            while leftIn(folder) > 0 { tasks.sleep(time.Duration.milliseconds(1)) }
             return .ok(())
         })
     }

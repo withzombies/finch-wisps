@@ -10,6 +10,7 @@
 
 import json
 import tasks
+import time
 import websocket
 
 /// Why a link ended.
@@ -56,11 +57,11 @@ let maxPullBytes = 1_048_576
 
 func say<T: Encode>(_ channel: websocket.Connection, _ message: T, timeoutMs: Int) -> Result<Void, LinkError> {
     let text = json.encode(message).mapError { _ in LinkError.refused("cannot encode a message") }?
-    return tasks.withTimeout(milliseconds: timeoutMs) { channel.send(text) }.mapError { e in broken(e) }
+    return tasks.withTimeout(time.Duration.milliseconds(timeoutMs)) { channel.send(text) }.mapError { e in broken(e) }
 }
 
 func hear<T: Decode>(_ channel: websocket.Connection, timeoutMs: Int) -> Result<T, LinkError> {
-    let message = tasks.withTimeout(milliseconds: timeoutMs) { channel.receive() }.mapError { e in broken(e) }?
+    let message = tasks.withTimeout(time.Duration.milliseconds(timeoutMs)) { channel.receive() }.mapError { e in broken(e) }?
     guard case let .text(text) = message else { return .err(.connection("closed by the other end")) }
     let decoded: Result<T, JsonError> = json.decode(text)
     return decoded.mapError { _ in LinkError.refused("it sent something unreadable") }

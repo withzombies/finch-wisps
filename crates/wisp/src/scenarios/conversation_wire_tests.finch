@@ -3,6 +3,7 @@
 import json
 import log
 import tasks
+import time
 import trace
 import websocket
 import wisp
@@ -48,7 +49,7 @@ func ending(_ line: websocket.Connection) -> (Int, String) {
 func until(_ isSo: () -> Bool) -> Bool {
     for _ in 0..<800 {
         if isSo() { return true }
-        tasks.sleep(milliseconds: 10)
+        tasks.sleep(time.Duration.milliseconds(10))
     }
     return false
 }
@@ -110,7 +111,7 @@ func whoeverSignsOutCannotStayByNotReading() {
     serving(wide, stillAllowed: { if isAway.read() == 0 { .ok(()) } else { .err(wisp.Abort.unauthorized()) } }, ended) { shop in
         let line = stuck(shop)
         for _ in 0..<20 { say(line, .flood(count: 40_000)) }
-        tasks.sleep(milliseconds: 300)
+        tasks.sleep(time.Duration.milliseconds(300))
         #expect(ended.read() == 0)
         _ = isAway.more()
         #expect(until { ended.read() == 1 })

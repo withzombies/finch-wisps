@@ -4,6 +4,7 @@
 import sql
 import sqlite
 import tasks
+import time
 
 func main() -> Result<Void, sql.SqlError> {
     let db = sqlite.inMemory()?
@@ -12,7 +13,7 @@ func main() -> Result<Void, sql.SqlError> {
         let results = [1, 2].parMapOrdered(limit: 2) { n in
             tx.withSavepoint("a") { inner in
                 _ = sql.exec(inner, f"INSERT INTO t VALUES ({n})")?
-                tasks.sleep(milliseconds: 20 * n)
+                tasks.sleep(time.Duration.milliseconds(20 * n))
                 return if n == 1 { .err(.closed) } else { .ok(n) }
             }
         }

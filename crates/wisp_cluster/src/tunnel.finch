@@ -11,6 +11,7 @@ import crypto
 import io
 import json
 import tasks
+import time
 import websocket
 
 /// One end of a link whose other end has proved itself. For one task only.
@@ -44,12 +45,12 @@ impl Tunnel {
             .mapError { _ in LinkError.refused("cannot encrypt a message") }?
         self.sent += 1
         let channel = self.channel
-        return tasks.withTimeout(milliseconds: timeoutMs) { channel.send(bytes: sealed) }.mapError { e in broken(e) }
+        return tasks.withTimeout(time.Duration.milliseconds(timeoutMs)) { channel.send(bytes: sealed) }.mapError { e in broken(e) }
     }
 
     func hear<T: Decode>(timeoutMs: Int) -> Result<T, LinkError> {
         let channel = self.channel
-        let message = tasks.withTimeout(milliseconds: timeoutMs) { channel.receive() }.mapError { e in broken(e) }?
+        let message = tasks.withTimeout(time.Duration.milliseconds(timeoutMs)) { channel.receive() }.mapError { e in broken(e) }?
         match message {
             case let .binary(sealed) => {
                 let plain = crypto.decrypt(key: self.receiving, sealed: sealed, aad: numbered(self.received))

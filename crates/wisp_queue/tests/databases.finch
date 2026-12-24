@@ -10,6 +10,7 @@ import sqlite
 import strings
 import tasks
 import tempfile
+import time
 import wisp_orm
 import wisp_queue
 
@@ -63,7 +64,7 @@ func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError
         for _ in 0..<3 { scope.spawn { queue.run(db, crew, shift, until: stop) } }
         for _ in 0..<600 {
             if queue.tally(db).map({ each in each.waiting }) == .ok(0) { break }
-            tasks.sleep(milliseconds: 50)
+            tasks.sleep(time.Duration.milliseconds(50))
         }
         stop.cancel()
     }

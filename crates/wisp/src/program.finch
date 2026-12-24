@@ -19,6 +19,7 @@ import http
 import log
 import process
 import tasks
+import time
 
 /// What becomes of the program when work beside it fails.
 pub enum AfterFailure: Equatable, Debug {
@@ -317,7 +318,7 @@ func waitForSecond(_ stop: tasks.Cancellation, _ over: tasks.Cancellation, _ act
 /// and stopping takes no time.
 pub func rest(_ ms: Int, unless stop: tasks.Cancellation) -> Bool {
     let slept: Result<Void, tasks.CancellationError<Never>> = tasks.withCancellation(stop) {
-        tasks.sleep(milliseconds: ms)
+        tasks.sleep(time.Duration.milliseconds(ms))
         return .ok(())
     }
     return slept.isErr

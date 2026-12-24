@@ -8,8 +8,10 @@ import { cell, give, png } from "./files.mjs";
 import { pair } from "./people.mjs";
 
 const audit = async (page, where) => {
-  // Colours fade in, and a colour half way is not what anyone reads.
-  await sleep(250);
+  // Colours fade in, and a colour half way is not what anyone reads. The first pictures
+  // begin the fading, however slow the machine is.
+  await sleep(50);
+  await page.run(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))).then(() => Promise.allSettled(document.getAnimations().map((each) => each.finished))).then(() => true)`);
   // In a block, because WebDriver would take it for one expression.
   await page.run(`{ ${readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8")}; undefined }`);
   const found = await page.run(`axe.run(document, { resultTypes: ["violations"], runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] }).then(({ violations }) => violations.map(({ id, help, nodes }) => id + ": " + help + "\\n    " + nodes.slice(0, 5).map((node) => node.html.slice(0, 160) + " " + (node.any[0]?.message ?? node.all[0]?.message ?? "")).join("\\n    ")))`);

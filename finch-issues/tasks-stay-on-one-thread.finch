@@ -17,15 +17,15 @@ func measure(_ between: Int) -> Int {
     withScope { scope in
         for _ in 0..<50 {
             scope.spawn {
-                while gate.read() == 0 { tasks.sleep(milliseconds: 5) }
+                while gate.read() == 0 { tasks.sleep(time.Duration.milliseconds(5)) }
                 for _ in 0..<40 {
                     _ = sum.add(burn(1_000_000) & 1)
-                    tasks.sleep(milliseconds: 1)
+                    tasks.sleep(time.Duration.milliseconds(1))
                 }
             }
-            if between > 0 { tasks.sleep(milliseconds: between) }
+            if between > 0 { tasks.sleep(time.Duration.milliseconds(between)) }
         }
-        tasks.sleep(milliseconds: 50)
+        tasks.sleep(time.Duration.milliseconds(50))
         ms = time.elapsed().asMilliseconds()
         _ = gate.add(1)
     }

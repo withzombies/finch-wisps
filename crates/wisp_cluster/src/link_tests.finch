@@ -38,7 +38,7 @@ func serve(_ server: http.Server, _ station: Station, _ stop: tasks.Cancellation
 func eventually(_ check: () -> Bool) -> Bool {
     for _ in 0..<1000 {
         if check() { return true }
-        tasks.sleep(milliseconds: 10)
+        tasks.sleep(time.Duration.milliseconds(10))
     }
     return false
 }
@@ -172,7 +172,7 @@ func answerTo(_ greeting: String?, _ station: Station) -> String {
         let outcome = websocket.connect(f"ws://{addressOf(server)}{path}").map { socket in
             socket.use { channel in
                 if let greeting { _ = channel.send(greeting) }
-                let reply = tasks.withTimeout(milliseconds: 5000) { channel.receive() }
+                let reply = tasks.withTimeout(time.Duration.seconds(5)) { channel.receive() }
                 return match reply {
                     case let .ok(.text(text)) => text
                     case .err(.expired) => "silence"

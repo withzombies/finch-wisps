@@ -10,6 +10,7 @@ import http
 import json
 import strings
 import tasks
+import time
 import wisp
 import wisp.security
 import wisp_cli
@@ -44,7 +45,7 @@ impl Site {
         for _ in 0..<1000 {
             let all = self.mail.sent().filter { each in each.to.contains(where: { to in to.address() == address }) }
             if all.count >= count { return all.last.map { each in each.subject + "\n" + each.text } ?? "" }
-            tasks.sleep(milliseconds: 5)
+            tasks.sleep(time.Duration.milliseconds(5))
         }
         return ""
     }

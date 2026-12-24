@@ -1,4 +1,5 @@
 @Test import tasks
+@Test import time
 
 // "word", then marks over all of it, each inside the one before when `nested`.
 func covered(_ names: [String], nested: Bool = false) -> Text {
@@ -45,7 +46,7 @@ func clearingOneMakesRoomForAnOlderOne() {
 @Test
 func thousandsOfNestedMarksAreDrawnQuickly() {
     let doc = covered(comments(4000), nested: true)
-    let drawn = tasks.withTimeout(milliseconds: 10000) { () -> Result<Int, String> in .ok(doc.rendered().runs.count) }
+    let drawn = tasks.withTimeout(time.Duration.seconds(10)) { () -> Result<Int, String> in .ok(doc.rendered().runs.count) }
     #expect(drawn.ok() == .some(7999))
 }
 

@@ -4,6 +4,7 @@ import http
 import io
 import strings
 import tasks
+import time
 import trace
 import wisp
 import wisp.delivery
@@ -18,7 +19,7 @@ func pieces(_ text: String) -> wisp.Reply {
 func site(_ kernel: wisp.Kernel, _ visit: (http.Client<http.GreenHttp1Transport>, String) -> Result<Void, http.HttpError>) -> Bool {
     guard let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4).ok() else { return false }
     let stop = tasks.Cancellation()
-    let done = tasks.withTimeout(milliseconds: 20_000) { () -> Result<Void, http.HttpError> in
+    let done = tasks.withTimeout(time.Duration.seconds(20)) { () -> Result<Void, http.HttpError> in
         par let serving = server.serve(kernel, until: stop)
         let seen = visit(http.clientWithTransport(http.GreenHttp1Transport.direct()), f"http://127.0.0.1:{server.localPort()}")
         stop.cancel()
@@ -37,7 +38,7 @@ impl Flag {
 
     func isRaised() -> Bool { self.raised.read() > 0 }
 
-    func wait() { while !self.isRaised() { tasks.sleep(milliseconds: 1) } }
+    func wait() { while !self.isRaised() { tasks.sleep(time.Duration.milliseconds(1)) } }
 }
 
 @Test
@@ -55,7 +56,7 @@ func layersLeaveAStreamAlone() {
 func aTimeoutEndsWhenTheReplyBegins() {
     let kernel = wisp.Routes.new().use(traffic.Timeout.milliseconds(50)).get("/x") { _ in
         .ok(http.Answer.stream(contentType: "text/plain") { out in
-            tasks.sleep(milliseconds: 150)
+            tasks.sleep(time.Duration.milliseconds(150))
             return out.writeAll([65])
         })
     }.build().ok()!
@@ -83,7 +84,7 @@ func aPlaceIsHeldUntilTheLastPiece() {
         mayEnd.raise()
         #expect((slow?).text() == .ok("A") && (busy?).status == 503)
         // The place comes back a moment after the last piece.
-        while (client.get(root + "/quick")?).status != 200 { tasks.sleep(milliseconds: 1) }
+        while (client.get(root + "/quick")?).status != 200 { tasks.sleep(time.Duration.milliseconds(1)) }
         return .ok(())
     })
 }
@@ -189,7 +190,7 @@ func follow(_ sightings: Sightings, after last: Int, _ events: http.EventWriter)
             events.send(sighting.text, event: "sighting", id: f"{sighting.id}")?
             last = sighting.id
         }
-        tasks.sleep(milliseconds: 10)
+        tasks.sleep(time.Duration.milliseconds(10))
     }
     return .ok(())
 }
@@ -198,7 +199,7 @@ func eventRoutes(_ sightings: Sightings) -> wisp.Routes {
     wisp.Routes.new().get("/sightings") { req in
         let last = strings.parseInt(req.header("Last-Event-ID") ?? "").unwrapOr(0)
         return .ok(http.Answer.events { events in
-            match tasks.withTimeout(milliseconds: 100, { follow(sightings, after: last, events) }) {
+            match tasks.withTimeout(time.Duration.milliseconds(100), { follow(sightings, after: last, events) }) {
                 case let .err(.operation(error)) => .err(error)
                 // The browser connects again, and is asked who it is again.
                 case _ => .ok(())

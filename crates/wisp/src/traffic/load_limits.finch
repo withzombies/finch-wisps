@@ -2,6 +2,7 @@
 // requests, and requests that take too long. `Routes.accepting` limits bodies.
 
 import tasks
+import time
 import wisp
 
 /// Lets at most `limit` requests into the wrapped routes at a time and answers
@@ -70,7 +71,7 @@ impl wisp.Middleware for ConcurrencyLimit {
 /// iteration, its cleanup runs, and only then is the reply sent. A single long
 /// call into native code delays the reply until it returns. Work already done
 /// is not undone, so put changes that belong together in a transaction.
-/// Handlers can read the time left with `tasks.remainingMilliseconds()`.
+/// Handlers can read the time left with `tasks.remainingTime()`.
 ///
 /// The time includes waiting for the body of the request. It ends when the
 /// handler returns, so a reply in pieces may take longer.
@@ -91,7 +92,7 @@ impl wisp.Middleware for Timeout {
     func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
         // The body runs on this same task, so the handler needs nothing extra
         // to be shareable and task-local values stay visible to it.
-        match tasks.withTimeout(milliseconds: self.milliseconds, { next.call(req) }) {
+        match tasks.withTimeout(time.Duration.milliseconds(self.milliseconds), { next.call(req) }) {
             case let .ok(response) => .ok(response)
             case let .err(.operation(abort)) => .err(abort)
             case .err(.expired) => .err(wisp.Abort.unavailable("the request took too long"))

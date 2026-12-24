@@ -2,6 +2,7 @@
 
 import random
 import tasks
+import time
 import wisp
 
 enum FromPage: Encode, Decode, Equatable, Debug {
@@ -128,7 +129,7 @@ func aFloodEndsTheTalk() {
         page.say(.hello(name: "ada"))
         for _ in 0..<30 {
             page.say(.say(text: "x"))
-            tasks.sleep(milliseconds: 20)
+            tasks.sleep(time.Duration.milliseconds(20))
         }
         #expect(page.hear() == .some(.welcome(name: "ada")))
     }
@@ -140,7 +141,7 @@ func aFaultWhileLookingEndsNothing() {
     let asked = Tally()
     let closing = rehearse(terms().copy(lookEveryMs: 5), stillAllowed: { if asked.more() < 2 { .ok(()) } else { .err(wisp.Abort.unavailable("the database is away")) } }, chat) { page in
         page.say(.hello(name: "ada"))
-        while asked.read() < 5 { tasks.sleep(milliseconds: 1) }
+        while asked.read() < 5 { tasks.sleep(time.Duration.milliseconds(1)) }
         page.say(.say(text: "hi"))
         #expect(page.hear() == .some(.welcome(name: "ada")) && page.hear() == .some(.said(text: "hi")))
     }

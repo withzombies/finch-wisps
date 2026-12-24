@@ -10,6 +10,7 @@ import sqlite
 import strings
 import tasks
 import tempfile
+import time
 import wisp_orm
 
 /// What is known, and from when and where. The newest wins.
@@ -169,7 +170,7 @@ func patiently<T>(_ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlErr
     for _ in 0..<500 {
         let result = body()
         guard case let .err(error) = result, f"{error}".contains("locked") else { return result }
-        tasks.sleep(milliseconds: 5)
+        tasks.sleep(time.Duration.milliseconds(5))
     }
     return body()
 }

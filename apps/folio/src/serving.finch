@@ -7,6 +7,7 @@ import folio.mail
 import folio.storage
 import http
 import tasks
+import time
 import tls
 import wisp
 import wisp.observe
@@ -66,7 +67,7 @@ impl Folio {
             withScope { scope in
                 scope.spawn {
                     while !wisp.rest(3_600_000, unless: stop) {}
-                    tasks.sleep(milliseconds: 200)
+                    tasks.sleep(time.Duration.milliseconds(200))
                     after.cancel()
                 }
                 cluster.run(until: after)

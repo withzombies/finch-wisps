@@ -77,6 +77,8 @@ impl Replica for Ledger {
 
     func noticed(_ changes: [Notice], from node: String) {
         var known = self.notices[node] ?? [:]
+        // So that nothing else holds it, and the changes below copy nothing.
+        self.notices[node] = [:]
         for change in changes {
             known = if let value = change.value {
                 known.inserting(value, forKey: change.key)

@@ -10,6 +10,7 @@
 
 import io
 import tasks
+import time
 import tls
 
 /// How the connection becomes secure. Ask the mail provider which it wants.
@@ -85,7 +86,7 @@ impl SmtpMailer {
 
     func deliver(_ message: Message, _ text: String) -> Result<Void, MailError> {
         let server = self.server
-        let socket = io.Socket.connect(host: server.host, port: server.port, timeoutMs: server.stepMs)
+        let socket = io.Socket.connect(host: server.host, port: server.port, timeout: time.Duration.milliseconds(server.stepMs))
             .mapError { e in connectionError(e) }?
         return socket.use { socket in
             match server.security {
@@ -102,7 +103,7 @@ impl SmtpMailer {
                     if plain.bufferedCount() > 0 { return .err(.badReply) }
                 }
             }
-            let secured = tasks.withTimeout(milliseconds: server.stepMs) {
+            let secured = tasks.withTimeout(time.Duration.milliseconds(server.stepMs)) {
                 tls.TlsConnector(config: server.trust).upgrade(socket, serverName: server.host)
             }
             let stream = secured.mapError { e in secureError(e) }?
@@ -124,7 +125,7 @@ impl SmtpMailer {
 impl Mailer for SmtpMailer {
     func send(_ message: Message) -> Result<Void, MailError> {
         let text = message.render()?
-        match tasks.withTimeout(milliseconds: self.server.totalMs, { self.deliver(message, text) }) {
+        match tasks.withTimeout(time.Duration.milliseconds(self.server.totalMs), { self.deliver(message, text) }) {
             case .ok(_) => { return .ok(()) }
             case .err(.expired) => { return .err(.timedOut) }
             case let .err(.operation(e)) => { return .err(e) }

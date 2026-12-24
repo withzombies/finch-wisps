@@ -3,6 +3,7 @@
 import http
 import log
 import tasks
+import time
 import trace
 import wisp
 import wisp_metrics
@@ -100,7 +101,7 @@ func readinessNeedsEveryCheck() {
     #expect(good.ready().ok()?.status == .some(200))
     let bad = good.checking("db") { .err("db.internal refused") }
         .checking("stuck") {
-            tasks.sleep(milliseconds: 60000)
+            tasks.sleep(time.Duration.minutes(1))
             return .ok(())
         }
         .withTimeout(ms: 20)

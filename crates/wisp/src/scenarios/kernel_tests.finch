@@ -1,5 +1,6 @@
 import http
 import tasks
+import time
 import trace
 import websocket
 import wisp
@@ -132,7 +133,7 @@ func servesPagesAndSocketsOverANetwork() {
     }
     let port = server.localPort()
     let stop = tasks.Cancellation()
-    let result = tasks.withTimeout(milliseconds: 10000) { () -> Result<Void, String> in
+    let result = tasks.withTimeout(time.Duration.seconds(10)) { () -> Result<Void, String> in
         par let serving = server.serve(kernel, until: stop)
         let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
         let page = client.get(f"http://127.0.0.1:{port}/seen")

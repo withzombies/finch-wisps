@@ -4,6 +4,7 @@ import io
 import ip
 import rtc
 import tasks
+import time
 
 @Test
 func ordersAreTakenWhenTheBoxIsFull() {
@@ -23,9 +24,9 @@ func oneLoudPageDoesNotDrownTheOthers() {
         lines[0].show([], hearing: [.some(lines[1]), .some(lines[2])])
         #expect(eventually { pages[0].sounds.read().count == 2 })
         _ = pages[1].habits.noise.add(100)
-        tasks.sleep(milliseconds: 500)
+        tasks.sleep(time.Duration.milliseconds(500))
         _ = pages[0].sounds.update { _ in [:] }
-        tasks.sleep(milliseconds: 2000)
+        tasks.sleep(time.Duration.seconds(2))
         let came = pages[0].sounds.read()
         // All hundred of the other one, or nearly, on a busy machine.
         #expect((came[lines[2].id] ?? 0) > 60)
@@ -42,9 +43,9 @@ func aSmallPictureStaysSmall() {
     withPages(pages) { lines, _, _ in
         lines[0].show([.some(lines[2]), .some(lines[1])], hearing: [])
         #expect(eventually { pages[0].look(100).0.contains(lines[1].id) })
-        tasks.sleep(milliseconds: 1000)
+        tasks.sleep(time.Duration.seconds(1))
         _ = pages[0].pictures.update { _ in [] }
-        tasks.sleep(milliseconds: 4000)
+        tasks.sleep(time.Duration.seconds(4))
         let came = pages[0].pictures.read()
         let bytes = came.filter { each in each.who == lines[1].id }.map { each in each.bytes }.reduce(0) { sum, each in sum + each }
         #expect(bytes < 400_000)
@@ -61,14 +62,14 @@ func afterAGapComesAWholePicture() {
         // What `fit` says when a line gets too slow for this place, and later better.
         let one = Follower(viewer: lines[0].id, box: lines[0].box, isVideo: true, place: 0, most: "q")
         lines[1].box.order(.follow(one.copy(most: "")))
-        tasks.sleep(milliseconds: 300)
+        tasks.sleep(time.Duration.milliseconds(300))
         _ = pages[0].pictures.update { _ in [] }
-        tasks.sleep(milliseconds: 300)
+        tasks.sleep(time.Duration.milliseconds(300))
         #expect(pages[0].pictures.read() == [])
         // Its page takes a while to send a whole one, and until then nothing comes.
         _ = pages[1].habits.isSlow.add(1)
         lines[1].box.order(.follow(one))
-        tasks.sleep(milliseconds: 300)
+        tasks.sleep(time.Duration.milliseconds(300))
         #expect(pages[0].pictures.read() == [])
         _ = pages[1].habits.isSlow.add(-1)
         #expect(eventually { !pages[0].pictures.read().isEmpty })
@@ -84,10 +85,10 @@ func whoeverIsStillShownGoesOnWhileTheNextIsAwaited() {
         #expect(eventually { pages[0].pictures.read().count > 20 })
         // The next one sends nothing, and meanwhile the first one's own line gets slow.
         _ = pages[2].habits.sizes.update { _ in [] }
-        tasks.sleep(milliseconds: 100)
+        tasks.sleep(time.Duration.milliseconds(100))
         lines[0].show([.some(lines[2])], hearing: [])
         _ = pages[1].habits.sizes.update { _ in ["q"] }
-        tasks.sleep(milliseconds: 1500)
+        tasks.sleep(time.Duration.milliseconds(1500))
         #expect(pages[0].look(200).0 == [lines[1].id])
         lines[0].show([.some(lines[1])], hearing: [])
         for _ in 0..<5 { #expect(pages[0].look(200).0 == [lines[1].id]) }
@@ -99,9 +100,9 @@ func aScreenThatHardlyMovesKeepsItsSize() {
     let pages = [Page.new(), Page.new(every: 1000)]
     withPages(pages) { lines, _, _ in
         lines[0].show([.some(lines[1])], hearing: [])
-        tasks.sleep(milliseconds: 3000)
+        tasks.sleep(time.Duration.seconds(3))
         _ = pages[0].pictures.update { _ in [] }
-        tasks.sleep(milliseconds: 5000)
+        tasks.sleep(time.Duration.seconds(5))
         let came = pages[0].pictures.read()
         // Never the small one, which comes first each time. Between the other two the
         // estimate of the line decides.
@@ -136,7 +137,7 @@ func nothingGoesToAnAddressThatDidNotAnswer() {
             _ = pages[0].isOpen.add(-1)
             for _ in 0..<16 {
                 _ = victim.send(check, to: to)
-                tasks.sleep(milliseconds: 500)
+                tasks.sleep(time.Duration.milliseconds(500))
             }
             victim.close()
         }
@@ -155,7 +156,7 @@ func whoeverFallsSilentHasLeft() {
         #expect(eventually { pages[0].pictures.read().count > 5 })
         _ = pages[1].isOpen.add(-1)
         let began = millis()
-        while host.ended().isEmpty && millis() - began < 40_000 { tasks.sleep(milliseconds: 100) }
+        while host.ended().isEmpty && millis() - began < 40_000 { tasks.sleep(time.Duration.milliseconds(100)) }
         #expect(host.ended() == [.left])
         _ = pages[1].isOpen.add(1)
     }
@@ -186,7 +187,7 @@ func wholePicturesAreNotAskedForAllTheTime() {
         _ = pages[0].pictures.update { _ in [] }
         for _ in 0..<150 {
             lines[1].box.order(.picture(lines[0].id, 0))
-            tasks.sleep(milliseconds: 10)
+            tasks.sleep(time.Duration.milliseconds(10))
         }
         // It lasted a second and a half, or somewhat longer.
         let whole = pages[0].pictures.read().filter { each in each.isWhole }
@@ -207,7 +208,7 @@ func addressesInAnOfferAreNotAsked() {
     withScope { scope in
         scope.spawn { calls.run() }
         #expect(calls.join(offer).isOk)
-        let got = tasks.withTimeout(milliseconds: 1500) { victim.receive(maxBytes: 2000) }
+        let got = tasks.withTimeout(time.Duration.milliseconds(1500)) { victim.receive(maxBytes: 2000) }
         #expect(got.isErr)
         calls.stop()
     }
@@ -261,9 +262,9 @@ func nobodyToSeeTakesNothing() {
         // Hoping for better pictures needs no filling while there are none.
         lines[0].show([nil, nil], hearing: [])
         #expect(eventually { !host.isFitting(lines[0].id) })
-        tasks.sleep(milliseconds: 500)
+        tasks.sleep(time.Duration.milliseconds(500))
         let before = pages[0].traffic.read()
-        tasks.sleep(milliseconds: 1000)
+        tasks.sleep(time.Duration.seconds(1))
         #expect(pages[0].traffic.read() - before < 40_000)
         // And it goes on as before when somebody comes.
         lines[0].show([.some(lines[1]), nil], hearing: [])
@@ -302,14 +303,14 @@ func fillingStandsInForWhatIsAwaited() {
         lines[0].expect(Rates.new(small: 50_000, middle: 200_000, large: 400_000))
         lines[0].show([.some(lines[1])], hearing: [])
         #expect(eventually { !pages[0].pictures.read().isEmpty })
-        tasks.sleep(milliseconds: 1000)
+        tasks.sleep(time.Duration.seconds(1))
         let early = pages[0].traffic.read()
-        tasks.sleep(milliseconds: 1000)
+        tasks.sleep(time.Duration.seconds(1))
         #expect(pages[0].traffic.read() - early > 40_000)
         // A still screen needs little, so it does not last.
-        tasks.sleep(milliseconds: 4500)
+        tasks.sleep(time.Duration.milliseconds(4500))
         let late = pages[0].traffic.read()
-        tasks.sleep(milliseconds: 1000)
+        tasks.sleep(time.Duration.seconds(1))
         #expect(pages[0].traffic.read() - late < 30_000)
     }
 }

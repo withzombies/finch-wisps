@@ -23,7 +23,8 @@ struct Sent {
 
 // A gzipped reply as it is on the wire.
 func asSent(_ port: Int, _ path: String) -> Sent {
-    let socket = io.Socket.connect(host: "127.0.0.1", port: port, timeoutMs: 5000).ok()!
+    let socket = io.Socket.connect(host: "127.0.0.1", port: port, timeout: time.Duration.seconds(5))
+        .ok()!
     return socket.use { socket in
         _ = socket.writeAll(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n")
         var head = ""
@@ -54,14 +55,14 @@ func middlewareSurvivesTheWire() {
     par let serving = server.serve(router, until: stop)
     let base = f"http://127.0.0.1:{server.localPort()}"
     let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
-    let request = http.Request.get(base + "/text").withTimeoutMs(10_000)
+    let request = http.Request.get(base + "/text").withTimeout(time.Duration.seconds(10))
     let first = client.send(request.withHeader("Accept-Encoding", "gzip"))
     let tag = first.ok()?.headers?.get("ETag") ?? ""
     let second = client.send(request.withHeader("Accept-Encoding", "gzip").withHeader("If-None-Match", tag))
-    let file = client.send(http.Request.get(base + "/assets/index.html").withHeader("Range", "bytes=0-3").withTimeoutMs(10_000))
+    let file = client.send(http.Request.get(base + "/assets/index.html").withHeader("Range", "bytes=0-3").withTimeout(time.Duration.seconds(10)))
     let big = http.Request.get(base + "/big/long.txt")
         .withHeader("Accept-Encoding", "gzip")
-        .withTimeoutMs(10_000)
+        .withTimeout(time.Duration.seconds(10))
     let whole = client.send(big)
     let head = client.send(big.copy(method: .head))
     let sent = asSent(server.localPort(), "/big/long.txt")

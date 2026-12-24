@@ -2,6 +2,7 @@
 
 import json
 import tasks
+import time
 import wisp
 
 class Post {
@@ -32,7 +33,7 @@ impl<In: Encode, Out: Decode> Page<In, Out> {
                 return message.ok()
             }
             if self.post.ending.read().isSome { return nil }
-            tasks.sleep(milliseconds: 1)
+            tasks.sleep(time.Duration.milliseconds(1))
         }
         return nil
     }
@@ -40,7 +41,7 @@ impl<In: Encode, Out: Decode> Page<In, Out> {
     pub func ended() -> (Int, String) {
         for _ in 0..<5000 {
             if let ending = self.post.ending.read() { return ending }
-            tasks.sleep(milliseconds: 1)
+            tasks.sleep(time.Duration.milliseconds(1))
         }
         return (0, "it goes on")
     }

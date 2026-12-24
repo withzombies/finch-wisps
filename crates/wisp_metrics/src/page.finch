@@ -2,6 +2,7 @@
 // https://prometheus.io/docs/instrumenting/exposition_formats/
 
 import tasks
+import time
 
 /// One named number with all its series. This is what a package hands to the program, which
 /// puts it on a page.
@@ -73,7 +74,7 @@ impl Page {
     func render(withinMs: Int) -> String {
         self.families.parMapOrdered(limit: 16) { family in
             let read = family.read
-            let lines = tasks.withTimeout(milliseconds: withinMs) { () -> Result<[Line], Never> in .ok(read()) }
+            let lines = tasks.withTimeout(time.Duration.milliseconds(withinMs)) { () -> Result<[Line], Never> in .ok(read()) }
             return lines.map { found in text(family, found) }.unwrapOr("")
         }.join("")
     }

@@ -4,6 +4,7 @@
 import datetime
 import io
 import tasks
+import time
 
 func now() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }
 
@@ -21,7 +22,7 @@ func flood(_ pairs: Int, _ ms: Int) {
                 withScope { inner in
                     inner.spawn {
                         while now() - start < ms { if client.send(packet, to: to).isOk { _ = sent.add(1) } }
-                        tasks.sleep(milliseconds: 50)
+                        tasks.sleep(time.Duration.milliseconds(50))
                         server.close()
                     }
                     inner.spawn { while server.receive(maxBytes: 2000).isOk { _ = got.add(1) } }

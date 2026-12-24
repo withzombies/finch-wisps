@@ -37,6 +37,7 @@ import http
 import json
 import log
 import tasks
+import time
 import websocket
 
 /// What one page may do. Only the application knows the first two.
@@ -214,7 +215,12 @@ pub func converse<In: Decode, Out: Encode & Send>(
     _ talk: (Talk<In, Out>) -> Result<Void, Abort>
 ) -> Result<http.UpgradeReply, Abort> {
     let trail = req.trail
-    let options = websocket.AcceptOptions(maxMessageBytes: terms.largest.max(USUAL_BYTES), pingIntervalMs: terms.pingEveryMs)
+    let pings: time.Duration? = if terms.pingEveryMs > 0 {
+        .some(time.Duration.milliseconds(terms.pingEveryMs))
+    } else {
+        nil
+    }
+    let options = websocket.AcceptOptions(maxMessageBytes: terms.largest.max(USUAL_BYTES), pingInterval: pings)
     return .ok(websocket.accept(req.raw, options: options) { channel in
         let sender = channel.sender()?
         let wire = Wire(
@@ -328,7 +334,7 @@ func look<Out: Send>(
 // False if `stop` came first.
 func waited(_ milliseconds: Int, unless stop: tasks.Cancellation) -> Bool {
     let slept: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
-        tasks.sleep(milliseconds: milliseconds)
+        tasks.sleep(time.Duration.milliseconds(milliseconds))
         return .ok(())
     }
     return slept.isOk

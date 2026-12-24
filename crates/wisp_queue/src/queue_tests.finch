@@ -26,7 +26,7 @@ impl Performer for Crew {
             case .hopeless => { return .err(.never("no")) }
             case .failing => { return .err(.again("no")) }
             case let .slow(ms) => {
-                tasks.sleep(milliseconds: ms)
+                tasks.sleep(time.Duration.milliseconds(ms))
                 _ = self.sum.add(1)
             }
         }
@@ -106,7 +106,7 @@ func anotherServerTakesOverFromADeadOne() {
         _ = queue.push(db, .add(5))?
         guard let lost = queue.take(db)? else { return .err(.closed) }
         #expect((queue.take(db)?).isNone)
-        tasks.sleep(milliseconds: 150)
+        tasks.sleep(time.Duration.milliseconds(150))
         let crew = crew()
         guard let mine = queue.take(db)? else { return .err(.closed) }
         #expect(mine.attempts == 2)
@@ -117,7 +117,7 @@ func anotherServerTakesOverFromADeadOne() {
         _ = queue.push(db, .add(5))?
         for _ in 0..<3 {
             #expect((queue.take(db)?).isSome)
-            tasks.sleep(milliseconds: 120)
+            tasks.sleep(time.Duration.milliseconds(120))
         }
         #expect((queue.drain(db, crew, quiet())?) == 1 && crew.begun.read() == 0 && (queue.tally(db)?).failed == 1)
         return .ok(())
@@ -133,7 +133,7 @@ func aLongJobKeepsItsPlace() {
         _ = queue.push(db, .slow(ms: 900))?
         withScope { scope in
             scope.spawn { queue.run(db, crew, quiet().workers(3), until: stop) }
-            tasks.sleep(milliseconds: 1100)
+            tasks.sleep(time.Duration.milliseconds(1100))
             stop.cancel()
         }
         #expect(crew.begun.read() == 1 && crew.sum.read() == 1 && (queue.tally(db)?).waiting == 0)
@@ -181,7 +181,7 @@ func stoppingFinishesWhatItCan() {
         let began = jobs().now()
         withScope { scope in
             scope.spawn { jobs().run(db, crew, quiet().workers(2).grace(ms: 1000), until: stop) }
-            while crew.begun.read() < 2 { tasks.sleep(milliseconds: 5) }
+            while crew.begun.read() < 2 { tasks.sleep(time.Duration.milliseconds(5)) }
             stop.cancel()
         }
         #expect(jobs().now() - began < 5000 && crew.sum.read() == 1)

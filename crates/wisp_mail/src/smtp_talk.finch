@@ -4,6 +4,7 @@
 import encoding
 import io
 import tasks
+import time
 
 struct SmtpReply {
     let code: Int
@@ -60,14 +61,14 @@ impl<T: io.ByteTransport> SmtpTalk<T> {
     }
 
     func expect(_ wanted: [Int], during step: String) -> Result<SmtpReply, MailError> {
-        let read = tasks.withTimeout(milliseconds: self.stepMs) { self.readReply() }
+        let read = tasks.withTimeout(time.Duration.milliseconds(self.stepMs)) { self.readReply() }
         let reply = read.mapError { e in stepError(e) }?
         if wanted.contains(reply.code) { return .ok(reply) }
         return .err(.refused(code: reply.code, status: enhancedStatus(reply), during: step))
     }
 
     func write(_ text: String) -> Result<Void, MailError> {
-        tasks.withTimeout(milliseconds: self.stepMs) {
+        tasks.withTimeout(time.Duration.milliseconds(self.stepMs)) {
             self.wire.writeAll(text.utf8.toArray()).mapError { e in connectionError(e) }
         }.mapError { e in stepError(e) }
     }

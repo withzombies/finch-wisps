@@ -3,6 +3,7 @@
 
 import io
 import tasks
+import time
 
 let SENT = 3000
 
@@ -13,7 +14,7 @@ func main() -> Result<Void, IOError> {
     for _ in 0..<SENT { _ = client.send(packet) }
     var got = 0
     while true {
-        let next = tasks.withTimeout(milliseconds: 200) { server.receive() }
+        let next = tasks.withTimeout(time.Duration.milliseconds(200)) { server.receive() }
         if next.isErr { break }
         got += 1
     }

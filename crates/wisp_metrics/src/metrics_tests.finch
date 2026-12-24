@@ -85,7 +85,7 @@ func namesAreCheckedAtTheStart() {
 func aLateNumberIsLeftOut() {
     let page = Page.new([
         gauge("slow", "") {
-            tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.minutes(1))
             return .some(1.0)
         },
         gauge("quick", "") { .some(1.0) },

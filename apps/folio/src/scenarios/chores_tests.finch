@@ -8,6 +8,7 @@ import sql
 import sqlite
 import tasks
 import tempfile
+import time
 import wisp_mail
 import wisp_queue
 
@@ -173,7 +174,7 @@ func editsAreSavedWhileJobsAreWritten() {
             _ = failed.add(failuresOfFour(home.store))
             for _ in 0..<2000 {
                 if rows(home.store) == "" { break }
-                tasks.sleep(milliseconds: 10)
+                tasks.sleep(time.Duration.milliseconds(10))
             }
             stop.cancel()
         }

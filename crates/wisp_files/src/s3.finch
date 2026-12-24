@@ -5,6 +5,7 @@ import hash
 import http
 import io
 import strings
+import time
 import wisp
 
 /// Keeps files in one bucket, which should not be public. Visitors are sent to an address
@@ -76,7 +77,8 @@ impl<T: http.StreamingTransport & http.UploadTransport & Send> FileStore for S3<
         // S3 compares this with what arrives, so a file is never kept half.
         let digest = hash.Sha256.streaming()
         let size = io.withReader(path) { reader in io.pumpBytes(from: reader, to: digest) }.mapError { e in FileError.storage(f"{e}") }?
-        let put = http.Request.put(self.home + "/" + name).withTimeoutMs(longestTransfer)
+        let put = http.Request.put(self.home + "/" + name)
+            .withTimeout(time.Duration.milliseconds(longestTransfer))
         let signed = self.signer()
             .signed(put, payload: digest.finalizeHex(), later: [("content-type", type.contentType)])
             .mapError(unreached)?
@@ -88,7 +90,8 @@ impl<T: http.StreamingTransport & http.UploadTransport & Send> FileStore for S3<
 
     func read(_ name: String, _ each: ([UInt8]) -> Result<Void, FileError>) -> Result<Void, FileError> {
         if typeNamed(name).isNone { return .err(.missing) }
-        let get = http.Request.get(self.home + "/" + name).withTimeoutMs(longestTransfer)
+        let get = http.Request.get(self.home + "/" + name)
+            .withTimeout(time.Duration.milliseconds(longestTransfer))
         let signed = self.signer()
             .signed(get, payload: hash.sha256Hex([]))
             .mapError(unreached)?

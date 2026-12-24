@@ -4,6 +4,7 @@ import http
 import log
 import process
 import tasks
+import time
 import websocket
 import wisp
 import wisp.observe
@@ -39,7 +40,7 @@ func stopsInOrder() {
     let kernel = kernelOf(health.attached(to: wisp.Routes.new())
             .get("/slow") { _ in
                 arrived.cancel()
-                tasks.sleep(milliseconds: 400)
+                tasks.sleep(time.Duration.milliseconds(400))
                 diary.note("the slow request answers")
                 return wisp.text("slow")
             }
@@ -73,7 +74,7 @@ func stopsInOrder() {
     par let slow = ask(port, "/slow")
     par let talk = websocket.connect(f"ws://127.0.0.1:{port}/talk").andThen { line in line.receive() }
     _ = wisp.rest(5000, unless: arrived)
-    tasks.sleep(milliseconds: 50)
+    tasks.sleep(time.Duration.milliseconds(50))
     stop.cancel()
     _ = wisp.rest(5000, unless: leaving)
     #expect(ask(port, "/readyz") == 503 && ask(inside, "/readyz") == 503)
@@ -138,7 +139,7 @@ func cancelsWhatTakesTooLong() {
     })
         .grace(ms: 50)
         .beside("deaf", onFailure: .goOnWithout) { _ in
-            tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.minutes(1))
             return .ok(())
         }
         .beside("spins", onFailure: .goOnWithout) { _ in
@@ -160,7 +161,7 @@ func aPrivateAddressStaysOpenWithoutAnyWork() {
     let stop = tasks.Cancellation()
     let program = bare({ _ in }).also(kernelOf(observe.Health.new().attached(to: wisp.Routes.new())), on: nodes)
     par let ended = program.serve(anyPort(), until: stop)
-    tasks.sleep(milliseconds: 50)
+    tasks.sleep(time.Duration.milliseconds(50))
     #expect(ask(inside, "/readyz") == 200)
     stop.cancel()
     #expect(ended.isOk && ask(inside, "/readyz") == 0)

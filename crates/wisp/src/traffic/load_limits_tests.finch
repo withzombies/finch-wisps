@@ -2,12 +2,13 @@
 
 import http
 import tasks
+import time
 import wisp
 
 @Test
 func excessRequestsAreShedNotQueued() {
     let router = routerWith(ConcurrencyLimit.new(1).retryAfter(seconds: 7)) { req in
-        if req.header("X-Slow").isSome { tasks.sleep(milliseconds: 1000) }
+        if req.header("X-Slow").isSome { tasks.sleep(time.Duration.seconds(1)) }
         return wisp.text("ok")
     }
     let slow = http.Request.get("/x").withHeader("X-Slow", "1")
@@ -24,7 +25,7 @@ func permitsReturnAfterACancelledRequest() {
         .use(Timeout.milliseconds(20))
         .use(ConcurrencyLimit.new(1))
         .get("/slow") { _ in
-            tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.minutes(1))
             return wisp.text("late")
         }
         .get("/fast") { _ in wisp.text("ok") }
@@ -39,7 +40,7 @@ func slowHandlersEndWithTheirCleanup() {
     let layer = Timeout.milliseconds(20)
     let slow = wisp.Next.reaching { _ in
         scoped {
-            tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.minutes(1))
             return wisp.text("late")
         } onExit: { _ = cleaned.count.add(1) }
     }
@@ -51,7 +52,7 @@ func slowHandlersEndWithTheirCleanup() {
 @Test
 func timeoutsPassFastRepliesAndFailuresThrough() {
     let router = routerWith(Timeout.seconds(30)) { req in
-        #expect(tasks.remainingMilliseconds().isSome)
+        #expect(tasks.remainingTime().isSome)
         if req.method() == .post { return .err(wisp.Abort.conflict("taken")) }
         return wisp.text("ok")
     }

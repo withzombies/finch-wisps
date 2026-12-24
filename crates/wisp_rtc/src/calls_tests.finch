@@ -5,6 +5,7 @@ import io
 import ip
 import rtc
 import tasks
+import time
 
 struct Change: Equatable, Debug {
     let line: Int
@@ -86,7 +87,7 @@ impl Page {
     func look(_ ms: Int) -> ([Int], [Int]) {
         _ = self.seen.update { _ in [] }
         _ = self.heard.update { _ in [] }
-        tasks.sleep(milliseconds: ms)
+        tasks.sleep(time.Duration.milliseconds(ms))
         return (self.seen.read().sorted(), self.heard.read().sorted())
     }
 
@@ -182,7 +183,7 @@ func with(_ who: Int, _ list: [Int]) -> [Int] { if list.contains(who) { list } e
 func eventually(_ isTrue: () -> Bool) -> Bool {
     for _ in 0..<500 {
         if isTrue() { return true }
-        tasks.sleep(milliseconds: 10)
+        tasks.sleep(time.Duration.milliseconds(10))
     }
     return false
 }
@@ -261,7 +262,7 @@ func whoeverIsSilencedIsNotHeard() {
         lines[1].silence(true)
         #expect(eventually { pages[0].look(100) == ([lines[1].id], []) })
         _ = pages[1].isLoud.add(1)
-        tasks.sleep(milliseconds: 200)
+        tasks.sleep(time.Duration.milliseconds(200))
         #expect(host.heard().0 == [])
         lines[1].silence(false)
         #expect(eventually { pages[0].look(100).1 == [lines[1].id] && host.heard().0 == [lines[1].id] })

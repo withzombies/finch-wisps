@@ -23,7 +23,7 @@ class Flaky {
 
 impl Mailer for Flaky {
     func send(_ message: Message) -> Result<Void, MailError> {
-        tasks.sleep(milliseconds: self.pauseMs)
+        tasks.sleep(time.Duration.milliseconds(self.pauseMs))
         if self.tries.add(1) <= self.failures { return .err(self.error) }
         return self.inner.send(message)
     }
@@ -46,7 +46,7 @@ func quickQueue(_ mailer: Flaky, _ events: EventList, limit: Int = 10) -> MailQu
 func eventually(_ check: () -> Bool) -> Bool {
     for _ in 0..<500 {
         if check() { return true }
-        tasks.sleep(milliseconds: 5)
+        tasks.sleep(time.Duration.milliseconds(5))
     }
     return false
 }

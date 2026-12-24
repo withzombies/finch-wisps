@@ -2,6 +2,7 @@
 // random histories that also hold edits no honest editor would send.
 
 @Test import tasks
+@Test import time
 
 func plainly(_ log: [Operation]) -> (Text, [Operation]) {
     var doc = Text.empty(site: "server")
@@ -95,6 +96,6 @@ func weavesALongLogQuickly() {
         }
         log = log.appending(Operation(site: "ada", seq: n, change: .insert(id: CharId(counter: n, site: "ada"), after: after, text: "x")))
     }
-    let result = tasks.withTimeout(milliseconds: 20000) { () -> Result<Int, String> in .ok(Text.replay(log, site: "server").0.count()) }
+    let result = tasks.withTimeout(time.Duration.seconds(20)) { () -> Result<Int, String> in .ok(Text.replay(log, site: "server").0.count()) }
     #expect(result.ok() == .some(20000))
 }

@@ -15,6 +15,7 @@
 
 import sql
 import tasks
+import time
 
 pub struct Migration: Equatable, Debug {
     /// Says which ones were made, so never change it later.
@@ -152,7 +153,7 @@ func patiently<T>(_ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlErr
     for _ in 0..<100 {
         let result = body()
         guard case let .err(.connection(why)) = result, why.contains("locked") else { return result }
-        tasks.sleep(milliseconds: 100)
+        tasks.sleep(time.Duration.milliseconds(100))
     }
     return body()
 }

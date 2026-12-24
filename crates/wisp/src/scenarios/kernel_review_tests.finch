@@ -3,6 +3,7 @@
 import http
 import log
 import tasks
+import time
 import trace
 import wisp
 import wisp.observe
@@ -21,7 +22,7 @@ func reviewKernel() -> wisp.Kernel {
         .post("/write") { _ in wisp.noContent() }
         .get("/fail/{id}") { req in
             // Give other requests a turn, so shared state would show.
-            tasks.sleep(milliseconds: 1)
+            tasks.sleep(time.Duration.milliseconds(1))
             return .err(wisp.Abort.conflict("no " + req.segment("id")?))
         }
     let built = wisp.Kernel.new(routes)

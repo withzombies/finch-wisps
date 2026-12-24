@@ -2,6 +2,7 @@
 // connection also has to act when nothing arrives.
 
 import tasks
+import time
 
 let MOST_WAITING = 5000
 /// Pictures are given up long before sound and packets are.
@@ -47,7 +48,7 @@ impl<T: Send> Inbox<T> {
     // taken and then lost with the result that came too late.
     func next(within ms: Int) -> [T] {
         var isWoken = false
-        let waited: Result<Void, tasks.TimeoutError<Never>> = tasks.withTimeout(milliseconds: ms) {
+        let waited: Result<Void, tasks.TimeoutError<Never>> = tasks.withTimeout(time.Duration.milliseconds(ms)) {
             self.wake.acquire()
             isWoken = true
             return .ok(())
@@ -79,6 +80,6 @@ func nothingIsLostWhenTimeRunsOut() {
 func pushMany(_ box: Inbox<Int>, _ count: Int, _ part: Int) {
     for n in 0..<count {
         #expect(box.push(n))
-        if n % 7 == part { tasks.sleep(milliseconds: 1) }
+        if n % 7 == part { tasks.sleep(time.Duration.milliseconds(1)) }
     }
 }

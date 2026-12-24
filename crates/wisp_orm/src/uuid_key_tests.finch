@@ -44,7 +44,7 @@ func newOnesDifferAndGrow() {
         #expect(false)
         return
     }
-    tasks.sleep(milliseconds: 3)
+    tasks.sleep(time.Duration.milliseconds(3))
     #expect(Uuid.fresh().map { next in f"{next}" > f"{first}" } == .ok(true))
 }
 
