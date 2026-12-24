@@ -147,7 +147,7 @@ impl Request {
     /// }
     /// ```
     ///
-    /// The fields `_csrf` and `_method` are passed over.
+    /// The field `_method` is passed over.
     pub func readForm<T>(ignoringUnknownKeys: Bool = false, _ build: (wisp_input.Fields) -> T) -> Result<Result<T, wisp_input.RefusedForm>, Abort> {
         let type = (self.header("Content-Type") ?? "").lowercased()
         if !type.isEmpty && !type.hasPrefix("application/x-www-form-urlencoded") {
@@ -160,7 +160,7 @@ impl Request {
         } else {
             encoding.decodeFormQuery(text).mapError { _ in Abort.badRequest("request body is not a valid form") }?
         }
-        let read = wisp_input.readForm(pairs, ignoring: ["_csrf", "_method"], ignoringUnknownKeys: ignoringUnknownKeys, build)
+        let read = wisp_input.readForm(pairs, ignoring: ["_method"], ignoringUnknownKeys: ignoringUnknownKeys, build)
         // The page has no place to show this, and the visitor did nothing wrong.
         if let refused = read.err(), let unknown = refused.fields.first(where: { error in error.code == "unknown" }) {
             return .err(refused.abort().copy(reason: f"this form sends a field that nobody reads: {unknown.field}"))

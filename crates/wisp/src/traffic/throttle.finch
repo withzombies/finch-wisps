@@ -1,30 +1,6 @@
-// Protections most applications want.
+// Counts how often something happens, for handlers that decide themselves.
 
-import http
-import strings
 import wisp
-
-/// Refuses writes that another website asked the visitor's browser to make.
-/// Requests with no `Origin` header, such as those from scripts, pass.
-pub struct SameOrigin {}
-
-impl SameOrigin {
-    pub static func new() -> SameOrigin { SameOrigin() }
-}
-
-impl wisp.Middleware for SameOrigin {
-    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        if req.method() == .get || req.method() == .head { return next.call(req) }
-        guard let origin = req.header("Origin") else { return next.call(req) }
-        let host = strings.splitOnce(origin, separator: "://").map { parts in parts.1 } ?? ""
-        if host.isEmpty || host.lowercased() != (req.header("Host") ?? "").lowercased() {
-            return .err(wisp.Abort.forbidden("this request came from another site"))
-        }
-        return next.call(req)
-    }
-
-    func name() -> String { "same-origin" }
-}
 
 struct Window {
     let began: Int
@@ -67,23 +43,6 @@ impl Throttle {
         guard let window = self.windows.get(key) else { return }
         self.windows.touch(key, window.copy(used: 0))
     }
-}
-
-@Test
-func otherSitesCannotWrite() {
-    let built = wisp.Routes.new()
-        .use(SameOrigin.new())
-        .post("/x") { _ in wisp.noContent() }
-        .build()
-    guard let router = built.ok() else {
-        #expect(false)
-        return
-    }
-    let post = http.Request.post("/x").withHeader("Host", "folio.test")
-    #expect(router.handle(post).status == 204)
-    #expect(router.handle(post.withHeader("Origin", "https://folio.test")).status == 204)
-    #expect(router.handle(post.withHeader("Origin", "https://evil.test")).status == 403)
-    #expect(router.handle(post.withHeader("Origin", "null")).status == 403)
 }
 
 @Test

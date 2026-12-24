@@ -50,6 +50,7 @@ pub func app(
     let observed = kernel.use(observe.RequestId.new()).use(observe.AccessLog.new())
     return .ok((if let proxies { observed.use(proxies) } else { observed })
             .use(if secure { headers.servedOverHttps() } else { headers })
+            .use(security.SameOrigin.new())
             .use(delivery.Compress.new())
             .use(delivery.ETag.new()))
 }
@@ -85,13 +86,11 @@ pub func routes(_ library: live.Library, store: storage.Store, assets: Assets, s
         }
         .group("/api") { inner in
             let known = inner.use(delivery.CacheControl.noStore())
-                .use(traffic.SameOrigin.new())
                 .use(admission.SignedIn.new(store))
             return web.contentApi(web.api(known, desk), doors)
         }
         .group("/api") { inner in
             let guarded = inner.use(delivery.CacheControl.noStore())
-                .use(traffic.SameOrigin.new())
                 .use(traffic.BodyLimit.kilobytes(16))
             return web.accountApi(guarded.use(admission.SignedIn.new(store)), desk)
         }

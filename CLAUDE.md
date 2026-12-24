@@ -95,14 +95,14 @@ The core is the module `wisp`, in `crates/wisp/src` itself: errors, requests, re
 
 | Module | Holds |
 | --- | --- |
-| `wisp.traffic` | Rate and load limits, `Throttle`, `SameOrigin`, `Idempotency`, `Maintenance` |
-| `wisp.security` | `SecurityHeaders`, content policy, `Csrf`, `Cors`, trusted hosts and proxies, `KeyRing`, signed cookies and addresses |
+| `wisp.traffic` | Rate and load limits, `Throttle`, `Idempotency`, `Maintenance` |
+| `wisp.security` | `SecurityHeaders`, content policy, `SameOrigin`, `Cors`, trusted hosts and proxies, `KeyRing`, signed cookies and addresses |
 | `wisp.delivery` | `StaticFiles`, `CacheControl`, `Compress`, `ETag` |
 | `wisp.observe` | `RequestId`, `AccessLog`, `Metrics`, `Health` |
 | `wisp.auth` | Passwords, tokens, JWT, sessions, policies |
 | `wisp.scenarios` | Only tests, of several parts together |
 
-**The core never imports a part**, since Finch refuses import cycles. The parts import the core, and `auth` also `security` and `traffic`. What a part leaves in a request for the page (`req.csrfToken()`, `req.cspNonce()`) is read by methods in the core's `page_tokens.finch`, because only a type's own module may add methods to it. `Next.reaching` lets a test run one middleware alone.
+**The core never imports a part**, since Finch refuses import cycles. The parts import the core, and `auth` also `security` and `traffic`. What a part leaves in a request for the page (`req.cspNonce()`) is read by methods in the core's `page_tokens.finch`, because only a type's own module may add methods to it. `Next.reaching` lets a test run one middleware alone.
 
 Requests and responses are immutable values; layers pass on modified copies.
 
@@ -113,7 +113,7 @@ Requests and responses are immutable values; layers pass on modified copies.
 - **Trail**: a `Request` is a value, so outer middleware never sees what inner layers added. All copies of one request share a `Trail`. Outer middleware calls `req.facts()` after `next.call(req)` to learn the id, the route pattern and the user.
 - **Observability**: `RequestId`, `AccessLog`, `Metrics` and `ServerTiming` (in the core, with `req.timed`) are middleware. `Health` adds `/livez` and `/readyz`. Label metrics by route pattern, never by path, and pass anything a client chose through `printable` before logging it.
 
-**Order of layers**, outermost first: `RequestId`, `AccessLog`, `TrustedProxies`, `TrustedHosts`, `HttpsRedirect`, `SecurityHeaders`, `Cors`, sign-in (`Authenticate`), `CacheControl`, `Compress`, `ETag`, `StaticFiles`. `Compress` must be outside `ETag`, and `SecurityHeaders` outside both. `MethodOverride` must be global, since it runs before routing.
+**Order of layers**, outermost first: `RequestId`, `AccessLog`, `TrustedProxies`, `TrustedHosts`, `HttpsRedirect`, `SecurityHeaders`, `Cors`, `SameOrigin`, sign-in (`Authenticate`), `CacheControl`, `Compress`, `ETag`, `StaticFiles`. `Compress` must be outside `ETag`, and `SecurityHeaders` outside both. `MethodOverride` must be global, since it runs before routing.
 
 **Do not protect routes by testing `req.path` in global middleware.** The path is still percent-encoded and the router matches decoded segments, so `/%61dmin` slips past. Put the guard in the route's `group`.
 

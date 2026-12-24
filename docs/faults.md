@@ -1,6 +1,6 @@
 # Faults found while comparing and proposing
 
-Found on 24 December 2026 at `90d5b11` with Finch `2704fca6`. None is repaired yet. *Run* means that somebody made it happen, *read* that it was only seen in the code. The RFC in the last column repairs it too, but most can be repaired without.
+Found on 24 December 2026 at `90d5b11` with Finch `2704fca6`. Those that were repaired are taken off this list. *Run* means that somebody made it happen, *read* that it was only seen in the code. The RFC in the last column repairs it too, but most can be repaired without.
 
 | Fault | How it is known | RFC |
 | --- | --- | --- |
@@ -13,10 +13,8 @@ Found on 24 December 2026 at `90d5b11` with Finch `2704fca6`. None is repaired y
 | `wisp_orm`: SQLite's recipe for rebuilding a table deletes rows that point at it, and says `ok` | Run | `wisp_orm` 0005 |
 | `wisp_queue`: an entry of the timetable that changes from `.hourly` to `.daily` under one name never comes again | Run | `wisp_queue` 0001 |
 | **Security** | | |
-| Starter: `APP_HTTPS=false` turns HTTPS on | Run | 0008 |
-| Starter: any 32 letters are accepted as `APP_SECRET`, and HSTS is never sent | Run, and read | 0008, 0015 |
+| Starter: HSTS is never sent | Read | 0008 |
 | `PasswordLogin`: anybody can lock out anybody by guessing. A sign-in that began before a new password outlives it. On MySQL `ádmin` is `admin` | Run | 0009, 0019 |
-| `SameOrigin`: a page on `http://` may post to `https://` of the same host | Run | 0015 |
 | `RateLimit`: a caller who was refused is forgotten when enough new ones come | Run | 0019 |
 | `Policy`: its example tells strangers which things exist | Run | 0017 |
 | `html.RefusedForm`: its debug text shows a typed password | Read | 0006 |

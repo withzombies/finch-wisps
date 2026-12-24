@@ -4,7 +4,7 @@
 // ```finch,ignore
 // let sessions = auth.Sessions.new(auth.MemorySessionStore.new())
 // let routes = wisp.Routes.new()
-//     .use(traffic.SameOrigin.new())
+//     .use(security.SameOrigin.new())
 //     .use(auth.Authenticate.using(auth.SessionAuth.new(sessions) { id in people.find(id) }))
 //     .post("/login") { req in
 //         let form = req.form()?

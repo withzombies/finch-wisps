@@ -1,23 +1,14 @@
-import crypto
 import strings
 
 func app(_ db: sqlite.SqlitePool) -> wisp.Kernel {
     _ = migrator().run(db)
-    return kernel(db, secret: crypto.randomBytes(32).unwrapOr([]), folder: ".", overHttps: false).ok()!
+    return kernel(db, folder: ".", overHttps: false).ok()!
 }
 
 func office() -> sqlite.SqlitePool { sqlite.openPool(":memory:", maxConnections: 1).ok()! }
 
-// Opens the page as a browser would, then sends its form.
 func send(_ app: wisp.Kernel, bird: String, place: String) -> http.Response {
-    let page = app.handle(http.Request.get("/").withHeader("Accept", "text/html"))
-    let cookie = (page.headers.get("Set-Cookie") ?? "").split(separator: ";")[0]
-    let token = page.text()
-        .unwrapOr("")
-        .split(separator: "name=\"_csrf\" value=\"")[1]
-        .split(separator: "\"")[0]
-    let form = [("_csrf", token), ("bird", bird), ("place", place)]
-    return app.handle(http.Request.post("/sightings").withHeader("Cookie", cookie).withForm(form))
+    app.handle(http.Request.post("/sightings").withForm([("bird", bird), ("place", place)]))
 }
 
 @Test
@@ -54,6 +45,6 @@ func aWrongFormComesBack() {
 @Test
 func aFormFromAnotherSiteIsRefused() {
     let app = app(office())
-    let reply = app.handle(http.Request.post("/sightings").withForm([("bird", "a"), ("place", "b")]))
+    let reply = app.handle(http.Request.post("/sightings").withHeader("Sec-Fetch-Site", "cross-site").withForm([("bird", "a"), ("place", "b")]))
     #expect(reply.status == 403)
 }

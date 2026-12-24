@@ -1,0 +1,83 @@
+// Refuses what another website asks a visitor's browser to do here.
+//
+// A browser sends this site's cookies along even if a page elsewhere made it
+// send the request. It also says where the request came from, in a header that
+// no page can change. So a form needs no secret token.
+//
+// ```finch,ignore
+// let kernel = wisp.Kernel.new(routes)?.use(security.SameOrigin.new())
+// ```
+
+import http
+import strings
+import wisp
+
+/// Refuses writes, and opening a WebSocket, unless this site's own page asked.
+///
+/// Browsers since 2023 say so in `Sec-Fetch-Site`. If it is missing, as over
+/// plain HTTP and in Chrome's sockets, `Origin` has to match `Host`. A request
+/// with neither passes: it comes from a program, or from a browser older than
+/// 2020. A subdomain counts as another site.
+///
+/// Use it for the whole kernel, inside `TrustedProxies`. Only that layer knows
+/// that a visitor came over HTTPS, and then a page on plain HTTP is refused too.
+/// GET and HEAD always pass, so they must not change anything.
+pub struct SameOrigin {
+    let trusted: [String] = []
+}
+
+impl SameOrigin {
+    pub static func new() -> SameOrigin { SameOrigin() }
+
+    /// Let pages at these addresses write as well, such as `https://app.example.com`.
+    /// Each one is named, since whoever runs any subdomain could use a star.
+    pub func trusting(_ origins: [String]) -> Result<SameOrigin, SecurityConfigError> {
+        var trusted = self.trusted
+        for text in origins {
+            guard case let .some(.exact(origin)) = parseOriginRule(text) else {
+                return .err(SecurityConfigError(setting: "origins", problem: f"'{text}' is not an origin such as https://app.example.com"))
+            }
+            trusted = trusted.appending(origin)
+        }
+        return .ok(SameOrigin(trusted: trusted))
+    }
+
+    func allows(_ req: wisp.Request) -> Bool {
+        if isSafeMethod(req.method()) && !opensSocket(req) { return true }
+        let origins = req.raw.headers.getAll("Origin")
+        let sites = req.raw.headers.getAll("Sec-Fetch-Site")
+        // Browsers send one of each, so something in between added another.
+        if origins.count > 1 || sites.count > 1 { return false }
+        if let origin = origins.first, self.trusted.contains(origin) { return true }
+        match sites.first ?? "none" {
+            case "same-origin" => { return true }
+            // No page asked. An old WebKit said this for frames of other sites, so `Origin` still counts.
+            case "none" => {}
+            case _ => { return false }
+        }
+        guard let origin = origins.first else { return true }
+        guard let parts = strings.splitOnce(origin.lowercased(), separator: "://") else { return false }
+        let (scheme, host) = parts
+        if scheme == "http" && req.isSecure() { return false }
+        return !host.isEmpty && host == (req.header("Host") ?? "").lowercased()
+    }
+}
+
+impl wisp.Middleware for SameOrigin {
+    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
+        if self.allows(req) {
+            next.call(req)
+        } else {
+            .err(wisp.Abort.forbidden("this request came from another site"))
+        }
+    }
+
+    func name() -> String { "same-origin" }
+}
+
+func isSafeMethod(_ method: http.Method) -> Bool { method == .get || method == .head || method == .options }
+
+func opensSocket(_ req: wisp.Request) -> Bool {
+    req.raw.headers.getAll("Upgrade")
+        .contains(where: { value in value.lowercased().contains("websocket") })
+}

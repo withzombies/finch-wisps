@@ -23,7 +23,7 @@ The following were written on 24 December 2026, after [the comparison with seven
 | [0012 Conversations](0012-conversations.md) | Typed messages over a socket, and one way to end |
 | [0013 Routes and links](0013-routes-and-links.md) | An address is a value that registers a route and makes its links. Files that browsers keep for ever |
 | [0014 Work beside the server](0014-work-beside-the-server.md) | Named work that starts with the server, and one order for stopping |
-| [0015 Keys and forms](0015-keys-and-forms.md) | `Csrf` goes away. One set of keys, and webhooks |
+| [0015 Keys and forms](0015-keys-and-forms.md) | `Csrf` goes away (**done**). One set of keys, and webhooks |
 | [0016 Watching a program](0016-watching-a-program.md) | Numbers of your own, and one id for a request and all that it caused |
 | [0017 Doors](0017-doors.md) | A test that visits every route as several people |
 | [0018 More ways in](0018-more-ways-in.md) | Codes from an app, passkeys, other services. **Not accepted.** It stays as a test of 0009 |

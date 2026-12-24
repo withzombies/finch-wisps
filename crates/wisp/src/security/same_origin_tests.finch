@@ -1,0 +1,78 @@
+import http
+import wisp
+
+struct Asked {
+    let headers: [(String, String)]
+    let method: http.Method = .post
+    let layer: SameOrigin? = nil
+    let https: Bool = false
+}
+
+// The status that a request to `site.test` gets.
+func answer(_ asked: Asked) -> Int {
+    let routes = wisp.Routes.new()
+        .post("/x") { _ in wisp.noContent() }.delete("/x") { _ in wisp.noContent() }.get("/x") { _ in wisp.noContent() }
+    let kernel = wisp.Kernel.new(routes).ok()!
+        .use("scheme") { req, next in next.call(if asked.https { req.withClient(nil, "https") } else { req }) }
+        .use(asked.layer ?? SameOrigin.new())
+    var req = http.Request.new(asked.method, "/x").withHeader("Host", "site.test")
+    for each in asked.headers { req = req.copy(headers: req.headers.append(each.0, each.1)) }
+    return kernel.handle(req).status
+}
+
+// What Chromium 153, Firefox 155 and WebKit 26.6 sent, from a page at site.test,
+// to a server that knows its visitors use HTTPS.
+@Test(arguments: [
+    ("same-origin", "https://site.test", 204),
+    ("same-origin", "null", 204),
+    ("same-site", "https://blog.site.test", 403),
+    ("cross-site", "https://other.test", 403),
+    ("cross-site", "http://site.test", 403),
+    ("cross-site", "null", 403),
+    ("", "https://site.test", 204),
+    ("", "https://blog.site.test", 403),
+    ("", "http://site.test", 403),
+    ("", "null", 403),
+    ("", "", 204),
+    ("none", "", 204),
+    ("none", "null", 403),
+    ("none", "https://other.test", 403),
+    ("sideways", "https://site.test", 403),
+])
+func onlyOwnPagesWrite(_ site: String, _ origin: String, _ expected: Int) {
+    var headers: [(String, String)] = []
+    if !site.isEmpty { headers = headers.appending(("Sec-Fetch-Site", site)) }
+    if !origin.isEmpty { headers = headers.appending(("Origin", origin)) }
+    #expect(answer(Asked(headers: headers, https: true)) == expected)
+    #expect(answer(Asked(headers: headers, method: .delete, https: true)) == expected)
+    // Opening a socket is a GET, and is guarded as well.
+    let opening = headers.appending(("Upgrade", "websocket"))
+    #expect(answer(Asked(headers: opening, method: .get, https: true)) == expected)
+    // Reading is free. What a page elsewhere may see of it is decided by `Cors`.
+    #expect(answer(Asked(headers: headers, method: .get, https: true)) == 204)
+}
+
+@Test
+func plainHttpIsJudgedByTheHostAlone() {
+    #expect(answer(Asked(headers: [("Origin", "http://site.test")])) == 204)
+    #expect(answer(Asked(headers: [("Origin", "HTTP://SITE.test")])) == 204)
+    #expect(answer(Asked(headers: [("Origin", "http://site.test:81")])) == 403)
+    #expect(answer(Asked(headers: [("Origin", "site.test")])) == 403)
+    #expect(answer(Asked(headers: [("Origin", "http://")])) == 403)
+}
+
+@Test
+func twoAnswersAreNone() {
+    #expect(answer(Asked(headers: [("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Site", "cross-site")])) == 403)
+    #expect(answer(Asked(headers: [("Origin", "http://site.test"), ("Origin", "http://other.test")])) == 403)
+}
+
+@Test
+func namedSitesMayWrite() {
+    let layer = SameOrigin.new().trusting(["https://Login.test"]).ok()!
+    let from = { (origin: String) in answer(Asked(headers: [("Sec-Fetch-Site", "cross-site"), ("Origin", origin)], layer: .some(layer))) }
+    #expect(from("https://login.test") == 204 && from("http://login.test") == 403 && from("https://a.login.test") == 403)
+}
+
+@Test(arguments: ["login.test", "https://*.test", "https://a.test/", "*", "null", ""])
+func refusesWhatIsNoOrigin(_ text: String) { #expect(SameOrigin.new().trusting([text]).isErr) }

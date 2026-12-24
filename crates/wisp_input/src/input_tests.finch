@@ -33,7 +33,7 @@ func sent(_ query: String) -> [(String, String)] {
 }
 
 func form<T>(_ query: String, _ build: (Fields) -> T) -> Result<T, Refused> {
-    readForm(sent(query), ignoring: ["_csrf"], build).mapError { refused in Refused.fields(refused.fields) }
+    readForm(sent(query), ignoring: ["_method"], build).mapError { refused in Refused.fields(refused.fields) }
 }
 
 @Test
@@ -41,7 +41,7 @@ func whatIsRightIsReadAndTidied() {
     let wren = Entry(bird: "Wren", count: 3, place: nil, isRare: true)
     #expect(readJson(#"{"bird": " Wren ", "count": 3, "isRare": true}"#, entry) == .ok(wren))
     #expect(readJson(#"{"bird": "Wren", "count": 3, "isRare": true, "place": null}"#, entry) == .ok(wren))
-    #expect(form("bird= Wren &count= 3 &isRare=on&place= &_csrf=x", entry) == .ok(wren))
+    #expect(form("bird= Wren &count= 3 &isRare=on&place= &_method=x", entry) == .ok(wren))
     #expect(form("bird=Wren&count=3&place=Bath", entry) == .ok(wren.copy(place: .some("Bath"), isRare: false)))
 }
 
@@ -68,7 +68,7 @@ func everyProblemInAFormIsReported(_ query: String, _ expected: String) {
 
 @Test
 func aFormComesBackWithWhatWasEntered() {
-    let refused = readForm(sent("_csrf=t&bird=Wrens!&count=0"), ignoring: ["_csrf"], entry).err()
+    let refused = readForm(sent("_method=t&bird=Wrens!&count=0"), ignoring: ["_method"], entry).err()
     #expect(refused?.values == .some(["bird": "Wrens!", "count": "0"]))
     #expect(refused?.errors() == .some(["bird": "must have at most 5 characters", "count": "must be from 1 to 10"]))
 }

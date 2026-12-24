@@ -1,6 +1,6 @@
 // Lets chosen other websites read this site's replies from a visitor's browser.
 // CORS only loosens the browser's own rule: it does not keep requests out.
-// `SameOrigin` and `Csrf` do that.
+// `SameOrigin` does that.
 //
 // ```finch,ignore
 // let policy = security.CorsPolicy.origins(["https://app.example.com", "https://*.partner.example"])

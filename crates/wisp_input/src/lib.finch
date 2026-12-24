@@ -83,7 +83,7 @@ pub func readJson<T>(_ body: String, ignoringUnknownKeys: Bool = false, _ build:
 /// box that is not ticked is false. A field `city` of the object `address` is
 /// called `address.city`.
 ///
-/// `ignoring` has the names that somebody else reads, such as `_csrf`.
+/// `ignoring` has the names that somebody else reads, such as `_method`.
 pub func readForm<T>(
     _ pairs: [(String, String)], ignoring: [String] = [], ignoringUnknownKeys: Bool = false, _ build: (Fields) -> T
 ) -> Result<T, RefusedForm> {

@@ -1,19 +1,5 @@
 // What security layers leave in a request for the page that answers it.
 
-/// The `req.local` key that holds the token for this visitor.
-pub let csrfTokenKey = "wisp.csrf-token"
-
-impl Request {
-    /// The token to send back in `X-CSRF-Token`. Empty when `Csrf` is not
-    /// installed, or for a visitor without cookies who did not ask for HTML.
-    pub func csrfToken() -> String { self.local(csrfTokenKey) ?? "" }
-
-    /// A hidden input that carries the token, to put inside a form.
-    pub func csrfField() -> String {
-        "<input type=\"hidden\" name=\"_csrf\" value=\"" + escapeHtml(self.csrfToken()) + "\">"
-    }
-}
-
 /// The `req.local` key that holds the nonce of a `ContentSecurityPolicy`.
 pub let cspNonceKey = "wisp.csp-nonce"
 

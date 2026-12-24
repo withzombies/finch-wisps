@@ -3,7 +3,6 @@
 // ```finch,ignore
 // let form = html.Form.new(values: refused.values, errors: refused.errors())     // of `req.readForm`
 // form.post("/people", [
-//     html.hidden("_csrf", req.csrfToken()),
 //     form.field("email", label: "Email", kind: "email"),
 //     html.button("Save")
 // ])

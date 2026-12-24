@@ -34,10 +34,10 @@ pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overH
                 .get("/m/{code}") { _ in wisp.html(page) }
         }
         .group("/api") { api in
-            web.attach(accounts, rooms, to: api.use(delivery.CacheControl.noStore()).use(traffic.SameOrigin.new()).use(traffic.BodyLimit.kilobytes(16)))
+            web.attach(accounts, rooms, to: api.use(delivery.CacheControl.noStore()).use(traffic.BodyLimit.kilobytes(16)))
         }
         .group("/m/{code}") { inner in
-            inner.use(traffic.SameOrigin.new()).use(accounts.recognise()).use(auth.RequireUser.new()).socket("/socket") { req in
+            inner.use(accounts.recognise()).use(auth.RequireUser.new()).socket("/socket") { req in
                 let who = (req.user()?).id
                 let room = rooms.find(req)?
                 let visitor = live.Visitor.new(who, isStillThere: { () in accounts.isSignedIn(req, who) })
@@ -54,6 +54,7 @@ pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overH
     let outside = if let proxies = proxies { logged.use(proxies) } else { logged }
     return .ok(outside
             .use(if overHttps { headers.servedOverHttps() } else { headers })
+            .use(security.SameOrigin.new())
             .use(delivery.Compress.new())
             .use(delivery.ETag.new())
             .use(files))

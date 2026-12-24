@@ -40,7 +40,6 @@ It does not check CSS in a `style` attribute.
 ```finch,ignore
 let form = html.Form.new(values: entered, errors: ["email": "is not an address"])
 form.post("/people", [
-    html.hidden("_csrf", req.csrfToken()),
     form.field("email", label: "Email", kind: "email"),
     html.button("Save")
 ])
