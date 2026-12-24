@@ -1,0 +1,376 @@
+// The four things that links are mostly for, as a program would write them. Copy what you
+// need. The jobs would be pushed to `wisp_queue`, and send the letters through `wisp_mail`.
+
+import crypto
+import http
+import mem
+import sql
+import sqlite
+import wisp
+import wisp.auth
+import wisp_input
+import wisp_orm
+import wisp_tickets
+
+// MARK: Accounts
+
+struct Account: Encode, Decode, Equatable, Debug {
+    let id: wisp_orm.Uuid = .unset
+    let address: String
+    let isConfirmed: Bool = false
+}
+
+impl wisp_orm.Model for Account {
+    static func table() -> String { "accounts" }
+    static func key() -> wisp_orm.Key<Account, wisp_orm.Uuid> { wisp_orm.Key.generated(Account.id()) }
+}
+
+impl Account {
+    static func id() -> wisp_orm.Column<Account, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
+    static func address() -> wisp_orm.Column<Account, String> { wisp_orm.Column.named("address") }
+    static func isConfirmed() -> wisp_orm.Column<Account, Bool> { wisp_orm.Column.named("is_confirmed") }
+    static func password() -> wisp_orm.SecretColumn<Account, String> { wisp_orm.SecretColumn.named("password") }
+}
+
+struct Stored: Decode {
+    let id: wisp_orm.Uuid
+    let address: String
+    let password: mem.Secret<String>
+}
+
+impl Stored {
+    func login() -> auth.StoredLogin {
+        let principal = wisp.Principal(id: f"{self.id}", name: self.address)
+        let password = self.password.expose()
+        return if password.isEmpty {
+            auth.StoredLogin.withoutPassword(principal)
+        } else {
+            auth.StoredLogin.new(principal, name: self.address, password: password)
+        }
+    }
+}
+
+func stored<DB: sql.SqlExecutor>(_ db: DB, _ filter: wisp_orm.Filter<Account>) -> Result<Stored?, sql.SqlError> {
+    Account.query()
+        .filter(filter)
+        .only<Stored>()
+        .revealing(Account.password())
+        .limit(1)
+        .fetch(db).map { rows in rows.first }
+}
+
+struct Invitation: Encode, Decode, Equatable, Debug {
+    let id: wisp_orm.Uuid = .unset
+    let club: String
+    let member: wisp_orm.Uuid? = nil
+}
+
+impl wisp_orm.Model for Invitation {
+    static func table() -> String { "invitations" }
+    static func key() -> wisp_orm.Key<Invitation, wisp_orm.Uuid> { wisp_orm.Key.generated(Invitation.id()) }
+}
+
+impl Invitation {
+    static func id() -> wisp_orm.Column<Invitation, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
+    static func member() -> wisp_orm.OptionalColumn<Invitation, wisp_orm.Uuid> { wisp_orm.OptionalColumn.named("member") }
+}
+
+// MARK: What the links are for
+
+struct Reset: Encode, Decode, Equatable, Debug { let account: wisp_orm.Uuid }
+
+impl wisp_tickets.Ticket for Reset {
+    static func purpose() -> String { "reset" }
+    static func lastsSeconds() -> Int { 3_600 }
+    func owner() -> String { self.account.description() }
+    // A new password or a new address ends every link that is out.
+    func seal<DB: sql.SqlExecutor>(_ db: DB) -> Result<String?, sql.SqlError> {
+        .ok((stored(db, Account.id().equals(self.account))?).map { a in a.login().seal() + " " + a.address })
+    }
+}
+
+// Confirms an address, also the first one. What is confirmed is what the letter went to.
+struct NewAddress: Encode, Decode, Equatable, Debug {
+    let account: wisp_orm.Uuid
+    let address: String
+}
+
+impl wisp_tickets.Ticket for NewAddress {
+    static func purpose() -> String { "address" }
+    static func lastsSeconds() -> Int { 86_400 }
+    func owner() -> String { self.account.description() }
+    func seal<DB: sql.SqlExecutor>(_ db: DB) -> Result<String?, sql.SqlError> {
+        .ok((stored(db, Account.id().equals(self.account))?).map { a in a.login().seal() })
+    }
+}
+
+struct Entrance: Encode, Decode, Equatable, Debug { let account: wisp_orm.Uuid }
+
+impl wisp_tickets.Ticket for Entrance {
+    static func purpose() -> String { "entrance" }
+    static func lastsSeconds() -> Int { 900 }
+    func owner() -> String { self.account.description() }
+    func seal<DB: sql.SqlExecutor>(_ db: DB) -> Result<String?, sql.SqlError> {
+        .ok((stored(db, Account.id().equals(self.account))?).map { a in a.address })
+    }
+}
+
+// The invitation is a row of its own, which its host sees and can delete.
+struct Welcome: Encode, Decode, Equatable, Debug { let invitation: wisp_orm.Uuid }
+
+impl wisp_tickets.Ticket for Welcome {
+    static func purpose() -> String { "welcome" }
+    static func lastsSeconds() -> Int { 1_209_600 }
+    func owner() -> String { self.invitation.description() }
+    func seal<DB: sql.SqlExecutor>(_ db: DB) -> Result<String?, sql.SqlError> {
+        .ok((Invitation.find(db, self.invitation)?).map { _ in "" })
+    }
+}
+
+// MARK: Jobs
+
+struct Letter: Equatable, Debug {
+    let to: String
+    let token: String
+}
+
+struct Post { let db: sqlite.SqlitePool }
+
+impl Post {
+    // To the address as it is stored, not as it was typed. Nobody gets a letter if there is no
+    // account, and the page has said the same long ago.
+    func reset(typed: String) -> Result<Letter?, sql.SqlError> {
+        guard let account = stored(self.db, Account.address().equals(typed))? else { return .ok(nil) }
+        let token = wisp_tickets.Tickets<Reset>.new().issue(self.db, Reset(account: account.id))?
+        return .ok(token.map { t in Letter(to: account.address, token: t.expose()) })
+    }
+
+    func entrance(typed: String) -> Result<Letter?, sql.SqlError> {
+        guard let account = stored(self.db, Account.address().equals(typed))? else { return .ok(nil) }
+        let token = wisp_tickets.Tickets<Entrance>.new()
+            .issue(self.db, Entrance(account: account.id))?
+        return .ok(token.map { t in Letter(to: account.address, token: t.expose()) })
+    }
+
+    func confirmation(_ account: wisp_orm.Uuid, _ address: String) -> Result<Letter?, sql.SqlError> {
+        let token = wisp_tickets.Tickets<NewAddress>.new()
+            .issue(self.db, NewAddress(account: account, address: address))?
+        return .ok(token.map { t in Letter(to: address, token: t.expose()) })
+    }
+
+    func welcome(_ invitation: wisp_orm.Uuid, _ address: String) -> Result<Letter?, sql.SqlError> {
+        let token = wisp_tickets.Tickets<Welcome>.new()
+            .issue(self.db, Welcome(invitation: invitation))?
+        return .ok(token.map { t in Letter(to: address, token: t.expose()) })
+    }
+}
+
+// MARK: Handlers
+
+struct Site {
+    let db: sqlite.SqlitePool
+    let passwords: auth.PasswordLogin
+    let sessions: auth.Sessions
+}
+
+func tokenIn(_ f: wisp_input.Fields) -> String { f.text("token") }
+
+impl Site {
+    static func open(_ db: sqlite.SqlitePool) -> Site {
+        Site(
+            db: db,
+            passwords: auth.PasswordLogin.new(cost: crypto.Argon2Params.fastForTesting()) { name in
+                (stored(db, Account.address().equals(name)).orAbort()).map { found in found.map { a in a.login() } }
+            }.ok()!,
+            sessions: auth.Sessions.new(auth.MemorySessionStore.new()) { id in
+                guard let id = wisp_orm.Uuid.parse(id) else { return .ok(nil) }
+                return (stored(db, Account.id().equals(id)).orAbort()).map { found in found.map { a in a.login() } }
+            }
+        )
+    }
+
+    func reset(_ req: wisp.Request) -> wisp.Reply {
+        let resets = wisp_tickets.Tickets<Reset>.new()
+        let (token, password) = req.read { f in (tokenIn(f), f.text("password", auth.newPassword())) }?
+        // Hashing is slow, so not for made-up links, and not while the transaction holds a lock.
+        _ = resets.look(self.db, token)?
+        let hashed = self.passwords.hash(password)?
+        // The seal of every session changes with it, so all of them end.
+        resets.spend(self.db, token) { tx, reset in
+            Account.query()
+                .keyed(reset.account)
+                .update(tx, [Account.password().to(mem.Secret(hashed)), Account.isConfirmed().to(true)])
+                .orAbort()
+        }?
+        return wisp.noContent()
+    }
+
+    func confirm(_ req: wisp.Request) -> wisp.Reply {
+        let token = req.read(tokenIn)?
+        // If somebody else took the address meanwhile, the unique index refuses: a 409, and
+        // the link still works.
+        wisp_tickets.Tickets<NewAddress>.new().spend(self.db, token) { tx, new in
+            Account.query()
+                .keyed(new.account)
+                .update(tx, [Account.address().to(new.address), Account.isConfirmed().to(true)])
+                .orAbort()
+        }?
+        return wisp.noContent()
+    }
+
+    func enter(_ req: wisp.Request) -> wisp.Reply {
+        let token = req.read(tokenIn)?
+        let login: auth.StoredLogin = wisp_tickets.Tickets<Entrance>.new().spend(self.db, token) { (tx, entrance) -> Result<auth.StoredLogin, wisp.Abort> in
+            let account = (Account.find(tx, entrance.account).orAbort()?).orNotFound("account")?
+            // Before the address was confirmed, a stranger may have made the account and chosen
+            // the password. Taking it away ends their sessions as well.
+            if !account.isConfirmed {
+                _ = Account.query()
+                    .keyed(account.id)
+                    .update(tx, [Account.password().to(mem.Secret("")), Account.isConfirmed().to(true)])
+                    .orAbort()?
+            }
+            return (stored(tx, Account.id().equals(account.id)).orAbort()?).orNotFound("account").map { found in found.login() }
+        }?
+        return self.sessions.signIn(req, login, on: wisp.noContent())
+    }
+
+    func join(_ req: wisp.Request) -> wisp.Reply {
+        let me = req.user()?
+        let token = req.read(tokenIn)?
+        wisp_tickets.Tickets<Welcome>.new().spend(self.db, token) { tx, welcome in
+            Invitation.query()
+                .keyed(welcome.invitation)
+                .update(tx, [Invitation.member().to(wisp_orm.Uuid.parse(me.id))])
+                .orAbort()
+        }?
+        return wisp.noContent()
+    }
+
+    func routes() -> wisp.Routes {
+        wisp.Routes.new()
+            .use(auth.Authenticate.using(self.sessions))
+            .post("/reset", self.reset)
+            .post("/confirm", self.confirm)
+            .post("/enter", self.enter)
+            .post("/join", self.join)
+    }
+
+    func ask(_ path: String, _ body: String, cookie: String = "") -> http.Response {
+        self.routes().build().ok()!.handle(http.Request.post(path).withHeader("Content-Type", "application/json")
+                .withHeader("Cookie", cookie).withBytes(body.utf8.toArray()))
+    }
+}
+
+func cookieOf(_ reply: http.Response) -> String { (reply.headers.get("Set-Cookie") ?? "").split(separator: ";").first ?? "" }
+
+func tables() -> wisp_orm.Migration {
+    let accounts = wisp_orm.Table.new("accounts").id(.uuid)
+        .column("address", .string(254)).column("is_confirmed", .boolean)
+        .column(wisp_orm.NewColumn.of("password", .string(200)).defaults(to: ""))
+        .unique(["address"])
+    let invitations = wisp_orm.Table.new("invitations").id(.uuid)
+        .column("club", .text).column(wisp_orm.NewColumn.of("member", .uuid).optional())
+    return wisp_orm.Migration.new("accounts", [.create(accounts), .create(invitations)])
+}
+
+func fresh() -> sqlite.SqlitePool {
+    let db = sqlite.openPool(":memory:", maxConnections: 1).ok()!
+    #expect(wisp_orm.Migrator.new(wisp_tickets.migrations().appending(tables())).run(db).isOk)
+    return db
+}
+
+func account(_ site: Site, _ address: String, confirmed: Bool) -> Account {
+    let account = Account(address: address, isConfirmed: confirmed)
+        .insert(site.db)
+        .ok()!
+    let hashed = site.passwords.hash("the first password").ok()!
+    #expect(Account.query().keyed(account.id).update(site.db, [Account.password().to(mem.Secret(hashed))]).isOk)
+    return account
+}
+
+// MARK: Tests
+
+@Test
+func aForgottenPassword() {
+    let db = fresh()
+    let site = Site.open(db)
+    let post = Post(db: db)
+    let ada = account(site, "ada@example.org", confirmed: true)
+    #expect(post.reset(typed: "nobody@example.org") == .ok(nil))
+    let letter = post.reset(typed: "ada@example.org").ok()!!
+    let second = post.reset(typed: "ada@example.org").ok()!!
+    let before = stored(db, Account.id().equals(ada.id)).ok()!!.login()
+    let signedIn = site.sessions.signIn(wisp.Request.from(http.Request.get("/")), before, on: wisp.noContent())
+    let old = (signedIn.ok()?.headers?.get("Set-Cookie") ?? "").split(separator: ";").first ?? ""
+
+    // A mistake in the form does not cost the link.
+    #expect(site.ask("/reset", f"{{\"token\":\"{letter.token}\",\"password\":\"short\"}}").status == 422)
+    #expect(site.ask("/reset", f"{{\"token\":\"{letter.token}\",\"password\":\"a completely new one\"}}").status == 204)
+    for token in [letter.token, second.token, "made-up"] {
+        #expect(site.ask("/reset", f"{{\"token\":\"{token}\",\"password\":\"yet another new one\"}}").status == 410)
+    }
+    // Whoever was signed in with the old one is not any more.
+    let visit = wisp.Request.from(http.Request.get("/").withHeader("Cookie", old))
+    #expect(site.sessions.account(visit).map { a in a.isNone } == .ok(true))
+    #expect((site.passwords.check(visit, name: ada.address, password: "a completely new one").ok()!).isSome)
+}
+
+@Test
+func anotherAddress() {
+    let db = fresh()
+    let site = Site.open(db)
+    let post = Post(db: db)
+    let ada = account(site, "ada@example.org", confirmed: true)
+    let taken = post.confirmation(ada.id, "bob@example.org").ok()!!
+    let bob = account(site, "bob@example.org", confirmed: true)
+    let reset = post.reset(typed: "ada@example.org").ok()!!
+    // Somebody else has it by now. Nothing changes, and the link works once it is free.
+    let body = f"{{\"token\":\"{taken.token}\"}}"
+    #expect(site.ask("/confirm", body).status == 409)
+    #expect(Account.query().keyed(bob.id).delete(db) == .ok(1))
+    #expect(site.ask("/confirm", body).status == 204 && site.ask("/confirm", body).status == 410)
+    #expect(Account.find(db, ada.id).ok()!!.address == "bob@example.org")
+    // A link to the old address sets no password any more.
+    #expect(site.ask("/reset", f"{{\"token\":\"{reset.token}\",\"password\":\"a completely new one\"}}").status == 410)
+}
+
+@Test
+func signingInByMail() {
+    let db = fresh()
+    let site = Site.open(db)
+    // Made by a stranger, who chose the password and waits.
+    let ada = account(site, "ada@example.org", confirmed: false)
+    let stranger = site.sessions.signIn(wisp.Request.from(http.Request.get("/")), stored(db, Account.id().equals(ada.id)).ok()!!.login(), on: wisp.noContent())
+    let theirs = (stranger.ok()?.headers?.get("Set-Cookie") ?? "").split(separator: ";").first ?? ""
+    let letter = Post(db: db).entrance(typed: "ada@example.org").ok()!!
+    let reply = site.ask("/enter", f"{{\"token\":\"{letter.token}\"}}")
+    let signedIn = { (cookie: String) in site.sessions.account(wisp.Request.from(http.Request.get("/").withHeader("Cookie", cookie))).ok()!.isSome }
+    #expect(reply.status == 204 && signedIn(cookieOf(reply)) && !signedIn(theirs))
+    #expect((site.passwords.check(wisp.Request.from(http.Request.get("/")), name: ada.address, password: "the first password").ok()!).isNone)
+    #expect(site.ask("/enter", f"{{\"token\":\"{letter.token}\"}}").status == 410)
+    // A confirmed account keeps its password.
+    let bob = account(site, "bob@example.org", confirmed: true)
+    let another = Post(db: db).entrance(typed: "bob@example.org").ok()!!
+    #expect(site.ask("/enter", f"{{\"token\":\"{another.token}\"}}").status == 204)
+    #expect((site.passwords.check(wisp.Request.from(http.Request.get("/")), name: bob.address, password: "the first password").ok()!).isSome)
+}
+
+@Test
+func anInvitation() {
+    let db = fresh()
+    let site = Site.open(db)
+    let post = Post(db: db)
+    let ada = account(site, "ada@example.org", confirmed: true)
+    let cookie = cookieOf(site.ask("/enter", f"{{\"token\":\"{post.entrance(typed: ada.address).ok()!!.token}\"}}"))
+    let kept = Invitation(club: "Owls").insert(db).ok()!
+    let withdrawn = Invitation(club: "Wrens").insert(db).ok()!
+    let good = post.welcome(kept.id, "ada@example.org").ok()!!
+    let bad = post.welcome(withdrawn.id, "ada@example.org").ok()!!
+    #expect(Invitation.query().keyed(withdrawn.id).delete(db) == .ok(1))
+    // Who is not signed in yet does not lose the link.
+    #expect(site.ask("/join", f"{{\"token\":\"{good.token}\"}}").status == 401)
+    #expect(site.ask("/join", f"{{\"token\":\"{good.token}\"}}", cookie: cookie).status == 204)
+    #expect(site.ask("/join", f"{{\"token\":\"{bad.token}\"}}", cookie: cookie).status == 410)
+    #expect(Invitation.find(db, kept.id).ok()!!.member == .some(ada.id))
+}

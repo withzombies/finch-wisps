@@ -1,0 +1,164 @@
+// What a link has to do on every database. How to start PostgreSQL and MySQL is written in
+// crates/wisp_orm/tests/databases.finch.
+
+import datetime
+import fs
+import mem
+import mysql
+import postgres
+import process
+import sql
+import sqlite
+import strings
+import tempfile
+import wisp
+import wisp_orm
+import wisp_tickets
+
+struct Reset: Encode, Decode, Equatable, Debug { let account: Int }
+
+func password<DB: sql.SqlExecutor>(_ db: DB, _ id: Int) -> Result<String?, sql.SqlError> {
+    sql.queryOptional(db, f"SELECT password FROM link_accounts WHERE id = {id}", params: []) { row in row.text("password") }
+}
+
+impl wisp_tickets.Ticket for Reset {
+    static func purpose() -> String { "reset" }
+    static func lastsSeconds() -> Int { 3600 }
+    func owner() -> String { f"{self.account}" }
+    func seal<DB: sql.SqlExecutor>(_ db: DB) -> Result<String?, sql.SqlError> { password(db, self.account) }
+}
+
+struct Invite: Encode, Decode, Equatable, Debug { let document: String; let role: String }
+
+impl wisp_tickets.Ticket for Invite {
+    static func purpose() -> String { "invite" }
+    static func lastsSeconds() -> Int { 1_209_600 }
+    func owner() -> String { self.document }
+    func seal<DB: sql.SqlExecutor>(_ db: DB) -> Result<String?, sql.SqlError> { .ok(.some("")) }
+}
+
+func at(secondsFromNow: Int) -> datetime.FixedClock {
+    datetime.FixedClock.utc(datetime.Instant.fromEpochSeconds(wisp.epochSeconds(wisp.systemClock()) + secondsFromNow))
+}
+
+func set<DB: sql.SqlExecutor>(_ db: DB, _ id: Int, _ to: String) -> Result<Void, sql.SqlError> {
+    sql.exec(db, f"UPDATE link_accounts SET password = '{to}' WHERE id = {id}").map { _ in () }
+}
+
+func gone<T>(_ r: Result<T, wisp.Abort>) -> Bool { r.err()?.status == .some(410) }
+
+func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for table in ["wisp_tickets", "link_accounts", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
+    _ = wisp_orm.Migrator.new(wisp_tickets.migrations()).run(db)?
+    _ = sql.exec(db, "CREATE TABLE link_accounts (id INTEGER PRIMARY KEY, password VARCHAR(100) NOT NULL, spent INTEGER NOT NULL)")?
+    _ = sql.exec(db, "INSERT INTO link_accounts VALUES (1, 'old', 0)")?
+    let resets = wisp_tickets.Tickets<Reset>.new()
+    let invites = wisp_tickets.Tickets<Invite>.new()
+    let none: mem.Secret<String>? = resets.issue(db, Reset(account: 99))?
+    #expect(none.isNone)
+    let fresh = { () -> Result<String, sql.SqlError> in resets.issue(db, Reset(account: 1)).map { t in t.map { s in s.expose() } ?? "" } }
+
+    // A purpose does not open another, and looking does not use up.
+    let a = fresh()?
+    #expect(gone(invites.look(db, a)) && gone(resets.look(db, "nonsense")))
+    #expect(resets.look(db, a) == .ok(Reset(account: 1)) && resets.look(db, a).isOk)
+    #expect(gone(resets.withClock(at(secondsFromNow: 3_601)).look(db, a)))
+    // Several work, and a failed change leaves the link alone.
+    let b = fresh()?
+    let failed: Result<Void, wisp.Abort> = resets.spend(db, a) { tx, r in
+        set(tx, r.account, "half").orAbort()?
+        return .err(wisp.Abort.conflict("no"))
+    }
+    #expect(failed.err()?.status == .some(409) && (password(db, 1)?) == .some("old"))
+    // Using one ends the others.
+    #expect(resets.spend(db, a) { tx, r in set(tx, r.account, "old").orAbort() }.isOk)
+    #expect(gone(resets.look(db, a)) && gone(resets.look(db, b)))
+    // The seal.
+    let c = fresh()?
+    set(db, 1, "new")?
+    #expect(gone(resets.look(db, c)) && gone(resets.spend(db, c) { tx, r in set(tx, r.account, "bad").orAbort() }))
+    #expect((password(db, 1)?) == .some("new"))
+    #expect((resets.withdraw(db, owner: "1")?) == 1)
+    // Only what is too old is swept away.
+    _ = resets.withClock(at(secondsFromNow: -3_601)).issue(db, Reset(account: 1))?
+    let d = fresh()?
+    #expect((wisp_tickets.sweep(db)?) == 1 && resets.look(db, d).isOk && (resets.withdraw(db, owner: "1")?) == 1)
+    return .ok(())
+}
+
+func spending<DB: sql.SqlExecutor>(_ db: DB, _ token: String) -> Result<Void, wisp.Abort> {
+    wisp_tickets.Tickets<Reset>.new().spend(db, token) { tx, _ in
+        sql.exec(tx, "UPDATE link_accounts SET spent = spent + 1 WHERE id = 1").map { _ in () }.orAbort()
+    }
+}
+
+// Two callers with one link, and two with a link each of the same owner. The seal stays the
+// same, so only the deleting decides.
+func race<DB: sql.SqlExecutor & Send>(_ db: DB, same: Bool) -> Result<Void, sql.SqlError> {
+    let resets = wisp_tickets.Tickets<Reset>.new()
+    let make = { () -> Result<String, sql.SqlError> in resets.issue(db, Reset(account: 1)).map { t in t.map { s in s.expose() } ?? "" } }
+    for _ in 0..<50 {
+        let one = make()?
+        let two = if same { one } else { make()? }
+        par let first = spending(db, one)
+        par let second = spending(db, two)
+        #expect((first.isOk && gone(second)) || (gone(first) && second.isOk))
+    }
+    return .ok(())
+}
+
+// A new password that was chosen in the account, against a link that sets one.
+func raceWithAChange<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let resets = wisp_tickets.Tickets<Reset>.new()
+    for n in 0..<50 {
+        let token = (resets.issue(db, Reset(account: 1))?).map { s in s.expose() } ?? ""
+        par let link = resets.spend(db, token) { tx, _ in set(tx, 1, f"link {n}").orAbort() }
+        par let change = sql.withTransaction(db, mapError: { e in e }) { tx in
+            _ = resets.withdraw(tx, owner: "1")?
+            return set(tx, 1, f"change {n}")
+        }
+        // Either the link came first and was replaced, or it was too late.
+        #expect((link.isOk || gone(link)) && change.isOk)
+        #expect((password(db, 1)?) == .some(f"change {n}"))
+    }
+    return .ok(())
+}
+
+func all<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    contract(db)?
+    race(db, same: true)?
+    race(db, same: false)?
+    let count = sql.queryOne(db, "SELECT spent FROM link_accounts WHERE id = 1", params: []) { row in row.int("spent") }?
+    #expect(count == 100)
+    return raceWithAChange(db)
+}
+
+func port(_ name: String) -> Int? { strings.parseInt(process.envVar(name) ?? "").ok() }
+
+@Test
+func inMemory() { #expect(sqlite.inMemory().andThen { db in all(db) } == .ok(())) }
+
+@Test
+func onFile() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(sqlite.openPool(folder.path() + "/db.sqlite", maxConnections: 4).andThen { pool in all(pool) } == .ok(()))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+@Test
+func onPostgres() {
+    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    let pool = postgres.PostgresPool.create(postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp"), maxConnections: 6)
+    #expect(all(pool) == .ok(()))
+    pool.close()
+}
+
+@Test
+func onMySql() {
+    guard let port = port("WISP_MYSQL_PORT") else { return }
+    let pool = mysql.MySqlPool.create(mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp"), maxConnections: 6)
+    #expect(all(pool) == .ok(()))
+    pool.close()
+}

@@ -31,10 +31,11 @@ impl StoredLogin {
     /// The same account with another password, as `PasswordLogin.hash` made it.
     pub func changed(to password: String) -> StoredLogin { self.copy(password: .some(password)) }
 
-    // Changes when a new password is chosen, and not when it is only hashed again. The hash
-    // begins with a random mark. One without it, from before there were marks, stands for
-    // itself.
-    func seal() -> String {
+    /// Stands for the password. It changes when a new one is chosen, and not when the same is
+    /// only hashed again. Empty without a password. Keep it from others all the same.
+    pub func seal() -> String {
+        // The random mark before the hash. One without it, from before there were marks,
+        // stands for itself.
         guard let password = self.password else { return "" }
         let mark = strings.splitOnce(password, separator: "$")?.0 ?? ""
         return if mark.isEmpty { hash.sha256Hex(password.utf8.toArray()).prefix(32) } else { mark }

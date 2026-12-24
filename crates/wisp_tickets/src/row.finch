@@ -1,0 +1,49 @@
+// The table behind the links.
+
+import wisp_orm
+
+struct Row: Encode, Decode, Equatable {
+    let id: wisp_orm.Uuid = .unset
+    // A hash of the secret in the link.
+    let token: String
+    let purpose: String
+    // Hashes, since MySQL compares text without regard to capitals, and the table should hold
+    // no copy of what a seal is made from.
+    let owner: String
+    let seal: String
+    // The ticket as JSON.
+    let body: String
+    // Seconds since 1970.
+    let expiresAt: Int
+}
+
+impl wisp_orm.Model for Row {
+    static func table() -> String { "wisp_tickets" }
+    static func key() -> wisp_orm.Key<Row, wisp_orm.Uuid> { wisp_orm.Key.generated(Row.id()) }
+}
+
+impl Row {
+    static func id() -> wisp_orm.Column<Row, wisp_orm.Uuid> { wisp_orm.Column.named("id") }
+    static func token() -> wisp_orm.Column<Row, String> { wisp_orm.Column.named("token") }
+    static func purpose() -> wisp_orm.Column<Row, String> { wisp_orm.Column.named("purpose") }
+    static func owner() -> wisp_orm.Column<Row, String> { wisp_orm.Column.named("owner") }
+    static func expiresAt() -> wisp_orm.Column<Row, Int> { wisp_orm.Column.named("expires_at") }
+}
+
+/// Makes the table. Take in all of them, since a later version may bring another.
+pub func migrations() -> [wisp_orm.Migration] { [beginnings()] }
+
+func beginnings() -> wisp_orm.Migration {
+    let table = wisp_orm.Table.new("wisp_tickets")
+        .id(.uuid)
+        .column("token", .string(64))
+        .column("purpose", .string(64))
+        .column("owner", .string(64))
+        .column("seal", .string(64))
+        .column("body", .text)
+        .column("expires_at", .integer)
+        .unique(["token"])
+        .index(["owner", "purpose"])
+        .index(["expires_at"])
+    return wisp_orm.Migration.new("wisp_tickets_1", [.create(table)], undo: [.drop("wisp_tickets")])
+}

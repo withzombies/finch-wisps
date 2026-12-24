@@ -22,6 +22,7 @@ It is a Finch workspace (`finch.toml`):
 - `crates/html`: pages as typed values, escaped unless told otherwise. It depends on nothing.
 - `crates/wisp_queue`: jobs kept in the program's database, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_sessions`: sessions of `wisp.auth` kept in the program's database, on top of `wisp_orm`. See its `README.md`.
+- `crates/wisp_tickets`: links that work once, such as for a new password, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_cli`: the commands of a program (`serve`, `migrate`, `jobs:work`), and `wisp new`, which copies `crates/wisp_cli/starter` under another name. See its `README.md`.
 - `crates/wisp_rtc`: sound and pictures between browsers, passed on by the server. It wraps the Rust library `str0m`. See its `README.md`.
 - `apps/roost`: the second demo, video calls for up to 50 people. Its client is in Elm too. Read `PLAN.md` there first.
@@ -45,7 +46,7 @@ finch fmt --workspace          # add --check to verify only
 finch lint --workspace         # -D warnings to fail on warnings
 ```
 
-`wisp_orm`, `wisp_queue` and `wisp_sessions` also run on PostgreSQL and MySQL when `WISP_POSTGRES_PORT` and `WISP_MYSQL_PORT` are set. How to start both is at the top of `crates/wisp_orm/tests/databases.finch`.
+`wisp_orm`, `wisp_queue`, `wisp_sessions` and `wisp_tickets` also run on PostgreSQL and MySQL when `WISP_POSTGRES_PORT` and `WISP_MYSQL_PORT` are set. How to start both is at the top of `crates/wisp_orm/tests/databases.finch`.
 
 To run `folio`, build the client first. The server reads it at startup.
 

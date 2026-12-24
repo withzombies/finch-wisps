@@ -1,6 +1,6 @@
 # RFC 0010: Links that work once
 
-**Status:** Accepted on 24 December 2026, not implemented. *Today* means `90d5b11`. The code below is taken from a prototype that ran, except where it says otherwise.
+**Status:** Accepted on 24 December 2026 and **implemented** in [`wisp_tickets`](../../wisp_tickets/README.md), see [What was built](#what-was-built). *Today* means `90d5b11`. The code below is taken from a prototype that ran, except where it says otherwise.
 
 ## Summary
 
@@ -251,3 +251,12 @@ Step 2 is there because the first prototype lacked it. When two different links 
 - **Run:** the forgotten password from request to second click, with `wisp_queue` and a mailer in memory. The three compiler errors, of which two are shown. A signed address accepted twice. The page, in Chrome with a content policy: the server saw the token only in the body of the POST, and it was gone from the address bar.
 - **Read:** the linked pages and sources, some through a summary.
 - **Not tried:** `spend` against a change of password at the same moment, the confirm, sign-in and invitation flows, `sweep`, real mail scanners, and whether services that rewrite links keep what is after `#`.
+
+## What was built
+
+The above, with these differences:
+
+- `migrations()` answers with a list, as in `wisp_sessions`.
+- **The seal of an account is `StoredLogin.seal()`** of RFC 0009, not the hash. A hash that is only made anew at another cost therefore ends no link.
+- All four flows are in `tests/flows.finch` and run on SQLite. The contract and the races run on SQLite, PostgreSQL 17 and MySQL 8.4, now also `spend` against a change of password that calls `withdraw`.
+- Without the lock of step 2 the race fails on PostgreSQL and MySQL, and without the count of step 3 as well.

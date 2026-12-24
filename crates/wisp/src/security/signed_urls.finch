@@ -2,6 +2,9 @@
 // unsubscribe link. The signature covers the method, path and query. The host
 // is left out, so links survive a proxy that renames it.
 //
+// Such a link works as often as somebody likes, and nothing ends it early. For one that
+// lets somebody in or changes who may do what, use `wisp_tickets`.
+//
 // ```finch,ignore
 // let links = security.SignedUrls.new(keys)
 // let href = links.sign("/files/7?as=pdf", expiresInSeconds: 3600)?

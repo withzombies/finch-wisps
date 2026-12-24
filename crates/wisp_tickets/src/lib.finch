@@ -1,0 +1,141 @@
+// Links that work once: for a new password, an address to confirm, an invitation or a
+// sign-in by mail. The README shows them from the request to the click.
+//
+// ```finch,ignore
+// let resets = wisp_tickets.Tickets<Reset>.new()
+//
+// // In a job, which then sends the letter:
+// let token = resets.issue(db, Reset(account: account.id))?
+//
+// // In the handler, when the button is pressed:
+// resets.spend(db, token) { tx, reset in setPassword(tx, reset.account, hashed) }?
+// ```
+
+import datetime
+import hash
+import json
+import mem
+import sql
+import wisp
+import wisp.auth
+import wisp_orm
+
+/// What one kind of link is for. Its fields are what the link remembers. They are kept as
+/// plain text, so put no secret into them. Whoever has the link cannot see them.
+pub trait Ticket: Encode & Decode {
+    /// The name in the table, such as "reset". Never change one that was used.
+    static func purpose() -> String
+    static func lastsSeconds() -> Int
+
+    /// Whoever or whatever the link is for. Using one link ends the others of the
+    /// same purpose and owner.
+    func owner() -> String
+    /// What must still be the same when the link is used, or nil if there is nothing left to
+    /// use it on, such as an account that is gone. `.some("")` if nothing should end it early.
+    ///
+    /// For an account take `StoredLogin.seal()`, which changes with the password, and the
+    /// address the letter goes to. Only a hash of this is kept.
+    func seal<DB: sql.SqlExecutor>(_ db: DB) -> Result<String?, sql.SqlError>
+}
+
+/// Makes and uses the links of one kind.
+pub struct Tickets<T: Ticket> {
+    let clock: any datetime.Clock & Send
+}
+
+impl<T: Ticket> Tickets<T> {
+    pub static func new() -> Tickets<T> { Tickets(clock: wisp.systemClock()) }
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> Tickets<T> { self.copy(clock: clock) }
+
+    /// Make another link, and answer with its secret part. Earlier ones go on working, since
+    /// their letters may still arrive. Nil if there is nothing to use it on.
+    ///
+    /// Do this in the job that sends the letter, never in the handler that was asked for it.
+    /// The time of its reply would say whether there is an account.
+    pub func issue<DB: sql.SqlExecutor>(_ db: DB, _ ticket: T) -> Result<mem.Secret<String>?, sql.SqlError> {
+        guard let seal = ticket.seal(db)? else { return .ok(nil) }
+        let fresh = auth.SecretToken.generate().mapError { _ in sql.SqlError.connection("no random numbers") }?
+        let body = json.encode(ticket).mapError { e in sql.SqlError.decode(f"cannot write the ticket: {e}") }?
+        _ = Row(
+            token: fresh.hash, purpose: T.purpose(), owner: digest(ticket.owner()), seal: digest(seal), body: body,
+            expiresAt: wisp.epochSeconds(self.clock) + T.lastsSeconds()
+        ).insert(db)?
+        return .ok(.some(mem.Secret(fresh.secret)))
+    }
+
+    /// What the link is for, without using it up. A 410 if it was used, withdrawn or is too
+    /// old, and also if it never was one.
+    pub func look<DB: sql.SqlExecutor>(_ db: DB, _ token: String) -> Result<T, wisp.Abort> {
+        let row = self.live(token).first(db).orAbort()?
+        guard let row else { return .err(spent()) }
+        return self.opened(db, row)
+    }
+
+    /// Use the link up and make the change it allows, or neither. If `change` answers with an
+    /// error, the link still works.
+    ///
+    /// `change` runs in a transaction, so it may only use the database it is given. Hash a
+    /// password before, and send a letter by pushing a job.
+    pub func spend<DB: sql.SqlExecutor, R>(
+        _ db: DB, _ token: String, _ change: (DB, T) -> Result<R, wisp.Abort>
+    ) -> Result<R, wisp.Abort> {
+        // Outside the transaction, so that made-up tokens never take a lock.
+        let row = self.live(token).first(db).orAbort()?
+        guard let row else { return .err(spent()) }
+        return sql.withTransaction(db, mapError: { e in e.abort() }) { tx in
+            // Changes nothing, but holds all links of the owner, and in one order. Two
+            // callers with two of these links would otherwise wait for each other.
+            _ = self.of(row.owner)
+                .update(tx, [Row.expiresAt().plus(0)])
+                .orAbort()?
+            // Only one caller deletes the row, on any number of servers.
+            if self.live(token)
+                .delete(tx)
+                .orAbort()? != 1 { return .err(spent()) }
+            let ticket = self.opened(tx, row)?
+            _ = self.of(row.owner).delete(tx).orAbort()?
+            return change(tx, ticket)
+        }
+    }
+
+    /// End all links of one owner. Call this in the transaction of a change that should end
+    /// them, such as a new password. The seal also sees that, but not if both happen at the
+    /// same moment.
+    pub func withdraw<DB: sql.SqlExecutor>(_ db: DB, owner: String) -> Result<Int, sql.SqlError> {
+        self.of(digest(owner)).delete(db)
+    }
+
+    func of(_ owner: String) -> wisp_orm.Query<Row> {
+        Row.query()
+            .filter(Row.purpose().equals(T.purpose()))
+            .filter(Row.owner().equals(owner))
+    }
+
+    func live(_ token: String) -> wisp_orm.Query<Row> {
+        Row.query()
+            .filter(Row.token().equals(auth.SecretToken.hash(of: token)))
+            .filter(Row.purpose().equals(T.purpose()))
+            .filter(Row.expiresAt().above(wisp.epochSeconds(self.clock)))
+    }
+
+    func opened<DB: sql.SqlExecutor>(_ db: DB, _ row: Row) -> Result<T, wisp.Abort> {
+        let read: Result<T, JsonError> = json.decode(row.body)
+        // Written by an older program whose ticket had other fields.
+        guard let ticket = read.ok() else { return .err(spent()) }
+        guard let seal = ticket.seal(db)
+            .orAbort()?, digest(seal) == row.seal else { return .err(spent()) }
+        return .ok(ticket)
+    }
+}
+
+/// Delete links that are too old, and answer with how many. Nobody can use them any more, so
+/// this only makes room. Once an hour is enough.
+pub func sweep<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, sql.SqlError> {
+    Row.query()
+        .filter(Row.expiresAt().atMost(wisp.epochSeconds(wisp.systemClock())))
+        .delete(db)
+}
+
+func spent() -> wisp.Abort { wisp.Abort.status(410, "this link was used, withdrawn or is too old") }
+
+func digest(_ text: String) -> String { hash.sha256Hex(text.utf8.toArray()) }
