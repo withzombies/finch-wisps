@@ -3,11 +3,19 @@
 "use strict";
 
 const PLACES = 9, VOICES = 3;
-const SIZES = [
-  { rid: "q", scaleResolutionDownBy: 4, maxBitrate: 150000 },
-  { rid: "h", scaleResolutionDownBy: 2, maxBitrate: 500000 },
-  { rid: "f", maxBitrate: 2500000 },
-];
+// The three sizes of the camera: lines and bits a second. The server says which set. The
+// numbers are also in src/live/room.finch.
+const USUAL = [[180, 150000], [360, 500000], [720, 2500000]], SMALL_CALL = [[360, 500000], [720, 2500000], [1080, 4500000]];
+
+// How to send this track in those sizes. A camera that has no more than 720 lines leaves
+// the largest out. A screen is always sent whole, and at a half and a quarter.
+const sizes = (track, isHigh, isScreen) => {
+  const { width, height } = track?.getSettings() ?? {}, has = Math.min(width || 1280, height || 720);
+  return (isHigh ? SMALL_CALL : USUAL).map(([lines, maxBitrate], n) => ({
+    rid: "qhf"[n], maxBitrate, scaleResolutionDownBy: isScreen ? 4 / 2 ** n : Math.max(1, has / lines),
+    active: isScreen || !isHigh || n < 2 || has > 720,
+  }));
+};
 
 class Call {
   constructor(say) {
@@ -30,7 +38,7 @@ class Call {
     this.release(); const age = this.age;
     Object.assign(this.wanted, wanted);
     const pick = (kind) => this.wanted[kind] ? { deviceId: { exact: this.wanted[kind] } } : {};
-    const video = { ...pick("video"), width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } }, audio = { ...pick("audio"), echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    const video = { ...pick("video"), width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } }, audio = { ...pick("audio"), echoCancellation: true, noiseSuppression: true, autoGainControl: true };
     const ask = (wish) => navigator.mediaDevices.getUserMedia(wish).then((s) => s.getTracks(), (error) => error);
     let got = navigator.mediaDevices ? await ask({ audio, video }) : new Error("insecure"), why = null;
     // The one that was picked is no longer there, so take any.
@@ -75,9 +83,10 @@ class Call {
   async share(isOn) {
     if (!isOn) return this.showScreen(null);
     const link = this.link;
-    // Larger ones take far more than the server lets through, and would come in jerks.
+    // Four times 1080 lines take far more than the server lets through while they scroll,
+    // and would come in jerks.
     // Nobody has to say why they pressed "Cancel".
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 15 } } }).catch(() => null);
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: { max: 2560 }, height: { max: 1440 }, frameRate: { max: 15 } } }).catch(() => null);
     const [track] = stream?.getVideoTracks() ?? [];
     if (!track) return;
     if (!this.link || this.link !== link) return track.stop();
@@ -91,8 +100,21 @@ class Call {
   showScreen(track) {
     if (this.screen === track) return;
     this.screen?.stop(); this.screen = track;
-    this.link?.peer?.camera.sender.replaceTrack(track ?? this.own.getVideoTracks()[0] ?? null).catch(() => {});
+    const next = track ?? this.own.getVideoTracks()[0] ?? null;
+    this.link?.peer?.camera.sender.replaceTrack(next).then(() => this.resize(), () => {});
     this.say({ sharing: !!track });
+  }
+
+  // One change after another, since a browser refuses one that begins before the last
+  // is done.
+  resize() {
+    const link = this.link, sender = link?.peer?.camera.sender; if (!sender) return;
+    link.resizing = (link.resizing ?? Promise.resolve()).then(() => {
+      const all = sender.getParameters(); if (!all.encodings?.length) return;
+      const next = sizes(sender.track, link.isHigh, !!this.screen);
+      for (const one of all.encodings) Object.assign(one, next.find((each) => each.rid === one.rid));
+      return sender.setParameters(all);
+    }).catch(() => {});
   }
 
   // Hold a connection to the room until `leave`, and open it again whenever it breaks.
@@ -118,7 +140,8 @@ class Call {
   }
 
   heard(link, message) {
-    if (message.case === "welcome") { link.delay = 500; this.connect(link); }
+    if (message.case === "detail") { link.isHigh = message.data.isHigh; return this.resize(); }
+    if (message.case === "welcome") { link.delay = 500; link.isHigh = false; this.connect(link); }
     if (message.case === "answer") return link.peer?.setRemoteDescription({ type: "answer", sdp: message.data.sdp }).catch(() => this.again(link));
     // Coming back would not help.
     if (message.case === "refused") this.leave();
@@ -136,7 +159,7 @@ class Call {
     this.hangUp(link);
     const peer = link.peer = new RTCPeerConnection(), [sound] = this.own.getAudioTracks(), picture = this.screen ?? this.own.getVideoTracks()[0];
     peer.addTransceiver(sound ?? "audio", { direction: "sendonly", streams: [this.own] });
-    peer.camera = peer.addTransceiver(picture ?? "video", { direction: "sendonly", streams: [this.own], sendEncodings: SIZES });
+    peer.camera = peer.addTransceiver(picture ?? "video", { direction: "sendonly", streams: [this.own], sendEncodings: sizes(picture, link.isHigh, !!this.screen) });
     const places = this.places.map(() => peer.addTransceiver("video", { direction: "recvonly" }));
     for (let n = 0; n < VOICES; n++) peer.addTransceiver("audio", { direction: "recvonly" });
     peer.ontrack = ({ track, transceiver }) => {

@@ -21,6 +21,7 @@ impl wisp_rtc.Host for Desk {
     func shows(_ line: wisp_rtc.Line, place: Int, _ other: wisp_rtc.Line?) { if let seat = self.seats.get(line.id) { seat.room.shows(seat.id, place: place, other) } }
     func speaking(_ line: wisp_rtc.Line) { if let seat = self.seats.get(line.id) { seat.room.speaking(seat.id) } }
     func quiet(_ line: wisp_rtc.Line) { if let seat = self.seats.get(line.id) { seat.room.quiet(seat.id) } }
+    func fits(_ line: wisp_rtc.Line, _ isEnough: Bool) { if let seat = self.seats.get(line.id) { seat.room.fits(seat.id, line, isEnough) } }
     func left(_ line: wisp_rtc.Line, _ ending: wisp_rtc.Ending) { if let seat = self.seats.remove(line.id) { seat.room.lost(seat.id, line) } }
 }
 

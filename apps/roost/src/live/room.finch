@@ -10,6 +10,9 @@ import wisp_rtc
 let MOST_NEWS = 500
 let MOST_PEOPLE = 50
 
+/// What the larger pictures of a small call take: 360, 720 and 1080 lines. `SMALL_CALL` in `call.js` has the same numbers.
+func sharp() -> wisp_rtc.Rates { wisp_rtc.Rates.new(small: 500_000, middle: 2_500_000, large: 4_500_000) }
+
 pub actor Room {
     var stage: model.Stage = model.Stage()
     var guests: [Int: Guest] = [:]
@@ -21,6 +24,7 @@ pub actor Room {
     /// By page. One that lost its connection comes back as the same person, so that
     /// what a host is about to do still finds them.
     var known: [String: Known] = [:]
+    var isSharp: Bool = false
     var isClosed: Bool = false
     var count: Int = 0
     var visits: Int = 0
@@ -62,6 +66,8 @@ struct Guest {
     let visit: Int
     let news: wisp.Outbox<ToPage>
     let line: wisp_rtc.Line? = nil
+    /// Their line could carry the sizes of a small call.
+    let isRoomy: Bool = false
     let places: Int = 0
     let seen: [Int?] = []
     let large: Int? = nil
@@ -221,7 +227,7 @@ impl Room {
             return
         }
         if let old = guest.line { old.hangUp() }
-        self.guests[id] = guest.copy(line: .some(line), places: 0, seen: [])
+        self.guests[id] = guest.copy(line: .some(line), isRoomy: false, places: 0, seen: [])
         self.quiet(id)
         line.silence(!guest.person.microphone)
     }
@@ -269,9 +275,15 @@ impl Room {
     /// A line is over, but its page may still be there and connect again.
     func lost(_ id: Int, _ line: wisp_rtc.Line) {
         guard let guest = self.guests[id], guest.line?.id == .some(line.id) else { return }
-        self.guests[id] = guest.copy(line: nil, places: 0, seen: [])
+        self.guests[id] = guest.copy(line: nil, isRoomy: false, places: 0, seen: [])
         // Or they would keep one of the three voices.
         self.quiet(id)
+        self.arrange()
+    }
+
+    func fits(_ id: Int, _ line: wisp_rtc.Line, _ isEnough: Bool) {
+        guard let guest = self.guests[id], guest.line?.id == .some(line.id) else { return }
+        self.guests[id] = guest.copy(isRoomy: isEnough)
         self.arrange()
     }
 
@@ -301,7 +313,19 @@ impl Room {
         if isVisible { self.arrange() }
     }
 
+    func tune() {
+        let isSmall = model.isSmall(self.guests.count)
+        let isSharp = model.isSharp(self.guests.values().map { each in each.isRoomy })
+        if isSharp != self.isSharp {
+            self.isSharp = isSharp
+            self.tell(.detail(isHigh: isSharp))
+        }
+        let rates = if isSharp { sharp() } else { wisp_rtc.Rates.usual() }
+        for (_, guest) in self.guests { if let line = guest.line { line.expect(rates, hoping: if isSmall { .some(sharp()) } else { nil }) } }
+    }
+
     func arrange() {
+        self.tune()
         let filmed = self.stage.only { id in self.isFilmed(id) }
         for (id, guest) in self.guests {
             let large = self.stage.large(for: id)

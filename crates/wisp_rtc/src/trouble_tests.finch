@@ -220,3 +220,33 @@ func packetsHaveRoomToWait() {
     #expect(calls.roomForPackets().unwrapOr(0) > 100_000)
     #expect((calls.droppedPackets() ?? 0) == 0)
 }
+
+@Test
+func aLineSaysWhetherMoreWouldFit() {
+    withCall(2) { pages, lines, host in
+        let usual = Rates.usual()
+        // Little enough for a busy machine.
+        let great = Rates.new(small: 200_000, middle: 600_000, large: 2_600_000)
+        for n in 0..<2 { lines[n].show([.some(lines[1 - n])], hearing: []) }
+        #expect(eventually { pages[0].pictures.read().count > 5 })
+        // Nobody hoped for more yet.
+        #expect(!host.isFitting(lines[0].id))
+        lines[0].expect(usual, hoping: .some(great))
+        #expect(eventually { host.isFitting(lines[0].id) })
+        #expect(!host.isFitting(lines[1].id))
+        // The pictures go on when the sizes change.
+        for line in lines { line.expect(great, hoping: .some(great)) }
+        _ = pages[0].pictures.update { _ in [] }
+        #expect(eventually { pages[0].pictures.read().count > 20 })
+    }
+}
+
+@Test
+func emptyPlacesTakeNothing() {
+    withCall(2) { pages, lines, _ in
+        // Seven places without anybody would need another megabit.
+        lines[0].expect(Rates.new(small: 150_000, middle: 500_000, large: 700_000))
+        lines[0].show([.some(lines[1]), nil, nil, nil, nil, nil, nil, nil], hearing: [])
+        #expect(eventually { (pages[0].pictures.read().last?.bytes ?? 0) > 201 })
+    }
+}

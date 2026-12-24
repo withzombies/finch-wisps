@@ -1,0 +1,19 @@
+// When a call is small enough for larger pictures. Only the rule.
+
+/// Up to so many people see each other in 1080 lines.
+let FEW = 4
+
+/// Whether the larger pictures might suit a room with so many people.
+pub func isSmall(_ people: Int) -> Bool { people <= FEW }
+
+/// `roomy` says of everybody in the room whether their line can carry the larger pictures.
+/// One weak line keeps all at the usual ones, or it would get less than before.
+pub func isSharp(_ roomy: [Bool]) -> Bool { roomy.count > 1 && isSmall(roomy.count) && roomy.allSatisfy { each in each } }
+
+@Test
+func onlyAFewWithGoodLines() {
+    #expect(isSharp([true, true]) && isSharp([true, true, true, true]))
+    #expect(!isSharp([true, false, true]) && !isSharp([true, true, true, true, true]))
+    // Nobody is there to see it.
+    #expect(!isSharp([true]) && !isSharp([]))
+}

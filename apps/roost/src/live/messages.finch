@@ -35,6 +35,8 @@ pub enum ToPage: Encode, Equatable, Debug {
     case said(id: Int, name: String, text: String)
     /// Everybody who waits to be let in. Only hosts hear of them.
     case knocks(people: [Knock])
+    /// From now on send the camera in the sizes of a small call, or in the usual ones.
+    case detail(isHigh: Bool)
     /// A host has turned off this page's microphone. Its owner may turn it on again.
     case muted
     /// The server ends the conversation, and why.

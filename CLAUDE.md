@@ -255,6 +255,7 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 - **Only the server's word counts.** Muted means that the room stops passing sound on. Whoever has not been let in is in `knocking`, not in `guests`, and gets no answer to an offer.
 - **Who may come in is in the database (`Answer`), and the room also remembers whom it sent away (`barred`)**, since a page may have asked the database just before that.
 - **Each `rooms.take` needs a `give`.** A room is there from its first page to its last, and nothing said in it is saved.
+- **The sizes of a camera are in two places**: `sharp` in `live/room.finch` or `Rates.usual()` in `wisp_rtc`, and `SMALL_CALL` and `USUAL` in `call.js`. Change them together. The browser scenarios need a machine with little else to do.
 - **JavaScript owns the camera and the connection (`client/public/call.js`), and Elm everything that is seen.** `<roost-video place="3">` shows what the server sends on that place.
 - The messages are in `src/live/messages.finch` and `client/src/Protocol.elm`. Change them together.
 

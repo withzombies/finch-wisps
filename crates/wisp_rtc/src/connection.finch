@@ -21,6 +21,8 @@ enum Work {
     /// A viewer cannot go on without a whole picture.
     case picture(Int, Int)
     case silence(Bool)
+    /// What the sizes take now, and what they might take if every line could carry it.
+    case expect(Rates, Rates?)
     case hangUp
 }
 
@@ -57,6 +59,10 @@ let PAUSE = 800
 /// Speech is louder than this, in decibels below the loudest possible.
 let SPEECH = 50
 
+/// After a line has turned out too weak for the better sizes, it counts as such for this
+/// long, and longer each time.
+let WEAK_FOR = 15_000
+
 class Connection<H: Host & Send> {
     let line: Line
     let peer: rtc.Peer
@@ -69,8 +75,15 @@ class Connection<H: Host & Send> {
     var voices: [Shown] = []
     var sizes: [String] = []
     var estimate: Int = 1_500_000
+    var rates: Rates = Rates.usual()
+    var better: Rates? = nil
+    // Whether the line can carry the better ones, and when and how often it could not.
+    var fits: Bool = false
+    var weakAt: Int = 0
+    var weakTimes: Int = 0
     // Since when no picture fits, and whether filling is sent.
     var bareSince: Int = 0
+    var isBare: Bool = false
     var isFilled: Bool = true
     // By size: when it last came, when a whole one was last asked for, and whether
     // one is still wanted.
@@ -134,6 +147,7 @@ impl<H: Host & Send> Connection<H> {
                 // Otherwise somebody who has just spoken would never be reported as quiet.
                 if isSilent { self.hush() }
             }
+            case let .expect(rates, better) => { self.expect(rates, better) }
             case .hangUp => { self.isOver = true }
             case let .unfollow(viewer, isVideo, place) => { self.followers = self.followers.filter { each in !each.isAt(viewer, isVideo, place) } }
             case let .picture(viewer, place) => { for each in self.followers { if each.isAt(viewer, true, place) { self.want(self.best(each.most, millis())) } } }
@@ -219,7 +233,7 @@ impl<H: Host & Send> Connection<H> {
 
     /// Nobody else pays for a page that sends more than was agreed, by mistake or not.
     func allows(_ kind: String, _ frame: rtc.Frame, _ now: Int) -> Bool {
-        let before = self.allowed[kind] ?? Allowance.full(of: kind, at: now)
+        let before = self.allowed[kind] ?? Allowance.full(of: kind, self.rates, at: now)
         let after = before.taking(Int(frame.bytes()), at: now)
         self.allowed[kind] = after ?? before
         return after.isSome
@@ -353,9 +367,12 @@ impl<H: Host & Send> Connection<H> {
         return .ok(())
     }
 
+    /// The places in which somebody is or will be.
+    func taken() -> [Int] { (0..<self.pictures.count).stream().toArray().filter { n in self.pictures[n].now.isSome || self.pictures[n].next.isSome } }
+
     /// Without any picture, send filling only now and then.
     func fill() {
-        if self.sizes.isEmpty || self.sizes[0] != "" { return }
+        if !self.isBare { return }
         let time = (millis() - self.bareSince) % ROUND
         let isDue = time >= ROUND - TRYING
         if isDue == self.isFilled { return }
@@ -366,36 +383,73 @@ impl<H: Host & Send> Connection<H> {
     func setRates() {
         // A fifth more, since a better size is only taken with that to spare.
         if self.isFilled {
-            self.peer.setRates(oneBetter(self.sizes) * 5 / 4, (VOICES * 50_000 + LARGE + self.sizes.count * SMALL) * 5 / 4)
+            let taken = self.taken()
+            let places = taken.count
+            let step = oneBetter(taken.map { place in if place < self.sizes.count { self.sizes[place] } else { "" } }, self.rates, hasLarge: taken.first == .some(0))
+            let hoped = if let better = self.better, better != self.rates {
+                better.needs(places)
+            } else {
+                0
+            }
+            let most = VOICES * 50_000 + self.rates.large + places * self.rates.small
+            self.peer.setRates((if step == 0 { hoped } else { step }) * 5 / 4, most.max(hoped) * 5 / 4)
         } else {
             self.peer.setRates(0, 0)
         }
     }
 
-    /// Choose the sizes that this line can carry.
+    func expect(_ rates: Rates, _ better: Rates?) {
+        if rates == self.rates && better == self.better { return }
+        if rates != self.rates { self.allowed = [:] }
+        self.rates = rates
+        self.better = better
+        self.setRates()
+        self.fit()
+    }
+
+    /// Tell the host whether the better sizes would fit on this line.
+    func weigh() {
+        guard let better = self.better else { return }
+        let needs = better.needs(self.taken().count)
+        let now = millis()
+        if self.fits && self.estimate < needs {
+            self.weakAt = now
+            self.weakTimes += 1
+        } else if self.fits || self.estimate * 4 / 5 < needs || (self.weakTimes > 0 && now - self.weakAt < WEAK_FOR * self.weakTimes) {
+            return
+        }
+        self.fits = !self.fits
+        self.host.fits(self.line, self.fits)
+    }
+
+    /// Choose the sizes that this line can carry. Only places with somebody in them count.
+    /// A page has nine, and with room for all of them kept free, a call of two would need
+    /// more than twice the line.
     func fit() {
-        let places = self.pictures.count
+        self.weigh()
+        let taken = self.taken()
+        let old = taken.map { place in if place < self.sizes.count { self.sizes[place] } else { "" } }
+        let hasLarge = taken.first == .some(0)
+        let next = divided(self.estimate, taken.count, self.rates, keepsLast: !self.isBare, hasLarge: hasLarge)
         // A better size needs some room to spare, or it would come and go.
-        let hasOne = self.sizes.isEmpty || self.sizes[0] != ""
-        let next = divided(self.estimate, places, keepsLast: hasOne)
-        let careful = divided(self.estimate * 4 / 5, places, keepsLast: hasOne)
-        var sizes: [String] = []
-        for n in 0..<places {
-            let isBetter = n >= self.sizes.count || rate(of: next[n]) > rate(of: self.sizes[n])
-            sizes = sizes.appending(if isBetter {
-                if n < self.sizes.count && rate(of: careful[n]) < rate(of: self.sizes[n]) {
-                    self.sizes[n]
-                } else {
-                    careful[n]
-                }
-            } else {
+        let careful = divided(self.estimate * 4 / 5, taken.count, self.rates, keepsLast: !self.isBare, hasLarge: hasLarge)
+        var sizes = self.pictures.map { _ in "" }
+        for (n, place) in taken.enumerated() {
+            let isBetter = self.rates.of(next[n]) > self.rates.of(old[n])
+            sizes[place] = if !isBetter {
                 next[n]
-            })
+            } else if self.rates.of(careful[n]) < self.rates.of(old[n]) {
+                old[n]
+            } else {
+                careful[n]
+            }
         }
         if sizes == self.sizes { return }
+        let places = sizes.count
         self.sizes = sizes
-        if places > 0 && sizes[0] == "" { self.bareSince = millis() }
-        self.isFilled = places == 0 || sizes[0] != ""
+        self.isBare = !taken.isEmpty && sizes[taken[0]] == ""
+        if self.isBare { self.bareSince = millis() }
+        self.isFilled = !self.isBare
         self.setRates()
         for place in 0..<places {
             for seat in [self.pictures[place].now, self.pictures[place].next] {

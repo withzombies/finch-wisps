@@ -366,6 +366,18 @@ const scenarios = {
     await until("it plays", () => bob.run("call.link.sounds.length > 0 && call.link.sounds.every((s) => !s.paused)")); await until("no more to say", async () => (await bob.text(".notice")) === "");
     return [ada, bob];
   },
+  "a small call is sharp": async () => {
+    const all = await meet("Ada", "Bob"), [ada, bob] = all;
+    const lines = () => bob.run(`document.querySelector(".large video")?.videoHeight`), rates = () => ada.run(`call.link.peer.camera.sender.getParameters().encodings.map((e) => e.maxBitrate)`);
+    // Whether 1080 lines get through depends on how busy this machine is.
+    await until("the sizes of a small call", async () => (await rates())[2] === 4500000, 25000); await until("720 lines or more", async () => (await lines()) >= (Number(process.env.LINES) || 720), 25000); same("what is sent", await rates(), [500000, 2500000, 4500000]);
+    if (pictures) await bob.run.picture(`${pictures}/sharp.png`);
+    // With five, everybody takes less.
+    const link = await ada.run("location.href"); for (const name of ["Cleo", "Dan", "Eve"]) { const page = await Page.open(link, name); await page.enter(); all.push(page); await page.see("Ada"); }
+    await until("the usual sizes", async () => (await rates())[2] === 2500000); await bob.see("Ada");
+    await until("720 lines", async () => (await lines()) <= 720);
+    return all;
+  },
   "a remark does not hide what is wrong": async () => {
     const [ada, bob] = await meet("Ada", "Bob"); await bob.press("Leave the room");
     await ada.run(`navigator.clipboard.writeText = () => Promise.reject(new Error("no"))`); await ada.press("Copy the link");

@@ -21,6 +21,11 @@ impl Line {
     /// Pass on nothing that this browser's microphone hears, whatever its page does.
     pub func silence(_ isSilent: Bool) { self.box.order(.silence(isSilent)) }
 
+    /// How much each size of a camera takes in this call, which is `Rates.usual()` until you
+    /// say something else. The pages have to be told as well. If you name something better,
+    /// `Host.fits` says whether this line could carry it.
+    pub func expect(_ rates: Rates, hoping better: Rates? = nil) { self.box.order(.expect(rates, better)) }
+
     /// End the connection.
     pub func hangUp() { self.box.order(.hangUp) }
 }
@@ -38,6 +43,10 @@ pub trait Host {
     func speaking(_ line: Line)
     /// They have made none for a moment.
     func quiet(_ line: Line)
+    /// Whether this line can now carry what `Line.expect` hopes for: at least the middle
+    /// size on the large place, and the small one on the others. Until the first call it
+    /// cannot.
+    func fits(_ line: Line, _ isEnough: Bool)
     /// It is over. Called once for each `Line` that `join` gave, also if it was never
     /// ready.
     func left(_ line: Line, _ ending: Ending)
