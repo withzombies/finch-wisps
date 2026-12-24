@@ -16,7 +16,7 @@ func card(_ name: String, seen: Int) -> html.Html {
 func main() {
     let birds = [("Wren", 12), ("Kite", 1)]
     let list = html.main(birds.map { bird in card(bird.0, seen: bird.1) })
-    print(html.page(title: "Birds", head: [html.stylesheet("/app.css")], body: list).render())
+    print(html.page(title: "Birds", language: "en", head: [html.stylesheet("/app.css")], body: list).render())
 }
 ```
 

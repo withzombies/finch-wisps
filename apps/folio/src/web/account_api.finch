@@ -134,7 +134,7 @@ func prove(_ me: admission.Myself, _ password: String, _ field: String, _ req: w
             return .ok(seal)
         }
         // Not a 401, which would tell the page that the session is over.
-        case .err(.wrongLogin) => { return .err(wisp.Abort.field(field, "is not the right one", code: "password").copy(status: 403, reason: "that is not your current password")) }
+        case .err(.wrongLogin) => { return .err(wisp.Abort.field(field, wisp.Problem.of("wrong", "is not the right one")).copy(status: 403, reason: "that is not your current password")) }
         case let .err(e) => { return .err(e.abort()) }
     }
 }

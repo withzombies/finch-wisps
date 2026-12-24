@@ -1,33 +1,34 @@
-// Small readers for the list-shaped headers that content middleware shares.
+// Readers for the headers that hold a list.
 
 import http
 import strings
 
-// The lowercase members of a comma-separated header, over all its lines.
-func headerTokens(_ headers: http.Headers, _ name: String) -> [String] {
+/// The lowercase members of a comma-separated header, over all its lines.
+pub func headerTokens(_ headers: http.Headers, _ name: String) -> [String] {
     headers.getAll(name)
         .flatMap { line in line.split(separator: ",") }
         .map { item in item.trimmed().lowercased() }
         .filter { item in !item.isEmpty }
 }
 
-// Say that the reply depends on the request header `name`, so a cache keeps one
-// copy per value.
-func addingVary(_ headers: http.Headers, _ name: String) -> http.Headers {
+/// Say that the reply depends on the request header `name`, so a cache keeps one
+/// copy per value.
+pub func addingVary(_ headers: http.Headers, _ name: String) -> http.Headers {
     let present = headerTokens(headers, "Vary")
     if present.contains("*") || present.contains(name.lowercased()) { return headers }
     let combined = headers.getAll("Vary").filter { line in !line.trimmed().isEmpty }.appending(name)
     return headers.set("Vary", combined.join(", "))
 }
 
-struct Preference: Equatable, Debug {
-    let name: String
-    // Thousandths, which is the most precision a q-value can have.
-    let weight: Int
+/// One member of a header such as `Accept-Encoding`.
+pub struct Preference: Equatable, Debug {
+    pub let name: String
+    /// Thousandths, which is the most precision a q-value can have.
+    pub let weight: Int
 }
 
-// Read a header such as `gzip, br;q=0.5`. A malformed weight counts as a refusal.
-func preferences(_ headers: http.Headers, _ name: String) -> [Preference] {
+/// Read a header such as `gzip, br;q=0.5`. A malformed weight counts as a refusal, 0.
+pub func preferences(_ headers: http.Headers, _ name: String) -> [Preference] {
     headerTokens(headers, name).map { item in
         let parts = item.split(separator: ";").map { part in part.trimmed() }
         var weight = 1000

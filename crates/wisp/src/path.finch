@@ -60,18 +60,7 @@ impl<T: Encode & Decode> Path<T> {
     pub func link(_ value: T) -> String {
         let writer = PathWriter()
         let written = value.encode(to: writer)
-        var parts: [String] = []
-        for segment in patternSegments(self.pattern) ?? [.parameter("")] {
-            match segment {
-                case let .word(word) => { parts = parts.appending(encoding.percentEncodePathSegment(word)) }
-                case let .parameter(name) => { parts = parts.appending(escaped(if written.isOk { writer.value(name) } else { nil })) }
-                case let .rest(name) => {
-                    let text = if written.isOk { writer.value(name) } else { nil }
-                    parts = parts.appending(contentsOf: (text ?? "").split(separator: "/").map { part in escaped(.some(part)) })
-                }
-            }
-        }
-        return "/" + parts.join("/")
+        return filled(self.pattern) { name in if written.isOk { writer.value(name) } else { nil } }
     }
 
     // The value in a request that this pattern matched.
@@ -102,6 +91,19 @@ impl<T: Encode & Decode> Path<T> {
 impl Path<Nothing> {
     pub static func plain(_ pattern: String) -> Path<Nothing> { Path(pattern: pattern) }
     pub func link() -> String { self.link(Nothing()) }
+}
+
+// The address of a pattern with these values.
+func filled(_ pattern: String, _ value: (String) -> String?) -> String {
+    var parts: [String] = []
+    for segment in patternSegments(pattern) ?? [.parameter("")] {
+        match segment {
+            case let .word(word) => { parts = parts.appending(encoding.percentEncodePathSegment(word)) }
+            case let .parameter(name) => { parts = parts.appending(escaped(value(name))) }
+            case let .rest(name) => { parts = parts.appending(contentsOf: (value(name) ?? "").split(separator: "/").map { part in escaped(.some(part)) }) }
+        }
+    }
+    return "/" + parts.join("/")
 }
 
 // `%00` matches no parameter, and no client takes it for another path, as it does with

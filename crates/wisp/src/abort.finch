@@ -11,6 +11,9 @@ import wisp_input
 /// programs, and `message` for people.
 pub typealias FieldError = wisp_input.FieldError
 
+/// What is wrong with a value: `wisp.Problem.of("taken", "is taken")`.
+pub typealias Problem = wisp_input.Problem
+
 /// An HTTP failure with a status, a reason for the client and optional field details.
 pub struct Abort: Equatable, Debug {
     pub let status: Int
@@ -53,10 +56,8 @@ impl Abort {
     }
 
     /// A 422 about one field that only the program can judge, such as a name that is
-    /// taken: `if !isNew { return .err(wisp.Abort.field("name", "is taken")) }`.
-    pub static func field(_ name: String, _ message: String, code: String = "invalid") -> Abort {
-        Abort.unprocessable([FieldError(field: name, code: code, message: message)])
-    }
+    /// taken: `if !isNew { return .err(wisp.Abort.field("name", Problem.of("taken", "is taken"))) }`.
+    pub static func field(_ name: String, _ problem: wisp_input.Problem) -> Abort { Abort.unprocessable([problem.at(name)]) }
 
     pub static func tooManyRequests(retryAfterSeconds: Int) -> Abort {
         Abort(
@@ -99,22 +100,22 @@ impl AbortError for Abort {
 impl AbortError for JsonError {
     func abort() -> Abort {
         match self {
-            case let .missingKey(_) => Abort.field(placeOf(self), "is required", code: "required")
-            case let .unknownKey(_) => Abort.field(placeOf(self), "is not a known field", code: "unknown")
-            case let .duplicateKey(_) => Abort.field(placeOf(self), "was sent twice", code: "repeated")
+            case let .missingKey(_) => Abort.field(placeOf(self), Problem.required())
+            case let .unknownKey(_) => Abort.field(placeOf(self), Problem.unknown())
+            case let .duplicateKey(_) => Abort.field(placeOf(self), Problem.repeated())
             case let .invalidValue(expected) => {
-                let kinds = ["Int": "a whole number", "Float64": "a number", "String": "text", "Bool": "true or false", "Array": "a list"]
+                let kinds: [String: wisp_input.Kind] = ["Int": .whole, "Float64": .number, "String": .text, "Bool": .flag, "Array": .list]
                 let problem = if let kind = kinds[expected] {
-                    f"must be {kind}"
+                    Problem.type(kind)
                 } else {
-                    f"is not valid: {expected}"
+                    Problem.of("type", f"is not valid: {expected}")
                 }
                 let place = placeOf(self)
                 // The body as a whole has no name, nor has an error that a program made.
                 if place.isEmpty {
-                    Abort.status(422, "the request body " + problem)
+                    Abort.status(422, "the request body " + problem.message)
                 } else {
-                    Abort.field(place, problem, code: "type")
+                    Abort.field(place, problem)
                 }
             }
             case .invalidSyntax(_) => Abort.badRequest("request body is not valid JSON")

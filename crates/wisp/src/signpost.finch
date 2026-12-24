@@ -23,6 +23,12 @@ struct Route {
     let endpoint: Endpoint
     // Which segments of the path are parameters, and their names.
     let captures: [Capture] = []
+    // Where it stands among its translations. See languages.finch.
+    let place: Place? = nil
+    // Its translations and itself, or nothing.
+    let siblings: [Sibling] = []
+    // What metrics count, if not the pattern.
+    let label: String? = nil
     let maxBody: Int = usualBodyBytes
 }
 
@@ -184,7 +190,7 @@ impl Signpost {
         guard let path = pathSegments(req.path) else { return .err(Abort.badRequest("malformed request path")) }
         guard let end = self.end(of: path) else { return .err(Abort.notFound("page")) }
         guard let route = end.answering(req.method()) else { return .err(Abort.methodNotAllowed(allow: end.allowed())) }
-        req.noteRoute(route.info.path)
+        req.noteRoute(route.label ?? route.info.path)
         let params = route.captures.map { capture in
             Pair(key: capture.name, value: if capture.isRest {
                 path.dropFirst(capture.index).join("/")
@@ -192,7 +198,7 @@ impl Signpost {
                 path[capture.index]
             })
         }
-        return .ok((route, req.withParams(params)))
+        return .ok((route, req.withParams(params).copy(siblings: route.siblings)))
     }
 
     func allowed() -> String {

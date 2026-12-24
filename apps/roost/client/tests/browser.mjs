@@ -47,7 +47,8 @@ class Page {
     await page.go(url);
     return page;
   }
-  async go(url) { await this.run(`void setTimeout(() => { location.href = ${JSON.stringify(url)}; if (location.href === ${JSON.stringify(url)}) location.reload(); }, 0)`); await sleep(150); await until("the page", () => this.run(`document.readyState === "complete" && document.body.childElementCount > 0`)); }
+  // The old page is ready too, for as long as it is there.
+  async go(url) { await this.run(`window.isOld = true; void setTimeout(() => { location.href = ${JSON.stringify(url)}; if (location.href === ${JSON.stringify(url)}) location.reload(); }, 0)`); await until("the page", () => this.run(`!window.isOld && document.readyState === "complete" && document.body.childElementCount > 0`)); }
   async openRoom(title, isOpen = true) { await this.type("#title", title); if (isOpen) await this.run(`document.querySelector("#is-open").click()`); await this.submit("#title"); return until("the room's address", async () => { const at = await this.run("location.href"); return at.includes("/m/") && at; }); }
   press(name) { return until(`a button ${name}`, () => this.run(`(() => { const b = [...document.querySelectorAll("button, a")].find((b) => !b.disabled && (b.getAttribute("aria-label") ?? b.textContent.trim()) === ${JSON.stringify(name)}); b?.click(); return !!b; })()`)); }
   type(where, text) { return until(`a field ${where}`, () => this.run(`(() => { const i = document.querySelector(${JSON.stringify(where)}); if (!i) return false; i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`)); }

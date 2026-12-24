@@ -69,16 +69,16 @@ impl Fields {
             case let .json(.list(entries)) => entries.map { entry in Sent.json(entry) }
             case let .form(texts) => texts.filter { text in !text.trimmed().isEmpty }.map { text in Sent.form([text]) }
             case .missing | .json(.nothing) => {
-                self.notes.add(item.name, missing())
+                self.notes.add(item.name, Problem.required())
                 []
             }
             case _ => {
-                self.notes.add(item.name, Problem.of("type", "must be a list"))
+                self.notes.add(item.name, Problem.type(.list))
                 []
             }
         }
         if entries.count > atMost {
-            self.notes.add(item.name, Problem.of("length", f"must have at most {atMost} entries"))
+            self.notes.add(item.name, Problem.entries(atMost: atMost))
             return []
         }
         var values: [T] = []
@@ -98,15 +98,16 @@ impl Fields {
 
     /// A rule about several fields. It is `field` that gets the message. Say `with`
     /// for every other field that `isRight` looks at:
-    /// `f.check("to", to > from, "must be after the first day", with: ["from"])`.
+    /// `f.check("to", to > from, Problem.of("before-start", "must be after the first day"), with: ["from"])`.
+    /// The field `""` is all of them, and the message is then a sentence of its own.
     ///
     /// If one of them is wrong already, this says nothing, since a stand-in was
     /// compared.
-    pub func check(_ field: String, _ isRight: Bool, _ message: String, with others: [String] = [], code: String = "invalid") {
+    pub func check(_ field: String, _ isRight: Bool, _ problem: Problem, with others: [String] = []) {
         if case .unknown = self.source { return }
         if isRight || others.appending(field)
             .contains(where: { name in self.notes.has(self.prefix + name) }) { return }
-        self.notes.add(self.prefix + field, Problem.of(code, message))
+        self.notes.add(self.prefix + field, problem)
     }
 
     func isForm() -> Bool {
@@ -137,7 +138,7 @@ impl Fields {
             case let .form(sent) => sent.keys()
         }
         for name in names.filter({ name in !self.asked.names.contains(name) }).sorted() {
-            self.notes.add(name, Problem.of("unknown", "is not a known field"))
+            self.notes.add(name, Problem.unknown())
         }
     }
 }

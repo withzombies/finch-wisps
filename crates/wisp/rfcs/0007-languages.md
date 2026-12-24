@@ -1,6 +1,6 @@
 # RFC 0007: The visitor's language
 
-**Status:** Accepted on 24 December 2026, not implemented. Step 5 is now an RFC of its own, [0020](0020-localization.md), since the standard library should have a proper localization library. *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. Most of it was compiled and run against a changed copy of `wisp`, see [What was checked](#what-was-checked).
+**Status:** Accepted on 24 December 2026 and **implemented**, except step 2, which [RFC 0013](0013-routes-and-links.md) made needless. See [What was built](#what-was-built), which differs from the proposal in some names. Step 5 is now an RFC of its own, [0020](0020-localization.md), since the standard library should have a proper localization library. *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. Most of it was compiled and run against a changed copy of `wisp`, see [What was checked](#what-was-checked).
 
 ## Summary
 
@@ -335,3 +335,27 @@ A tool that writes the trait's implementations from Fluent or PO files. Choosing
 - **Not tried:** all of step 1 inside the three packages, `Limit` in `wisp_orm`, `html.alternate`, `dir`, pages for errors, the sign-in by name, one kernel for each host, jobs, texts as `html.Html`, and what `each` costs with hundreds of routes.
 - **Measured:** the files of CLDR 49.1 as published for npm, and the data of ICU 79.1.
 - **Read:** the linked pages, mostly through summaries. Travelm-Agency only as search results. That translators would dislike Finch files is a guess.
+
+## What was built
+
+| Proposed | Built |
+| --- | --- |
+| Codes and limits | As proposed. Also `length.least`, and `length.bytes` for "is too long", whose limit is in bytes. `Problem.length(atMost:)` and others make them, so the packages share their sentences |
+| `f.check(…, code:)`, `matching(…, message)`, `Abort.field(…, code:)`, `sent.refused(…, code:)` | Each takes a `Problem`, `Problem.of("taken", "is taken")` |
+| `Sentences` | One function may serve several codes: `range(from:to:)` has optional bounds. `other` translates codes of your own and of other packages |
+| Step 2, `req.url(for:)` | Not built. The words hold `Path`s: `words.bird().link(7)` |
+| `languages.redirect(to: "home")` | `languages.redirect(req) { words in words.home().link() }`. The compiler checks it, and a page with a parameter needs nothing special |
+| `languages.answer(req) { words in … }` | `{ req, words in … }`. That `req` knows the language that was chosen, so `req.language()` is right in every page. An error has `Vary` as well |
+| The kernel puts a list of all routes into each request | Each route has the patterns of its translations, and a request gets them with its parameters. So `inEachLanguage` is empty in a layer outside the routes and on a page for errors |
+| The sign-in by the name of a route | Nothing new. A guard added inside `each` has the words: `RequireUser.new().redirecting(to: words.signIn().link())` |
+| A function for error pages in the kernel | `errorPage` of RFC 0013. `req.language()` is known there, also where no page is |
+| `kernel.url(for:with:in:)` for letters | `languages.words(for: tag).bird().link(7)` |
+| Refusals | A `RouteError` with a reason: `/{user}/settings takes the language en for a value`, `/en/b has no page in the language de`, `de has no pages`, `/en differs from /de in more than its words`, `/en/en has two languages`, `d/e is no language` |
+
+`{path...}` needed no rule. Each language owns what is below it, as a group does, so a rest outside does not answer there.
+
+`crates/wisp/tests/two_languages.finch` is a site in English and German with a form, a page for members, error pages and links for search engines. It uses only what is public. No real application is translated yet, so expect faults there.
+
+- **Tests:** 150 random tables. Each address from `inEachLanguage` leads to the same page and value in the other language and names the same addresses. The test fails if parameters may stand where a language does.
+- **Cost:** 100 pages in five languages take 20 ms when the program starts, and 9 ms as groups by hand. 400 pages take 0.23 s. A request takes 4.7 µs and not 3.5, since the language is read from its address.
+- **Not built:** choosing a kernel by host, and the language in the access log, which has the path.

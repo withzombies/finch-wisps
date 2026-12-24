@@ -1,0 +1,309 @@
+// The languages of a site: which there are, the words of each, and which one a visitor
+// gets. Nothing is global. The words reach a handler as an argument.
+//
+// ```finch,ignore
+// let languages = wisp.Languages<any Texts & Send>.of("en", English()).and("de", German())
+//
+// let routes = wisp.Routes.new()
+//     .get("/") { req in languages.redirect(req) { words in words.home().link() } }
+//     .each(languages) { site, words in
+//         site.get(at: words.home()) { req, _ in home(req, words) }
+//             .get(at: words.bird()) { req, id in bird(req, words, id) }
+//     }
+// ```
+
+import http
+
+/// One language of a site.
+pub struct Language: Equatable, Debug {
+    /// As browsers name it, such as `de` or `pt-BR`. In an address it is in lower case.
+    pub let tag: String
+    pub let isRightToLeft: Bool = false
+}
+
+struct Tongue<W> {
+    let language: Language
+    let words: W
+}
+
+/// The languages of a site with the words of each. `W` is best a trait with one function
+/// for each sentence, since a language that lacks one does not compile then.
+pub struct Languages<W> {
+    // Never empty.
+    let all: [Tongue<W>]
+    let isFirstBare: Bool = false
+}
+
+impl<W> Languages<W> {
+    /// The first language. Whoever wants none of them gets this one.
+    pub static func of(_ tag: String, _ words: W, isRightToLeft: Bool = false) -> Languages<W> {
+        Languages<W>(all: [Tongue<W>(language: Language(tag: tag, isRightToLeft: isRightToLeft), words: words)])
+    }
+
+    pub func and(_ tag: String, _ words: W, isRightToLeft: Bool = false) -> Languages<W> {
+        self.copy(all: self.all.appending(Tongue<W>(language: Language(tag: tag, isRightToLeft: isRightToLeft), words: words)))
+    }
+
+    /// Leave the first language out of the address, for a site whose addresses are known
+    /// already. No page of it can then begin with a parameter, and nothing can send
+    /// visitors of `/` to their language.
+    pub func withoutPrefixForTheFirst() -> Languages<W> { self.copy(isFirstBare: true) }
+
+    pub func list() -> [Language] { self.all.map { tongue in tongue.language } }
+
+    /// The words of a tag that was saved, for letters and jobs. If the site has it no
+    /// longer, those of the first language.
+    pub func words(for tag: String) -> W { (self.find(tag) ?? self.all[0]).words }
+
+    /// The language of the address. Without one, that of the account, then the cookie
+    /// `language`, `Accept-Language` and the first. A wish for one that the site does not
+    /// have is passed over.
+    pub func chosen(for req: Request, account: String? = nil) -> Language { self.choose(req, account).language }
+
+    func choose(_ req: Request, _ account: String?) -> Tongue<W> {
+        for wish in [req.language().map { language in language.tag }, account, req.cookie("language")] {
+            if let wish, let found = self.find(wish) { return found }
+        }
+        var best: (Int, Tongue<W>)? = nil
+        for wish in preferences(req.raw.headers, "Accept-Language") {
+            // Of two that are wanted alike, the first.
+            if wish.weight <= (best.map { old in old.0 } ?? 0) { continue }
+            if let found = self.find(wish.name) { best = .some((wish.weight, found)) }
+        }
+        return best.map { found in found.1 } ?? self.all[0]
+    }
+
+    /// Answer at an address that names no language, such as `/account`. The request that
+    /// `page` gets knows the language that was chosen. A cache learns what it depends on.
+    pub func answer(_ req: Request, account: String? = nil, _ page: (Request, W) -> Reply) -> Reply {
+        let tongue = self.choose(req, account)
+        let reply = page(req.copy(spoken: .some(tongue.language)), tongue.words)
+            .map { answer in answer.withHeader("Content-Language", tongue.language.tag) }
+        return if req.language().isSome { reply } else { varying(reply) }
+    }
+
+    /// Send a visitor on to the page in their language. The query goes along. It is
+    /// neither for good nor kept by a cache.
+    ///
+    /// Use it only for `GET`, since a redirect loses the body of a form.
+    pub func redirect(_ req: Request, account: String? = nil, _ address: (W) -> String) -> Reply {
+        let target = address(self.choose(req, account).words)
+        let query = queryOf(req)
+        let joined = if query.isEmpty {
+            target
+        } else {
+            target + (if target.contains("?") { "&" } else { "?" }) + query
+        }
+        return varying(redirect(to: joined, status: 302).map { answer in answer.withHeader("Cache-Control", "no-store") })
+    }
+
+    // As RFC 4647 looks a wish up: `de-AT` finds `de-AT` and then `de`. A bare `pt` also
+    // finds `pt-BR`.
+    func find(_ wish: String) -> Tongue<W>? {
+        let wish = wish.lowercased()
+        var best: Tongue<W>? = nil
+        for tongue in self.all {
+            let tag = tongue.language.tag.lowercased()
+            let fits = wish == tag || wish.hasPrefix(tag + "-")
+            if fits && tag.utf8.count > (best.map { old in old.language.tag.utf8.count } ?? 0) { best = .some(tongue) }
+        }
+        if best.isSome || wish.isEmpty { return best }
+        return self.all.first(where: { tongue in tongue.language.tag.lowercased().hasPrefix(wish + "-") })
+    }
+}
+
+func varying(_ reply: Reply) -> Reply {
+    let vary = { (headers: http.Headers) in addingVary(addingVary(headers, "Accept-Language"), "Cookie") }
+    return reply.map { answer in answer.copy(headers: vary(answer.headers)) }
+        .mapError { abort in abort.copy(headers: vary(http.Headers(entries: abort.headers)).entries) }
+}
+
+func queryOf(_ req: Request) -> String { req.target().dropFirst(req.path.count + 1) }
+
+// Where a route stands in the table of its language.
+struct Place: Equatable {
+    let language: Language
+    // Which `each` it was.
+    let set: Int
+    let position: Int
+    // How many segments come before the language.
+    let depth: Int
+    let isBare: Bool
+}
+
+struct Sibling {
+    let language: Language
+    let pattern: String
+}
+
+// The beginning of the addresses of a language.
+struct SpokenBelow {
+    let language: Language
+    let prefix: [String]
+}
+
+impl Routes {
+    /// Register the routes of `body` once for each language, below its tag: `/en/birds` and
+    /// `/de/voegel`. `site.base()` has the tag already, so paths made from it are right.
+    ///
+    /// `Kernel.new` refuses a table in which a language lacks a page of another, and one in
+    /// which a parameter could take a language for its value.
+    pub func each<W>(_ languages: Languages<W>, _ body: (Routes, W) -> Routes) -> Routes {
+        let set = self.table.count
+        let depth = joinPath("", self.prefix).split(separator: "/").filter { part in !part.isEmpty }.count
+        var all = self
+        var empty: String? = nil
+        for (index, tongue) in languages.all.enumerated() {
+            let isBare = languages.isFirstBare && index == 0
+            let tag = tongue.language.tag.lowercased()
+            if !isTag(tag) { all = all.copy(mistake: .some(all.mistake ?? RouteError(path: tongue.language.tag, reason: "is no language"))) }
+            let start = all.table.count
+            all = all.group(if isBare { "/" } else { tag }) { site in body(site, tongue.words) }
+            let own = all.table.dropFirst(start)
+            if own.isEmpty { empty = .some(tongue.language.tag) }
+            if let twice = own.first(where: { route in route.place.isSome }) {
+                all = all.copy(mistake: .some(all.mistake ?? RouteError(path: twice.info.path, reason: "has two languages")))
+            }
+            let placed = own.enumerated().map { each in
+                each.1.copy(place: .some(Place(language: tongue.language, set: set, position: each.0, depth: depth, isBare: isBare)))
+            }
+            all = all.copy(table: all.table.prefix(start).appending(contentsOf: placed))
+        }
+        if let empty, all.table.count > set { all = all.copy(mistake: .some(all.mistake ?? RouteError(path: empty, reason: "has no pages"))) }
+        return all
+    }
+}
+
+func isTag(_ text: String) -> Bool {
+    !text.isEmpty && text.utf8.toArray().allSatisfy { byte in (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 45 }
+}
+
+// Tells each route its translations, or says what does not fit together.
+func withSiblings(_ table: [Route]) -> Result<[Route], RouteError> {
+    var pages: [String: [Route]] = [:]
+    // The languages of each `each` that have any page.
+    var tags: [Int: [String]] = [:]
+    for route in table {
+        guard let place = route.place else { continue }
+        let key = f"{place.set} {place.position}"
+        pages[key] = (pages[key] ?? []).appending(route)
+        let known = tags[place.set] ?? []
+        if !known.contains(place.language.tag) { tags[place.set] = known.appending(place.language.tag) }
+    }
+    let heads = distinctHeads(table)
+    var ready: [Route] = []
+    for route in table {
+        let segments = patternSegments(route.info.path) ?? []
+        for (head, set) in heads {
+            // One that has the language itself, or whose place is taken by another one of them.
+            if route.place.map({ place in place.set == set && !place.isBare }) ?? false { continue }
+            if mayBeAt(segments, head) {
+                return .err(RouteError(path: route.info.path, reason: f"takes the language {head.last ?? ""} for a value"))
+            }
+        }
+        guard let place = route.place else {
+            ready = ready.appending(route)
+            continue
+        }
+        let twins = pages[f"{place.set} {place.position}"] ?? []
+        for tag in tags[place.set] ?? [] {
+            guard let twin = twins.first(where: { twin in twin.place.map { p in p.language.tag == tag } ?? false }) else {
+                return .err(RouteError(path: route.info.path, reason: f"has no page in the language {tag}"))
+            }
+            if twin.method != route.method || twin.info.name != route.info.name || namesIn(twin.info.path) != namesIn(route.info.path) {
+                return .err(RouteError(path: route.info.path, reason: f"differs from {twin.info.path} in more than its words"))
+            }
+        }
+        ready = ready.appending(route.copy(
+            siblings: twins.compactMap { twin in twin.place.map { p in Sibling(language: p.language, pattern: twin.info.path) } },
+            label: twins.first.map { first in labelOf(first) }
+        ))
+    }
+    return .ok(ready)
+}
+
+// The segments up to a language, and the `each` it belongs to.
+func distinctHeads(_ table: [Route]) -> [([String], Int)] {
+    var heads: [([String], Int)] = []
+    for route in table {
+        guard let place = route.place, !place.isBare else { continue }
+        let head = headOf(route, place)
+        if !heads.contains(where: { old in old.0 == head && old.1 == place.set }) { heads = heads.appending((head, place.set)) }
+    }
+    return heads
+}
+
+// The segments that all pages of a language begin with. A parameter among them is `{}`.
+func headOf(_ route: Route, _ place: Place) -> [String] {
+    (patternSegments(route.info.path) ?? []).prefix(place.depth + (if place.isBare { 0 } else { 1 })).map { segment in
+        if case let .word(word) = segment {
+            word
+        } else {
+            "{}"
+        }
+    }
+}
+
+// Whether a pattern can match below `head` with a parameter for the language. A rest
+// cannot, since the languages own what is below them.
+func mayBeAt(_ pattern: [Segment], _ head: [String]) -> Bool {
+    if pattern.count < head.count { return false }
+    for (index, word) in head.enumerated() {
+        match pattern[index] {
+            case let .word(own) => { if index == head.count - 1 || (own != word && word != "{}") { return false } }
+            case .parameter(_) => {}
+            case .rest(_) => { return false }
+        }
+    }
+    return true
+}
+
+func namesIn(_ pattern: String) -> [String] { pattern.split(separator: "/").filter { part in part.hasPrefix("{") }.sorted() }
+
+// One name for a page in all languages, with the words of the first.
+func labelOf(_ first: Route) -> String {
+    guard let place = first.place else { return first.info.path }
+    let parts = first.info.path.split(separator: "/").filter { part in !part.isEmpty }
+    let rest = parts.dropFirst(place.depth + (if place.isBare { 0 } else { 1 }))
+    return "/" + parts.prefix(place.depth)
+        .appending("{language}")
+        .appending(contentsOf: rest)
+        .join("/")
+}
+
+// The longest beginning first, so that a bare language is the last.
+func tonguesOf(_ table: [Route]) -> [SpokenBelow] {
+    var tongues: [SpokenBelow] = []
+    for route in table {
+        guard let place = route.place else { continue }
+        let prefix = headOf(route, place)
+        if !tongues.contains(where: { old in old.prefix == prefix }) { tongues = tongues.appending(SpokenBelow(language: place.language, prefix: prefix)) }
+    }
+    return tongues.sorted(by: { a, b in a.prefix.count > b.prefix.count })
+}
+
+func spoken(_ tongues: [SpokenBelow], at path: String) -> Language? {
+    guard let segments = pathSegments(path) else { return nil }
+    return tongues.first(where: { tongue in
+        segments.count >= tongue.prefix.count && tongue.prefix.enumerated().allSatisfy { each in each.1 == "{}" || each.1 == segments[each.0] }
+    }).map { tongue in tongue.language }
+}
+
+impl Request {
+    /// The language that the address names, also where no page is. In `Languages.answer`,
+    /// the one that was chosen.
+    pub func language() -> Language? { self.spoken }
+
+    /// This page in every language, itself included, for links to change the language and
+    /// for `html.alternate`. Empty for a page outside of `Routes.each`.
+    ///
+    /// The values in the address stay the same. A page whose value is itself translated,
+    /// as in `/de/voegel/zaunkoenig`, has to make these links itself.
+    pub func inEachLanguage(keepingQuery: Bool = false) -> [(Language, String)] {
+        let query = if keepingQuery { queryOf(self) } else { "" }
+        return self.siblings.map { sibling in
+            let path = filled(sibling.pattern) { name in lookup(self.params, name) }
+            return (sibling.language, if query.isEmpty { path } else { path + "?" + query })
+        }
+    }
+}

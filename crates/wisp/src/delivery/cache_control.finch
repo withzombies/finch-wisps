@@ -65,7 +65,7 @@ impl wisp.Middleware for CacheControl {
             }
             case let .ok(response) => {
                 // `uncompressed` says nothing about who may keep the reply.
-                let given = headerTokens(response.headers, "Cache-Control")
+                let given = wisp.headerTokens(response.headers, "Cache-Control")
                 if given.contains(where: { directive in directive != "no-transform" }) { return .ok(response) }
                 let suffix = if given.isEmpty { "" } else { ", no-transform" }
                 if response.status >= 400 || [302, 303, 307].contains(response.status) {

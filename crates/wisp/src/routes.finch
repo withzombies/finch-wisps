@@ -74,7 +74,9 @@ impl Routes {
         let table = other.table.map { route in
             route.copy(
                 info: route.info.copy(middleware: self.chainNames.appending(contentsOf: route.info.middleware)),
-                chain: self.chain.appending(contentsOf: route.chain)
+                chain: self.chain.appending(contentsOf: route.chain),
+                // Unlike those of every other `each` in this table.
+                place: route.place.map { place in place.copy(set: place.set + self.table.count) }
             )
         }
         let owned = if place == head { other.owned } else { other.owned.appending(place) }

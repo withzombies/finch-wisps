@@ -52,20 +52,35 @@ It always runs to its end. If a field is wrong or was not sent, that is noted, a
         case let .err(refused) => { return again(refused) }
     }
     // What only the program can find out sends the form back as well, with all that was typed.
-    if !found.insertUnlessTaken(db, conflict: Sighting.byRing()).orAbort()? { return again(sent.refused("ring", "is taken", code: "taken")) }
+    if !found.insertUnlessTaken(db, conflict: Sighting.byRing()).orAbort()? { return again(sent.refused("ring", wisp_input.Problem.of("taken", "is taken"))) }
     return wisp.redirect(to: "/sightings")
 }
 ```
 
-`again` draws the page with `form.refused(values: refused.values, errors: refused.errors())` of `html.Form` and the status 422. `sent.refused("This name and password do not belong together")` is about the whole form.
+`again` draws the page with `form.refused(values: refused.values, errors: refused.errors())` of `html.Form` and the status 422. `sent.refused(problem)` without a field is about the whole form, as when a name and a password do not belong together.
 
 A client gets a code for programs and a message for people. Neither repeats what was sent:
 
 ```json
 {"error":{"status":422,"reason":"validation failed","fields":[
-  {"field":"bird","code":"length","message":"must have at most 100 characters"},
-  {"field":"address.zip","code":"type","message":"must be a whole number"}]}}
+  {"field":"bird","code":"length.most","message":"must have at most 100 characters","least":null,"most":100},
+  {"field":"address.zip","code":"type.whole","message":"must be a whole number","least":null,"most":null}]}}
 ```
+
+## Other languages
+
+**Each sentence has a code of its own, and its bounds go along as numbers**, so a client can write `length.most` in its own words and put in the 100. If it does not know a code, it can take the part before the dot, or show `message`, which is always English. A rule of yours needs a code for each of its sentences too.
+
+| Code | |
+| --- | --- |
+| `required`, `repeated`, `unknown`, `choice`, `date`, `email`, `address` | |
+| `length`, `length.least`, `length.most` | In characters. The first has both bounds |
+| `length.bytes` | Too long in bytes. The message does not say how long, since a number of bytes tells people nothing |
+| `entries.most` | Of a list |
+| `range`, `range.least`, `range.most` | |
+| `type.text`, `type.whole`, `type.number`, `type.flag`, `type.list`, `type.object` | `type` alone if nobody knows what was expected |
+
+On the server, implement `Sentences`, which has a function for each of them, and ask for `refused.errors(in: words)`. A language that lacks one does not compile. `other` is for codes of your own. [A site in two languages](../wisp/tests/two_languages.finch) shows the whole of it.
 
 Use `req.json<T>()` where programs send each other whole structs. It stops at the first problem.
 
@@ -81,11 +96,11 @@ Use `req.json<T>()` where programs send each other whole structs. It stops at th
 | `optional(name) { … }` | Nil if the field was not sent, is null, or is empty in a form |
 | `list(name, atMost:) { item in item.text(…) }` | A list. An item can be read as all of these |
 | `object(name) { a in … }` | Fields inside a field. Problems are named `address.city` |
-| `check(name, isRight, message, with:)` | Nothing. It is a rule about several fields |
+| `check(name, isRight, problem, with:)` | Nothing. It is a rule about several fields |
 
 - A field that was sent and not read is a problem, so a misspelt name is noticed. `ignoringUnknownKeys: true` passes over those.
 - **In a form everything is text.** `int` reads `"12"` there, while in JSON the text `"12"` is no number. A box that is not ticked is not sent, so `flag` takes that for no. A list is one name sent several times. A field of an object is called `address.city`.
-- `check` needs `with:` for every other field that it looks at: `f.check("to", to > from, "must be after the first day", with: ["from"])`. If one of them is wrong already, it says nothing. Without `with:`, a stand-in could be compared and the wrong field blamed.
+- `check` needs `with:` for every other field that it looks at: `f.check("to", to > from, wisp_input.Problem.of("before-start", "must be after the first day"), with: ["from"])`. If one of them is wrong already, it says nothing. Without `with:`, a stand-in could be compared and the wrong field blamed.
 
 ## Rules
 

@@ -49,9 +49,9 @@ func whatIsRightIsReadAndTidied() {
 @Test(arguments: [
     (#"{}"#, "bird required, count required, isRare required"),
     (#"{"bird": null, "count": null, "isRare": null}"#, "bird required, count required, isRare required"),
-    (#"{"bird": 7, "count": "3", "isRare": "on", "place": []}"#, "bird type, count type, place type, isRare type"),
-    (#"{"bird": "Wrens!", "count": 11, "isRare": false, "place": " "}"#, "bird length, count range, place required"),
-    (#"{"bird": "Wren", "count": 1.5, "isRare": false}"#, "count type"),
+    (#"{"bird": 7, "count": "3", "isRare": "on", "place": []}"#, "bird type.text, count type.whole, place type.text, isRare type.flag"),
+    (#"{"bird": "Wrens!", "count": 11, "isRare": false, "place": " "}"#, "bird length.most, count range, place required"),
+    (#"{"bird": "Wren", "count": 1.5, "isRare": false}"#, "count type.whole"),
     (#"{"bird": "Wren", "cuont": 1, "isRare": false, "a": 1}"#, "count required, a unknown, cuont unknown"),
     (#"{"bird": "Wren", "bird": "Owl"}"#, "bird repeated"), ("[]", "unreadable"), ("", "unreadable"), ("{", "unreadable")
 ])
@@ -60,8 +60,8 @@ func everyProblemInJsonIsReported(_ body: String, _ expected: String) {
 }
 
 @Test(arguments: [
-    ("", "bird required, count required"), ("bird=&count= &isRare=maybe", "bird required, count required, isRare type"),
-    ("bird=Wren&count=x", "count type"), ("bird=Wren&bird=Owl&count=1", "bird repeated"), ("bird=Wren&count=0&x=", "count range, x unknown")
+    ("", "bird required, count required"), ("bird=&count= &isRare=maybe", "bird required, count required, isRare type.flag"),
+    ("bird=Wren&count=x", "count type.whole"), ("bird=Wren&bird=Owl&count=1", "bird repeated"), ("bird=Wren&count=0&x=", "count range, x unknown")
 ])
 func everyProblemInAFormIsReported(_ query: String, _ expected: String) {
     #expect(said(form(query, entry)) == expected)
@@ -99,9 +99,9 @@ func trip(_ f: Fields) -> Trip {
 
 @Test(arguments: [
     (#"{"to": {"city": "Bath"}, "tags": ["a"], "legs": [{"km": 2}]}"#, "ok"),
-    (#"{"to": {"city": "", "zip": 1}, "tags": ["a", "long"], "legs": [{"km": 0}, 7, {}]}"#, "to.city required, to.zip unknown, tags.1 length, legs.0.km range, legs.1 type, legs.2.km required"),
+    (#"{"to": {"city": "", "zip": 1}, "tags": ["a", "long"], "legs": [{"km": 0}, 7, {}]}"#, "to.city required, to.zip unknown, tags.1 length.most, legs.0.km range.least, legs.1 type.object, legs.2.km required"),
     // What is inside something wrong is not reported as well.
-    (#"{"to": "Bath", "tags": ["a", "b", "c"], "legs": {}}"#, "to type, tags length, legs type"), (#"{}"#, "to required, tags required, legs required")
+    (#"{"to": "Bath", "tags": ["a", "b", "c"], "legs": {}}"#, "to type.object, tags entries.most, legs type.list"), (#"{}"#, "to required, tags required, legs required")
 ])
 func problemsInsideAreNamedByTheirPath(_ body: String, _ expected: String) {
     #expect(said(readJson(body, trip)) == expected)
@@ -122,12 +122,12 @@ func aFormHasListsAndObjectsToo() {
 
 func stay(_ f: Fields) -> (datetime.CivilDate, datetime.CivilDate) {
     let (from, to) = (f.date("from"), f.date("to"))
-    f.check("from", from < to, "must be before the last day", with: ["to"])
+    f.check("from", from < to, Problem.of("late", "must be before the last day"), with: ["to"])
     return (from, to)
 }
 
 @Test(arguments: [
-    ("from=2026-01-01&to=2026-01-02", "ok"), ("from=2026-01-03&to=2026-01-02", "from invalid"),
+    ("from=2026-01-01&to=2026-01-02", "ok"), ("from=2026-01-03&to=2026-01-02", "from late"),
     // The stand-in is earlier than any of these, which is nobody's mistake.
     ("from=2026-01-03&to=2026-02-30", "to date"), ("from=2026-01-03", "to required")
 ])
@@ -143,7 +143,7 @@ func rulesTakeWhatTheyShould() {
     for bad in ["", "a", "@b", "a@", "a@b@c", "a b@c.d", "a@b\n.c", "a@b\u{0}"] { #expect(!one(bad, email())) }
     for good in ["https://example.org/a?b#c", "HTTP://example.org"] { #expect(one(good, webAddress())) }
     for bad in ["", "example.org", "javascript:alert(1)", "https://", "ftp://a.b", "//a.b", "https:a"] { #expect(!one(bad, webAddress())) }
-    let code = matching(regex.Regex.compile("a|ab").ok()!, "must be a code")
+    let code = matching(regex.Regex.compile("a|ab").ok()!, Problem.of("code", "must be a code"))
     #expect(one("ab", code) && !one("abc", code) && !one("ab\n", code) && !one("xab", code))
     #expect(one(" b ", both(length(from: 1, to: 1), oneOf(["a", "b"]))) && !one("c", both(length(from: 1, to: 1), oneOf(["a", "b"]))))
     // As people count. This family is one character.
@@ -154,11 +154,11 @@ func rulesTakeWhatTheyShould() {
 func numbersHaveBounds() {
     let read = { (text: String) in said(form("n=" + text) { f in f.number("n", from: 0.5) }) }
     #expect(["1", "0.5", "1e3"].allSatisfy { text in read(text) == "ok" })
-    #expect(read("0.4") == "n range" && read("nan") != "ok" && read("inf") != "ok" && read("-inf") != "ok" && read("x") == "n type")
+    #expect(read("0.4") == "n range.least" && ["nan", "inf", "-inf", "x"].allSatisfy { text in read(text) == "n type.number" })
     #expect(readJson(#"{"n": 7}"#) { f in f.number("n") } == .ok(7.0))
     #expect(readJson(#"{"n": 0}"#) { f in f.int("n", from: 5) }.mapError { e in f"{e}" } == .err("n must be at least 5"))
     #expect(readJson(#"{"n": 0}"#) { f in f.int("n", to: -5) }.mapError { e in f"{e}" } == .err("n must be at most -5"))
-    #expect(said(readJson(#"{"n": 9223372036854775808}"#) { f in f.int("n") }) == "n type")
+    #expect(said(readJson(#"{"n": 9223372036854775808}"#) { f in f.int("n") }) == "n type.whole")
 }
 
 // The promise that everything else rests on. Every value sent is `right` or
@@ -191,4 +191,52 @@ func aStandInNeverGetsOut() {
         }
     }
     #expect(accepted > 50)
+}
+
+struct German {}
+
+impl Sentences for German {
+    func required() -> String { "wird benötigt" }
+    func repeated() -> String { "kam zweimal" }
+    func unknown() -> String { "ist unbekannt" }
+    func choice() -> String { "steht nicht zur Wahl" }
+    func date() -> String { "muss ein Datum sein" }
+    func email() -> String { "muss eine Mailadresse sein" }
+    func webAddress() -> String { "muss eine Webadresse sein" }
+    func type(_ kind: Kind?) -> String { if kind == .some(.whole) { "muss eine ganze Zahl sein" } else { f"hat die falsche Art ({kind!r})" } }
+    func length(from least: Int?, to most: Int?) -> String { f"braucht {least ?? 0} bis {most ?? 0} Zeichen" }
+    func tooLong() -> String { "ist zu lang" }
+    func entries(atMost most: Int) -> String { f"darf höchstens {most} Einträge haben" }
+    func range(from least: Limit?, to most: Limit?) -> String { f"muss von {least!r} bis {most!r} gehen" }
+    func other(_ error: FieldError) -> String? { if error.code == "taken" { .some("ist vergeben") } else { nil } }
+}
+
+// Of everything this package can say.
+func allProblems() -> [Problem] {
+    let kinds: [Kind] = [.text, .whole, .number, .flag, .list, .object]
+    let form = SentForm.new([("date", "x"), ("mail", "x"), ("site", "x")]).read { f in (f.date("date"), f.text("mail", email()), f.text("site", webAddress())) }
+    let read = (form.err()?.fields ?? []).map { error in Problem.of(error.code, error.message) }
+    return [
+        Problem.required(), Problem.repeated(), Problem.unknown(), Problem.choice(), Problem.type(), Problem.length(from: 2, to: 3), Problem.length(atLeast: 2),
+        Problem.length(atMost: 3), Problem.length(atMostBytes: 9), Problem.entries(atMost: 4), Problem.range(from: .whole(1), to: .real(2.5)),
+        Problem.range(atLeast: .whole(1)), Problem.range(atMost: .whole(5))
+    ].appending(contentsOf: kinds.map { kind in Problem.type(kind) }).appending(contentsOf: read)
+}
+
+@Test
+func eachSentenceHasItsCodeAndATranslation() {
+    let all = allProblems()
+    #expect(all.count == 22 && Set.from(all.map { each in each.code }).count == 22)
+    for problem in all { #expect(problem.at("a").message(in: German()) != problem.message) }
+    // Its bounds go along as numbers.
+    #expect(Problem.length(atMost: 3).at("a").message(in: German()) == "braucht 0 bis 3 Zeichen")
+    #expect(json.encode(Problem.range(from: .whole(1), to: .real(2.5)).at("a")).ok() == .some(#"{"field":"a","code":"range","message":"must be from 1 to 2.5","least":1,"most":2.5}"#))
+    let back: Result<FieldError, JsonError> = json.decode(#"{"field":"a","code":"range","message":"m","least":1,"most":2.5}"#)
+    #expect(back.map { error in (error.least == .some(.whole(1))) && error.most == .some(.real(2.5)) } == .ok(true))
+    // What only the program says.
+    #expect(Problem.of("taken", "is taken").at("a").message(in: German()) == "ist vergeben" && Problem.of("sold", "is sold").at("a").message(in: German()) == "is sold")
+    let refused = SentForm.new([("bird", ""), ("count", "x")])
+        .read(entry)
+        .err()
+    #expect((refused?.errors(in: German()) ?? []).map { each in each.0 + " " + each.1 } == ["bird wird benötigt", "count muss eine ganze Zahl sein"])
 }

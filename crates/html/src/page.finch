@@ -1,13 +1,15 @@
 // A whole page, and what goes into its head.
 
-/// `language` is that of the words on the page, which screen readers need.
-pub func page<C: Content>(title: String, language: String = "en", head: [Html] = [], body: C) -> Page {
-    Page(title: title, language: language, head: head, body: body.html())
+/// `language` is that of the words on the page, such as `en` or `pt-BR`. Screen readers
+/// choose their voice by it. `isRightToLeft` is for Arabic, Hebrew and others.
+pub func page<C: Content>(title: String, language: String, isRightToLeft: Bool = false, head: [Html] = [], body: C) -> Page {
+    Page(title: title, language: language, isRightToLeft: isRightToLeft, head: head, body: body.html())
 }
 
 pub struct Page: Equatable, Debug {
     pub let title: String
     pub let language: String
+    pub let isRightToLeft: Bool
     pub let head: [Html]
     pub let body: Html
 }
@@ -22,12 +24,22 @@ impl Page {
             element("title", self.title)
         ]
         let whole = element("html", [element("head", meta.appending(contentsOf: self.head)), element("body", self.body)])
-        return "<!doctype html>" + whole.attr("lang", self.language).render()
+        let spoken = whole.attr("lang", self.language)
+        return "<!doctype html>" + (if self.isRightToLeft { spoken.attr("dir", "rtl") } else { spoken }).render()
     }
 }
 
 /// A style sheet.
 pub func stylesheet(_ address: String) -> Html { Html.element("link", [], []).attr("rel", "stylesheet").href(address) }
+
+/// This page in another language, for search engines. Each of these pages names all of
+/// them, itself too, or none counts. `address` is a whole one, with `https`.
+pub func alternate(_ language: String, _ address: String) -> Html {
+    Html.element("link", [], [])
+        .attr("rel", "alternate")
+        .attr("hreflang", language)
+        .href(address)
+}
 
 /// A script from a file, which runs once the page has been read. A page that
 /// keeps its scripts in files can forbid all others in its security policy.

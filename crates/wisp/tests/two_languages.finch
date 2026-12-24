@@ -1,0 +1,179 @@
+// A small site in two languages, as a program would write it: the words, the pages, a
+// form, a page for members and the pages for failures.
+
+import http
+import wisp
+import wisp.auth
+import wisp.observe
+import wisp_input
+import html
+
+trait Words: wisp_input.Sentences {
+    func home() -> wisp.Path<wisp.Nothing>
+    func bird() -> wisp.Path<Int>
+    func report() -> wisp.Path<wisp.Nothing>
+    func mine() -> wisp.Path<wisp.Nothing>
+    func signIn() -> wisp.Path<wisp.Nothing>
+
+    func title() -> String
+    // A link stands where the language wants it.
+    func seen(_ birds: Int, _ link: (String) -> html.Html) -> html.Html
+    func name() -> String
+    func mistakes() -> String
+    func failed(_ status: Int) -> String
+}
+
+typealias AnyWords = any Words & Send
+
+struct English {}
+
+impl wisp_input.Sentences for English {
+    func required() -> String { "is required" }
+    func repeated() -> String { "was sent twice" }
+    func unknown() -> String { "is not known" }
+    func choice() -> String { "is not one of the choices" }
+    func date() -> String { "must be a date" }
+    func email() -> String { "must be a mail address" }
+    func webAddress() -> String { "must be a web address" }
+    func type(_ kind: wisp_input.Kind?) -> String { "is of the wrong kind" }
+    func length(from least: Int?, to most: Int?) -> String { f"must have at most {most ?? 0} letters" }
+    func tooLong() -> String { "is too long" }
+    func entries(atMost most: Int) -> String { f"must have at most {most} entries" }
+    func range(from least: wisp_input.Limit?, to most: wisp_input.Limit?) -> String { "is out of range" }
+}
+
+impl Words for English {
+    func home() -> wisp.Path<wisp.Nothing> { wisp.Path.plain("/en") }
+    func bird() -> wisp.Path<Int> { wisp.Path.new("/en/birds/{id}") }
+    func report() -> wisp.Path<wisp.Nothing> { wisp.Path.plain("/en/report") }
+    func mine() -> wisp.Path<wisp.Nothing> { wisp.Path.plain("/en/mine") }
+    func signIn() -> wisp.Path<wisp.Nothing> { wisp.Path.plain("/en/sign-in") }
+    func title() -> String { "Birds" }
+    func seen(_ birds: Int, _ link: (String) -> html.Html) -> html.Html { html.p([html.text("We saw "), link(if birds == 1 { "1 bird" } else { f"{birds} birds" }), html.text(".")]) }
+    func name() -> String { "Name" }
+    func mistakes() -> String { "Please look at these again" }
+    func failed(_ status: Int) -> String { if status == 404 { "There is no such page." } else { "That did not work." } }
+}
+
+struct German {}
+
+impl wisp_input.Sentences for German {
+    func required() -> String { "wird benötigt" }
+    func repeated() -> String { "kam zweimal an" }
+    func unknown() -> String { "ist unbekannt" }
+    func choice() -> String { "steht nicht zur Wahl" }
+    func date() -> String { "muss ein Datum sein" }
+    func email() -> String { "muss eine Mailadresse sein" }
+    func webAddress() -> String { "muss eine Webadresse sein" }
+    func type(_ kind: wisp_input.Kind?) -> String { "ist von der falschen Art" }
+    func length(from least: Int?, to most: Int?) -> String { f"darf höchstens {most ?? 0} Buchstaben haben" }
+    func tooLong() -> String { "ist zu lang" }
+    func entries(atMost most: Int) -> String { f"darf höchstens {most} Einträge haben" }
+    func range(from least: wisp_input.Limit?, to most: wisp_input.Limit?) -> String { "liegt außerhalb der Grenzen" }
+    func other(_ error: wisp_input.FieldError) -> String? { if error.code == "taken" { .some("ist schon vergeben") } else { nil } }
+}
+
+impl Words for German {
+    func home() -> wisp.Path<wisp.Nothing> { wisp.Path.plain("/de") }
+    func bird() -> wisp.Path<Int> { wisp.Path.new("/de/voegel/{id}") }
+    func report() -> wisp.Path<wisp.Nothing> { wisp.Path.plain("/de/melden") }
+    func mine() -> wisp.Path<wisp.Nothing> { wisp.Path.plain("/de/meine") }
+    func signIn() -> wisp.Path<wisp.Nothing> { wisp.Path.plain("/de/anmelden") }
+    func title() -> String { "Vögel" }
+    func seen(_ birds: Int, _ link: (String) -> html.Html) -> html.Html { html.p([link(if birds == 1 { "1 Vogel" } else { f"{birds} Vögel" }), html.text(" haben wir gesehen.")]) }
+    func name() -> String { "Name" }
+    func mistakes() -> String { "Bitte noch einmal ansehen" }
+    func failed(_ status: Int) -> String { if status == 404 { "Diese Seite gibt es nicht." } else { "Das hat nicht geklappt." } }
+}
+
+func languages() -> wisp.Languages<AnyWords> { wisp.Languages<AnyWords>.of("en", English()).and("de", German()) }
+
+// Every page is drawn here, so none lacks its language or the way to the others.
+func page(_ req: wisp.Request, _ words: AnyWords, _ body: html.Html) -> String {
+    let others = req.inEachLanguage()
+    let head = others.map { each in html.alternate(each.0.tag, "https://birds.example" + each.1) }
+    let ways = html.nav(others.map { each in html.a(each.0.tag).attr("href", each.1).attr("hreflang", each.0.tag) })
+    return html.page(title: words.title(), language: (req.language() ?? languages().chosen(for: req)).tag, head: head, body: html.main([ways, body]))
+        .render()
+}
+
+func report(_ req: wisp.Request, _ words: AnyWords) -> wisp.Reply {
+    let sent = req.sentForm()?
+    let draw = { (refused: wisp_input.RefusedForm) -> wisp.Reply in
+        let form = html.Form.new("report")
+            .refused(values: refused.values, errors: refused.errors(in: words))
+        let drawn = form.post(words.report().link(), [form.field("name", label: words.name())], problems: words.mistakes())
+        return .ok((wisp.html(page(req, words, drawn))?).copy(status: 422))
+    }
+    match sent.read({ f in f.text("name", wisp_input.length(from: 1, to: 5)) }) {
+        case let .err(refused) => { return draw(refused) }
+        case let .ok(name) => {
+            if name == "Wren" { return draw(sent.refused("name", wisp_input.Problem.of("taken", "is taken"))) }
+            return wisp.redirect(to: words.home().link())
+        }
+    }
+}
+
+func site() -> wisp.Routes {
+    let all = languages()
+    return wisp.Routes.new()
+        .errorPage { req, abort in
+            let words = all.words(for: all.chosen(for: req).tag)
+            return page(req, words, html.p(words.failed(abort.status)))
+        }
+        .get("/") { req in all.redirect(req) { words in words.home().link() } }
+        .get("/b/{id}") { req in
+            let id: Int = req.segment("id")?
+            return all.redirect(req) { words in words.bird().link(id) }
+        }
+        .get("/account") { req in all.answer(req) { req, words in wisp.html(page(req, words, html.p(words.name()))) } }
+        .each(all) { site, words in
+            site.get(at: words.home()) { req, _ in wisp.html(page(req, words, words.seen(2) { text in html.a(text).attr("href", words.bird().link(7)) })) }
+                .get(at: words.bird()) { req, id in if id == 7 { wisp.html(page(req, words, html.p("7"))) } else { .err(wisp.Abort.notFound("bird")) } }
+                .post(at: words.report()) { req, _ in report(req, words) }
+                .get(at: words.signIn()) { req, _ in wisp.html(page(req, words, html.p(words.name()))) }
+                .use(auth.RequireUser.new().redirecting(to: words.signIn().link()))
+                .get(at: words.mine()) { req, _ in wisp.html(page(req, words, html.p("mine"))) }
+        }
+}
+
+func visit(_ kernel: wisp.Kernel, _ path: String, _ accept: String = "de") -> http.Response {
+    kernel.handle(http.Request.get(path).withHeader("Accept-Language", accept).withHeader("Accept", "text/html"))
+}
+
+func bodyOf(_ reply: http.Response) -> String { reply.text().unwrapOr("") }
+
+@Test
+func aSiteInTwoLanguages() {
+    let metrics = observe.Metrics.new()
+    let kernel = wisp.Kernel.new(site()).ok()!.use(metrics)
+    #expect(visit(kernel, "/").headers.get("Location") == .some("/de") && visit(kernel, "/", "fr").headers.get("Location") == .some("/en"))
+    #expect(visit(kernel, "/b/7?x=1").headers.get("Location") == .some("/de/voegel/7?x=1"))
+    let home = bodyOf(visit(kernel, "/de", "en"))
+    #expect(home.contains("<html lang=\"de\">") && home.contains("<p><a href=\"/de/voegel/7\">2 Vögel</a> haben wir gesehen.</p>"))
+    let bird = bodyOf(visit(kernel, "/en/birds/7"))
+    #expect(bird.contains("hreflang=\"de\" href=\"https://birds.example/de/voegel/7\"") && bird.contains("<a href=\"/de/voegel/7\" hreflang=\"de\">de</a>"))
+    // Refused in the language of the address, whoever refuses.
+    for path in ["/de/voegel/8", "/de/voegel/x", "/de/birds/7", "/de/nichts"] {
+        let lost = visit(kernel, path, "en")
+        #expect(lost.status == 404 && bodyOf(lost).contains("Diese Seite gibt es nicht.") && bodyOf(lost).contains("lang=\"de\""))
+    }
+    #expect(bodyOf(visit(kernel, "/nichts")).contains("Diese Seite gibt es nicht.") && bodyOf(visit(kernel, "/nothing", "fr")).contains("There is no such page."))
+    #expect(visit(kernel, "/de/meine", "en").headers.get("Location") == .some("/de/anmelden?next=%2Fde%2Fmeine"))
+    let account = visit(kernel, "/account")
+    #expect(bodyOf(account).contains("lang=\"de\"") && account.headers.get("Content-Language") == .some("de"))
+    let counted = metrics.render()
+    #expect(counted.contains("route=\"/{language}/birds/{id}\"") && !counted.contains("voegel"))
+}
+
+@Test
+func aFormIsRefusedInItsLanguage() {
+    let kernel = wisp.Kernel.new(site()).ok()!
+    let send = { (path: String, name: String) in
+        kernel.handle(http.Request.post(path).withHeader("Content-Type", "application/x-www-form-urlencoded").withHeader("Accept-Language", "en").copy(body: ("name=" + name).utf8.toArray()))
+    }
+    let refused = send("/de/melden", "Zaunkoenig")
+    #expect(refused.status == 422 && bodyOf(refused).contains("darf höchstens 5 Buchstaben haben") && bodyOf(refused).contains("Bitte noch einmal ansehen") && bodyOf(refused).contains("value=\"Zaunkoenig\""))
+    #expect(bodyOf(send("/en/report", "")).contains("is required") && bodyOf(send("/de/melden", "Wren")).contains("ist schon vergeben") && bodyOf(send("/en/report", "Wren")).contains("is taken"))
+    #expect(send("/de/melden", "Amsel").headers.get("Location") == .some("/de"))
+}

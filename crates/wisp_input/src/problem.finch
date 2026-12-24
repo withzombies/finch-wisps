@@ -1,24 +1,131 @@
 // What was wrong, and where.
 
+/// A bound that a value broke. In JSON it is a bare number.
+pub enum Limit: Equatable, Debug {
+    case whole(Int)
+    case real(Float64)
+}
+
+impl Encode for Limit {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        match self {
+            case let .whole(number) => number.encode(to: encoder)
+            case let .real(number) => number.encode(to: encoder)
+        }
+    }
+}
+
+impl Decode for Limit {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Limit, DecodeError> {
+        if let number = decoder.integer().ok() { return .ok(.whole(number)) }
+        return decoder.float().map { number in Limit.real(number) }
+    }
+}
+
+impl Display for Limit {
+    func description() -> String {
+        match self {
+            case let .whole(number) => f"{number}"
+            case let .real(number) => f"{number}"
+        }
+    }
+}
+
+/// What a value should have been.
+pub enum Kind: Equatable, Debug {
+    case text
+    case whole
+    case number
+    case flag
+    case list
+    case object
+}
+
 /// What is wrong with a value. A rule answers with it.
 pub struct Problem: Equatable, Debug {
-    /// For programs, and to find a translation by.
+    /// For programs, and to find a translation by. Each sentence has a code of its own, so
+    /// never use one for two. What stands before a dot is the family, as in `length.most`.
     pub let code: String
     /// For people. It follows the name of the field, as in "must be a date", and
     /// does not repeat what was sent.
     pub let message: String
+    /// The bounds that the message names, for a translation of it.
+    pub let least: Limit? = nil
+    pub let most: Limit? = nil
 }
 
 impl Problem {
+    /// A sentence of your own, with a code of its own.
     pub static func of(_ code: String, _ message: String) -> Problem { Problem(code: code, message: message) }
+
+    pub static func required() -> Problem { Problem.of("required", "is required") }
+
+    pub static func repeated() -> Problem { Problem.of("repeated", "was sent twice") }
+
+    pub static func unknown() -> Problem { Problem.of("unknown", "is not a known field") }
+
+    pub static func choice() -> Problem { Problem.of("choice", "is not one of the choices") }
+
+    /// `type.whole` and so on.
+    pub static func type(_ kind: Kind) -> Problem {
+        match kind {
+            case .text => Problem.of("type.text", "must be text")
+            case .whole => Problem.of("type.whole", "must be a whole number")
+            case .number => Problem.of("type.number", "must be a number")
+            case .flag => Problem.of("type.flag", "must be true or false")
+            case .list => Problem.of("type.list", "must be a list")
+            case .object => Problem.of("type.object", "must have fields of its own")
+        }
+    }
+
+    /// When nobody knows any more what was expected.
+    pub static func type() -> Problem { Problem.of("type", "has the wrong type") }
+
+    /// `length`, `length.least` or `length.most`, in characters.
+    pub static func length(from least: Int, to most: Int) -> Problem {
+        Problem(code: "length", message: f"must have {least} to {most} characters", least: .some(.whole(least)), most: .some(.whole(most)))
+    }
+
+    pub static func length(atLeast least: Int) -> Problem {
+        Problem(code: "length.least", message: f"must have at least {least} characters", least: .some(.whole(least)))
+    }
+
+    pub static func length(atMost most: Int) -> Problem {
+        Problem(code: "length.most", message: f"must have at most {most} characters", most: .some(.whole(most)))
+    }
+
+    /// `length.bytes`, for a limit that nobody meets by typing. A count of bytes would tell
+    /// people nothing, so the message does not name it.
+    pub static func length(atMostBytes most: Int) -> Problem { Problem(code: "length.bytes", message: "is too long", most: .some(.whole(most))) }
+
+    /// `entries.most`, of a list.
+    pub static func entries(atMost most: Int) -> Problem {
+        Problem(code: "entries.most", message: f"must have at most {most} entries", most: .some(.whole(most)))
+    }
+
+    /// `range`, `range.least` or `range.most`.
+    pub static func range(from least: Limit, to most: Limit) -> Problem {
+        Problem(code: "range", message: f"must be from {least} to {most}", least: .some(least), most: .some(most))
+    }
+
+    pub static func range(atLeast least: Limit) -> Problem { Problem(code: "range.least", message: f"must be at least {least}", least: .some(least)) }
+
+    pub static func range(atMost most: Limit) -> Problem { Problem(code: "range.most", message: f"must be at most {most}", most: .some(most)) }
+
+    /// The same as a problem of a field.
+    pub func at(_ field: String) -> FieldError {
+        FieldError(field: field, code: self.code, message: self.message, least: self.least, most: self.most)
+    }
 }
 
 /// A problem with one field. One inside others is named `address.city`, or
-/// `tags.0` in a list.
+/// `tags.0` in a list. The name is empty if it is about all of them.
 pub struct FieldError: Encode, Decode, Equatable, Debug {
     pub let field: String
     pub let code: String
     pub let message: String
+    pub let least: Limit? = nil
+    pub let most: Limit? = nil
 }
 
 impl Display for FieldError {
@@ -29,8 +136,6 @@ impl Display for FieldError {
 /// answers is what gets saved, so tidying up is part of the rule.
 pub typealias Rule<T> = (T) -> Result<T, Problem>
 
-func missing() -> Problem { Problem.of("required", "is required") }
-
 // Shared by the fields of one input.
 class Notes {
     let isLenient: Bool
@@ -38,9 +143,7 @@ class Notes {
 }
 
 impl Notes {
-    func add(_ field: String, _ problem: Problem) {
-        self.errors = self.errors.appending(FieldError(field: field, code: problem.code, message: problem.message))
-    }
+    func add(_ field: String, _ problem: Problem) { self.errors = self.errors.appending(problem.at(field)) }
 
     // Also about something inside it.
     func has(_ field: String) -> Bool {

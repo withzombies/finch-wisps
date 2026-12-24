@@ -66,7 +66,7 @@ impl Accounts {
         let stored = self.passwords.hash(given.password)?
         match self.store.signUp(name: given.name, shown: given.shown, password: stored) {
             case let .ok(account) => self.sessions.signIn(req, auth.StoredLogin.new(account.principal(), name: account.name, password: stored), on: wisp.json(Me(name: account.name, shown: account.shown), status: 201))
-            case .err(.taken) => .err(wisp.Abort.field("name", "is taken"))
+            case .err(.taken) => .err(wisp.Abort.field("name", wisp.Problem.of("taken", "is taken")))
             case .err(.noRandomness) => .err(wisp.Abort.unavailable("no account could be made"))
             case let .err(.database(e)) => .err(e.abort())
         }
@@ -75,7 +75,7 @@ impl Accounts {
     func signIn(_ req: wisp.Request) -> wisp.Reply {
         let given = req.read { f in SignIn(name: f.text("name"), password: f.text("password")) }?
         guard let who = self.passwords.check(req, name: given.name, password: given.password)? else {
-            return .err(wisp.Abort.field("password", "This name and password do not belong together", code: "wrong"))
+            return .err(wisp.Abort.field("password", wisp.Problem.of("wrong", "This name and password do not belong together")))
         }
         return self.sessions.signIn(req, who, on: wisp.json(Me(name: auth.signInName(given.name), shown: who.principal.name)))
     }

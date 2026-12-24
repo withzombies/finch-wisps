@@ -1,0 +1,58 @@
+// The messages in another language.
+
+/// One function for each sentence of this package, so a language that lacks one does not
+/// compile. Each follows the name of the field, as in "Name wird benötigt".
+///
+/// ```finch,ignore
+/// page(form.refused(values: refused.values, errors: refused.errors(in: words)))
+/// ```
+pub trait Sentences {
+    func required() -> String
+    func repeated() -> String
+    func unknown() -> String
+    func choice() -> String
+    func date() -> String
+    func email() -> String
+    func webAddress() -> String
+    /// Nil if nobody knows what was expected.
+    func type(_ kind: Kind?) -> String
+    /// At least one of the two is there. So it is with `range`.
+    func length(from least: Int?, to most: Int?) -> String
+    func tooLong() -> String
+    func entries(atMost most: Int) -> String
+    func range(from least: Limit?, to most: Limit?) -> String
+
+    /// The sentences of your own rules and of other packages, by their code: `taken`, or
+    /// `common` of `auth.newPassword`. Nil leaves the message as it is.
+    func other(_ error: FieldError) -> String? { nil }
+}
+
+impl FieldError {
+    /// The message in the language of `words`.
+    pub func message<S: Sentences>(in words: S) -> String {
+        let kinds: [String: Kind] = ["type.text": .text, "type.whole": .whole, "type.number": .number, "type.flag": .flag, "type.list": .list, "type.object": .object]
+        if let own = words.other(self) { return own }
+        return match self.code {
+            case "required" => words.required()
+            case "repeated" => words.repeated()
+            case "unknown" => words.unknown()
+            case "choice" => words.choice()
+            case "date" => words.date()
+            case "email" => words.email()
+            case "address" => words.webAddress()
+            case "type" | "type.text" | "type.whole" | "type.number" | "type.flag" | "type.list" | "type.object" => words.type(kinds[self.code])
+            case "length" | "length.least" | "length.most" => words.length(from: count(self.least), to: count(self.most))
+            case "length.bytes" => words.tooLong()
+            case "entries.most" => words.entries(atMost: count(self.most) ?? 0)
+            case "range" | "range.least" | "range.most" => words.range(from: self.least, to: self.most)
+            case _ => self.message
+        }
+    }
+}
+
+func count(_ limit: Limit?) -> Int? { if case let .some(.whole(number)) = limit { .some(number) } else { nil } }
+
+impl RefusedForm {
+    /// As `errors()`, in the language of `words`.
+    pub func errors<S: Sentences>(in words: S) -> [(String, String)] { self.fields.map { error in (error.field, error.message(in: words)) } }
+}

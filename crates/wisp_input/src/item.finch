@@ -27,24 +27,24 @@ impl Item {
     pub func text() -> String { self.text { text in .ok(text) } }
 
     pub func text(_ rule: Rule<String>) -> String {
-        self.read("", "must be text", { raw in if case let .text(text) = raw { .some(text) } else { nil } }, { text in .some(text) }, rule, takesEmpty: true)
+        self.read("", .text, { raw in if case let .text(text) = raw { .some(text) } else { nil } }, { text in .some(text) }, rule, takesEmpty: true)
     }
 
     /// A whole number. In a form also one that is written as text.
     pub func int(from: Int = lowest, to: Int = highest) -> Int {
         self.read(
-            from.max(0).min(to), "must be a whole number",
+            from.max(0).min(to), .whole,
             { raw in if case let .whole(number) = raw { .some(number) } else { nil } },
             { text in strings.parseInt(text).ok() },
             { number in if number >= from && number <= to { .ok(number) } else { .err(outside(
-                if from == lowest { nil } else { .some(f"{from}") }, if to == highest { nil } else { .some(f"{to}") }
+                if from == lowest { nil } else { .some(.whole(from)) }, if to == highest { nil } else { .some(.whole(to)) }
             )) } }
         )
     }
 
     pub func number(from: Float64 = -largest, to: Float64 = largest) -> Float64 {
         self.read(
-            (if from > 0.0 { from } else if to < 0.0 { to } else { 0.0 }), "must be a number",
+            (if from > 0.0 { from } else if to < 0.0 { to } else { 0.0 }), .number,
             { raw in
                 match raw {
                     case let .real(number) => .some(number)
@@ -55,7 +55,7 @@ impl Item {
             { text in strings.parseFloat64(text) },
             // What is no number at all is neither above nor below anything.
             { number in if number >= from && number <= to { .ok(number) } else { .err(outside(
-                if from == -largest { nil } else { .some(f"{from}") }, if to == largest { nil } else { .some(f"{to}") }
+                if from == -largest { nil } else { .some(.real(from)) }, if to == largest { nil } else { .some(.real(to)) }
             )) } }
         )
     }
@@ -64,7 +64,7 @@ impl Item {
     pub func flag() -> Bool {
         if case .form(_) = self.sent, self.isAbsent() { return false }
         return self.read(
-            false, "must be true or false",
+            false, .flag,
             { raw in if case let .flag(flag) = raw { .some(flag) } else { nil } },
             { text in
                 match text {
@@ -87,10 +87,10 @@ impl Item {
     /// Anything else that is written as text. If `parse` answers nil, the value "is
     /// not one of the choices", or `orSay` says what was wrong. `standIn` never gets
     /// out of the input.
-    pub func value<T>(standIn: T, _ parse: (String) -> T?) -> T { self.value(standIn: standIn, orSay: unknownChoice(), parse) }
+    pub func value<T>(standIn: T, _ parse: (String) -> T?) -> T { self.value(standIn: standIn, orSay: Problem.choice(), parse) }
     pub func value<T>(standIn: T, orSay problem: Problem, _ parse: (String) -> T?) -> T {
         self.read(
-            standIn, "must be text",
+            standIn, .text,
             { raw in if case let .text(text) = raw { .some(text) } else { nil } },
             { text in .some(text) },
             { text in parse(text).map { value in .ok(value) } ?? .err(problem) }
@@ -108,18 +108,18 @@ impl Item {
 
     // `R` is what was sent, and `T` what the rule makes of it.
     func read<R, T>(
-        _ standIn: T, _ kind: String, _ fromJson: (Raw) -> R?, _ fromText: (String) -> R?, _ rule: (R) -> Result<T, Problem>, takesEmpty: Bool = false
+        _ standIn: T, _ kind: Kind, _ fromJson: (Raw) -> R?, _ fromText: (String) -> R?, _ rule: (R) -> Result<T, Problem>, takesEmpty: Bool = false
     ) -> T {
         let found: Result<R, Problem> = match self.sent {
             case .unknown => { return standIn }
-            case .missing | .json(.nothing) => .err(missing())
-            case let .json(raw) => fromJson(raw).map { value in .ok(value) } ?? .err(Problem.of("type", kind))
+            case .missing | .json(.nothing) => .err(Problem.required())
+            case let .json(raw) => fromJson(raw).map { value in .ok(value) } ?? .err(Problem.type(kind))
             case let .form(texts) => if texts.count > 1 {
-                .err(Problem.of("repeated", "was sent twice"))
+                .err(Problem.repeated())
             } else if texts.isEmpty || (!takesEmpty && self.isAbsent()) {
-                .err(missing())
+                .err(Problem.required())
             } else {
-                fromText(if takesEmpty { texts[0] } else { texts[0].trimmed() }).map { value in .ok(value) } ?? .err(Problem.of("type", kind))
+                fromText(if takesEmpty { texts[0] } else { texts[0].trimmed() }).map { value in .ok(value) } ?? .err(Problem.type(kind))
             }
         }
         let made: Result<T, Problem> = match found {
@@ -141,11 +141,11 @@ impl Item {
             case let .json(.object(inside)) => .json(inside)
             case .unknown => .unknown
             case .missing | .json(.nothing) => {
-                self.notes.add(self.name, missing())
+                self.notes.add(self.name, Problem.required())
                 Source.unknown
             }
             case _ => {
-                self.notes.add(self.name, Problem.of("type", "must have fields of its own"))
+                self.notes.add(self.name, Problem.type(.object))
                 Source.unknown
             }
         }
@@ -156,11 +156,12 @@ impl Item {
     }
 }
 
-func outside(_ from: String?, _ to: String?) -> Problem {
-    Problem.of("range", match (from, to) {
-        case let (.some(from), .some(to)) => f"must be from {from} to {to}"
-        case let (.some(from), nil) => f"must be at least {from}"
-        case let (nil, .some(to)) => f"must be at most {to}"
-        case _ => "is out of range"
-    })
+func outside(_ least: Limit?, _ most: Limit?) -> Problem {
+    match (least, most) {
+        case let (.some(least), .some(most)) => Problem.range(from: least, to: most)
+        case let (.some(least), nil) => Problem.range(atLeast: least)
+        case let (nil, .some(most)) => Problem.range(atMost: most)
+        // Everything between has a place, so this was no number.
+        case _ => Problem.type(.number)
+    }
 }

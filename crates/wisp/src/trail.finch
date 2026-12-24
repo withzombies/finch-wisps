@@ -11,6 +11,7 @@ pub struct RequestFacts: Equatable, Debug {
     pub let id: String = ""
     /// The pattern of the matched route, such as `/birds/{id}`. Nil when no
     /// route answered. Unlike the path, it takes few distinct values.
+    /// All languages of a page have the same one, `/{language}/birds`.
     pub let route: String? = nil
     /// The id of the signed-in caller.
     pub let userId: String? = nil

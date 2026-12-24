@@ -23,7 +23,8 @@ impl wisp.Middleware for ETag {
     func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
         let response = next.call(req)?
         if !isRead(req) || response.status != 200 { return .ok(response) }
-        if headerTokens(response.headers, "Cache-Control").contains("no-store") { return .ok(response) }
+        if wisp.headerTokens(response.headers, "Cache-Control")
+            .contains("no-store") { return .ok(response) }
         // An empty reply to HEAD says nothing about the content, so it gets no tag.
         let tagged = if !response.headers.contains("ETag"), let whole = response.whole(), !whole.body.isEmpty {
             response.withHeader("ETag", contentTag(whole.body))

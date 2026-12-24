@@ -23,7 +23,7 @@ func list<DB: sql.SqlExecutor>(_ db: DB, _ css: String, _ form: html.Form) -> wi
         ]),
         if seen.isEmpty { html.p("None yet.") } else { html.ul(seen.map { each in row(each) }) }
     ])
-    let page = html.page(title: "Birds we saw", head: [html.stylesheet(css)], body: body)
+    let page = html.page(title: "Birds we saw", language: "en", head: [html.stylesheet(css)], body: body)
     return wisp.html(page.render(), status: if form.isRefused() { 422 } else { 200 })
 }
 

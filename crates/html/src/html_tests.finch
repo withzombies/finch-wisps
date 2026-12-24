@@ -4,7 +4,7 @@ func textIsEscapedEverywhere() {
     let safe = "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;y&quot;"
     #expect(p(nasty).render() == "<p>" + safe + "</p>")
     #expect(div("").title(nasty).render() == "<div title=\"" + safe + "\"></div>")
-    #expect(page(title: nasty, body: "").render().contains("<title>" + safe + "</title>"))
+    #expect(page(title: nasty, language: "en", body: "").render().contains("<title>" + safe + "</title>"))
     #expect(raw("<b>").render() == "<b>")
 }
 
@@ -166,4 +166,12 @@ func noErrorIsEverHidden() {
             #expect(errors.allSatisfy { each in list.contains(each.1) })
         }
     }
+}
+
+@Test
+func aPageSaysItsLanguage() {
+    #expect(page(title: "a", language: "de", body: "").render().hasPrefix(#"<!doctype html><html lang="de"><head>"#))
+    let arabic = page(title: "a", language: "ar", isRightToLeft: true, head: [alternate("en", "https://a.example/en?a=1&b=2")], body: "").render()
+    #expect(arabic.hasPrefix(#"<!doctype html><html lang="ar" dir="rtl"><head>"#))
+    #expect(arabic.contains(#"<link rel="alternate" hreflang="en" href="https://a.example/en?a=1&amp;b=2">"#))
 }

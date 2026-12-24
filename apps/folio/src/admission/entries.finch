@@ -17,7 +17,7 @@ pub func newPassword() -> wisp_input.Rule<String> {
     { text in
         if storage.isStrong(text) { return .ok(text) }
         return .err(if text.utf8.count > 10 {
-            wisp_input.Problem.of("length", "is too long")
+            wisp_input.Problem.length(atMostBytes: 512)
         } else {
             weakPassword()
         })
@@ -26,6 +26,6 @@ pub func newPassword() -> wisp_input.Rule<String> {
 
 func badName() -> wisp_input.Problem { wisp_input.Problem.of("name", "must be 2 to 32 lower-case letters, digits, dots or dashes") }
 
-func weakPassword() -> wisp_input.Problem { wisp_input.Problem.of("password", "must have at least 10 characters") }
+func weakPassword() -> wisp_input.Problem { wisp_input.Problem.length(atLeast: 10) }
 
-func about(_ field: String, _ problem: wisp_input.Problem) -> wisp.Abort { wisp.Abort.field(field, problem.message, code: problem.code) }
+func about(_ field: String, _ problem: wisp_input.Problem) -> wisp.Abort { wisp.Abort.field(field, problem) }

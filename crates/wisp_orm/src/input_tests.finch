@@ -98,5 +98,5 @@ func nothingIsLostOnTheWay() {
 
 @Test
 func aNewRecordCannotBeAddedTo() {
-    #expect(said(Input<Person>.read(#"{"name": "a"}"#).take(Person.name()).record(with: [Person.id().plus(1)])) == "id invalid")
+    #expect(said(Input<Person>.read(#"{"name": "a"}"#).take(Person.name()).record(with: [Person.id().plus(1)])) == "id fixed")
 }

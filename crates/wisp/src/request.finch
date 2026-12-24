@@ -37,6 +37,9 @@ pub struct Request {
     let params: [Pair] = []
     let queryPairs: [Pair] = []
     let locals: [Pair] = []
+    // See languages.finch.
+    let spoken: Language? = nil
+    let siblings: [Sibling] = []
     // Shared by every copy of this request. See trail.finch.
     let trail: Trail? = nil
 }
@@ -143,7 +146,7 @@ impl Request {
     ///     case let .err(refused) => { return signUpPage(refused) }
     /// }
     /// if !new.insertUnlessTaken(db, conflict: Account.byName()).orAbort()? {
-    ///     return signUpPage(sent.refused("name", "is taken", code: "taken"))
+    ///     return signUpPage(sent.refused("name", Problem.of("taken", "is taken")))
     /// }
     /// ```
     ///

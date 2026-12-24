@@ -89,12 +89,10 @@ impl SentForm {
     }
 
     /// Something only the program could find out, such as that a name is taken.
-    pub func refused(_ field: String, _ message: String, code: String = "invalid") -> RefusedForm {
-        RefusedForm(values: self.values, fields: [FieldError(field: field, code: code, message: message)])
-    }
+    pub func refused(_ field: String, _ problem: Problem) -> RefusedForm { RefusedForm(values: self.values, fields: [problem.at(field)]) }
 
-    /// The same about the whole form. `message` is a sentence of its own.
-    pub func refused(_ message: String, code: String = "invalid") -> RefusedForm { self.refused("", message, code: code) }
+    /// The same about the whole form. The message is a sentence of its own.
+    pub func refused(_ problem: Problem) -> RefusedForm { self.refused("", problem) }
 }
 
 impl Display for RefusedForm {
@@ -115,7 +113,7 @@ pub func readJson<T>(_ body: String, ignoringUnknownKeys: Bool = false, _ build:
             return if notes.errors.isEmpty { .ok(value) } else { .err(.fields(notes.errors)) }
         }
         case .ok(_) => { return .err(.unreadable("expected a JSON object")) }
-        case let .err(.duplicateKey(name)) => { return .err(.fields([FieldError(field: name, code: "repeated", message: "was sent twice")])) }
+        case let .err(.duplicateKey(name)) => { return .err(.fields([Problem.repeated().at(name)])) }
         case .err(_) => { return .err(.unreadable("that is not valid JSON")) }
     }
 }

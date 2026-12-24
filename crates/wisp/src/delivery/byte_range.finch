@@ -56,3 +56,5 @@ func parseOffset(_ text: String) -> Int? {
 func readsByteRanges(_ header: String, _ expected: ByteRange) {
     #expect(parseByteRange(header, size: 10) == expected)
 }
+
+func isDigits(_ text: String) -> Bool { !text.isEmpty && text.utf8.toArray().allSatisfy { byte in byte >= 48 && byte <= 57 } }

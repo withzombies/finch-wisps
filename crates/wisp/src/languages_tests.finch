@@ -1,0 +1,176 @@
+// Which language a visitor gets, and which tables fit together.
+
+import http
+
+func three() -> Languages<String> { Languages<String>.of("en", "en").and("pt-BR", "pt-BR").and("de", "de") }
+
+func asking(_ path: String, _ accept: String = "", cookie: String = "") -> http.Request {
+    let req = http.Request.get(path).withHeader("Accept-Language", accept)
+    return if cookie.isEmpty { req } else { req.withHeader("Cookie", "language=" + cookie) }
+}
+
+@Test(arguments: [
+    ("", "en"), ("de", "de"), ("DE-at", "de"), ("pt", "pt-BR"), ("pt-PT", "en"), ("PT-br", "pt-BR"), ("deu", "en"), ("fr, de;q=0.5", "de"),
+    ("de;q=0.4, pt;q=0.6, en;q=0.5", "pt-BR"), ("de;q=0, en;q=0.1", "en"), ("de;q=0", "en"), ("de;q=x, pt", "pt-BR"), ("*", "en"), ("de, en", "de"), ("-, ;, ,-de", "en")
+])
+func theBrowserIsAsked(_ accept: String, _ expected: String) {
+    #expect(three().chosen(for: Request.from(asking("/", accept))).tag == expected)
+}
+
+@Test
+func whoeverIsMoreCertainGoesFirst() {
+    let chosen = { (req: http.Request, account: String?) in three().chosen(for: Request.from(req), account: account).tag }
+    #expect(chosen(asking("/", "de", cookie: "pt"), nil) == "pt-BR" && chosen(asking("/", "de", cookie: "pt"), .some("en")) == "en")
+    // What the site does not have is passed over.
+    #expect(chosen(asking("/", "de", cookie: "fr"), .some("fr")) == "de")
+    #expect(three().words(for: "DE") == "de" && three().words(for: "gone") == "en" && three().words(for: "") == "en")
+}
+
+// Two regions of one language: the longer tag wins, wherever it stands.
+@Test
+func theClosestIsFound() {
+    let both = Languages<String>.of("de", "de").and("de-AT", "de-AT")
+    #expect(both.words(for: "de-AT-1996") == "de-AT" && both.words(for: "de-CH") == "de" && both.words(for: "de-ATX") == "de")
+}
+
+func say(_ word: String) -> Handler { { req in text(word + " " + (req.language().map { l in l.tag } ?? "none")) } }
+
+func tableRefusal(_ routes: Routes) -> String { Kernel.new(routes).err().map { e in f"{e}" } ?? "fits" }
+
+func birds(_ site: Routes, _ word: String) -> Routes { site.get("/", say("home")).get(if word == "de" { "/voegel/{id}" } else { "/birds/{id}" }, say("bird")).named("bird") }
+
+@Test
+func aTableThatDoesNotFitIsRefused() {
+    let all = Routes.new().each(three(), birds)
+    #expect(tableRefusal(all) == "fits")
+    #expect(tableRefusal(all.get("/{user}/settings", say("a"))) == "/{user}/settings takes the language en for a value")
+    #expect(tableRefusal(Routes.new().get("/{page}", say("a")).each(three(), birds)) == "/{page} takes the language en for a value")
+    // These cannot meet a language.
+    #expect(tableRefusal(all.get("/{page...}", say("a")).get("/users/{id}", say("a")).get("/de/impressum", say("a"))) == "fits")
+    let below = Routes.new().group("/shop") { shop in shop.each(three(), birds) }
+    #expect(tableRefusal(below.get("/{page}", say("a")).get("/{page}/about", say("a"))) == "fits")
+    #expect(tableRefusal(below.get("/{shop}/{page}", say("a"))) == "/{shop}/{page} takes the language en for a value")
+    let within = Routes.new().group("/{shop}") { shop in shop.each(three(), birds) }
+    #expect(tableRefusal(within.get("/a", say("a"))) == "fits" && tableRefusal(within.get("/a/{page}", say("a"))) == "/a/{page} takes the language en for a value")
+    // Without its prefix, the first language stands beside the others.
+    let bare = three().withoutPrefixForTheFirst()
+    #expect(tableRefusal(Routes.new().each(bare, birds)) == "fits")
+    #expect(tableRefusal(Routes.new().each(bare) { site, _ in site.get("/{page}", say("a")) }) == "/{page} takes the language pt-br for a value")
+}
+
+@Test
+func everyLanguageHasEveryPage() {
+    let lacking = { (add: (Routes, String) -> Routes) in tableRefusal(Routes.new().each(three(), add)) }
+    #expect(lacking { site, word in if word == "de" { site.get("/", say("a")) } else { site.get("/", say("a")).get("/b", say("b")) } } == "/en/b has no page in the language de")
+    #expect(lacking { site, word in if word == "en" { site.get("/", say("a")) } else { site.get("/", say("a")).get("/b", say("b")) } } == "/pt-br/b has no page in the language en")
+    #expect(lacking { site, word in if word == "de" { site } else { site.get("/", say("a")) } } == "de has no pages")
+    #expect(lacking { site, word in site.get(if word == "de" { "/a/{nr}" } else { "/a/{id}" }, say("a")) } == "/en/a/{id} differs from /de/a/{nr} in more than its words")
+    #expect(lacking { site, word in if word == "de" { site.post("/", say("a")) } else { site.get("/", say("a")) } } == "/en differs from /de in more than its words")
+    #expect(lacking { site, word in site.get("/", say("a")).named(word) } == "/en differs from /pt-br in more than its words")
+    #expect(lacking { site, _ in site.each(three(), birds) } == "/en/en has two languages")
+    #expect(tableRefusal(Routes.new().each(Languages<String>.of("d/e", ""), birds)) == "d/e is no language")
+    #expect(tableRefusal(Routes.new().each(three().and("DE", "x"), birds)).contains("conflicts with"))
+}
+
+@Test
+func theAddressSaysTheLanguage() {
+    let kernel = Kernel.new(Routes.new().each(three(), birds).get("/", say("top")).get("/de/impressum", say("imprint")).errorPage { req, abort in f"{abort.status} {req.language()!r}" })
+        .ok()!
+    let said = { (path: String) in kernel.handle(asking(path, "pt").withHeader("Accept", "text/html")).text().unwrapOr("") }
+    #expect(said("/de") == "home de" && said("/%64e/voegel/7") == "bird de" && said("/pt-br/birds/1") == "bird pt-BR" && said("/de/impressum") == "imprint de")
+    // The browser wants another one, and that does not matter.
+    #expect(said("/") == "top none" && said("/DE") == "404 nil" && said("/dex") == "404 nil" && said("/de/x").contains("\"de\"") && said("/de/birds/7").hasPrefix("404"))
+    let bare = Kernel.new(Routes.new().each(three().withoutPrefixForTheFirst(), birds)).ok()!
+    #expect([("/", "home en"), ("/birds/1", "bird en"), ("/de", "home de")].allSatisfy { each in bare.handle(asking(each.0)).text().unwrapOr("") == each.1 })
+}
+
+@Test
+func anAnswerSaysWhatItDependsOn() {
+    let page = { (req: http.Request) in three().answer(Request.from(req)) { req, word in text(word + " " + (req.language()?.tag ?? "")) } }
+    let reply = page(asking("/account", "de")).ok()!
+    #expect(collected(reply).text().unwrapOr("") == "de de" && reply.headers.get("Content-Language") == .some("de") && reply.headers.get("Vary") == .some("Accept-Language, Cookie"))
+    let refused = three().answer(Request.from(asking("/"))) { _, _ in .err(Abort.notFound()) }
+    #expect(http.Headers(entries: refused.err()?.headers ?? []).get("Vary") == .some("Accept-Language, Cookie"))
+    let kernel = Kernel.new(Routes.new().get("/b/{id}") { req in
+        let id: Int = req.segment("id")?
+        return three().redirect(req) { word in f"/{word}/{id}" + (if id == 0 { "?z=1" } else { "" }) }
+    }).ok()!
+    let moved = kernel.handle(asking("/b/7?x=1&y=%26", "de"))
+    #expect(moved.status == 302 && moved.headers.get("Location") == .some("/de/7?x=1&y=%26") && moved.headers.get("Cache-Control") == .some("no-store") && moved.headers.get("Vary").isSome)
+    #expect(kernel.handle(asking("/b/0?x=1")).headers.get("Location") == .some("/en/0?z=1&x=1"))
+}
+
+@Test
+func anAppWithLanguagesCanBeMountedBesideAnother() {
+    let app = { (at: String) in Routes.new(at: Base.at(at)).each(three()) { site, word in site.get("/" + word + "/{id}") { req in text(req.inEachLanguage().map { each in each.1 }.join(" ")) } } }
+    let kernel = Kernel.new(Routes.new().mount(app("/a")).mount(app("/b"))).ok()!
+    #expect(kernel.handle(http.Request.get("/b/de/de/7")).text() == .ok("/b/en/en/7 /b/pt-br/pt-BR/7 /b/de/de/7"))
+}
+
+func segmentFor(_ choice: Int, _ index: Int, _ word: String) -> String { if choice == 0 { "{p" + f"{index}" + "}" } else { word + f"{choice % 2}" } }
+
+// For random tables: each address of `inEachLanguage` leads to the same page and value in
+// that language, and names the same addresses. No other route is answered for a language.
+@Test
+func translationsLeadToEachOther() {
+    let rng = random.Xoshiro256PlusPlus.seeded(11)
+    let below = { (count: Int) in rng.int(in: 0..<count).unwrapOr(0) }
+    let values = ["a", "de", "en", "ü/ß", "a b", "%", "{id}", "1"]
+    var fitting = 0
+    for _ in 0..<150 {
+        // How many pages, and which words or parameters each has.
+        let shapes = [0, 1, 2, 3, 4].slice(0..<below(5) + 1).map { page in (page, [0, 1, 2].slice(0..<below(3) + 1).map { _ in below(4) }) }
+        let languages = if below(3) == 0 { three().withoutPrefixForTheFirst() } else { three() }
+        let answer = { (name: String) -> Handler in
+            { req in text(name + "|" + (req.language()?.tag ?? "") + "|" + req.params.map { pair in pair.key + "=" + pair.value }.join(",") + "|" + req.inEachLanguage(keepingQuery: true).map { each in each.0.tag + ">" + each.1 }.join(" ")) }
+        }
+        let table = { (site: Routes, word: String) in
+            shapes.reduce(site) { site, shape in
+                let parts = shape.1.enumerated().map { each in segmentFor(each.1, each.0, word) }
+                return site.get("/" + parts.join("/"), answer(f"page{shape.0}"))
+            }
+        }
+        let other = ["/{a}", "/{a}/{b}", "/{a}/{b}/{c}", "/{a...}", "/x/{b}"][below(5)]
+        let isGrouped = below(2) == 0
+        let mine = if isGrouped {
+            Routes.new().group("/shop") { shop in shop.each(languages, table) }
+        } else {
+            Routes.new().each(languages, table)
+        }
+        let whole = Kernel.new(mine.get(other, answer("other")))
+        guard let kernel = (if whole.isOk { whole } else { Kernel.new(mine) }).ok() else { continue }
+        fitting += 1
+        for route in kernel.routes() {
+            let path = filled(route.path) { _ in .some(values[below(values.count)]) } + (if below(2) == 0 {
+                "?q=ü"
+            } else {
+                ""
+            })
+            let first = kernel.handle(http.Request.get(path))
+                .text()
+                .unwrapOr("")
+                .split(separator: "|")
+            if first[0] == "other" {
+                // The value of its parameter is not the language of anything.
+                #expect(first[1].isEmpty || languages.isFirstBare)
+                continue
+            }
+            if first.count == 1 {
+                // A rest does not answer below a language, not even for one that it was given.
+                #expect(route.path == "/{a...}")
+                continue
+            }
+            let siblings = first[3].split(separator: " ")
+            #expect(siblings.count == 3 && siblings.contains(first[1] + ">" + path))
+            for sibling in siblings {
+                let to = sibling.split(separator: ">")
+                let there = kernel.handle(http.Request.get(to[1]))
+                    .text()
+                    .unwrapOr("")
+                    .split(separator: "|")
+                #expect(there == [first[0], to[0], first[2], first[3]])
+            }
+        }
+    }
+    #expect(fitting > 60)
+}

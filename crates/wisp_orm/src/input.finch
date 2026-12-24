@@ -33,7 +33,7 @@ impl<M: Model> Input<M> {
         let input: Input<M> = Input(body: body, left: [], isLenient: ignoringUnknownKeys)
         return match fields {
             case let .ok(fields) => input.copy(left: fields.keys().sorted())
-            case let .err(.duplicateKey(name)) => input.copy(refused: .some(.fields([problem(name, "repeated", "was sent twice")])))
+            case let .err(.duplicateKey(name)) => input.copy(refused: .some(.fields([wisp_input.Problem.repeated().at(name)])))
             case .err(_) => input.copy(refused: .some(.unreadable("expected a JSON object")))
         }
     }
@@ -55,28 +55,28 @@ impl<M: Model> Input<M> {
             case let .value(value) => {
                 match rule(value) {
                     case let .ok(value) => { return rest.with(column.base().to(value), name) }
-                    case let .err(found) => { return rest.blaming(name, found.code, found.message) }
+                    case let .err(found) => { return rest.blaming(name, found) }
                 }
             }
             case .null if column.isOptional() => { return rest.with(Change(ref: ref, value: .ok(.nullValue)), name) }
-            case .null => { return rest.blaming(name, "required", "is required") }
-            case .wrong => { return rest.blaming(name, "type", "has the wrong type") }
+            case .null => { return rest.blaming(name, wisp_input.Problem.required()) }
+            case .wrong => { return rest.blaming(name, wisp_input.Problem.type()) }
         }
     }
 
     func with(_ change: Change<M>, _ name: String) -> Input<M> {
-        if change.value.isErr { return self.blaming(name, "type", "has the wrong type") }
+        if change.value.isErr { return self.blaming(name, wisp_input.Problem.type()) }
         return self.copy(changes: self.changes.appending(change))
     }
 
-    func blaming(_ name: String, _ code: String, _ message: String) -> Input<M> {
-        self.copy(problems: self.problems.appending(problem(name, code, message)))
+    func blaming(_ name: String, _ problem: wisp_input.Problem) -> Input<M> {
+        self.copy(problems: self.problems.appending(problem.at(name)))
     }
 
     // With the fields that nobody took.
     func allProblems() -> [wisp_input.FieldError] {
         if self.isLenient { return self.problems }
-        return self.problems.appending(contentsOf: self.left.map { name in problem(name, "unknown", "is not a known field") })
+        return self.problems.appending(contentsOf: self.left.map { name in wisp_input.Problem.unknown().at(name) })
     }
 
     /// For `Query.update`. A field that was not sent changes nothing, and null
@@ -97,7 +97,7 @@ impl<M: Model> Input<M> {
         for change in self.changes.appending(contentsOf: own) {
             // `M` has no field that would take a secret.
             guard change.how == .set, !change.ref.isSecret, let value = change.value.ok() else {
-                return .err(.fields([problem(change.ref.name, "invalid", "cannot be set in a new record")]))
+                return .err(.fields([wisp_input.Problem.of("fixed", "cannot be set in a new record").at(change.ref.name)]))
             }
             cells[change.ref.name] = value
         }
@@ -111,25 +111,21 @@ impl<M: Model> Input<M> {
             match read {
                 case let .ok(record) => { return if problems.isEmpty { .ok(record) } else { .err(.fields(problems)) } }
                 case let .err(.missingKey(name)) if !reader.blamed.columns.contains(columnName(name)) => {
-                    problems = problems.appending(problem(name, "required", "is required"))
+                    problems = problems.appending(wisp_input.Problem.required().at(name))
                     reader.blamed.columns = reader.blamed.columns.appending(columnName(name))
                 }
                 case let .err(error) => {
                     if !problems.isEmpty { return .err(.fields(problems)) }
                     return .err(.fields([match error {
-                        case let .missingKey(name) => problem(name, "required", "is required")
-                        case let .unknownKey(name) => problem(name, "unknown", "is not a known field")
-                        case let .duplicateKey(name) => problem(name, "repeated", "was sent twice")
-                        case .invalidValue(_) => problem(reader.blamed.failed, "type", "has the wrong type")
+                        case let .missingKey(name) => wisp_input.Problem.required().at(name)
+                        case let .unknownKey(name) => wisp_input.Problem.unknown().at(name)
+                        case let .duplicateKey(name) => wisp_input.Problem.repeated().at(name)
+                        case .invalidValue(_) => wisp_input.Problem.type().at(reader.blamed.failed)
                     }]))
                 }
             }
         }
     }
-}
-
-func problem(_ field: String, _ code: String, _ message: String) -> wisp_input.FieldError {
-    wisp_input.FieldError(field: field, code: code, message: message)
 }
 
 // The columns that something is known to be wrong with.

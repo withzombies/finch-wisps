@@ -8,9 +8,9 @@ import wisp_input
 func shownWords(most: Int) -> wisp_input.Rule<String> {
     { text in
         let words = text.trimmed()
-        if words.isEmpty { return .err(wisp_input.Problem.of("required", "is required")) }
+        if words.isEmpty { return .err(wisp_input.Problem.required()) }
         // The longest characters in use, such as a family, take 25 bytes.
-        if words.count > most || words.utf8.count > most * 12 + 25 { return .err(wisp_input.Problem.of("length", f"must have at most {most} characters")) }
+        if words.count > most || words.utf8.count > most * 12 + 25 { return .err(wisp_input.Problem.length(atMost: most)) }
         let signs = words.scalars.toArray().map { each in each.value() }
         if signs.contains(where: { n in isHarmful(n) }) || signs.allSatisfy({ n in isUnseen(n) }) { return .err(wisp_input.Problem.of("signs", "has signs that cannot be seen")) }
         return .ok(words)

@@ -19,6 +19,7 @@ import time
 pub struct Kernel {
     let signpost: Signpost
     let table: [RouteInfo]
+    let tongues: [SpokenBelow] = []
     let chain: [any Middleware & Send] = []
     let exposeFaults: Bool = false
 }
@@ -42,10 +43,13 @@ impl Display for ServeError {
 
 impl Kernel {
     /// Check the route table and wrap it. Fails if two routes collide, a pattern is
-    /// malformed or the value of a `Path` does not fit it.
+    /// malformed, the value of a `Path` does not fit it or a language lacks a page.
     pub static func new(_ routes: Routes) -> Result<Kernel, RouteError> {
         if let mistake = routes.mistake { return .err(mistake) }
-        return .ok(Kernel(signpost: Signpost.over(routes.table, owned: routes.owned, pages: routes.pages)?, table: routes.list()))
+        let table = withSiblings(routes.table)?
+        return .ok(Kernel(
+            signpost: Signpost.over(table, owned: routes.owned, pages: routes.pages)?, table: routes.list(), tongues: tonguesOf(table)
+        ))
     }
 
     /// Add global middleware. The first one added is the outermost.
@@ -105,8 +109,18 @@ impl Kernel {
         }
     }
 
+    // The language is known before any layer runs, so a page that is not there is refused in it.
+    func arriving(_ request: http.Request) -> Request {
+        let req = Request.from(request)
+        return if self.tongues.isEmpty {
+            req
+        } else {
+            req.copy(spoken: spoken(self.tongues, at: req.path))
+        }
+    }
+
     func answer(_ request: http.Request, _ arrival: Arrival) -> http.Answer {
-        let req = Request.from(request).tracked()
+        let req = self.arriving(request).tracked()
         return match runPipeline(self.chain, req, arrival, { inner in self.dispatch(inner, arrival) }) {
             case let .ok(answer) => self.sound(req, answer)
             case let .err(abort) => self.sound(req, http.Answer.from(self.render(req, abort)))
@@ -170,7 +184,7 @@ impl http.HttpHandler for Kernel {
         var abort = Abort.status(refusal.status, refusal.text)
         for layer in self.chain.reversed() { abort = layer.refused(abort, request: refusal.request) }
         let page = match refusal.request {
-            case let .some(raw) => self.page(Request.from(raw), abort, requestId: "")
+            case let .some(raw) => self.page(self.arriving(raw), abort, requestId: "")
             case nil => renderAbort(abort, requestId: "", asHtml: false, exposeFaults: self.exposeFaults)
         }
         return if page.headers.validate().isOk {
@@ -181,7 +195,7 @@ impl http.HttpHandler for Kernel {
     }
 
     func upgrade(_ request: http.Request) -> http.UpgradeReply? {
-        let req = Request.from(request).tracked()
+        let req = self.arriving(request).tracked()
         return match runOpening(self.chain, req, { inner in self.open(inner) }) {
             case let .ok(.refused(response)) => .some(.refused(collected(self.sound(req, http.Answer.from(response)))))
             case let .ok(.switching(headers, run)) => {

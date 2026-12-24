@@ -30,7 +30,7 @@ impl wisp.Middleware for RequireRecentProof {
         let proved = (self.sessions.current(req)?).andThen { each in each.provedAt }
         if let proved, proved <= now && now - proved < self.seconds { return next.call(req) }
         if let page = self.page, req.wantsHtml() { return askAt(page, req) }
-        return .err(wisp.Abort.field("password", "is needed once more", code: "proof").copy(status: 403, reason: "confirm who you are first"))
+        return .err(wisp.Abort.field("password", wisp.Problem.of("proof", "is needed once more")).copy(status: 403, reason: "confirm who you are first"))
     }
 
     func name() -> String { "require-recent-proof" }

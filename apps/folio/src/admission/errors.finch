@@ -18,7 +18,7 @@ impl wisp.AbortError for storage.AccountError {
         match self {
             case .badName => about("name", badName())
             case .weakPassword => about("password", weakPassword())
-            case .nameTaken => wisp.Abort.field("name", "is taken", code: "taken")
+            case .nameTaken => wisp.Abort.field("name", wisp.Problem.of("taken", "is taken"))
                 .copy(status: 409, reason: "that name is taken")
             case .sharedName => wisp.Abort.conflict("two people share this name and password, so sign in with your full name, which ends in ~ and part of your account's id")
             case .wrongLogin => wisp.Abort.unauthorized("wrong name or password")
