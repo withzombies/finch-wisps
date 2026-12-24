@@ -97,7 +97,7 @@ The core is the module `wisp`, in `crates/wisp/src` itself: errors, requests, re
 | Module | Holds |
 | --- | --- |
 | `wisp.traffic` | `Allowance` and `RateLimit`, `Places`, load limits, `Idempotency`, `Maintenance` |
-| `wisp.security` | `SecurityHeaders`, content policy, `SameOrigin`, `Cors`, trusted hosts and proxies, `KeyRing`, signed cookies and addresses |
+| `wisp.security` | `SecurityHeaders`, content policy, `SameOrigin`, `Cors`, trusted hosts and proxies, `KeyRing`, signed values, cookies and addresses, `Webhooks` |
 | `wisp.delivery` | `Assets`, `StaticFiles`, `CacheControl`, `Compress`, `ETag` |
 | `wisp.observe` | `RequestId`, `AccessLog`, `Metrics`, `Health` |
 | `wisp.auth` | Passwords, tokens, JWT, sessions, policies |
@@ -127,6 +127,8 @@ Requests and responses are immutable values; layers pass on modified copies.
 **How often somebody may do something is an `Allowance`**, the same one in a handler (`spend`) and in front of routes (`RateLimit`). `traffic.spend([...])` takes from all or from none. When something did not count after all, such as a right password, call `giveBack()` on what it returned. How many at the same time is `Places`.
 
 **A `StoredLogin` is an account as it is stored now.** `PasswordLogin.check` answers with one, `Sessions.signIn` takes that very one, and `Sessions` looks the account up again at each request. The text that `PasswordLogin.hash` makes begins with a random mark, which each session keeps as its seal, so a new password ends every session and nobody has to delete any. Never look an account up a second time between the check and the sign-in. A redirect to an address that a request names goes through `wisp.localTarget`. `signingInNeedsNoPassword` keeps the way open for other ways in.
+
+**What a visitor carries and brings back is signed with `Signed<T>`**, for a named purpose and with an end. A program has one `KeyRing`, from `s.key`, whose keys are written as `wispkey_…` and made with `keys:new`. How to change one is at the top of `keyring.finch`. What must work only once is a ticket of `wisp_tickets` instead. Messages of other services go through `Webhooks.check`, behind `OpenToAll`.
 
 **There is one idea of the client's address**, `req.clientIp()` in `client_address.finch`. It is what `TrustedProxies` accepted, or else the connection's own address, and nil if neither is known. `ByClientAddress` and `AccessLog` use it, so never read `X-Forwarded-For` yourself. Behind a proxy without `TrustedProxies`, everybody has the proxy's address and shares one allowance.
 
@@ -279,12 +281,12 @@ Bugs in Finch itself, each with a program that shows it, are in `finch-issues/RE
 - `finch test name` drops the tests that do not match before it compiles, so it says nothing about whether they compile. `finch lint` checks them all.
 - `Semaphore` traps without at least one permit, so `Semaphore(0)` cannot be a signal. See `Outbox`.
 - A stored closure can be shared between tasks only if its type says `& Send`, as in `((Request) -> Reply) & Send`. It may not write to a captured `var`. Use such a closure for one function that an application passes in, and a trait for what has a name, settings or several methods.
-- An associated value of an enum cannot have a default, so a field added to a client message must be sent by every client and test.
+- An associated value of an enum can have a default, so give one to a field that is added to a client message.
 - `cli` has `strings` and `ints` for an option that may be repeated, as `--peer` is. `string` and `int` give the last one.
 - `websocket` refuses a `tlsConfig` for `ws://`.
 - Module-level `let` accepts only constants, `Atomic` and `Service`. A `tasks.Scoped` key has to live in a value.
 - Field defaults must be compile-time constants. `[]` and `[:]` are accepted.
-- `guard let (a, b) = optionalTuple` does not work. Unwrap first, then destructure.
+- Name the parts of a tuple where it is unwrapped: `guard let (name, value) = strings.splitOnce(…)`.
 - Every step of an optional chain needs its own `?.`, as in `reply.ok()?.headers?.get("X")`.
 
 ## Where to look things up

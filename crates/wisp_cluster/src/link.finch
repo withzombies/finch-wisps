@@ -152,7 +152,7 @@ impl Cluster {
             // What came from one node must go on to the rest.
             self.beacon.ring()
         }
-        if case let .some((name, data)) = errand.took(push.piece, now: self.clock.now()) { self.replica.keepFile(name, data) }
+        if let (name, data) = errand.took(push.piece, now: self.clock.now()) { self.replica.keepFile(name, data) }
         if !push.notices.isEmpty { self.replica.noticed(push.notices, from: node) }
         return .ok((push.heard, !news))
     }
@@ -191,8 +191,8 @@ impl Cluster {
 
     func compose(_ pull: Pull) -> Result<Push, LinkError> {
         let batch = self.replica.missing(from: pull.version).mapError { e in LinkError.storage(e) }?
-        guard let changes = self.roster.changes(after: pull.heard) else { return .err(.refused("it fell too far behind")) }
-        return .ok(Push(now: self.clock.reading(), batch: batch, notices: changes.0, heard: changes.1, piece: pull.wants.map { wanted in piece(of: self.replica.file(wanted.name), wanted) }))
+        guard let (notices, heard) = self.roster.changes(after: pull.heard) else { return .err(.refused("it fell too far behind")) }
+        return .ok(Push(now: self.clock.reading(), batch: batch, notices: notices, heard: heard, piece: pull.wants.map { wanted in piece(of: self.replica.file(wanted.name), wanted) }))
     }
 }
 

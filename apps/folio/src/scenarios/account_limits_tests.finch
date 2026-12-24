@@ -11,10 +11,10 @@ import strings
 // Rewrite what was stored about links, as if they had been sent long ago.
 func age(_ site: Site, _ kind: String) {
     for fact in site.store.facts(kind).unwrapOr([]) {
-        guard let value = fact.value, let parts = strings.splitOnce(value, separator: "\"expires\":") else { continue }
-        let digits = parts.1.prefix(13)
+        guard let value = fact.value, let (before, after) = strings.splitOnce(value, separator: "\"expires\":") else { continue }
+        let digits = after.prefix(13)
         #expect(strings.parseInt(digits).unwrapOr(0) > model.now())
-        let old = parts.0 + f"\"expires\":{model.now() - 1}" + parts.1.dropFirst(13)
+        let old = before + f"\"expires\":{model.now() - 1}" + after.dropFirst(13)
         #expect(site.store.setFact(kind, fact.key, .some(old)).isOk)
     }
 }

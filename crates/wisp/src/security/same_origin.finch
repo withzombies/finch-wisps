@@ -56,8 +56,7 @@ impl SameOrigin {
             case _ => { return false }
         }
         guard let origin = origins.first else { return true }
-        guard let parts = strings.splitOnce(origin.lowercased(), separator: "://") else { return false }
-        let (scheme, host) = parts
+        guard let (scheme, host) = strings.splitOnce(origin.lowercased(), separator: "://") else { return false }
         if scheme == "http" && req.isSecure() { return false }
         return !host.isEmpty && host == (req.header("Host") ?? "").lowercased()
     }

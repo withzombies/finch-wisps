@@ -29,8 +29,7 @@ impl HostPort {
         if !strings.isAscii(text) { return nil }
         let value = text.lowercased()
         if value.hasPrefix("[") {
-            guard let parts = strings.splitOnce(value, separator: "]") else { return nil }
-            let (address, rest) = parts
+            guard let (address, rest) = strings.splitOnce(value, separator: "]") else { return nil }
             if !onlyBytes(address.dropFirst(1), "0123456789abcdef:.") { return nil }
             if rest.isEmpty { return .some(HostPort(host: address + "]", port: "")) }
             if !rest.hasPrefix(":") || !isPort(rest.dropFirst(1)) { return nil }

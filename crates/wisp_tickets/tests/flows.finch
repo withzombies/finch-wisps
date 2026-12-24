@@ -179,7 +179,7 @@ impl Site {
     static func open(_ db: sqlite.SqlitePool) -> Site {
         Site(
             db: db,
-            passwords: auth.PasswordLogin.new(cost: crypto.Argon2Params.fastForTesting()) { name in
+            passwords: auth.PasswordLogin.new(cost: crypto.Argon2Params.fastForTesting) { name in
                 (stored(db, Account.address().equals(name)).orAbort()).map { found in found.map { a in a.login() } }
             }.ok()!,
             sessions: auth.Sessions.new(auth.MemorySessionStore.new()) { id in

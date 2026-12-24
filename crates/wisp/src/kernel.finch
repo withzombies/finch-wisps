@@ -133,7 +133,7 @@ impl Kernel {
 
     func page(_ req: Request, _ abort: Abort, requestId: String) -> http.Response {
         let plain = renderAbort(abort, requestId: requestId, asHtml: req.wantsHtml(), exposeFaults: self.exposeFaults)
-        guard req.wantsHtml(), let path = pathSegments(req.path), case let .some((_, draw)) = self.signpost.page(for: path) else { return plain }
+        guard req.wantsHtml(), let path = pathSegments(req.path), let (_, draw) = self.signpost.page(for: path) else { return plain }
         let shown = if abort.isServerFault() && !self.exposeFaults {
             abort.copy(reason: "internal server error")
         } else {

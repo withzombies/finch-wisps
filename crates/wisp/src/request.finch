@@ -90,8 +90,7 @@ impl Request {
     /// The credential from `Authorization: Bearer <token>`.
     pub func bearerToken() -> String? {
         guard let value = self.header("Authorization") else { return nil }
-        guard let parts = strings.splitOnce(value, separator: " ") else { return nil }
-        let (scheme, token) = parts
+        guard let (scheme, token) = strings.splitOnce(value, separator: " ") else { return nil }
         if scheme.lowercased() != "bearer" || token.trimmed().isEmpty { return nil }
         return .some(token.trimmed())
     }
@@ -99,8 +98,7 @@ impl Request {
     pub func cookie(_ name: String) -> String? {
         guard let header = self.header("Cookie") else { return nil }
         for part in header.split(separator: ";") {
-            guard let parts = strings.splitOnce(part.trimmed(), separator: "=") else { continue }
-            let (key, value) = parts
+            guard let (key, value) = strings.splitOnce(part.trimmed(), separator: "=") else { continue }
             if key == name { return .some(value) }
         }
         return nil

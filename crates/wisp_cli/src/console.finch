@@ -27,7 +27,8 @@ struct Order<S> {
     let spec: cli.Command
     // Whether it is work for visitors, which must not begin on a half-ready server.
     let starts: Bool
-    let action: (Reading<S>, cli.Matches) -> Result<Void, Failure>
+    // It asks for the settings if it needs any.
+    let action: (() -> Result<Reading<S>, Failure>, cli.Matches) -> Result<Void, Failure>
 }
 
 /// The commands of a program. Each gets the settings that `build` read, and is only called
@@ -79,7 +80,7 @@ impl<S> Console<S> {
         _ action: (Reading<S>, cli.Matches) -> Result<Void, Failure>
     ) -> Console<S> {
         let spec = options(cli.Command.new(self.name + " " + name).about(about))
-        return self.copy(orders: self.orders.appending(Order(name: name, about: about, spec: spec, starts: starting, action: action)))
+        return self.copy(orders: self.orders.appending(Order(name: name, about: about, spec: spec, starts: starting, action: { read, given in action(read()?, given) })))
     }
 
     /// Do what the arguments and the variables of this process say.
@@ -112,10 +113,12 @@ impl<S> Console<S> {
             print(self.help(for: order))
             return .ok(())
         }
-        let reading = self.reading(given, environment)?
-        if order.starts { self.checkStart(reading)? }
         let action = order.action
-        return action(reading, given)
+        return action({ () in
+            let reading = self.reading(given, environment)?
+            if order.starts { self.checkStart(reading)? }
+            return .ok(reading)
+        }, given)
     }
 
     func reading(_ given: cli.Matches, _ environment: [String: String]) -> Result<Reading<S>, Failure> {

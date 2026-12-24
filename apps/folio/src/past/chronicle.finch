@@ -184,8 +184,7 @@ impl Chronicle {
     }
 
     func slot(of id: wisp_crdt.CharId) -> Int {
-        guard let place = self.finder().find(id) else { return self.total }
-        let (strand, offset) = place
+        guard let (strand, offset) = self.finder().find(id) else { return self.total }
         var low = self.starts[strand]
         var high = self.starts[strand + 1]
         while high - low > 1 {
@@ -272,8 +271,7 @@ impl Finder {
     func branches() -> [Branch] {
         var result: [Branch] = []
         for (index, strand) in self.strands.enumerated() {
-            guard let parent = strand.parent, let place = self.find(parent) else { continue }
-            let (at, offset) = place
+            guard let parent = strand.parent, let (at, offset) = self.find(parent) else { continue }
             result = result.appending(Branch(strand: at, offset: offset, child: index))
         }
         return result.sorted(by: { a, b in

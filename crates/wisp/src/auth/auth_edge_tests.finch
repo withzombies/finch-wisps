@@ -107,7 +107,7 @@ func deeplyNestedHeadersAreRefused() {
 
 @Test
 func realmsCannotBreakTheChallenge() {
-    let basic = BasicAuth.new(authPasswords(crypto.Argon2Params.fastForTesting()), realm: "a\"\u{301}b\u{0}")
+    let basic = BasicAuth.new(authPasswords(crypto.Argon2Params.fastForTesting), realm: "a\"\u{301}b\u{0}")
     #expect(http.Headers.of([("a", basic.challenge())]).validate().isOk)
     var quotes = 0
     for byte in basic.challenge().utf8 { if byte == 34 { quotes += 1 } }
@@ -207,7 +207,7 @@ func overlongCredentialsAreRefusedUnread() {
     }
     #expect(bearer(8192).isOk && bearer(8193).isErr)
 
-    let params = crypto.Argon2Params.fastForTesting()
+    let params = crypto.Argon2Params.fastForTesting
     let long = strings.repeatString("p", count: 1025)
     let hashed = crypto.hashPassword(long, params: params).unwrapOr("")
     let passwords = loginsWith(hashed, params: params)
@@ -217,7 +217,7 @@ func overlongCredentialsAreRefusedUnread() {
 
 @Test
 func basicSchemeIgnoresCase() {
-    let basic = BasicAuth.new(authPasswords(crypto.Argon2Params.fastForTesting()), realm: "nest")
+    let basic = BasicAuth.new(authPasswords(crypto.Argon2Params.fastForTesting), realm: "nest")
     let sent = http.Request.get("/").withBasicAuth(username: "wren", password: "correct horse")
     let value = (sent.headers.get("Authorization") ?? "").replacing("Basic ", with: "bASIC  ")
     #expect(basic.authenticate(wisp.Request.from(http.Request.get("/").withHeader("Authorization", value))).unwrapOr(nil).isSome)

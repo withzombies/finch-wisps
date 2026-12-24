@@ -42,13 +42,11 @@ impl SignedCookies {
     /// The value, or `nil` when the cookie is absent, altered or expired.
     pub func read(_ name: String, from req: wisp.Request) -> String? {
         guard let raw = req.cookie(name) else { return nil }
-        guard let parts = strings.splitLast(raw, separator: ".") else { return nil }
-        let (body, tag) = parts
+        guard let (body, tag) = strings.splitLast(raw, separator: ".") else { return nil }
         for key in self.keys.keys {
             // The name is signed too, so one cookie's value cannot fill another.
             if !macMatches(key.cookieMac, name + "=" + body, tag) { continue }
-            guard let fields = strings.splitOnce(body, separator: ".") else { return nil }
-            let (expires, encoded) = fields
+            guard let (expires, encoded) = strings.splitOnce(body, separator: ".") else { return nil }
             if !stillFresh(expires, now: wisp.epochSeconds(self.clock)) { return nil }
             guard let bytes = encoding.decodeBase64UrlNoPad(encoded).ok() else { return nil }
             return String.fromUtf8(bytes)
@@ -95,8 +93,7 @@ impl EncryptedCookies {
             guard let bytes = crypto.decrypt(key: key.cookieSeal, sealed: sealed, aad: name.utf8.toArray())
                 .ok() else { continue }
             guard let text = String.fromUtf8(bytes) else { return nil }
-            guard let fields = strings.splitOnce(text, separator: ".") else { return nil }
-            let (expires, value) = fields
+            guard let (expires, value) = strings.splitOnce(text, separator: ".") else { return nil }
             return if stillFresh(expires, now: wisp.epochSeconds(self.clock)) {
                 .some(value)
             } else {

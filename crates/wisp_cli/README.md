@@ -44,7 +44,7 @@ func birds(_ s: wisp_cli.Settings) -> Birds {
 - The option wins, then the variable. The file is read only if `--settings` or `BIRDS_SETTINGS` names it.
 - **The closure may only build the value.** It runs to its end with stand-ins for what is wrong, so that every mistake is reported at once. Read every setting each time, never under an `if`.
 - `.always(x)` holds everywhere, `.here(x)` only while there is no `public-address`, and `.required` means that there is no default.
-- `secret` and `key` give a `mem.Secret`. They come from the variable or from the file that `<name>-file` names, never from an option or the settings file, so that one can be committed.
+- `secret` gives a `mem.Secret`, and `key` a `security.KeyRing`, which reads only what `birds keys:new` printed. Both come from the variable or from the file that `<name>-file` names, never from an option or the settings file, so that one can be committed.
 - `listen`, `public-address` and `trusted-proxies` are there in every program, as `s.site`.
 
 **`public-address` tells a real server from work on this machine.** Without one, a program listens and answers on this machine only, and makes up its keys. With one, such as `https://birds.example`, whatever is `.here` has to be set, `site.overHttps()` is true and links begin with `site.origin()`. Use `site.layers(on: kernel)` after the access log.
@@ -71,7 +71,7 @@ func main() -> Result<Void, wisp_cli.Failure> {
 
 | Method | Commands |
 | --- | --- |
-| always | `settings`, `check` |
+| always | `settings`, `check`, `keys:new` |
 | `site` | `serve`, `routes` |
 | `database` | `migrate`, `migrate:status`, `migrate:sql`, `migrate:undo` |
 | `jobs` | `jobs`, `jobs:retry`, `jobs:forget` |

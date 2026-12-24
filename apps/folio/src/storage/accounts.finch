@@ -67,8 +67,8 @@ impl Store {
         // Each password opens only the account it was chosen for.
         let matching = found.filter { each in crypto.verifyPassword(password, against: each.1) == .ok(true) }
         if matching.count > 1 { return .err(.sharedName) }
-        guard let only = matching.first else { return .err(.wrongLogin) }
-        return .ok((only.0, only.2))
+        guard let (person, _, seal) = matching.first else { return .err(.wrongLogin) }
+        return .ok((person, seal))
     }
 
     /// The same for someone who is signed in already. By account, since two people
@@ -80,8 +80,8 @@ impl Store {
             "SELECT a.password, f.value AS generation FROM accounts a " + generationJoin + "WHERE a.id = ?",
             params: [.text(account)]
         ) { row in .ok((row.text("password")?, readSeal(row)?)) }.mapError { e in AccountError.store(.database(e)) }?
-        guard let found, crypto.verifyPassword(password, against: found.0) == .ok(true) else { return .err(.wrongLogin) }
-        return .ok(found.1)
+        guard let (stored, seal) = found, crypto.verifyPassword(password, against: stored) == .ok(true) else { return .err(.wrongLogin) }
+        return .ok(seal)
     }
 
     /// Start a session and return the token for the browser's cookie.
@@ -110,8 +110,8 @@ impl Store {
             params: [.text(tokenHash(token)), .int(self.now())]
         ) { row in .ok((readPerson(row)?, row.text("seal")? == readSeal(row)?)) }
             .mapError { e in StoreError.database(e) }?
-        guard let found, found.1 else { return .ok(nil) }
-        return .ok(.some(found.0))
+        guard let (person, isValid) = found, isValid else { return .ok(nil) }
+        return .ok(.some(person))
     }
 
     /// Sign out here at once, and on other servers as soon as they hear of it.

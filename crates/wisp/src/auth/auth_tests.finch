@@ -104,7 +104,7 @@ func readersArePointedToTheLoginPage() {
 
 @Test
 func basicCredentialsNameTheCaller() {
-    let basic = BasicAuth.new(authPasswords(crypto.Argon2Params.fastForTesting()), realm: "the \"nest\"")
+    let basic = BasicAuth.new(authPasswords(crypto.Argon2Params.fastForTesting), realm: "the \"nest\"")
     let routes = wisp.Routes.new()
         .use(Authenticate.using(basic))
         .use(RequireUser.new().challenging(basic.challenge()))

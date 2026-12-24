@@ -1,3 +1,4 @@
+import datetime
 import random
 import tempfile
 
@@ -22,11 +23,20 @@ func birds(_ s: Settings) -> Birds {
         greets: s.flag("greets", .always(true)),
         peers: s.list("peer", wisp_input.length(from: 1, to: 9)),
         size: s.int("size", .always(5), from: 1, to: 10),
-        key: s.key("key").expose(),
+        key: trace(s.key("key")),
         mail: s.optional("mail") {
             Mail(host: s.text("mail.host", .required), port: s.int("mail.port", .always(587), from: 1, to: 65_535), password: s.secret("mail.password").expose())
         }
     )
+}
+
+// What the first key signs, since a ring shows nothing of itself. Empty without a key.
+func trace(_ keys: security.KeyRing) -> String {
+    let clock = datetime.FixedClock.utc(datetime.Instant.fromEpochSeconds(0))
+    return security.SignedUrls.new(keys)
+        .withClock(clock)
+        .sign("/", expiresInSeconds: 60)
+        .unwrapOr("")
 }
 
 func told(_ variables: [String: String], file: String = "", _ args: [String] = []) -> Result<Reading<Birds>, [Mistake]> {
@@ -43,7 +53,7 @@ func aProgramStartsWithoutAnySettings() {
     let birds = (told([:]).ok()!).value
     #expect(birds.copy(key: "") == Birds(database: "birds.sqlite", greets: true, peers: [], size: 5, key: "", mail: nil))
     // Made up anew each time.
-    #expect(birds.key.utf8.count == 64 && birds.key != (told([:]).ok()!).value.key)
+    #expect(!birds.key.isEmpty && birds.key != (told([:]).ok()!).value.key)
 }
 
 @Test
@@ -94,7 +104,7 @@ func aPublicAddressIsASchemeAndAHost(_ text: String, _ origin: String) { #expect
 
 @Test
 func aRealServerIsOneWithAPublicAddress() {
-    let key = "k".repeating(32)
+    let key = security.KeyRing.newKey().ok()!
     let real = told(["BIRDS_PUBLIC_ADDRESS": "https://birds.example/", "BIRDS_DATABASE": "d", "BIRDS_KEY": key, "BIRDS_LISTEN": "0.0.0.0:80", "BIRDS_TRUSTED_PROXIES": "10.0.0.0/8, ::1"]).ok()!
     #expect(!real.site.isHere() && real.site.overHttps() && real.site.origin() == "https://birds.example" && real.site.proxies.isSome)
     #expect(said(told(["BIRDS_LISTEN": "0.0.0.0:80"])) == ["BIRDS_LISTEN: lets other machines in, so set public-address as well"])
@@ -109,7 +119,9 @@ func aRealServerIsOneWithAPublicAddress() {
 func secretsComeFromAVariableOrAFile() {
     let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
         let path = folder.path() + "/key"
-        for (text, expected) in [("k".repeating(32) + "\n", "k".repeating(32)), (" " + "k".repeating(32) + "\r\n", " " + "k".repeating(32))] {
+        let (key, older) = (security.KeyRing.newKey().ok()!, security.KeyRing.newKey().ok()!)
+        let expected = trace(security.KeyRing.parse(key).ok()!)
+        for text in [key + "\n", " " + key + "\r\n", key + "," + older + "\n"] {
             fs.writeString(path, text)?
             #expect(told([:], ["--key-file", path]).map { found in found.value.key } == .ok(expected))
             #expect(told([:], file: f"key-file = \"{path}\"").map { found in found.value.key } == .ok(expected))
@@ -120,7 +132,7 @@ func secretsComeFromAVariableOrAFile() {
         return .ok(())
     }
     #expect(used.isOk)
-    #expect(said(told(["BIRDS_KEY": "hunter2"])) == ["BIRDS_KEY: needs at least 32 bytes and has 7"])
+    #expect(said(told(["BIRDS_KEY": "hunter2"])) == ["BIRDS_KEY: must be made with the command keys:new, since a key is 'wispkey_' and 43 letters"])
     #expect(said(told(["BIRDS_KEY_FILE": "no such file"])) == ["BIRDS_KEY_FILE: does not name a file that can be read"])
     #expect(cli.Command.new("birds").parseArgs(["--key", "x"]).isErr && taking(cli.Command.new("birds"), known("birds", birds)).ok()!.parseArgs(["--key", "x"]).isErr)
 }
@@ -153,7 +165,7 @@ func mistakesInAProgramAreReported() {
 // Whatever is said where, a value that comes out is right, and no output holds a secret.
 @Test
 func nothingWrongGetsOut() {
-    let texts = ["", "true", "false", "5", "11", "smtp", "a,b", "hunter2", "hunter2hunter2hunter2hunter2hunter2", "https://birds.example", "x".repeating(50)]
+    let texts = ["", "true", "false", "5", "11", "smtp", "a,b", "hunter2", "hunter2hunter2hunter2hunter2hunter2", "https://birds.example", "x".repeating(50), security.KeyRing.newKey().ok()!]
     let names = ["database", "greets", "peer", "size", "key", "key-file", "mail.host", "mail.port", "mail.password", "public-address"]
     var good = 0
     let rng = random.Xoshiro256PlusPlus.seeded(8)
@@ -171,7 +183,7 @@ func nothingWrongGetsOut() {
             case let .ok(found) => {
                 good += 1
                 let birds = found.value
-                #expect(birds.size >= 1 && birds.size <= 10 && birds.key.utf8.count >= 32 && !birds.database.isEmpty && birds.database.count <= 40)
+                #expect(birds.size >= 1 && birds.size <= 10 && !birds.key.isEmpty && !birds.database.isEmpty && birds.database.count <= 40)
                 #expect(birds.peers.allSatisfy { peer in !peer.isEmpty && peer.count < 10 })
                 if let mail = birds.mail { #expect(!mail.host.isEmpty && mail.port > 0 && !mail.password.isEmpty) }
                 #expect(found.origins.allSatisfy { each in !["key", "mail.password"].contains(each.setting) || each.shown == "hidden" })

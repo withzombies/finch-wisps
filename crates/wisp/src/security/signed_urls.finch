@@ -52,8 +52,7 @@ impl SignedUrls {
     /// Whether `target` is a link this application signed for `method` and
     /// that has not expired. Anything added after the signature spoils it.
     pub func verify(_ target: String, method: http.Method) -> Bool {
-        guard let parts = strings.splitLast(target, separator: "&signature=") else { return false }
-        let (url, tag) = parts
+        guard let (url, tag) = strings.splitLast(target, separator: "&signature=") else { return false }
         for key in self.keys.keys {
             // Browsers and link checkers probe a GET link with HEAD, which
             // reveals less. A HEAD link does not open GET.

@@ -14,11 +14,10 @@ enum ByteRange: Equatable, Debug {
 // Several ranges at once are legal and rare. Answering with the whole file is
 // allowed, and avoids doing a lot of work for a request with many tiny ranges.
 func parseByteRange(_ header: String, size: Int) -> ByteRange {
-    guard let unit = strings.splitOnce(header, separator: "="), unit.0.trimmed().lowercased() == "bytes" else {
+    guard let (unit, range) = strings.splitOnce(header, separator: "="), unit.trimmed().lowercased() == "bytes" else {
         return .whole
     }
-    guard let ends = strings.splitOnce(unit.1.trimmed(), separator: "-") else { return .whole }
-    let (from, to) = ends
+    guard let (from, to) = strings.splitOnce(range.trimmed(), separator: "-") else { return .whole }
     if from.isEmpty {
         // `-500` asks for the last 500 bytes.
         guard let length = parseOffset(to) else { return .whole }

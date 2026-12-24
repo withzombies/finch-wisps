@@ -134,6 +134,14 @@ func nothingStartsBeforeItsTablesAreMade() {
     #expect(console.run(["migrate"]).isOk && console.run(["start"]).isOk)
 }
 
+// A program may need a key before it has one.
+@Test
+func aKeyIsMadeWithoutSettings() {
+    let console = Console.new("t") { s in s.key("key") }
+    let real = ["T_PUBLIC_ADDRESS": "http://t.example"]
+    #expect(console.run(["keys:new"], environment: real).isOk && console.run(["check"], environment: real).isErr)
+}
+
 @Test
 func checkEndsWellOnlyForAServerThatIsReady() {
     let console = plain().check { site in if site.isHere() { [Finding.stop("mail", "none")] } else { [] } }

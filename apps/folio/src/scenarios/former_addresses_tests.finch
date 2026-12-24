@@ -15,7 +15,7 @@ func resetBy(_ server: Machine, _ address: String) -> mail.Issued? { mail.Regist
 
 func current(_ server: Machine, _ person: model.Person) -> String { mail.Registrar.over(server.store).email(of: person.id).unwrapOr(nil) ?? "none" }
 
-func passwordHash(_ text: String) -> String { crypto.hashPassword(text, params: crypto.Argon2Params.fastForTesting()).unwrapOr("") }
+func passwordHash(_ text: String) -> String { crypto.hashPassword(text, params: crypto.Argon2Params.fastForTesting).unwrapOr("") }
 
 func owned() -> (Machine, model.Person) {
     let (north, _) = twoServers()

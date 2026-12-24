@@ -1,0 +1,155 @@
+// Messages that another service sends and signs with a secret it shares with us.
+//
+// ```finch,ignore
+// let hooks = security.Webhooks.standard(secrets: [secret])?
+// routes.group("/hooks") { inner in
+//     inner.use(wisp.OpenToAll.new()).post("/billing") { req in
+//         let news = hooks.check(req)?        // news.id, news.sentAt, news.body
+//         …
+//     }
+// }
+// ```
+//
+// `standard` reads https://github.com/standard-webhooks/standard-webhooks. For others, say
+// where the parts are. This is GitHub, and `webhooks_tests.finch` has Slack and Stripe:
+//
+// ```finch,ignore
+// let hooks = security.Webhooks.signedAs(secrets: [secret]) { req in
+//     guard let tag = encoding.decodeHex((req.header("X-Hub-Signature-256") ?? "").dropFirst(7)).ok() else { return nil }
+//     return .some(security.WebhookClaim(signed: req.raw.body, tags: [tag], sentAt: nil, id: nil))
+// }?
+// ```
+//
+// A service repeats a message when it got no answer, for days in some cases. So save the id
+// in a unique column, in the same transaction as what the message causes. GitHub signs only
+// the body. Anybody who has an old message can change the id in its header and send it again,
+// which is why the example leaves the id out.
+
+import crypto
+import datetime
+import encoding
+import hash
+import strings
+import wisp
+
+/// What a request says about its own signature. Nothing in it is checked yet.
+pub struct WebhookClaim {
+    /// The bytes that the signature is over.
+    pub let signed: [UInt8]
+    /// One of these has to be right. There are several while a service changes its secret.
+    pub let tags: [[UInt8]]
+    /// In seconds since 1970, if the time is among the signed bytes.
+    pub let sentAt: Int?
+    /// Only if it is among the signed bytes.
+    pub let id: String?
+}
+
+/// A message whose signature was right.
+pub struct Delivery {
+    pub let id: String?
+    pub let sentAt: Int?
+    pub let body: [UInt8]
+}
+
+/// Checks the messages of one service. Several secrets are for the time when it changes its own.
+pub struct Webhooks {
+    let secrets: [[UInt8]]
+    let claim: ((wisp.Request) -> WebhookClaim?) & Send
+    let clock: any datetime.Clock & Send
+}
+
+// How far the clock of a service may be from ours, as Slack and Stripe advise.
+let webhookSkewSeconds = 300
+
+impl Webhooks {
+    /// For a service with a form of its own. `claim` answers nil if a part is missing.
+    /// HMAC-SHA-256 is the only signature.
+    pub static func signedAs(secrets: [[UInt8]], _ claim: ((wisp.Request) -> WebhookClaim?) & Send) -> Result<Webhooks, SecurityConfigError> {
+        if secrets.isEmpty || secrets.contains(where: { secret in secret.isEmpty }) {
+            return .err(SecurityConfigError(setting: "secrets", problem: "at least one is needed, and none may be empty"))
+        }
+        return .ok(Webhooks(secrets: secrets, claim: claim, clock: wisp.systemClock()))
+    }
+
+    /// The form of Standard Webhooks, whose secrets begin with `whsec_`.
+    pub static func standard(secrets: [String]) -> Result<Webhooks, SecurityConfigError> {
+        Webhooks.signedAs(secrets: standardSecrets(secrets)?) { req in standardClaim(req) }
+    }
+
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> Webhooks { self.copy(clock: clock) }
+
+    /// The message, or 403. Nothing says which part was wrong.
+    pub func check(_ req: wisp.Request) -> Result<Delivery, wisp.Abort> {
+        let refused = wisp.Abort.forbidden("the signature is missing, wrong or too old")
+        guard let claim = (self.claim)(req) else { return .err(refused) }
+        if let sent = claim.sentAt {
+            let now = wisp.epochSeconds(self.clock)
+            if sent < now - webhookSkewSeconds || sent > now + webhookSkewSeconds { return .err(refused) }
+        }
+        for secret in self.secrets {
+            for tag in claim.tags {
+                if hash.verifyHmacSha256(key: secret, data: claim.signed, expectedTag: tag) {
+                    return .ok(Delivery(id: claim.id, sentAt: claim.sentAt, body: req.raw.body))
+                }
+            }
+        }
+        return .err(refused)
+    }
+}
+
+func standardSecrets(_ texts: [String]) -> Result<[[UInt8]], SecurityConfigError> {
+    let refused = SecurityConfigError(setting: "secrets", problem: "at least one is needed, each 'whsec_' and at least 24 bytes in base64")
+    if texts.isEmpty { return .err(refused) }
+    var secrets: [[UInt8]] = []
+    for text in texts {
+        let bytes = encoding.decodeBase64(if text.hasPrefix("whsec_") {
+            text.dropFirst(6)
+        } else {
+            text
+        })
+            .unwrapOr([])
+        if bytes.count < 24 { return .err(refused) }
+        secrets = secrets.appending(bytes)
+    }
+    return .ok(secrets)
+}
+
+func standardClaim(_ req: wisp.Request) -> WebhookClaim? {
+    guard let id = req.header("webhook-id"), let time = req.header("webhook-timestamp") else { return nil }
+    guard let sent = strings.parseInt(time).ok() else { return nil }
+    if id.contains(".") { return nil }
+    var tags: [[UInt8]] = []
+    for part in (req.header("webhook-signature") ?? "").split(separator: " ") {
+        guard let (version, tag) = strings.splitOnce(part, separator: ","), version == "v1" else { continue }
+        if let bytes = encoding.decodeBase64(tag).ok() { tags = tags.appending(bytes) }
+    }
+    return .some(WebhookClaim(signed: f"{id}.{time}.".utf8.toArray().appending(contentsOf: req.raw.body), tags: tags, sentAt: .some(sent), id: .some(id)))
+}
+
+/// Signs in the standard form, for programs that listen to this one. Give each a secret of its
+/// own, and two while it changes.
+pub struct WebhookSender {
+    let secrets: [[UInt8]]
+    let clock: any datetime.Clock & Send
+}
+
+impl WebhookSender {
+    /// A secret for a new listener, as `new` and `Webhooks.standard` read it.
+    pub static func newSecret() -> Result<String, KeyError> {
+        .ok("whsec_" + encoding.encodeBase64(crypto.randomBytes(32).mapError { e in KeyError.crypto(e) }?))
+    }
+
+    pub static func new(secrets: [String]) -> Result<WebhookSender, SecurityConfigError> {
+        .ok(WebhookSender(secrets: standardSecrets(secrets)?, clock: wisp.systemClock()))
+    }
+
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> WebhookSender { self.copy(clock: clock) }
+
+    /// What to send beside `body`. A repeated message keeps its `id`, and gets new headers.
+    pub func headers(id: String, body: [UInt8]) -> [(String, String)] {
+        let time = wisp.epochSeconds(self.clock)
+        let signed = f"{id}.{time}.".utf8.toArray().appending(contentsOf: body)
+        let tags = self.secrets.map { secret in "v1," + encoding.encodeBase64(hash.hmacSha256(key: secret, data: signed)) }
+        return [("webhook-id", id), ("webhook-timestamp", f"{time}"), ("webhook-signature", tags.join(" "))]
+    }
+}

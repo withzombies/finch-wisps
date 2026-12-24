@@ -1,6 +1,6 @@
 # RFC 0015: One set of keys, and forms without tokens
 
-**Status:** Accepted on 24 December 2026. **Part B is implemented**, except that `websocket.accept` still ignores the scheme by itself. Part A is not. *Today* means wisps `90d5b11` with the Finch installed on 24 December 2026. The examples are marked `ignore`, since the API does not exist. *What was checked* says which parts ran in a prototype.
+**Status:** Accepted on 24 December 2026. Both parts are implemented, see the end. Only `websocket.accept` still ignores the scheme by itself. *Today* means wisps `90d5b11` with the Finch installed on 24 December 2026. The examples are marked `ignore`, since the API does not exist. *What was checked* says which parts ran in a prototype.
 
 The two parts can be accepted alone. If only one is wanted, take B: it removes more than it adds.
 
@@ -250,3 +250,21 @@ The starter, rewritten and with its four tests passing, has 173 lines where it h
 - **Read:** the linked pages and the source of Go, Rails, Laravel, SvelteKit and `websocket.accept`. That Rails 8.2 is not released comes from the list of versions on rubygems.org.
 - **Not tried:** Slack's and Stripe's formats against a published example, `keys:new`, the time that signing takes, and the guard in front of a socket that really opens.
 - **From memory:** `SECRET_KEY_FALLBACKS`, and that browsers from before 2020 honour `SameSite`.
+
+## What was built
+
+Part B came first and is as proposed. Part A differs in this:
+
+| | |
+| --- | --- |
+| `s.key` | Answers with a `KeyRing` and not with a text to parse, so a wrong key is one of the mistakes that settings report together |
+| `keys:new` | Runs before any setting is right, since a real server does not start without a key |
+| `KeyRing.empty()` | New. Signs nothing and accepts nothing. It stands in for a key that was wrong, until the mistake is reported |
+| `KeyRing.new` and `accepting` | Gone, as proposed. The error for too few bytes stays for `JwtKey` |
+| `WebhookSender.newSecret()` | New, for the secret of a new listener |
+| Slack and Stripe | How to read theirs is in `webhooks_tests.finch`. Slack's is held to its published example. Stripe publishes none with its secret |
+
+**Folio keeps its own list of keys.** They are not a setting: each server makes one, sends it to the others, and all are accepted. That is not the ring's order of old and new.
+
+- **Tests:** a signed text with each letter changed, 300 purposes, each step of a change with its neighbours, the published examples of Standard Webhooks, GitHub and Slack with changed parts and at both ends of the five minutes, and what a sender signs.
+- **Not tried:** a real service that sends webhooks, and the time that signing takes.

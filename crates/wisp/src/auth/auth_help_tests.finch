@@ -1,6 +1,7 @@
 // What the tests here share.
 
 import datetime
+import encoding
 import http
 import strings
 import wisp
@@ -43,4 +44,4 @@ func signingSecret(_ fill: Int) -> [UInt8] {
     return bytes
 }
 
-func signingRing(_ fill: Int) -> security.KeyRing { security.KeyRing.new(signingSecret(fill)).ok()! }
+func signingRing(_ fill: Int) -> security.KeyRing { security.KeyRing.parse("wispkey_" + encoding.encodeBase64UrlNoPad(signingSecret(fill))).ok()! }

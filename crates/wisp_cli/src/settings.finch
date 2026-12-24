@@ -16,11 +16,10 @@
 // wrong, so that every mistake is found at once. It also runs once without any values, which
 // is how the console learns the options. So read every setting each time.
 
-import crypto
-import encoding
 import fs
 import mem
 import strings
+import wisp.security
 import wisp_input
 
 /// What holds if nobody sets a value.
@@ -100,18 +99,20 @@ impl Settings {
     /// It comes from its variable, or from the file that `<name>-file` names. An option would
     /// show it to everybody on the machine, and the settings file is one to commit.
     pub func secret(_ name: String, help: String = "") -> mem.Secret<String> {
-        self.hidden(name, help, atLeast: 1) { () in nil }
+        self.hidden(name, help, problem: { _ in nil }) { () in nil }
     }
 
     /// `here` holds while there is no `public-address`.
     pub func secret(_ name: String, here: String, help: String = "") -> mem.Secret<String> {
-        self.hidden(name, help, atLeast: 1) { () in .some(here) }
+        self.hidden(name, help, problem: { _ in nil }) { () in .some(here) }
     }
 
-    /// A secret of at least 32 bytes that only this program uses, to sign with. While there is
-    /// no `public-address`, each start makes one up.
-    pub func key(_ name: String, help: String = "") -> mem.Secret<String> {
-        self.hidden(name, help, atLeast: 32) { () in crypto.randomBytes(32).ok().map { bytes in encoding.encodeHex(bytes) } }
+    /// The keys that only this program uses, to sign with: one that `keys:new` made, or several
+    /// with commas while it changes, see `security.KeyRing`. While there is no
+    /// `public-address`, each start makes one up.
+    pub func key(_ name: String, help: String = "") -> security.KeyRing {
+        let text = self.hidden(name, help, problem: keyProblem) { () in security.KeyRing.newKey().ok() }
+        return security.KeyRing.parse(text.expose()).ok() ?? security.KeyRing.empty()
     }
 
     /// Settings that belong together and may all be missing: nil if neither `name` nor anything
@@ -189,7 +190,7 @@ impl Settings {
         return nil
     }
 
-    func hidden(_ name: String, _ help: String, atLeast bytes: Int, _ here: () -> String?) -> mem.Secret<String> {
+    func hidden(_ name: String, _ help: String, problem: (String) -> String?, _ here: () -> String?) -> mem.Secret<String> {
         let nothing = mem.Secret("")
         let direct = Known(name: name, kind: .secret, help: help)
         let place = Known(name: name + "-file", kind: .place, help: "a file that holds " + name)
@@ -206,7 +207,7 @@ impl Settings {
                 self.notes.mistake(name, given.place, f"a secret may not stand in this file. Set {variable(self.prefix, name)} or {name}-file")
                 return nothing
             }
-            return self.sized(name, text, given.place, bytes)
+            return self.kept(name, text, given.place, problem)
         }
         if let named {
             if self.isEmpty(name, named) { return nothing }
@@ -214,7 +215,7 @@ impl Settings {
                 self.notes.mistake(name, named.place, "does not name a file that can be read")
                 return nothing
             }
-            return self.sized(name, withoutLineBreak(text), named.place, bytes)
+            return self.kept(name, withoutLineBreak(text), named.place, problem)
         }
         let unset: Unset<String> = if let text = here() { .here(text) } else { .required }
         guard let text = self.fallen(name, unset, f"{variable(self.prefix, name)} or --{option(name)}-file") else { return nothing }
@@ -222,12 +223,11 @@ impl Settings {
         return mem.Secret(text)
     }
 
-    func sized(_ name: String, _ text: String, _ place: String, _ bytes: Int) -> mem.Secret<String> {
-        let size = text.utf8.count
-        if size == 0 {
+    func kept(_ name: String, _ text: String, _ place: String, _ problem: (String) -> String?) -> mem.Secret<String> {
+        if text.isEmpty {
             self.notes.mistake(name, place, "holds nothing")
-        } else if size < bytes {
-            self.notes.mistake(name, place, f"needs at least {bytes} bytes and has {size}")
+        } else if let wrong = problem(text) {
+            self.notes.mistake(name, place, wrong)
         }
         self.notes.origin(name, "hidden", place)
         return mem.Secret(text)
@@ -242,3 +242,5 @@ func withoutLineBreak(_ text: String) -> String {
         strings.trimSuffix(text, suffix: "\n")
     }
 }
+
+func keyProblem(_ text: String) -> String? { security.KeyRing.parse(text).err().map { error in "must be made with the command keys:new, since " + error.description() } }

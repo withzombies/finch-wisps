@@ -33,8 +33,8 @@ pub func preferences(_ headers: http.Headers, _ name: String) -> [Preference] {
         let parts = item.split(separator: ";").map { part in part.trimmed() }
         var weight = 1000
         for part in parts.dropFirst(1) {
-            guard let pair = strings.splitOnce(part, separator: "=") else { continue }
-            if pair.0.trimmed() == "q" { weight = parseWeight(pair.1.trimmed()) ?? 0 }
+            guard let (name, value) = strings.splitOnce(part, separator: "=") else { continue }
+            if name.trimmed() == "q" { weight = parseWeight(value.trimmed()) ?? 0 }
         }
         return Preference(name: parts[0], weight: weight)
     }

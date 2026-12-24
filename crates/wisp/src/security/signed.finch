@@ -1,0 +1,75 @@
+// Values that a visitor carries and brings back, such as what an unsubscribe link is for.
+//
+// ```finch,ignore
+// let links = security.Signed<Unsubscribe>.new(keys, for: "unsubscribe")?
+// let text = links.sign(Unsubscribe(person: 7, list: "news"), expiresInSeconds: 30 * 86_400)?
+// let wish = links.read(text).orAbort()?       // an Unsubscribe, or 403
+// ```
+//
+// Everybody can read what is inside, and nobody can take it back before its end. What has to
+// work only once, such as a new password, is a ticket of `wisp_tickets`.
+
+import datetime
+import encoding
+import json
+import strings
+import wisp
+
+/// Signs and reads values of one type for one purpose. Make it once and pass it on, since a
+/// purpose with a typing error signs well and is read by nobody.
+pub struct Signed<T: Encode & Decode> {
+    let keys: [[UInt8]]
+    let clock: any datetime.Clock & Send
+}
+
+/// Why a text gives no value.
+pub enum SignedError: Equatable, Debug {
+    /// Changed, cut off, made for something else, or signed with a key that is gone.
+    case notOurs
+    /// Ours, but its time is over.
+    case expired
+}
+
+impl Display for SignedError {
+    func description() -> String {
+        match self {
+            case .notOurs => "this is not valid"
+            case .expired => "this has expired"
+        }
+    }
+}
+
+impl wisp.AbortError for SignedError {
+    func abort() -> wisp.Abort { wisp.Abort.forbidden(self.description()) }
+}
+
+impl<T: Encode & Decode> Signed<T> {
+    /// What is signed for one purpose is never read by another.
+    pub static func new(_ keys: KeyRing, for purpose: String) -> Result<Signed<T>, KeyError> {
+        .ok(Signed(keys: keys.application(purpose)?, clock: wisp.systemClock()))
+    }
+
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> Signed<T> { self.copy(clock: clock) }
+
+    /// `<end>.<JSON in base64url>.<signature>`, which is safe in an address.
+    pub func sign(_ value: T, expiresInSeconds: Int) -> Result<String, wisp.Abort> {
+        guard let key = self.keys.first else { return .err(wisp.Abort.internal("no signing key")) }
+        let ends = wisp.epochSeconds(self.clock).saturatingAdd(expiresInSeconds)
+        let text = json.encode(value).mapError { _ in wisp.Abort.internal("cannot encode a signed value") }?
+        let body = f"{ends}.{encoding.encodeBase64UrlNoPad(text.utf8.toArray())}"
+        return .ok(body + "." + macText(key, body)?)
+    }
+
+    /// The signature is checked before anything is decoded.
+    pub func read(_ text: String) -> Result<T, SignedError> {
+        guard let (body, tag) = strings.splitLast(text, separator: ".") else { return .err(.notOurs) }
+        if !self.keys.contains(where: { key in macMatches(key, body, tag) }) { return .err(.notOurs) }
+        guard let (end, encoded) = strings.splitOnce(body, separator: "."), let ends = strings.parseInt(end)
+            .ok() else { return .err(.notOurs) }
+        if wisp.epochSeconds(self.clock) >= ends { return .err(.expired) }
+        guard let bytes = encoding.decodeBase64UrlNoPad(encoded)
+            .ok(), let plain = String.fromUtf8(bytes) else { return .err(.notOurs) }
+        let value: Result<T, JsonError> = json.decode(plain)
+        return value.mapError { _ in SignedError.notOurs }
+    }
+}

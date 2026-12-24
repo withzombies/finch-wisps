@@ -1,0 +1,73 @@
+// Values for the purposes of an application.
+
+import random
+import wisp
+
+struct Unsubscribe: Encode, Decode, Equatable, Debug {
+    let person: Int
+    let list: String
+}
+
+func news() -> Unsubscribe { Unsubscribe(person: 7, list: "news") }
+
+func unsubscribing(_ keys: KeyRing, for purpose: String = "unsubscribe") -> Signed<Unsubscribe> {
+    Signed<Unsubscribe>.new(keys, for: purpose)
+        .ok()!
+        .withClock(sessionClock(1000))
+}
+
+@Test
+func signedValuesComeBack() {
+    let links = unsubscribing(signingRing(1))
+    let text = links.sign(news(), expiresInSeconds: 60).ok()!
+    #expect(links.read(text) == .ok(news()))
+    #expect(links.withClock(sessionClock(1059)).read(text).isOk && links.withClock(sessionClock(1060)).read(text) == .err(.expired))
+    #expect(links.read(links.sign(news(), expiresInSeconds: Int.max).ok()!) == .ok(news()))
+    let reply: Result<Unsubscribe, wisp.Abort> = links.read("x").orAbort()
+    #expect(reply.err() == .some(wisp.Abort.forbidden("this is not valid")))
+}
+
+@Test
+func aChangedLetterIsNeverOurs() {
+    let links = unsubscribing(signingRing(1)).withClock(sessionClock(5000))
+    let text = unsubscribing(signingRing(1))
+        .sign(news(), expiresInSeconds: 60)
+        .ok()!
+    #expect(links.read(text) == .err(.expired))
+    let letters = text.map { ch in ch }
+    for at in 0..<letters.count {
+        // The last letter of a signature has two bits that say nothing, and base64 refuses
+        // them unless they are 0.
+        let other = if letters[at] == "1" { "2" } else { "1" }
+        let changed = letters.prefix(at).join("") + other + letters.dropFirst(at + 1).join("")
+        #expect(links.read(changed) == .err(.notOurs) && links.read(letters.prefix(at).join("")) == .err(.notOurs))
+    }
+}
+
+@Test
+func purposesNeverMeet() {
+    let ring = signingRing(1)
+    let rng = random.Xoshiro256PlusPlus.seeded(15)
+    let parts = ["unsubscribe", "a", "wisp url signature v1", ":", "", " ", "application signature v1:", "v1", "\u{0}"]
+    var seen: [String: String] = [:]
+    for _ in 0..<300 {
+        let purpose = [0, 1, 2].map { _ in parts[rng.int(in: 0..<parts.count).unwrapOr(0)] }.join("")
+        let text = unsubscribing(ring, for: purpose)
+            .sign(news(), expiresInSeconds: 60)
+            .ok()!
+        #expect((seen[text] ?? purpose) == purpose)
+        seen[text] = purpose
+        let own = ring.keys[0]
+        #expect(ring.application(purpose).ok()!.allSatisfy { key in key != own.urlMac && key != own.cookieMac && key != own.root })
+    }
+    #expect(seen.count > 100 && unsubscribing(ring, for: "invite").read(unsubscribing(ring).sign(news(), expiresInSeconds: 60).ok()!) == .err(.notOurs))
+}
+
+@Test
+func eachStepOfAChangeUnderstandsItsNeighbours() {
+    let (old, new) = (signingKey(1), signingKey(2))
+    let steps = [old, old + "," + new, new + "," + old, new].map { text in unsubscribing(KeyRing.parse(text).ok()!) }
+    let texts = steps.map { step in step.sign(news(), expiresInSeconds: 60).ok()! }
+    for at in 0..<3 { #expect(steps[at].read(texts[at + 1]).isOk && steps[at + 1].read(texts[at]).isOk) }
+    #expect(steps[0].read(texts[2]) == .err(.notOurs) && steps[3].read(texts[1]) == .err(.notOurs))
+}

@@ -21,9 +21,9 @@ impl Address {
     /// `name` may hold any text. Line breaks in it become spaces.
     pub static func new(_ address: String, name: String = "") -> Result<Address, MailError> {
         if address.utf8.count > maxAddressBytes { return .err(.badAddress("too long")) }
-        guard let parts = strings.splitLast(address, separator: "@") else { return .err(.badAddress("no @")) }
-        if !isLocalPart(parts.0) { return .err(.badAddress("the part before the @ is not valid")) }
-        if !isDomain(parts.1) { return .err(.badAddress("the part after the @ is not valid")) }
+        guard let (local, domain) = strings.splitLast(address, separator: "@") else { return .err(.badAddress("no @")) }
+        if !isLocalPart(local) { return .err(.badAddress("the part before the @ is not valid")) }
+        if !isDomain(domain) { return .err(.badAddress("the part after the @ is not valid")) }
         return .ok(Address(mailbox: address, shown: oneLine(name, maxScalars: 120)))
     }
 

@@ -1,11 +1,19 @@
-// Application secrets for signed cookies, encrypted cookies and signed links.
+// The keys of a program, from which it makes everything that signs or encrypts.
 //
 // ```finch,ignore
-// // WISP_KEYS holds base64 keys, newest first: "new,old". Make one with
-// // `openssl rand -base64 32`.
-// let keys = security.KeyRing.parse(env)?
+// let keys = security.KeyRing.parse(text)?          // "wispkey_…", or several with commas
 // let cookies = security.SignedCookies.new(keys)
+// let links = security.Signed<Unsubscribe>.new(keys, for: "unsubscribe")?
 // ```
+//
+// Make a key with the command `keys:new` of `wisp_cli`. To change it, take three steps, each
+// of which reaches all servers before the next begins:
+//
+// 1. `old,new`. All accept the new one, and none signs with it. One server needs no such step.
+// 2. `new,old`. All sign with the new one.
+// 3. `new`, once everything that the old one signed is over.
+//
+// If a key leaked, go straight to step 3 and accept that everything signed is void.
 
 import crypto
 import encoding
@@ -15,7 +23,9 @@ import wisp
 pub enum KeyError: Equatable, Debug {
     /// Fewer bytes than the 32 that a 256-bit algorithm needs.
     case tooShort(Int)
-    /// The text is not base64.
+    /// Nothing was given.
+    case missing
+    /// Not a key as `newKey` writes it.
     case malformed
     case crypto(crypto.CryptoError)
 }
@@ -24,7 +34,8 @@ impl Display for KeyError {
     func description() -> String {
         match self {
             case let .tooShort(count) => f"a key needs at least 32 bytes, but this one has {count}"
-            case .malformed => "a key must be written in base64"
+            case .missing => "no key was given"
+            case .malformed => "a key is 'wispkey_' and 43 letters"
             case let .crypto(error) => error.description()
         }
     }
@@ -32,51 +43,63 @@ impl Display for KeyError {
 
 pub let minKeyBytes = 32
 
-/// Secrets, newest first. The newest signs, and all of them are accepted. To
-/// rotate, put a new key in front and drop the old one once nothing it signed
-/// still matters. It has no `Debug`, so keys cannot be logged by accident.
+/// The first key signs, and all of them are accepted. It has no `Debug`, so keys cannot be
+/// logged by accident.
 pub struct KeyRing {
     let keys: [RingKey]
 }
 
 // Each purpose has its own key, so a signed link never passes for a cookie.
 struct RingKey {
+    let root: [UInt8]
     let cookieMac: [UInt8]
     let cookieSeal: crypto.SymmetricKey
     let urlMac: [UInt8]
 }
 
 impl KeyRing {
-    /// A ring with one key of at least 32 random bytes.
-    pub static func new(_ secret: [UInt8]) -> Result<KeyRing, KeyError> {
-        .ok(KeyRing(keys: [deriveRingKey(secret)?]))
-    }
-
     /// A random key. Whatever it signs becomes invalid when the process ends.
-    pub static func generate() -> Result<KeyRing, KeyError> {
-        KeyRing.new(crypto.randomBytes(32).mapError { e in KeyError.crypto(e) }?)
-    }
+    pub static func generate() -> Result<KeyRing, KeyError> { KeyRing.parse(KeyRing.newKey()?) }
 
-    /// Read base64 keys separated by commas, newest first.
+    /// Read keys as `newKey` writes them, separated by commas, the one that signs first. A
+    /// password, a key that was cut off and an empty variable are errors, and none of these
+    /// repeats what was given.
     pub static func parse(_ text: String) -> Result<KeyRing, KeyError> {
+        if text.trimmed().isEmpty { return .err(.missing) }
         var keys: [RingKey] = []
-        for part in text.split(separator: ",") {
-            let secret = encoding.decodeBase64(part.trimmed()).mapError { _ in KeyError.malformed }?
-            keys = keys.appending(deriveRingKey(secret)?)
-        }
+        for part in text.split(separator: ",") { keys = keys.appending(deriveRingKey(readKey(part.trimmed())?)?) }
         return .ok(KeyRing(keys: keys))
     }
 
-    /// Still accept what an older key signed.
-    pub func accepting(_ older: [UInt8]) -> Result<KeyRing, KeyError> {
-        .ok(KeyRing(keys: self.keys.appending(deriveRingKey(older)?)))
+    /// A new key, written as `parse` reads it.
+    pub static func newKey() -> Result<String, KeyError> {
+        .ok(keyPrefix + encoding.encodeBase64UrlNoPad(crypto.randomBytes(minKeyBytes).mapError { e in KeyError.crypto(e) }?))
+    }
+
+    /// No keys. Nothing can be signed with it, and nothing is accepted.
+    pub static func empty() -> KeyRing { KeyRing(keys: []) }
+
+    // Every label of wisp's own begins with "wisp ", and none of these does.
+    func application(_ purpose: String) -> Result<[[UInt8]], KeyError> {
+        var derived: [[UInt8]] = []
+        for key in self.keys { derived = derived.appending(deriveSecret(key.root, "application signature v1:" + purpose)?) }
+        return .ok(derived)
     }
 }
 
+// Scanners for leaked secrets can look for it.
+let keyPrefix = "wispkey_"
+
+func readKey(_ text: String) -> Result<[UInt8], KeyError> {
+    if !text.hasPrefix(keyPrefix) { return .err(.malformed) }
+    let secret = encoding.decodeBase64UrlNoPad(text.dropFirst(keyPrefix.utf8.count)).mapError { _ in KeyError.malformed }?
+    return if secret.count == minKeyBytes { .ok(secret) } else { .err(.malformed) }
+}
+
 func deriveRingKey(_ secret: [UInt8]) -> Result<RingKey, KeyError> {
-    if secret.count < minKeyBytes { return .err(.tooShort(secret.count)) }
     let seal = deriveSecret(secret, "wisp cookie encryption v1")?
     return .ok(RingKey(
+        root: secret,
         cookieMac: deriveSecret(secret, "wisp cookie signature v1")?,
         cookieSeal: crypto.SymmetricKey.fromBytes(seal).mapError { e in KeyError.crypto(e) }?,
         urlMac: deriveSecret(secret, "wisp url signature v1")?

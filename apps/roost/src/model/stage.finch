@@ -72,10 +72,10 @@ impl Stage {
         var best: (Int, Int)? = nil
         for (id, since) in self.speaking {
             if now - since < COUGH || self.recent.first == .some(id) { continue }
-            if case let .some((_, other)) = best, other >= since { continue }
+            if let (_, other) = best, other >= since { continue }
             best = .some((id, since))
         }
-        guard case let .some((id, since)) = best else { return self }
+        guard let (id, since) = best else { return self }
         if let holder = current, self.speaking[holder].isSome {
             if now - self.shownSince < LEAST_SHOWN || since <= self.shownSince { return self }
         }

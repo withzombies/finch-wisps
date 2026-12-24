@@ -1,0 +1,109 @@
+// Messages of other services, held to what they publish.
+
+import encoding
+import hash
+import http
+import strings
+import wisp
+
+func hook(_ body: String, _ headers: [(String, String)]) -> wisp.Request {
+    var req = http.Request.post("/hook").copy(body: body.utf8.toArray())
+    for (name, value) in headers { req = req.withHeader(name, value) }
+    return wisp.Request.from(req)
+}
+
+let WHSEC = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+
+// The example of the specification.
+@Test
+func standardWebhooksAreChecked() {
+    let hooks = Webhooks.standard(secrets: [WHSEC])
+        .ok()!
+        .withClock(sessionClock(1614265400))
+    let body = "{\"test\": 2432232314}"
+    let (id, time, tag) = (("webhook-id", "msg_p5jXN8AQM9LWM0D4loKWxJek"), ("webhook-timestamp", "1614265330"), "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=")
+    let good = hook(body, [id, time, ("webhook-signature", tag)])
+    let news = hooks.check(good).ok()!
+    #expect(news.id == .some("msg_p5jXN8AQM9LWM0D4loKWxJek") && news.sentAt == .some(1614265330) && news.body == body.utf8.toArray())
+    for (second, isRight) in [(1614265029, false), (1614265030, true), (1614265630, true), (1614265631, false)] {
+        #expect(hooks.withClock(sessionClock(second)).check(good).isOk == isRight)
+    }
+    // While a service changes its secret it sends two.
+    #expect(hooks.check(hook(body, [id, time, ("webhook-signature", "v1a,x v1,AAAA " + tag)])).isOk)
+    for wrong in [
+        hook(body + " ", [id, time, ("webhook-signature", tag)]), hook(body, [("webhook-id", "msg_2"), time, ("webhook-signature", tag)]),
+        hook(body, [id, ("webhook-timestamp", "1614265331"), ("webhook-signature", tag)]), hook(body, [id, time]), hook(body, [id, ("webhook-signature", tag)]),
+        hook(body, [time, ("webhook-signature", tag)]), hook(body, [id, time, ("webhook-signature", "v2" + tag.dropFirst(2))]), hook(body, [id, time, ("webhook-signature", "v1,")]),
+    ] {
+        #expect(hooks.check(wrong).err()?.status == .some(403))
+    }
+}
+
+// https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries
+@Test
+func gitHubsExampleIsRight() {
+    let hooks = Webhooks.signedAs(secrets: ["It's a Secret to Everybody".utf8.toArray()]) { req in
+        guard let tag = encoding.decodeHex((req.header("X-Hub-Signature-256") ?? "").dropFirst(7))
+            .ok() else { return nil }
+        return .some(WebhookClaim(signed: req.raw.body, tags: [tag], sentAt: nil, id: nil))
+    }.ok()!
+    let tag = ("X-Hub-Signature-256", "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17")
+    #expect(hooks.check(hook("Hello, World!", [tag])).isOk && hooks.check(hook("Hello, World", [tag])).isErr && hooks.check(hook("Hello, World!", [])).isErr)
+}
+
+// https://docs.slack.dev/authentication/verifying-requests-from-slack
+@Test
+func slacksExampleIsRight() {
+    let hooks = Webhooks.signedAs(secrets: ["8f742231b10e8888abcd99yyyzzz85a5".utf8.toArray()]) { req in
+        let time = req.header("X-Slack-Request-Timestamp") ?? ""
+        guard let sent = strings.parseInt(time)
+            .ok(), let tag = encoding.decodeHex((req.header("X-Slack-Signature") ?? "").dropFirst(3))
+            .ok() else { return nil }
+        return .some(WebhookClaim(signed: f"v0:{time}:".utf8.toArray().appending(contentsOf: req.raw.body), tags: [tag], sentAt: .some(sent), id: nil))
+    }.ok()!.withClock(sessionClock(1531420700))
+    let body = "token=xyzz0WbapA4vBCDEFasx0q6G&team_id=T1DC2JH3J&team_domain=testteamnow&channel_id=G8PSS9T3V&channel_name=foobar&user_id=U2CERLKJA&user_name=roadrunner&command=%2Fwebhook-collect&text=&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT1DC2JH3J%2F397700885554%2F96rGlfmibIGlgcZRskXaIFfN&trigger_id=398738663015.47445629121.803a0bc887a14d10d2c447fce8b6703c"
+    let given = [("X-Slack-Request-Timestamp", "1531420618"), ("X-Slack-Signature", "v0=a2114d57b48eac39b9ad189dd8316235a7b4a8d21a10bd27519666489c69b503")]
+    #expect(hooks.check(hook(body, given)).isOk && hooks.check(hook(body + "&", given)).isErr && hooks.withClock(sessionClock(1531421000)).check(hook(body, given)).isErr)
+}
+
+// https://docs.stripe.com/webhooks/signature. It publishes no example with its secret, so
+// this only shows how to read the header.
+func stripeClaim(_ req: wisp.Request) -> WebhookClaim? {
+    var time = ""
+    var tags: [[UInt8]] = []
+    for part in (req.header("Stripe-Signature") ?? "").split(separator: ",") {
+        guard let (name, value) = strings.splitOnce(part, separator: "=") else { continue }
+        if name == "t" { time = value }
+        if name == "v1", let tag = encoding.decodeHex(value).ok() { tags = tags.appending(tag) }
+    }
+    guard let sent = strings.parseInt(time).ok() else { return nil }
+    return .some(WebhookClaim(signed: f"{time}.".utf8.toArray().appending(contentsOf: req.raw.body), tags: tags, sentAt: .some(sent), id: nil))
+}
+
+@Test
+func stripesHeaderIsRead() {
+    let secret = "whsec_test".utf8.toArray()
+    let hooks = Webhooks.signedAs(secrets: [secret]) { req in stripeClaim(req) }.ok()!
+        .withClock(sessionClock(1000))
+    let tag = encoding.encodeHex(hash.hmacSha256(key: secret, data: "990.{}".utf8.toArray()))
+    #expect(hooks.check(hook("{}", [("Stripe-Signature", f"t=990,v1=00,v1={tag},v0=00")])).ok()?.sentAt == .some(990))
+    #expect(hooks.check(hook("{}", [("Stripe-Signature", f"t=991,v1={tag}")])).isErr && hooks.check(hook("{}", [("Stripe-Signature", f"v1={tag}")])).isErr)
+}
+
+@Test
+func whatIsSentIsAccepted() {
+    let next = WebhookSender.newSecret().ok()!
+    let sender = WebhookSender.new(secrets: [next, WHSEC])
+        .ok()!
+        .withClock(sessionClock(1000))
+    let req = hook("{}", sender.headers(id: "msg_1", body: "{}".utf8.toArray()))
+    for secret in [next, WHSEC] { #expect(Webhooks.standard(secrets: [secret]).ok()!.withClock(sessionClock(1000)).check(req).ok()!.id == .some("msg_1")) }
+    #expect(Webhooks.standard(secrets: [WebhookSender.newSecret().ok()!]).ok()!.withClock(sessionClock(1000)).check(req).isErr)
+}
+
+@Test
+func aSecretThatIsNoneIsAnError() {
+    #expect(Webhooks.signedAs(secrets: [[]]) { _ in nil }.isErr && Webhooks.signedAs(secrets: []) { _ in nil }.isErr)
+    let none: [String] = []
+    for bad in [none, [""], ["whsec_"], ["whsec_AAAA"], ["hunter2"], [WHSEC, ""]] { #expect(Webhooks.standard(secrets: bad).isErr && WebhookSender.new(secrets: bad).isErr) }
+}

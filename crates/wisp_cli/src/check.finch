@@ -1,7 +1,9 @@
 // What is still wrong before a release. Run `check` on the server, with the new program and
 // the settings it will have, after `migrate` and before the restart. It changes nothing.
 
+import cli
 import wisp
+import wisp.security
 
 pub enum Level: Equatable, Debug {
     /// Not ready for visitors.
@@ -89,8 +91,17 @@ impl<S> Console<S> {
                 } else {
                     .err(.failed(f"{stops} to settle before a release"))
                 }
-            }.orders
+            }.orders.appending(newKeyOrder(self.name))
     }
+}
+
+// It has to work before there are any settings.
+func newKeyOrder<S>(_ program: String) -> Order<S> {
+    let about = "Print a new key to sign with"
+    return Order(name: "keys:new", about: about, spec: cli.Command.new(program + " keys:new").about(about), starts: false, action: { _, _ in
+        print(security.KeyRing.newKey().orStop()?)
+        return .ok(())
+    })
 }
 
 func siteFindings<S>(_ reading: Reading<S>) -> [Finding] {

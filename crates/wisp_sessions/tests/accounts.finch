@@ -98,7 +98,7 @@ func cookies(_ reply: wisp.Reply) -> String {
 
 func signsIn<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, wisp.Abort> {
     let people = People(db: db)
-    let cheap = crypto.Argon2Params.fastForTesting()
+    let cheap = crypto.Argon2Params.fastForTesting
     let old = crypto.hashPassword("correct horse battery", params: cheap).unwrapOr("")
     _ = sql.exec(db, "INSERT INTO sign_in_people (id, name, password) VALUES (?, ?, ?)", params: [.text("7"), .text("admin"), .text(old)])
         .orAbort()?

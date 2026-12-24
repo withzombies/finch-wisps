@@ -160,8 +160,7 @@ impl wisp.Middleware for Cors {
 
 func parseOriginRule(_ text: String) -> OriginRule? {
     if !strings.isAscii(text) { return nil }
-    guard let parts = strings.splitOnce(text.lowercased(), separator: "://") else { return nil }
-    let (scheme, authority) = parts
+    guard let (scheme, authority) = strings.splitOnce(text.lowercased(), separator: "://") else { return nil }
     guard let pattern = HostPattern.parse(authority) else { return nil }
     // Parsing drops a default port, which browsers leave out of `Origin`.
     let host = HostPort(host: pattern.host, port: pattern.port).text()

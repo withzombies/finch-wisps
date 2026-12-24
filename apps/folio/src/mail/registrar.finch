@@ -250,8 +250,7 @@ impl Registrar {
 
     pub func find(_ kind: String, _ token: String) -> Result<(model.Person, Ticket), TicketError> {
         if token.utf8.count > 200 { return .err(.expired) }
-        guard let parts = strings.splitOnce(token, separator: ".") else { return .err(.expired) }
-        let (account, secret) = parts
+        guard let (account, secret) = strings.splitOnce(token, separator: ".") else { return .err(.expired) }
         let hashed = storage.tokenHash(secret)
         let live = stored(self.tickets(kind, account))?
         guard let ticket = live.first(where: { ticket in ticket.hash == hashed }),

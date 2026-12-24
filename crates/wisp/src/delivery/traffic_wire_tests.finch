@@ -1,7 +1,9 @@
 // One pass over a real socket, for what only the wire format can show.
 
+import compress
 import fs
 import http
+import io
 import tasks
 import time
 import wisp
@@ -12,6 +14,24 @@ func longFile() -> StaticFiles {
     _ = files.createDir("/big")
     _ = files.writeString("/big/long.txt", longText())
     return StaticFiles.from(files.openRoot("/big").ok()!, at: "/big")
+}
+
+struct Sent {
+    let head: String
+    let body: [UInt8]
+}
+
+// A gzipped reply as it is on the wire.
+func asSent(_ port: Int, _ path: String) -> Sent {
+    let socket = io.Socket.connect(host: "127.0.0.1", port: port, timeoutMs: 5000).ok()!
+    return socket.use { socket in
+        _ = socket.writeAll(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n")
+        var head = ""
+        while case let .ok(line) = socket.readLine(), !line.isEmpty { head += line + "\r\n" }
+        var body: [UInt8] = []
+        while case let .ok(more) = socket.read(maxBytes: 65_536), !more.isEmpty { body = body.appending(contentsOf: more) }
+        return Sent(head: head, body: body)
+    }
 }
 
 @Test
@@ -44,18 +64,18 @@ func middlewareSurvivesTheWire() {
         .withTimeoutMs(10_000)
     let whole = client.send(big)
     let head = client.send(big.copy(method: .head))
+    let sent = asSent(server.localPort(), "/big/long.txt")
     stop.cancel()
     #expect(serving.isOk)
-    // The client unpacks gzip but leaves the header.
-    #expect(first.ok()?.headers?.get("Content-Encoding") == .some("gzip"))
     #expect(first.ok()?.text() == .some(.ok(longText())))
     #expect(second.ok()?.status == .some(304))
     #expect(second.ok()?.headers?.contains("RateLimit") == .some(true))
     #expect(file.ok()?.status == .some(206) && file.ok()?.text() == .some(.ok("<h1>")))
     // HEAD must promise exactly the length and coding that GET delivers.
     #expect(head.ok()?.status == .some(200) && head.ok()?.body?.isEmpty == .some(true))
-    #expect(whole.ok()?.headers?.get("Content-Encoding") == .some("gzip"))
+    #expect(whole.ok()?.text() == .some(.ok(longText())))
+    // The client unpacks gzip and removes these headers, so look at what was sent.
+    #expect(sent.head.contains("Content-Encoding: gzip\r\n") && compress.gunzipString(sent.body) == .ok(longText()))
     #expect(head.ok()?.headers?.get("Content-Encoding") == .some("gzip"))
-    #expect(head.ok()?.headers?.contentLength() == whole.ok()?.headers?.contentLength())
-    #expect(head.ok()?.headers?.contentLength().isSome)
+    #expect(head.ok()?.headers?.contentLength() == .some(sent.body.count))
 }

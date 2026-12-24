@@ -74,13 +74,13 @@ func readersHearOnlyTheLatest() {
     roster.announce("a", .some("1"))
     roster.announce("a", .some("2"))
     roster.announce("b", .some("3"))
-    guard let first = roster.changes(after: 0) else {
+    guard let (notices, heard) = roster.changes(after: 0) else {
         #expect(false)
         return
     }
-    #expect(first.0 == [Notice(key: "a", value: .some("2")), Notice(key: "b", value: .some("3"))])
+    #expect(notices == [Notice(key: "a", value: .some("2")), Notice(key: "b", value: .some("3"))])
     roster.announce("b", nil)
-    #expect(roster.changes(after: first.1).map { c in c.0 } == .some([Notice(key: "b", value: nil)]))
+    #expect(roster.changes(after: heard).map { c in c.0 } == .some([Notice(key: "b", value: nil)]))
     #expect(roster.changes(after: 0).map { c in c.0.count } == .some(1))
 }
 

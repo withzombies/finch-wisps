@@ -106,7 +106,7 @@ impl Sessions {
 
     /// Where the caller is signed in, the hundred used last, newest first.
     pub func all(_ req: wisp.Request) -> Result<[SignedIn], wisp.Abort> {
-        guard case let .some((here, login)) = self.signedIn(req)? else { return .err(wisp.Abort.unauthorized()) }
+        guard let (here, login) = self.signedIn(req)? else { return .err(wisp.Abort.unauthorized()) }
         let kept = (self.store.list(userId: login.principal.id, now: wisp.epochSeconds(self.clock))?).filter { each in each.session.seal == login.seal() }
         return .ok(kept.map { each in
             SignedIn(id: each.key, browser: each.session.browser, since: each.session.createdAt, seenAt: each.session.seenAt, isThisOne: each.key == here.key)
@@ -115,7 +115,7 @@ impl Sessions {
 
     /// End one of the caller's sessions. False if they have none with this id.
     pub func end(_ id: String, _ req: wisp.Request) -> Result<Bool, wisp.Abort> {
-        guard case let .some((_, login)) = self.signedIn(req)? else { return .err(wisp.Abort.unauthorized()) }
+        guard let (_, login) = self.signedIn(req)? else { return .err(wisp.Abort.unauthorized()) }
         let session = self.store.load(id, now: wisp.epochSeconds(self.clock))?
         if session.andThen({ each in each.userId }) != .some(login.principal.id) { return .ok(false) }
         self.store.delete(id)?
@@ -123,9 +123,8 @@ impl Sessions {
     }
 
     func signedIn(_ req: wisp.Request) -> Result<(FoundSession, StoredLogin)?, wisp.Abort> {
-        guard let found = self.live(self.presented(req), postponing: true)? else { return .ok(nil) }
-        guard let login = found.1 else { return .ok(nil) }
-        return .ok(.some((found.0, login)))
+        guard let (found, account) = self.live(self.presented(req), postponing: true)?, let login = account else { return .ok(nil) }
+        return .ok(.some((found, login)))
     }
 
     // Also compares the seal, so a session from before a change of password is none.
@@ -191,7 +190,7 @@ impl Sessions {
     /// `reply` stores nothing.
     pub func put(_ req: wisp.Request, _ values: [String: String], on reply: wisp.Reply) -> wisp.Reply {
         if reply.isErr { return reply }
-        if case let .some((found, _)) = self.live(self.latest(req, reply), postponing: true)? {
+        if let (found, _) = self.live(self.latest(req, reply), postponing: true)? {
             // False means it was signed out meanwhile, which should stand.
             _ = self.store.change(found.key) { data in
                 var data = data

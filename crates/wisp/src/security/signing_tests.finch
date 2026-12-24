@@ -11,15 +11,24 @@ func signingSecret(_ fill: Int) -> [UInt8] {
     return bytes
 }
 
-func signingRing(_ fill: Int) -> KeyRing { KeyRing.new(signingSecret(fill)).ok()! }
+func signingRing(_ fill: Int) -> KeyRing { KeyRing.parse(signingKey(fill)).ok()! }
+
+func signingKey(_ fill: Int) -> String { "wispkey_" + encoding.encodeBase64UrlNoPad(signingSecret(fill)) }
 
 @Test
-func keyRingsRefuseWeakKeys() {
-    #expect(KeyRing.new([1, 2, 3]).err() == .some(.tooShort(3)))
-    #expect(KeyRing.parse("").err() == .some(.tooShort(0)))
-    #expect(KeyRing.parse("not base64!").err() == .some(.malformed))
-    let pair = encoding.encodeBase64(signingSecret(2)) + ", " + encoding.encodeBase64(signingSecret(1))
-    #expect(KeyRing.parse(pair).ok()?.keys?.count == .some(2))
+func onlyKeysAreKeys() {
+    #expect(KeyRing.parse(" ").err() == .some(.missing))
+    let key = signingKey(1)
+    for bad in [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "correcthorsebatterystaplecorrecthorsebattery", "wispkey_abc", ",", key.dropLast(1), key + "A", key + ",", key.dropFirst(8),
+        key.dropLast(1) + "=", key + "," + "hunter2", "WISPKEY_" + key.dropFirst(8)
+    ] {
+        #expect(KeyRing.parse(bad).err() == .some(.malformed))
+    }
+    #expect(KeyRing.parse(key + ", " + signingKey(2)).ok()?.keys?.count == .some(2))
+    let new = KeyRing.newKey().ok()!
+    #expect(KeyRing.parse(new).isOk && new.utf8.count == 51 && new != KeyRing.newKey().ok()!)
+    #expect(SignedUrls.new(KeyRing.empty()).sign("/f", expiresInSeconds: 60).isErr)
 }
 
 @Test
@@ -62,10 +71,7 @@ func encryptedCookiesHideTheirValue() {
 @Test
 func oldKeysAreAcceptedButNotUsed() {
     let old = signingRing(1)
-    let both = KeyRing.new(signingSecret(2))
-        .ok()!
-        .accepting(signingSecret(1))
-        .ok()!
+    let both = KeyRing.parse(signingKey(2) + "," + signingKey(1)).ok()!
     let new = signingRing(2)
     let cookie = wisp.Cookie(name: "c", value: "v")
 
