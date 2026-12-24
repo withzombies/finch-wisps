@@ -1,0 +1,3 @@
+import bird
+
+func main() { print(f"{bird.number()}") }

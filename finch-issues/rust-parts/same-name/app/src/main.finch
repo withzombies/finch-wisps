@@ -1,0 +1,4 @@
+import one
+import two
+
+func main() { print(f"{one.number()} {two.number()}") }

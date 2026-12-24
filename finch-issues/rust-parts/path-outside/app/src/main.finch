@@ -1,0 +1,3 @@
+import elsewhere
+
+func main() { print(f"{elsewhere.number()}") }

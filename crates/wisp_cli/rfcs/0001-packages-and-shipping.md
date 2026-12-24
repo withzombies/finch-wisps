@@ -43,7 +43,7 @@ wisp = { git = "https://example.org/wisps", rev = "90d5b11" }
 data did not match any variant of untagged enum PkgDependencySpec
 ```
 
-And `{ path = "…/wisp", version = "99.0.0", features = ["none"] }` is accepted, although wisp is 0.1.0 and Finch has no features.
+And `{ path = "…/wisp", version = "99.0.0", features = ["none"] }` is accepted, although wisp is 0.1.0 and Finch has no features. Small programs for this and three more faults are in [`finch-issues/rust-parts`](../../../finch-issues/rust-parts/README.md).
 
 **A program alone does not start.** The starter reads `public` from the current folder. Copied elsewhere, the finished program says "cannot open the folder with public files: not found". Folio has `--assets` for this and roost `--files`, both with a default that is right only in the root of the repository (`apps/folio/src/main.finch:33`, `apps/roost/src/main.finch:17`). A new program with an old folder beside it starts, and is wrong.
 
@@ -62,15 +62,21 @@ finch build --offline  # downloads nothing
 finch update wisps     # a newer commit
 ```
 
-`add` and `update` write the full commit into `finch.toml`, with the tag as a comment. The tag means nothing afterwards, so moving it changes nothing.
+`add` and `update` write the full commit into `finch.toml`, with the tag as a comment. `add` also writes the repositories that the new packages need themselves. The tag means nothing afterwards, so moving it changes nothing.
 
 `wisp new birds` writes the starter and then does what `finch add` does. Commit `finch.toml` and `finch.lock`. A colleague runs `finch build`, and CI does the same.
 
-Drafts of two messages. The first is for whoever changes `rev` by hand and forgets the rest. The second is there because a Rust part runs foreign code while it is built, so the project has to allow it:
+Drafts of three messages. The first is for whoever changes `rev` by hand and forgets the rest. The second is about [repositories that a package brings](#reference-level-explanation). The third is there because a Rust part runs foreign code while it is built, so the project has to allow it:
 
 ```text
 error: finch.lock has no entry for `wisps` at 4a972b9bc5f3
   = help: run `finch fetch`, then commit finch.lock
+
+error: `birdsong` (../birdsong) uses `html` from https://example.org/html, which this project does not name
+  = help: birdsong itself was written with this commit. To use it here, add to finch.toml:
+          [sources.html]
+          git = "https://example.org/html"
+          rev = "7c1f0e4b9a52d8836e0d4f7715c2ab90e36d1f48"
 
 error: `wisp_rtc` from `wisps` builds Rust code, which can do anything on this machine
   = help: if you trust it, add `rust = ["wisp_rtc"]` to [sources.wisps]
@@ -89,9 +95,9 @@ error: `wisp_rtc` from `wisps` builds Rust code, which can do anything on this m
 - **No path may lead out of the repository.** This holds for `path` in dependencies, members, `[rust.*]`, `adapter` and `[files]`, and absolute paths are refused. Today a package can name any folder of the machine.
 - **The search for a workspace stops at the root of the repository**, and does not go on into the folders of the user.
 
-**One commit of each repository in a program.** The `[sources]` of the project being built decide. If two libraries want different commits and the project names neither, that is an error with both commits and the line to add. Finch does not guess which is newer. A repository is known by its address, without a final `/` or `.git`. If a fork brings the same package twice, today's `duplicate package name` stops the build.
+**The project being built names every repository**, so a program has one commit of each. In a workspace, that is the `[sources]` at its root. The `[sources]` of any other package say only which address its `from` means, and which commit it was written with. This holds for fetched packages and for a local one used by `path`: the lock, `rust` and `finch.local.toml` of such a package do not count either. If the project does not name an address, the build stops with the second message above, which lists all commits if packages disagree. If it names another commit than a package does, the project's is used, and `finch build -v` says so. A repository is known by its address, without a final `/` or `.git`. If a fork brings the same package twice, today's `duplicate package name` stops the build.
 
-**The lock.** One entry for each repository that is reached, sorted by address:
+**The lock.** One entry for each repository that is used, sorted by address:
 
 ```toml
 [[source]]
@@ -117,7 +123,7 @@ The commits already fix what is built. The hash is there because git names commi
 ## Drawbacks of Part A
 
 - No version ranges. A fix deep down reaches a program only when somebody writes a new commit.
-- Two libraries by different people need a project that settles their common commit. With many libraries this gets tiresome, and that is the time for a registry.
+- A project lists repositories that it uses only through others, and settles their common commit. With many libraries this gets tiresome, and that is the time for a registry.
 - One name for one package in the whole program. `html` is a likely clash. The error names both places, but only a rename helps.
 - If the repository is gone and no copy is left, a new machine cannot build. It also needs `git`.
 
@@ -146,11 +152,19 @@ All of `fs.Root` works: `readBytes`, `readString`, `readChunks`, `readDir`. So t
 
 **The module.** The build tool makes it, with one function, `pub func root() -> fs.Root`. It cannot fail, since missing files would have stopped the build. It is below the package's own module, as a folder in `src` would be, so two packages can both have `pages`. A folder `src/pages` as well is an error. A file run by `finchc` has no manifest and so no `[files]`.
 
-**What goes in.** Every regular file below the folder, by its path with `/`. The folder must exist, contain a file and be inside the package. A symbolic link in it is an error, as `fs.Root` follows none. Names that begin with a dot are left out, and the build says which: `.DS_Store` and `.env` have no place in a program. No times and no owners are kept, so the same files give the same program.
+**What goes in.** Every regular file below the folder, by its path with `/`. The folder must exist, contain a file and be inside the package. A symbolic link in it is an error, as `fs.Root` follows none. Names that begin with a dot are left out, such as `.DS_Store` and `.env`. No times and no owners are kept, so the same files give the same program.
+
+**Everything else goes in, also a `config.json` with a password.** The build cannot know what is secret, and whoever has the program can read its files. `StaticFiles` would send that one to anybody who asks. So keep in the folder only what everybody may see. To help somebody notice, a build that packs prints, without `-v`, each file that was not in the last one, and what it left out. In CI that is every file. A draft:
+
+```text
+     Packing birds.pages from public: 3 files, 1.0 MB
+             new: config.json
+             left out: .DS_Store
+```
 
 **`fs.Root`** gets a third storage beside `native` and `memory` in [`root.finch`](../../../../finch-lang/stdlib/fs/root.finch). It holds only where the sorted table of names is. Tasks share it without a lock. Writing answers `.unsupported`. The rules for names are those of `relativeName`, so `..` is refused here too. `readBytes` copies the file, as it does now from memory. `readChunks` needs no more than 16 KiB at a time.
 
-**In the program.** Names and bytes are a read-only section of an object file of their own, which the system loads page by page when they are read. They are not Finch source. There is no size limit; `finch build -v` prints the files and their size.
+**In the program.** Names and bytes are a read-only section of an object file of their own, which the system loads page by page when they are read. They are not Finch source. There is no size limit, since the build prints the size. The section has to be written for each of Finch's three platforms: Mach-O on macOS arm64, ELF on Linux arm64 and Linux x64.
 
 **Changed files.** The names and contents become part of the key of the linked program, not of the source. [`fingerprint::binary`](../../../../finch-lang/crates/finch-pkg/src/linker/fingerprint.rs) already does that for native archives. But [`build_binary`](../../../../finch-lang/crates/finch-pkg/src/linker.rs) then compiles all Finch code again, so it also has to keep its object file and only link. A changed style costs a link.
 
@@ -164,10 +178,11 @@ What people can do today, on an Apple M5 Max in debug builds. The first four row
 | **100 KB** as a `[UInt8]` literal | 0.90 s | + 2.8 MB |
 | The starter, after a changed style that a Rust crate carries (three runs) | 2.0 to 2.2 s | |
 
-So generated text is cheap today, and generated bytes are not. Either way, somebody has to generate it again after each change. Putting the 1 MB into an object file and linking a tiny C program with it took 0.05 s.
+So generated text is cheap today, and generated bytes are not. Either way, somebody has to generate it again after each change. Putting the 1 MB into an object file and linking a tiny C program with it took 0.05 s, on macOS only.
 
 ## Drawbacks of Part B
 
+- A secret that lies in the folder is in every copy of the program. The list in the build's output helps only if somebody reads it.
 - The program grows by its files, and each running copy of an old version keeps the old ones.
 - Finch runs no other tools. If `elm.js` is made by another program and was forgotten, the build puts in the folder without it. A test should ask for the files a page needs.
 
@@ -178,6 +193,7 @@ So generated text is cheap today, and generated bytes are not. Either way, someb
 - **Do nothing.** A git submodule and `path` pin a commit today, and generated text carries files. Both work, and each user has to invent them. `wisp` stays usable only in its own workspace.
 - **A library instead.** `wisp` could write a script that clones. But two libraries with such scripts do not know of each other, and only the build can refuse a path that leads outside.
 - **`git` and `rev` on each dependency**, as in Cargo. Seven lines with one commit in a new wisp project, and an update that forgets one gives two copies.
+- **Fetch what a package names, without asking.** Shorter, but then two packages can disagree, and an address nobody here has seen comes into the build.
 - **Branches and tags in `finch.toml`.** Then the lock decides what is built, and a library without one means something else each day.
 - **A registry now.** It needs names that belong to somebody, versions that mean something, a rule to choose among them, and people who run it and remove malware. There are perhaps a dozen packages. `from` and the hash stay right when one comes; `wisp = "0.3"` stays refused until then.
 - **`fs.embed("public")` in the source.** The checker would have to read files, and the build would have to check the source to know what it depends on. A manifest says it before anything is compiled, and shows it to whoever reviews a package.
@@ -207,8 +223,9 @@ Two more facts shaped Part A. In January 2023 [the hashes of GitHub's archives c
 
 - A machine with a filled `~/.finch` and Cargo cache, and no network, builds a wisp project with `wisp_rtc`. **If this fails, Part A is not done.**
 - Hostile repositories: paths with `..`, absolute paths, links, two names that differ only in case, an address that begins with `-`, a commit from a fork.
-- Every read test of `fs.Root` runs on all three storages with the same files.
-- A changed style links and does not compile. The same files in another folder give the same section.
+- A local `path` package with `[sources]` of its own: the project names none, the same commit, and another one.
+- **On macOS arm64, Linux arm64 and Linux x64**, each on such a machine and also built for from another: a program with packed files, one of them empty and one of 100 MB, runs from an empty folder. Every read test of `fs.Root` gives the same on all three storages. **Part B is not done while one of the three is missing.**
+- A changed style links and does not compile. The same files in another folder give the same section. A new file and one with a dot appear in the build's output.
 
 ## Plan
 
@@ -219,17 +236,18 @@ Two more facts shaped Part A. In January 2023 [the hashes of GitHub's archives c
 4. `finch add` and `finch update`, then `finch.local.toml`. Until then people edit `finch.toml` and use `path`.
 
 **Part B**
-1. `[files]`, the module and the third storage, with a full compile after each change.
-2. Keep the object file and only link. This also helps everybody who changes a Rust part.
+1. A section with one file in it, linked and read on macOS arm64, Linux arm64 and Linux x64. If one of them cannot do it, the design of the section changes before anything is built on it.
+2. `[files]`, the module, the third storage and the list of new files, on all three, with a full compile after each change.
+3. Keep the object file and only link. Today it is kept only in debug builds on macOS. This also helps everybody who changes a Rust part.
 
 ## Unresolved questions
 
 1. **Exact commits only, no branches or tags in the manifest?** Recommended: yes.
-2. **May a project hold only one commit of a repository, with the project deciding?** Recommended: yes.
+2. **Must the project name every repository, also those that only its packages use?** Recommended: yes. It gives one commit of each, and nothing is fetched from an address that the project does not show.
 3. **Must a project allow each package that builds Rust?** Recommended: yes, from the first version, since it cannot be added later without breaking builds.
 4. **Does `finch build` download what the lock names?** Recommended: yes. The lock was reviewed, and `--offline` forbids it.
 5. **Is a packed folder a module made from the manifest, and not a function with a path?** Recommended: yes.
-6. **Are names with a leading dot left out, with a line in the build's output?** Recommended: yes. `.well-known` then needs a route, as it does with `StaticFiles` today.
+6. **Are names with a leading dot left out, and everything else packed, with new files listed by the build?** Recommended: yes. `.well-known` then needs a route, as it does with `StaticFiles` today.
 
 ## Future possibilities
 
@@ -241,8 +259,9 @@ Two more facts shaped Part A. In January 2023 [the hashes of GitHub's archives c
 
 ## What was checked
 
-- **Run, today's behaviour:** the messages above, except those called drafts. The duplicate package, the two `[rust.native]`, and a Rust path outside the package, which is accepted.
+- **Run, today's behaviour:** the messages above, except those called drafts. The duplicate package, and the four programs in `finch-issues/rust-parts`.
 - **Run, imitating Part A by hand:** one commit of this repository fetched without history (3.8 MB), its 576 files written from git's objects twice with the same hash, and made read-only. The starter outside the workspace, with paths into that copy, builds and passes its four tests. So does a program that uses `roost` from it, with `workspace = true` and the Rust part of `wisp_rtc`, with Cargo offline and a full cache.
 - **Run, imitating Part B:** a module `birds.pages` with `root()`, filled from a Rust crate into `fs.MemFs`. `StaticFiles` gives the same status, size and `ETag` for it and for the folder. The starter with it runs from an empty folder. The function `files` above compiles, with `return pages.root()`, since the imitation can fail.
 - **Read:** Finch's build tool, `fs.Root` and the guide. The linked pages, several only as search results or summaries: Bazel, Chainguard, pnpm, Hex, Spring, Gradle, Bundler 2.6, `go.work`, both Go issues, the Cargo issue and two of the Swift threads.
-- **Not tried:** any change to Finch itself, the lock, fetching from GitHub or another host, Linux, the third storage, a packed section in a real Finch program, and linking without compiling. Maven, and how Zig packs files, were not looked up.
+- **Not tried on Linux, neither arm64 nor x64:** anything here. The one section that was linked, in the C program, was Mach-O on macOS arm64. ELF was not tried, nor building for another platform.
+- **Not tried anywhere:** any change to Finch itself, the lock, a `path` package with `[sources]`, fetching from GitHub or another host, the third storage, a packed section in a real Finch program, and linking without compiling. Maven, and how Zig packs files, were not looked up.

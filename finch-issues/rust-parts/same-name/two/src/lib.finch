@@ -1,0 +1,3 @@
+import native
+
+pub func number() -> Int { native.number() }

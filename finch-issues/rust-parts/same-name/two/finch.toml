@@ -1,0 +1,8 @@
+[package]
+name = "two"
+version = "0.1.0"
+
+[rust.native]
+crate = "native_two"
+path = "rust"
+exports = "*"

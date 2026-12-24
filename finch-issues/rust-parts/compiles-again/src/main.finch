@@ -1,0 +1,3 @@
+import part
+
+func main() { print(f"{part.number()}") }

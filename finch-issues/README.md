@@ -42,6 +42,7 @@ Found while building this repository. Each has a small program here that shows i
 | 17 | Tasks that are started one by one mostly share one thread for ever | Performance | `tasks-stay-on-one-thread.finch` |
 | 18 | A test that returns an error counts as passed | Bug, hides failures | `test-returning-an-error-passes.finch` |
 | 19 | Two savepoints at once in one SQLite transaction lose a row that was reported as saved | Bug, wrong data without an error | `savepoints-of-two-tasks.finch` |
+| 20 | Dependencies and Rust parts: two packages with `[rust.native]` do not link, a Rust path may leave the package, `version` and `features` mean nothing, and a changed Rust part compiles all Finch code again | Three bugs, one slow build | `rust-parts/` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -324,3 +325,9 @@ The row of the task that succeeded is gone. In the other two runs `ok([1])` was 
 **Suggested fix:** [RFC 0004 of `wisp_orm`](../crates/wisp_orm/rfcs/0004-transactions-and-errors.md) proposes blocks inside blocks in place of `withSavepoint`, where the inner one has the connection to itself.
 
 **Here:** nothing uses `withSavepoint`.
+
+## 20. Dependencies and Rust parts
+
+Four small programs, with the command, the expected and the actual output of each, are in [`rust-parts/README.md`](rust-parts/README.md). All four were run with finch-lang `2704fca6` on macOS arm64.
+
+**Here:** only `wisp_rtc` has a Rust part, so nothing is blocked. It matters as soon as somebody uses two such packages from elsewhere.
