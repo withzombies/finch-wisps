@@ -1,13 +1,13 @@
 # RFC 0004: Nested transactions and the causes of SQL errors
 
-**Status:** Proposed, not implemented. *Today* means Wisps `90d5b11`, Finch's library at `925013a7`, and the Finch installed on 24 December 2026.
+**Status:** Proposed, not implemented. *Today* means Wisps `90d5b11`, Finch's library at `925013a7`, and the Finch installed on 24 December 2026. Two repairs that the Finch team is making now count as given: a block refuses to go on after the database has ended its transaction, and a savepoint has the connection to itself.
 
 Most of this belongs in Finch's module `sql` and its drivers. [Part 1](#part-1-the-standard-library) is written so that the Finch team can take it over as an RFC of its own. [Part 2](#part-2-wisp_orm) is what `wisp_orm` does with it.
 
 ## Summary
 
 1. **`withTransaction` inside `withTransaction` becomes a savepoint.** A function can ask for "all or nothing" without knowing its caller. `outermost: true` insists on a real commit.
-2. **`SqlError.tryAgain`** is a case of its own for deadlocks and the like. `withTransaction(db, attempts: 3)` repeats the block, only if asked.
+2. **`SqlError.tryAgain`** means a conflict that a repeat resolves, such as a deadlock. `withTransaction(db, attempts: 3)` repeats the block, only if asked. A lock that did not become free in time is `.lockTimeout`, and is not repeated.
 3. **`SqlError.constraint` holds a `Violation`**: which sort, and which index or columns, as far as the database tells.
 4. **`wisp_orm` turns that into a message beside a field**, on insert and on update, and its functions of several statements stop asking callers to wrap them.
 
@@ -22,16 +22,9 @@ No hooks after a commit, no isolation levels and no typed row locks. The reasons
 
 **A function that needs a transaction cannot start one.** The caller may have one, and then it fails: `BEGIN failed: … a transaction is already open on this connection`. So comments ask the caller to wrap `insertAll` ([model.finch:97](../src/model.finch#L97)), `upsertAll` ([upsert.finch:27](../src/upsert.finch#L27)) and `ManyToMany.set` ([relations.finch:243](../src/relations.finch#L243)). Nothing checks it. Run today with 700 rows, of which number 651 breaks a key: `insertAll` answers with an error, and 500 rows stay. `Timetable.tick` does start a transaction ([timetable.finch:73](../../wisp_queue/src/timetable.finch#L73)), so it cannot be called inside one.
 
-**The savepoints that exist lose data.** Only `SqliteDb` has them, as `withSavepoint(name)`. The connection of the outer block goes on working inside. Two child tasks of one transaction used one savepoint each, both named `a`. Task 1 failed and task 2 succeeded. Run today:
+**Savepoints exist only on SQLite.** `SqliteDb.withSavepoint(name)` works on one connection, not through a pool, and PostgreSQL and MySQL have nothing. As installed it also loses data, because other tasks can use the connection meanwhile ([issue 19](../../../finch-issues/README.md)). Two tasks of one transaction used a savepoint each. Task 1 failed and task 2 answered `.ok`. **The row reported as saved was gone in every run.** Whether the row of the failed task was left depends on which task begins first: in 10 of 12 runs of the program there the table was empty. That is being repaired. It shows what the rule for inner blocks must be on every database.
 
-```text
-[err(SqlError.closed), ok(2)]      what the two blocks answered
-ok([1])                            what is in the table
-```
-
-The row of the task that failed is there, and that of the other is gone. A statement through the outer `tx` inside a savepoint that fails also answers `.ok` and vanishes.
-
-**"Try again" cannot be told from other errors.** A deadlock is `.transaction("deadlock detected (SQLSTATE 40P01)")`. A lost lock on SQLite is `.server("database is locked (SQLite error 5)")`, or `.transaction("BEGIN failed: server error: database is locked …")`. Whoever wants to repeat has to search English text.
+**"Try again" cannot be told from other errors.** A deadlock is `.transaction("deadlock detected (SQLSTATE 40P01)")`. A lock that was not free on SQLite is `.server("database is locked (SQLite error 5)")`, or `.transaction("BEGIN failed: server error: database is locked …")`. Whoever wants to repeat has to search English text.
 
 **Nor which constraint it was.** So on an insert, programs use `insertUnlessTaken` and get a Boolean. For `save` and `update` there is nothing: somebody who changes a name to one that is taken gets a 409 without a field.
 
@@ -49,20 +42,22 @@ sql.withTransaction(db) { tx in
 ```
 
 - `.ok` keeps the work of the inner block as part of the outer one. `.err` undoes only the inner block. What it returned is its answer, so nothing is undone in silence. `finch lint` already warns if a `Result` is dropped.
-- **One rule, at every depth:** inside a block, use the argument of that block. The `tx` around it answers `.transaction` there, as `db` does today. Other tasks that hold `tx` wait until the inner block has ended. So two tasks may each open a block on the same `tx`, and they take turns.
+- **The rule is that of the repaired `withSavepoint`:** while the inner block runs, only its own argument reaches the database. The `tx` around it answers `.transaction` inside the block, as `db` does today. Other tasks that hold `tx` wait. So two tasks may each open a block on the same `tx`, and they take turns.
 - **`outermost: true`** answers `.transaction`, and does not run the block, if there is a transaction already. Use it if something outside the database follows the commit, such as ringing a bell or sending mail.
-- If the database ended the whole transaction, the inner block cannot save it. Finch is learning to refuse all later statements and the commit then (`TransactionWatch`, on the branch `wip/fix-sql`). This proposal builds on that. The refusal should have the case of its cause: after a swallowed deadlock the commit is `.tryAgain`, not `.transaction`.
+- If the database ended the whole transaction, the inner block cannot save it. All later statements and the commit are refused then (`TransactionWatch`). The refusal should have the case of its cause: after a swallowed deadlock the commit is `.tryAgain`, not `.transaction`.
 
-`SqliteDb.withSavepoint` goes, since this replaces it.
+`SqliteDb.withSavepoint` goes once this exists, since this replaces it.
 
-### What a driver does
+### What remains to be done
+
+The repair changes `connections.Turns.hold`, which all drivers share, so the hard part is done with it. What remains is to number the blocks and to send the right words:
 
 | Part of `SqlExecutor` | |
 | --- | --- |
-| `func transactionDepth() -> Int` | New, **without a default**. 0 outside a transaction. `pinned` in a transaction hands out a connection that is one deeper. It replaces the `needsTransaction` of `wip/fix-sql` |
+| `func transactionDepth() -> Int` | New, **without a default**. 0 outside a transaction. `pinned` in a transaction hands out a connection that is one deeper. It replaces the `needsTransaction` of the first repair |
 | `beginTransaction`, `commitTransaction` | At depth 0 as today. Below it `SAVEPOINT finch_<depth>` and `RELEASE SAVEPOINT finch_<depth>` |
 | `func rollbackTransaction()` | New. `ROLLBACK`, or `ROLLBACK TO SAVEPOINT` and then `RELEASE` |
-| `connections.Turns.hold` | Inside a block it must have the connection to itself. Today it is documented to let the outer one go on ([turns.finch:126](../../../../finch-lang/stdlib/connections/turns.finch#L126)). This is the real work |
+| `sql.withTransaction` | Calls these three at any depth. Gets `outermost:` |
 
 - The depth must be in the name. MySQL deletes an older savepoint of the same name, SQLite and PostgreSQL keep both. Run on MySQL.
 - There is no default for the depth because a program can wrap an executor, as `Meter` and folio's `Turns` do. A wrapper with a wrong depth would send `BEGIN` inside a transaction. A missing method does not compile.
@@ -71,16 +66,21 @@ sql.withTransaction(db) { tx in
 ### Errors that say "try again"
 
 ```finch,ignore
-case tryAgain(String)     // new in SqlError
+case tryAgain(String)       // new in SqlError: a conflict. The transaction must start again
+case lockTimeout(String)    // new: somebody else kept a lock for the whole wait
 ```
 
-| Database | Is `.tryAgain` | State afterwards |
+| Database | `.tryAgain` | `.lockTimeout` |
 | --- | --- | --- |
-| PostgreSQL | 40001, 40P01, also when `COMMIT` reports it; 55P03 | Must be undone |
-| MySQL | 1213; 1205 | 1213 [ended the transaction, 1205 only the statement](https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html) |
-| SQLite | 5 (`BUSY`, also 517) and 6 (`LOCKED`) | Usually still open |
+| PostgreSQL | 40001, 40P01, also when `COMMIT` reports it | 55P03 |
+| MySQL | 1213 | 1205 |
+| SQLite | 517, `BUSY_SNAPSHOT`: another connection wrote after this one had read | Every other `BUSY` (5) and `LOCKED` (6) |
 
-`BEGIN failed:` and `COMMIT failed:` keep the case of their cause. In particular **a connection that breaks during `COMMIT` becomes `.connection`** with the text "the work may or may not be stored". It is never `.tryAgain`: repeating could do everything twice. `.busy`, no free connection in the pool, is not repeated either, since that would add to the crowd.
+**These are two promises.** After a deadlock the database has already chosen who goes first, so a repeat usually succeeds at once. After a lock timeout nothing has changed: the other one still has the lock. Each attempt could wait the full time again, by default 50 s on MySQL (from memory) and 5 s in a SQLite pool, and keep its own locks meanwhile. So `attempts:` never repeats `.lockTimeout`. Whoever knows better can match on it.
+
+**Neither case says whether the transaction is still open.** That differs: MySQL [undoes all of it after 1213 and only the statement after 1205](https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html), unless the server is set otherwise. So nobody concludes it from the error. The driver asks the connection, as `TransactionWatch` does: SQLite's library, PostgreSQL's status after each reply, MySQL's flags. If a transaction is open, `withTransaction` sends the `ROLLBACK`. If not, it sends nothing, and later statements are refused.
+
+`BEGIN failed:` and `COMMIT failed:` keep the case of their cause. In particular **a connection that breaks during `COMMIT` becomes `.connection`** with the text "the work may or may not be stored". It is never `.tryAgain`: repeating could do everything twice. `.busy`, no free connection in the pool, stays as it is and is not repeated either.
 
 ```finch,ignore
 let left = sql.withTransaction(db, attempts: 3) { tx in take(tx, item) }?
@@ -179,7 +179,7 @@ let account = account.insert(db, with: [hash]).unlessTaken([Account.byName().tak
 
 ### In `wisp`
 
-`.tryAgain` is answered with 503, so that a client or proxy may repeat. `.constraint` stays 409. No middleware repeats requests: only the handler knows what else it did.
+`.tryAgain` and `.lockTimeout` are answered with 503, so that a client may repeat. `.constraint` stays 409. No middleware repeats requests: only the handler knows what else it did.
 
 ## What is left out, and why
 
@@ -189,7 +189,8 @@ let account = account.insert(db, with: [hash]).unlessTaken([Account.byName().tak
 
 ## Drawbacks
 
-- `.constraint(String)` and the trait change, so programs that build that error or wrap an executor stop compiling. There are few.
+- **`.constraint(Violation)` is a breaking change of its own.** Code that builds `.constraint("…")` or reads its text stops compiling, in every program with Finch's `sql` and not only here. `case .constraint(_)` goes on working. Here that means a few lines in [upsert.finch](../src/upsert.finch#L52) and one test of `wisp`.
+- The new method of the trait breaks every executor that wraps another. A `match` that lists every `SqlError` needs two more cases.
 - **An inner block costs two round trips.** An insert took about 0.4 ms in a transaction and 1.1 ms in a block of its own, on PostgreSQL and MySQL in containers. On SQLite it was 4 µs and 13 µs. Best of three runs with the prototype on a busy machine, so only the ratio counts.
 - **Savepoints can hurt a large PostgreSQL.** GitLab [removed all of theirs](https://about.gitlab.com/blog/2021/09/29/why-we-spent-the-last-month-eliminating-postgresql-subtransactions): together with a long transaction they stalled its replicas. More than 64 in one transaction is slow as well. So there should be none that nobody asked for, and none in a loop.
 - A function can forget `outermost:` and act before the work is stored.
@@ -220,6 +221,7 @@ let account = account.insert(db, with: [hash]).unlessTaken([Account.byName().tak
 
 ## Verification
 
+- After each error of the table, whether a transaction is open is what the connection says. `.lockTimeout` runs the block once.
 - On all three databases: three levels, of which the middle one fails; a block after a failed statement; many tasks that open blocks on one `tx`; cancellation inside an inner block; the outer `tx` used inside.
 - The test kit of `connections` with blocks in blocks. A result where a block says `.ok` and its work is missing stops the whole proposal.
 - A connection cut during `COMMIT` is never repeated. A real deadlock with `attempts: 3`, and one inside an inner block that is swallowed. On MySQL nothing may be stored after that.
@@ -228,17 +230,17 @@ let account = account.insert(db, with: [hash]).unlessTaken([Account.byName().tak
 
 ## Plan
 
-1. *Library:* `Violation`, read by each driver. The runtime passes on SQLite's extended code.
+1. *Library, a breaking change that lands alone:* `.constraint(String)` becomes `.constraint(Violation)`, filled by each driver. The runtime passes on SQLite's extended code. The release notes name it, and `Violation.text` holds what the text was.
 2. *`wisp_orm`:* `Key.taken`, `Key.index` and `unlessTaken`. Useful without the rest.
-3. *Library:* `.tryAgain`, and the cases of errors at `BEGIN` and `COMMIT`. *`wisp`:* 503.
-4. *Library, after the repair on `wip/fix-sql`:* blocks in blocks, `outermost:`, and `withSavepoint` goes.
+3. *Library:* `.tryAgain` and `.lockTimeout`, and the cases of errors at `BEGIN` and `COMMIT`. *`wisp`:* 503.
+4. *Library, after the two repairs:* depth, savepoints in every driver, `outermost:`, and `withSavepoint` goes.
 5. *`wisp_orm`:* `insertAll` and the others wrap themselves, and `set` locks. The lock can come first.
 6. *Library:* `attempts:`, then `withRollback`.
 
 ## Unresolved questions
 
 1. **Does `withTransaction` nest unless told otherwise?** Recommended: yes. Only then can a library function use it.
-2. **Is a lock that did not become free in time (1205, 55P03, `BUSY`) also `.tryAgain`?** Recommended: yes. But each attempt waits for the full time again, 50 s on MySQL by default (from memory) and 5 s on SQLite.
+2. **Is a lock timeout a case of its own, which `attempts:` never repeats?** Recommended: yes. A repeat resolves a conflict, but only adds another full wait to a lock that somebody keeps.
 3. **Are repeated blocks limited to `& Send`?** Recommended: yes, although a block then cannot use an `Atomic` around it directly, only one inside an object.
 4. **Does `withRollback` go into the library?** Recommended: yes, as the last step, and only for tests.
 
@@ -248,7 +250,7 @@ let account = account.insert(db, with: [hash]).unlessTaken([Account.byName().tak
 
 ## What was checked
 
-- **Run today:** the 500 rows that stay, the lost row with `withSavepoint`, the error of a nested transaction, all errors in the table, two calls of `set` at once with the same SQL written by hand, isolation levels, and that a serialization failure can arrive at `COMMIT`.
+- **Run today:** the 500 rows that stay, the lost row with `withSavepoint` (the caller ran the program of issue 19 twelve times), the error of a nested transaction, all errors in the table, two calls of `set` at once with the same SQL written by hand, isolation levels, and that a serialization failure can arrive at `COMMIT`.
 - **Run as a prototype**, in a wrapper around the real pools: the rules for blocks on three databases, 20 tasks that each open a block on one `tx` while 20 others use it, `outermost:`, `attempts:` with real deadlocks, `mapError:`, `withRollback`, and `insertAll` in a block (SQLite). `taken` and `unlessTaken` in a copy of `wisp_orm`, for insert, `save`, `update` and the primary key on all three. The prototype reads the text of errors, which the real one should not.
-- **Read:** the linked pages, through a tool that answers questions about them, so check a quote before using it elsewhere. The branch `wip/fix-sql` as it was that day.
-- **Not tried:** the change to `Turns.hold` itself, cancellation inside an inner block, a connection cut during `COMMIT`, MariaDB, 55P03, `Key.index`, and SQLite's extended codes through the runtime.
+- **Read:** the linked pages, through a tool that answers questions about them, so check a quote before using it elsewhere. The branch `wip/fix-sql` as it was that day, without the repair of `withSavepoint`, which is described here as the Finch team told it.
+- **Not tried:** the repaired `withSavepoint`, cancellation inside an inner block, a connection cut during `COMMIT`, MariaDB, 55P03, 1205, `Key.index`, and SQLite's extended codes through the runtime. The prototype still repeated lock timeouts.
