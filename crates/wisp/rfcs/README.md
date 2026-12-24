@@ -9,7 +9,7 @@ Proposals for what `wisp` lacks next to Rails, Django, Laravel and Vapor. The fo
 | [0003 Reading and checking input](0003-validation.md) | Implemented | A new crate `wisp_input`. Paths in JSON errors are in Finch now, as `JsonError.path()`, and `wisp` does not use them yet |
 | [0004 A cache](0004-cache.md) | Accepted, done in Finch | `sync.Cache` is there. `wisp` needs nothing |
 
-The following were written on 24 December 2026, after [the comparison with seven frameworks](../../../docs/comparison/README.md). Those of `wisp` were **accepted** on the same day, except 0018. Those of other packages, and 0020, are still **proposed**. What is built says so here.
+The following were written on 24 December 2026, after [the comparison with seven frameworks](../../../docs/comparison/README.md). Those of `wisp` were **accepted** on the same day, except 0018. Those of other packages were accepted later that day. 0020 is still **proposed**, and is not to be built yet. What is built says so here.
 
 | RFC | In one sentence |
 | --- | --- |
@@ -35,10 +35,10 @@ And those of other packages:
 | RFC | In one sentence |
 | --- | --- |
 | [`wisp_orm` 0002 Times](../../wisp_orm/rfcs/0002-times.md) | Times that sort correctly on every database |
-| [`wisp_orm` 0003 Checking models](../../wisp_orm/rfcs/0003-checking-models.md) | Every difference between the models and the tables, in one test. **Done**. The checks at the start and in `check`, and `scans`, are proposed |
+| [`wisp_orm` 0003 Checking models](../../wisp_orm/rfcs/0003-checking-models.md) | Every difference between the models and the tables, in one test. **Done**, except the checks in `check`, edited migrations and `scans` |
 | [`wisp_orm` 0004 Transactions and errors](../../wisp_orm/rfcs/0004-transactions-and-errors.md) | Transactions inside transactions, and errors that name the field. **Mostly for Finch** |
 | [`wisp_orm` 0005 Migrations at work](../../wisp_orm/rfcs/0005-migrations-at-work.md) | Changing tables while people use them |
-| [`wisp_queue` 0001 Jobs that hang](../../wisp_queue/rfcs/0001-jobs-that-hang.md) | Limits, cancelling, and a timetable with time zones. **Limits are done**, the rest is proposed |
+| [`wisp_queue` 0001 Jobs that hang](../../wisp_queue/rfcs/0001-jobs-that-hang.md) | Limits, cancelling, and a timetable with time zones. **Limits are done**, the rest is accepted |
 | [`wisp_mail` 0001 Letters](../../wisp_mail/rfcs/0001-letters.md) | A letter written once, as text and HTML |
 | [`wisp_cli` 0001 Packages and shipping](../../wisp_cli/rfcs/0001-packages-and-shipping.md) | Packages from git, and a program in one file. **For Finch** |
 

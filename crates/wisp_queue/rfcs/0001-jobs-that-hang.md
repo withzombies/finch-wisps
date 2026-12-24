@@ -1,6 +1,6 @@
 # RFC 0001: Jobs that hang, wait or cannot be read
 
-**Status:** Partly implemented. Point 1, the limits, was accepted and built on 24 December 2026. Points 2 to 6 are proposed.
+**Status:** Partly implemented. Point 1, the limits, was accepted and built on 24 December 2026. Points 2 to 6 were accepted on the same day and are not implemented yet: an unreadable job waits for ever and is counted, and an entry of a timetable has to name its time zone.
 
 **Built differently:** the limit is a `time.Duration`, `.within(time.Duration.minutes(3))`, and so is `Stuck.after`. `Stuck` has the attempt, and no `kind`, since that belongs to point 4.
 

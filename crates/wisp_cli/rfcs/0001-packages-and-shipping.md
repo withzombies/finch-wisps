@@ -1,6 +1,6 @@
 # RFC 0001: Packages from elsewhere, and programs that ship as one file
 
-**Status:** Proposed, not implemented. For the maintainers of Finch, written from the side of `wisp`, a web framework. *Today* means Finch's source at `925013a7`, the installed `finch 0.1.0` and Wisps at `4a972b9` (24 December 2026). Examples marked `ignore` show proposed syntax.
+**Status:** Both parts accepted on 24 December 2026, with the recommended answers, and handed to the Finch team. For the maintainers of Finch, written from the side of `wisp`, a web framework. *Today* means Finch's source at `925013a7`, the installed `finch 0.1.0` and Wisps at `4a972b9` (24 December 2026). Examples marked `ignore` show proposed syntax.
 
 The two parts do not need each other. **Part A** is about packages, **Part B** about files. Accept either alone.
 

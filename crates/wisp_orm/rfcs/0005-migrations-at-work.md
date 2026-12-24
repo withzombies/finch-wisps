@@ -1,6 +1,6 @@
 # RFC 0005: Migrations while people are working
 
-**Status:** Proposed, not implemented. *Today* means Wisps `90d5b11`, with the Finch installed on 24 December 2026, SQLite 3.54, PostgreSQL 17 and MySQL 8.4. Examples marked `ignore` show the proposed syntax.
+**Status:** Accepted as a whole on 24 December 2026, with the recommended answers, including what is for large tables on PostgreSQL. Not implemented yet. *Today* means Wisps `90d5b11`, with the Finch installed on 24 December 2026, SQLite 3.54, PostgreSQL 17 and MySQL 8.4. Examples marked `ignore` show the proposed syntax.
 
 **Repaired already, on 24 December 2026:** `PRAGMA foreign_keys` in a migration is refused. All the rest is only proposed.
 

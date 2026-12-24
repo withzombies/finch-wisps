@@ -1,6 +1,6 @@
 # RFC 0002: Times in a database
 
-**Status:** Proposed, not implemented. *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Code marked `ignore` shows the proposal, or is part of a longer program.
+**Status:** Accepted as a whole on 24 December 2026, with the recommended answers. Not implemented yet, except for the repair below. *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Code marked `ignore` shows the proposal, or is part of a longer program.
 
 **Repaired already, on 24 December 2026:** the nine digits, and a forgotten column is an error. The new kinds, models without `columns()` and an error for years before 0 are still only proposed.
 

@@ -1,6 +1,6 @@
 # RFC 0004: Nested transactions and the causes of SQL errors
 
-**Status:** Proposed, not implemented. *Today* means Wisps `90d5b11`, Finch's library at `925013a7`, and the Finch installed on 24 December 2026. Two repairs that the Finch team is making now count as given: a block refuses to go on after the database has ended its transaction, and a savepoint has the connection to itself.
+**Status:** Accepted as a whole on 24 December 2026, with the recommended answers. Part 1 is handed to the Finch team, and part 2 follows it. *Today* means Wisps `90d5b11`, Finch's library at `925013a7`, and the Finch installed on 24 December 2026. Two repairs that the Finch team is making now count as given: a block refuses to go on after the database has ended its transaction, and a savepoint has the connection to itself.
 
 **Repaired already, on 24 December 2026:** `insertAll`, `upsertAll`, `attach`, `detach` and `set` are all or nothing, and `set` locks the record. In a transaction of the caller they have no savepoint, which needs part 1. All the rest is only proposed.
 

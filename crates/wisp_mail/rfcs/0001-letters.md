@@ -1,6 +1,6 @@
 # RFC 0001: Letters written once
 
-**Status:** Proposed, not implemented. *Today* means `90d5b11`. Examples marked `ignore` do not compile on it. Those under *Guide-level explanation* compiled against a prototype, except where it says otherwise.
+**Status:** Accepted as a whole on 24 December 2026, with the recommended answers. Not implemented yet. *Today* means `90d5b11`. Examples marked `ignore` do not compile on it. Those under *Guide-level explanation* compiled against a prototype, except where it says otherwise.
 
 **Repaired already, on 24 December 2026:** folio's own `quotable` refuses text that is turned around. All the rest is only proposed.
 
