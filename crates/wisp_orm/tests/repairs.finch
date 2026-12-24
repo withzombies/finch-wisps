@@ -82,9 +82,11 @@ impl wisp_orm.Model for Post {
 func marked() -> wisp_orm.ManyToMany<Post, Tag> { wisp_orm.ManyToMany<Post, Tag>.through("wisp_marked", "post_id", "mark_id") }
 
 func tables<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
-    for table in ["wisp_marked", "wisp_marks", "wisp_posts", "wisp_seen", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
+    for table in ["wisp_openings", "wisp_marked", "wisp_marks", "wisp_posts", "wisp_seen", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
     let of = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.NewColumn in wisp_orm.NewColumn.of(name, kind) }
     return wisp_orm.Migrator.new([wisp_orm.Migration.new("1", [
+        .create(wisp_orm.Table.new("wisp_openings").id(.uuid).column(of("since", .instant)).column(of("day", .civilDate)).column(of("opens", .civilTime))
+                .column(of("shown", .civilDateTime)).column(of("note", .string(60))).index(["since"])),
         .create(wisp_orm.Table.new("wisp_seen").id(.uuid).column(of("size", .string(20))).column(of("seen", .string(40)))
                 .column(of("ended", .string(40)).optional()).column(of("note", .string(60))).unique(["seen"])),
         .create(wisp_orm.Table.new("wisp_marks").id(.counted).column(of("name", .string(60))).unique(["name"])),
@@ -151,6 +153,93 @@ func oldRows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     return .ok(())
 }
 
+/// One of each kind of time, and no list of the columns.
+struct Opening: Encode, Decode, Equatable, Debug {
+    let id: wisp_orm.Uuid = .unset
+    let since: datetime.Instant
+    let day: datetime.CivilDate
+    let opens: datetime.CivilTime
+    let shown: datetime.CivilDateTime
+    let note: String
+}
+
+impl wisp_orm.Model for Opening {
+    static func table() -> String { "wisp_openings" }
+    static func key() -> wisp_orm.Key<Opening, wisp_orm.Uuid> { wisp_orm.Key.generated(wisp_orm.Column<Opening, wisp_orm.Uuid>(name: "id")) }
+}
+
+impl Opening {
+    static let since = wisp_orm.Column<Opening, datetime.Instant>(name: "since")
+    static let day = wisp_orm.Column<Opening, datetime.CivilDate>(name: "day")
+    static let opens = wisp_orm.Column<Opening, datetime.CivilTime>(name: "opens")
+    static let shown = wisp_orm.Column<Opening, datetime.CivilDateTime>(name: "shown")
+}
+
+// The same number of nanoseconds after the start, in all four forms. The order of the rows by
+// each column has to be the order of the numbers.
+func kindsOfTime<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    #expect(Opening.columns() == .ok(["id", "since", "day", "opens", "shown", "note"]))
+    #expect(wisp_orm.differences(db, [Opening.expected()]) == .ok([]))
+    // A second or less apart, where the digits decide, and years apart.
+    let nanos = [0, 1, 500, 1_000_000, 100_000_000, 250_000_000, 500_000_000, 999_999_999, 1_000_000_000, 1_000_000_001, 1_500_000_000, 60_000_000_000, 3_600_000_000_000, 86_399_999_999_999]
+    let made = nanos.enumerated().map { each in opening(each.0, each.1) }
+    // Saved from the last to the first.
+    #expect((wisp_orm.insertAll(db, made.reversed())?) == made.count)
+    let bySince = Opening.query()
+        .sorted(by: Opening.since.ascending())
+        .fetchAll(db)?
+    let byDay = Opening.query()
+        .sorted(by: Opening.day.ascending())
+        .fetchAll(db)?
+    let byOpens = Opening.query()
+        .sorted(by: Opening.opens.ascending())
+        .fetchAll(db)?
+    let byShown = Opening.query()
+        .sorted(by: Opening.shown.ascending())
+        .fetchAll(db)?
+    for rows in [bySince, byDay, byOpens, byShown] { #expect(rows.map { row in row.copy(id: .unset) } == made) }
+    for (n, row) in made.enumerated() {
+        #expect((Opening.query().filter(Opening.since.below(row.since)).count(db)?) == n)
+        #expect((Opening.query().filter(Opening.day.atLeast(row.day)).count(db)?) == made.count - n)
+        #expect((Opening.query().filter(Opening.opens.equals(row.opens)).count(db)?) == 1)
+        #expect((Opening.query().filter(Opening.shown.below(row.shown)).count(db)?) == n)
+    }
+    return .ok(())
+}
+
+func opening(_ n: Int, _ nanos: Int) -> Opening {
+    let time = must(datetime.CivilTime.parseIso(clockText(nanos)))
+    let day = must(datetime.CivilDate.parseIso(f"{[0, 1, 44, 999, 1000, 1969, 1970, 1999, 2000, 2026, 2027, 2100, 9998, 9999][n]:04d}-02-0{n % 9 + 1}"))
+    // The time is that of the row, so all of these grow.
+    let text = "2026-12-24T" + clockText(nanos)
+    return Opening(since: must(datetime.Instant.parseRfc3339(text + "Z")), day: day, opens: time, shown: must(datetime.CivilDateTime.parseIso(text)), note: f"{n}")
+}
+
+func clockText(_ nanos: Int) -> String {
+    let seconds = nanos / 1_000_000_000
+    return f"{seconds / 3600:02d}:{seconds / 60 % 60:02d}:{seconds % 60:02d}.{nanos % 1_000_000_000:09d}"
+}
+
+func must<T, E>(_ result: Result<T, E>) -> T {
+    let value = result.ok()
+    precondition(value.isSome)
+    return value!
+}
+
+// A minus sign turns the order of the text around. Text that only looks like a time is saved.
+func earlyYears<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for (n, text) in ["-0044-03-15T10:00:00Z", "-0044-03-15T10:00:00.123456789Z"].enumerated() {
+        let caesar = must(datetime.Instant.parseRfc3339(text))
+        let refused = Sighting(size: .small, seen: caesar).insert(db)
+        #expect(refused.isErr && f"{refused!r}".contains("seen") && f"{refused!r}".contains("before the year 0"))
+        #expect(Sighting.query().filter(Sighting.seen.above(caesar)).count(db).isErr && wisp_orm.saved(caesar).isErr)
+        #expect(Sighting.query().everyRow().update(db, [Sighting.ended.raised(to: caesar)]).isErr)
+        let kept = Sighting(size: .small, seen: at(n), note: text).insert(db)?
+        #expect((Sighting.find(db, kept.id)?) == .some(kept) && (Sighting.query().filter(Sighting.note.equals(text)).count(db)?) == 1)
+    }
+    return .ok(())
+}
+
 func forgotten<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     #expect(Sighting.query().count(db).isOk)
     let read = Forgetful.query().fetchAll(db)
@@ -211,6 +300,8 @@ func contract<DB: sql.SqlExecutor & Send>(_ db: DB, _ what: String) -> Result<Vo
         }
         case "together" => together(db)
         case "old rows" => oldRows(db)
+        case "kinds of time" => kindsOfTime(db)
+        case "early years" => earlyYears(db)
         case _ => exactly(db)
     }
 }
@@ -220,7 +311,7 @@ func port(_ name: String) -> Int? {
     return strings.parseInt(text).ok()
 }
 
-@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly"])
+@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly", "kinds of time", "early years"])
 func onSqlite(_ what: String) {
     let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
         #expect(sqlite.openPool(folder.path() + "/db.sqlite", maxConnections: 4).andThen { pool in contract(pool, what) } == .ok(()))
@@ -238,7 +329,7 @@ func onOneConnection() {
     } == .ok(()))
 }
 
-@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly"])
+@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly", "kinds of time", "early years"])
 func onPostgres(_ what: String) {
     guard let port = port("WISP_POSTGRES_PORT") else { return }
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
@@ -247,7 +338,7 @@ func onPostgres(_ what: String) {
     pool.close()
 }
 
-@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly"])
+@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly", "kinds of time", "early years"])
 func onMySql(_ what: String) {
     guard let port = port("WISP_MYSQL_PORT") else { return }
     let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")

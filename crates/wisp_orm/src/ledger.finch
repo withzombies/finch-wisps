@@ -153,6 +153,10 @@ func toldKind(_ kind: Kind) -> String {
         case .text => "text"
         case let .string(size) => f"string {size}"
         case .uuid => "uuid"
+        case .instant => "instant"
+        case .civilDate => "civilDate"
+        case .civilTime => "civilTime"
+        case .civilDateTime => "civilDateTime"
         case .bytes => "bytes"
     }
 }

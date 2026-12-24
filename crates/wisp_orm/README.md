@@ -440,7 +440,25 @@ func theModelsFitTheTables() {
 
 ## Times
 
-A `datetime.Instant` is saved as text in UTC with nine digits, `2026-12-24T10:00:00.500000000Z`, so that it sorts correctly on every database. Give its column at least 30 characters. In SQL of your own, pass a time as `wisp_orm.saved(time)?`, or it may not equal the one that is saved. Times before the year 0 do not sort.
+| You mean | Field | Kind | Saved as |
+| --- | --- | --- | --- |
+| When something happened, or will end | `datetime.Instant` | `.instant` | `2026-12-24T10:00:00.500000000Z` |
+| A day, such as a birthday | `datetime.CivilDate` | `.civilDate` | `2026-12-24` |
+| A time of day, such as an opening hour | `datetime.CivilTime` | `.civilTime` | `10:00:00`, or `10:00:00.5` |
+| What a clock on the wall shows | `datetime.CivilDateTime` | `.civilDateTime` | `2026-12-24T10:00:00` |
+
+```finch,ignore
+struct Bird: Encode, Decode { let id: Uuid = .unset; let name: String; let seen: datetime.Instant }
+
+Table.new("birds").id(.uuid).column("name", .string(100)).column("seen", .instant).index(["seen", "id"])
+Bird.query().filter(Bird.seen.below(noon)).sorted(by: Bird.seen.ascending())
+```
+
+- **All are text that sorts correctly**, on every database, and what is read equals what was saved. An `Instant` has always nine digits. The databases' own types have six at most, and depend on the time zone of the session.
+- **An `Instant` has no time zone.** Convert it when you show it: `bird.seen.inZone(zone)`. For a meeting that stays at nine o'clock when the clocks change, save a `CivilDateTime`, and the name of the zone in another column. Do not sort by a `Zoned`, whose text begins with the local time.
+- **Nothing sets a time by itself.** Ask a `datetime.Clock` once for each request and pass the answer on, so that all its rows agree and a test can choose the time. `Bird.changedAt.raised(to: now)` keeps the later time if a server's clock is behind.
+- **In SQL of your own**, pass a time as `wisp_orm.saved(time)?`, or it may not equal the one that is saved. A `defaults(to:)` of an `.instant` needs all nine digits as well. For the database's own functions, write `unixepoch(seen)` on SQLite and `seen::timestamptz` on PostgreSQL.
+- **An `Instant` before the year 0** is an error, since its minus sign would turn the order around. A day before that year can be saved, but does not sort.
 
 Rows from before 24 December 2026 can have fewer digits. They are read as ever, but have to be rewritten once before they compare correctly. This works on all three databases:
 

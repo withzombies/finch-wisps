@@ -17,6 +17,14 @@ pub enum Kind: Equatable, Debug {
     case string(Int)
     /// A `Uuid`, and what points at one.
     case uuid
+    /// A `datetime.Instant`: when something happened, or will end.
+    case instant
+    /// A `datetime.CivilDate`: a day, wherever one is.
+    case civilDate
+    /// A `datetime.CivilTime`: a time of day.
+    case civilTime
+    /// A `datetime.CivilDateTime`: what a clock on the wall shows.
+    case civilDateTime
     case bytes
 }
 
@@ -352,9 +360,23 @@ func typeName(_ kind: Kind, _ dialect: sql.SqlDialect) -> String {
         case (.uuid, .sqlite) => "TEXT"
         case (.uuid, .postgres) => "VARCHAR(36) COLLATE \"C\""
         case (.uuid, .mysql) => "CHAR(36) CHARACTER SET ascii COLLATE ascii_bin"
+        // The longest text of each, with nine digits and the sign of an early year.
+        case (.instant, _) => letters(30, dialect)
+        case (.civilDateTime, _) => letters(30, dialect)
+        case (.civilTime, _) => letters(18, dialect)
+        case (.civilDate, _) => letters(11, dialect)
         case (.bytes, .sqlite) => "BLOB"
         case (.bytes, .postgres) => "BYTEA"
         case (.bytes, .mysql) => "LONGBLOB"
+    }
+}
+
+// Text that sorts by its bytes. Other orders may pass over a point or a colon.
+func letters(_ most: Int, _ dialect: sql.SqlDialect) -> String {
+    match dialect {
+        case .sqlite => "TEXT"
+        case .postgres => f"VARCHAR({most}) COLLATE \"C\""
+        case .mysql => f"VARCHAR({most}) CHARACTER SET ascii COLLATE ascii_bin"
     }
 }
 

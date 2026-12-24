@@ -16,11 +16,25 @@ func withAllDigits(_ value: sql.SqlValue) -> sql.SqlValue? {
     return .some(.text(text.prefix(count - 1) + point + "000000000".prefix(if count == 20 { 9 } else { 30 - count }) + "Z"))
 }
 
+// A time before the year 0 in another spelling, or nil if this is none. Its minus sign would
+// turn the order around, so it is refused.
+func beforeYearZero(_ value: sql.SqlValue) -> sql.SqlValue? {
+    guard case let .text(text) = value, text.hasPrefix("-"), text.hasSuffix("Z") else { return nil }
+    if datetime.Instant.parseRfc3339(text).isErr { return nil }
+    return .some(.text(text.dropLast(1) + "+00:00"))
+}
+
+let tooEarly = "a time before the year 0, which a database cannot sort"
+
 // What `cell` makes, with all digits if it is a time. A String may hold the same letters, so
 // the type is asked: if it reads the longer text and writes the shorter one again, the zeros
 // mean nothing to it.
 func settledCell<V: Encode & Decode>(_ value: V) -> Result<sql.SqlValue, EncodeError> {
     let made = cell(value)?
+    if let other = beforeYearZero(made) {
+        let read: Result<V, DecodeError> = valueFrom(other)
+        if let again = read.ok(), cell(again)? == made { return .err(.failed(tooEarly)) }
+    }
     guard let longer = withAllDigits(made) else { return .ok(made) }
     let read: Result<V, DecodeError> = valueFrom(longer)
     guard let again = read.ok() else { return .ok(made) }
@@ -31,6 +45,9 @@ func settledCell<V: Encode & Decode>(_ value: V) -> Result<sql.SqlValue, EncodeE
 func settled<T: Encode & Decode>(_ row: [Cell], of record: T, _ labels: Labels) -> Result<[Cell], sql.SqlError> {
     var settled = row
     for (index, cell) in row.enumerated() {
+        if let other = beforeYearZero(cell.value), isTime(record, row, index, other) == .some(true) {
+            return .err(.decode(f"cannot write {cell.column}: " + tooEarly))
+        }
         guard let longer = withAllDigits(cell.value) else { continue }
         if labels.times[cell.column].isNone {
             if let isTime = isTime(record, row, index, longer) { labels.times[cell.column] = isTime }
@@ -41,8 +58,8 @@ func settled<T: Encode & Decode>(_ row: [Cell], of record: T, _ labels: Labels) 
 }
 
 // Nil if the record cannot be read back at all.
-func isTime<T: Encode & Decode>(_ record: T, _ row: [Cell], _ index: Int, _ longer: sql.SqlValue) -> Bool? {
-    let values = row.map { cell in cell.value }.replacing(at: index, with: longer)
+func isTime<T: Encode & Decode>(_ record: T, _ row: [Cell], _ index: Int, _ other: sql.SqlValue) -> Bool? {
+    let values = row.map { cell in cell.value }.replacing(at: index, with: other)
     let columns = row.map { cell in cell.column }
     // Another field may not be readable yet, such as a key that the database will give.
     let reader = RowReader(row: sql.SqlRow(columns: columns, values: values), places: Places(columns: columns), isPatient: true)

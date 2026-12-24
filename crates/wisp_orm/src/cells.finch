@@ -365,7 +365,7 @@ impl RecordDecoder for FieldLister {
             self.names.kinds[column] = kindOf<T>()
             self.names.optional[column] = isOptional<T>()
         }
-        for text in ["", someUuid] {
+        for text in ["", someUuid, "2000-01-01T00:00:00Z", "2000-01-01", "00:00:00", "2000-01-01T00:00:00"] {
             let plain: Result<T, DecodeError> = T.decode(from: FieldLister(names: FieldNames(), text: text))
             if let value = plain.ok() { return .ok(.present(value)) }
         }
