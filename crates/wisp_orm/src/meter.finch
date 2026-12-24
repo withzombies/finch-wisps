@@ -62,8 +62,16 @@ impl<DB: sql.SqlExecutor> sql.SqlExecutor for Meter<DB> {
     }
 
     // A pool has its own way for each of these.
-    func pinned<T>(_ body: (Meter<DB>) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.db.pinned { inner in body(Meter(db: inner, repeats: self.repeats, tally: self.tally)) }
+    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Meter<DB>) -> Result<T, E>) -> Result<T, E> {
+        self.db.pinned(mapError: mapError) { inner in body(Meter(db: inner, repeats: self.repeats, tally: self.tally)) }
+    }
+
+    func withRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
+        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        if let refused = self.pass(sqlText).err() { return .err(mapError(refused)) }
+        return self.db.withRows(sqlText, params: params, mapError: mapError, body)
     }
 
     func beginTransaction() -> Result<Void, sql.SqlError> { self.db.beginTransaction() }

@@ -1,0 +1,41 @@
+// The queue's timetable begins a transaction this way. The wrapper has to pass on every
+// form of `pinned`, or the library's own version refuses.
+@Test
+func theQueueCanUseATransaction() {
+    guard let store = Store.open(":memory:").ok() else {
+        #expect(false)
+        return
+    }
+    let db = store.turns()
+    let kept: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = chores().push(tx, .tidy)?
+        return chores().tally(tx).map { tally in tally.waiting }
+    }
+    #expect(kept == .ok(1))
+
+    let undone: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = chores().push(tx, .reset(address: "ada@example.org"))?
+        return .err(.closed)
+    }
+    #expect(undone == .err(.closed) && chores().tally(db).map { tally in tally.waiting } == .ok(1))
+    // Each has given its turn back, or this would wait for ever.
+    #expect(store.setFact("color", "a", .some("red")).isOk)
+}
+
+@Test
+func rowsCanBeReadOneByOne() {
+    guard let store = Store.open(":memory:").ok() else {
+        #expect(false)
+        return
+    }
+    for key in ["a", "b", "c"] { #expect(store.setFact("color", key, .some("red")).isOk) }
+    let read: Result<Int, sql.SqlError> = store.turns().withRows("SELECT key FROM facts WHERE kind = ?", params: [.text("color")]) { rows in
+        var count = 0
+        for row in rows {
+            _ = row?
+            count += 1
+        }
+        return .ok(count)
+    }
+    #expect(read == .ok(3))
+}

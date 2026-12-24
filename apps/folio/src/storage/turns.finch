@@ -13,7 +13,7 @@ pub struct Turns {
 }
 
 impl Turns {
-    func inTurn<T>(_ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+    func inTurn<T, E>(_ body: () -> Result<T, E>) -> Result<T, E> {
         if self.hasTurn {
             body()
         } else {
@@ -35,7 +35,15 @@ impl sql.SqlExecutor for Turns {
         return self.inTurn { self.db.query(sqlText, params: params) }
     }
 
-    func pinned<T>(_ body: (Turns) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.inTurn { self.db.pinned { conn in body(self.copy(db: conn, hasTurn: true)) } }
+    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Turns) -> Result<T, E>) -> Result<T, E> {
+        self.inTurn { self.db.pinned(mapError: mapError) { conn in body(self.copy(db: conn, hasTurn: true)) } }
+    }
+
+    func withRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
+        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        if sqlText.hasPrefix("SELECT ") { return self.db.withRows(sqlText, params: params, mapError: mapError, body) }
+        return self.inTurn { self.db.withRows(sqlText, params: params, mapError: mapError, body) }
     }
 }

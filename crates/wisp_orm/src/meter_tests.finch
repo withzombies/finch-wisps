@@ -113,3 +113,23 @@ func tasksCountTogether() {
     }
     #expect(used.isOk)
 }
+
+@Test
+func rowsReadOneByOneCountAsOneStatement() {
+    aviary { db in
+        let meter = Meter<sqlite.SqliteDb>.over(db, repeats: 2)
+        let count = { () -> Result<Int, sql.SqlError> in
+            meter.withRows("SELECT id FROM birds", params: []) { rows in
+                var count = 0
+                for row in rows {
+                    _ = row?
+                    count += 1
+                }
+                return .ok(count)
+            }
+        }
+        #expect(count() == .ok(3) && count() == .ok(3) && meter.count() == 2)
+        #expect(count().isErr && meter.count() == 2)
+        return .ok(())
+    }
+}
