@@ -41,6 +41,7 @@ Found while building this repository. Each has a small program here that shows i
 | 16 | A UDP socket cannot ask for a larger receive buffer | Missing feature | `udp-receive-buffer.finch` |
 | 17 | Tasks that are started one by one mostly share one thread for ever | Performance | `tasks-stay-on-one-thread.finch` |
 | 18 | A test that returns an error counts as passed | Bug, hides failures | `test-returning-an-error-passes.finch` |
+| 19 | Two savepoints at once in one SQLite transaction keep the wrong row | Bug, wrong data without an error | `savepoints-of-two-tasks.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -308,3 +309,18 @@ tests passed:
 **Suggested fix:** let the test fail and show the error, or refuse a test that returns anything.
 
 **Here:** no test returns a `Result`, so none is wrong. It was found while trying out a test browser, where `?` would make tests shorter.
+
+## 19. Two savepoints at once in one SQLite transaction keep the wrong row
+
+`SqliteDb.withSavepoint` does not keep other tasks off the connection. If two tasks of one transaction use it at the same time, the savepoints overlap, and rolling back one undoes the other. `savepoints-of-two-tasks.finch` prints this with finch-lang `2704fca6`, in three runs of three:
+
+```text
+what the blocks answered: [err(SqlError.closed), ok(2)]
+what is left: ok([1])
+```
+
+The row of the task that failed is there, and that of the task that succeeded is gone. A statement through the outer connection inside a savepoint that fails also answers `.ok` and is lost.
+
+**Suggested fix:** [RFC 0004 of `wisp_orm`](../crates/wisp_orm/rfcs/0004-transactions-and-errors.md) proposes blocks inside blocks in place of `withSavepoint`, where the inner one has the connection to itself.
+
+**Here:** nothing uses `withSavepoint`.
