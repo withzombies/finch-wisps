@@ -11,7 +11,7 @@ class Calls { let count: Atomic<Int> = Atomic(0) }
 func reviewKernel() -> wisp.Kernel {
     let routes = wisp.Routes.new()
         .get("/admin/users") { req in wisp.text("secret " + (req.query("q") ?? "")) }
-        .get("/bird/{id}") { req in wisp.text(req.param("id") ?? "") }.named("bird")
+        .get("/bird/{id}") { req in wisp.text(req.segment("id")?) }
         .get("/refuse") { _ in
             .err(wisp.Abort.forbidden().addingHeader("Set-Cookie", "a=1").addingHeader("Set-Cookie", "b=2"))
         }
@@ -21,7 +21,7 @@ func reviewKernel() -> wisp.Kernel {
         .get("/fail/{id}") { req in
             // Give other requests a turn, so shared state would show.
             tasks.sleep(milliseconds: 1)
-            return .err(wisp.Abort.conflict("no " + (req.param("id") ?? "")))
+            return .err(wisp.Abort.conflict("no " + req.segment("id")?))
         }
     let built = wisp.Kernel.new(routes)
     precondition(built.isOk)
@@ -71,11 +71,6 @@ func failuresKeepRepeatedHeaders() {
     #expect(reply.headers.getAll("Content-Type") == ["application/json"])
     // The outer layer has the last word, as it does on a success.
     #expect(reply.headers.getAll("X-Request-Id") == ["outer"])
-}
-
-@Test(arguments: [".", ".."])
-func urlsRefuseParametersThatClimb(_ id: String) {
-    #expect(reviewKernel().url(for: "bird", with: ["id": id]).isNone)
 }
 
 @Test

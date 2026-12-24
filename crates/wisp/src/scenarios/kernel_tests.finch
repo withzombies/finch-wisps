@@ -29,9 +29,10 @@ func testKernel() -> wisp.Kernel? {
         .get("/plain404") { _ in wisp.text("mine", status: 404) }
         .group("/private") { inner in
             inner.use(Guard())
-                .get("/birds/{id}") { req in wisp.text(req.param("id") ?? "") }.named("bird")
+                .get("/birds/{id}") { req in wisp.text(req.segment("id")?) }.named("bird")
                 .socket("/live/{room}") { req in
-                    if req.param("room") == .some("closed") { return .err(wisp.Abort.conflict("closed")) }
+                    let room: String = req.segment("room")?
+                    if room == "closed" { return .err(wisp.Abort.conflict("closed")) }
                     return .ok(websocket.accept(req.raw) { channel in echo(channel) })
                 }
         }
@@ -81,17 +82,6 @@ func failuresAreRenderedOnceWithTheRequestId() {
     #expect(page.text().unwrapOr("").contains("abc-1"))
     let open = kernel.exposingFaults().handle(request)
     #expect(open.text().unwrapOr("").contains("disk on fire"))
-}
-
-@Test
-func namedRoutesHaveUrls() {
-    guard let kernel = testKernel() else {
-        #expect(false)
-        return
-    }
-    #expect(kernel.url(for: "seen") == .some("/seen"))
-    #expect(kernel.url(for: "bird", with: ["id": "a/b c"]) == .some("/private/birds/a%2Fb%20c"))
-    #expect(kernel.url(for: "bird").isNone && kernel.url(for: "nothing").isNone && kernel.url(for: "").isNone)
 }
 
 @Test

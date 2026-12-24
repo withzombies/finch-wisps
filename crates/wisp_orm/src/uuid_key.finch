@@ -31,8 +31,8 @@ impl Uuid {
         uuid.v7().map { made in Uuid.of(made) }.mapError { e in sql.SqlError.server(f"cannot make a UUID: {e}") }
     }
 
-    /// Nil if the text is no UUID, as in
-    /// `let id = wisp_orm.Uuid.parse(req.param("id") ?? "").orNotFound("bird")?`.
+    /// Nil if the text is no UUID. A route of `wisp` reads one with
+    /// `let id: wisp_orm.Uuid = req.segment("id")?`.
     pub static func parse(_ text: String) -> Uuid? { uuid.Uuid.parse(text).ok().map { read in Uuid.of(read) } }
 }
 

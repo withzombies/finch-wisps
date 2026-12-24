@@ -36,7 +36,7 @@ pub func contentApi(_ routes: wisp.Routes, _ doors: admission.Doors) -> wisp.Rou
             return uploaded(doc.add(req.raw.body)?)
         })
         .get("/documents/{id}/images/{hash}", doors.reader { req, doc in
-            let hash = req.param("hash") ?? ""
+            let hash: String = req.segment("hash")?
             let (data, shape) = doc.picture(hash)?
             return .ok(http.Answer.from(http.Response.bytes(200, data, contentType: shape.format.contentType()))
                     .withHeader("X-Content-Type-Options", "nosniff")
@@ -47,7 +47,7 @@ pub func contentApi(_ routes: wisp.Routes, _ doors: admission.Doors) -> wisp.Rou
         })
         .get("/documents/{id}/export/{format}", doors.reader { req, doc in
             exporting.use(doc.person.id, now: model.now())?
-            guard let format = exports.ExportFormat.named(req.param("format") ?? "") else { return .err(wisp.Abort.notFound("format")) }
+            guard let format = exports.ExportFormat.named(req.segment("format")?) else { return .err(wisp.Abort.notFound("format")) }
             // Only a Word document has a place for comments, and not every reader
             // of it should get them.
             let hasRemarks = format == .docx && req.query("comments") != .some("no")

@@ -53,7 +53,9 @@ func everyDocumentRouteHasARule() {
     let lin = visitor(kernel, "lin")
     let made: Result<web.Created, JsonError> = json.decode(ada.post("/api/documents", #"{"title":"Plan"}"#).text().unwrapOr(""))
     let id = made.map { m in m.id }.unwrapOr("")
-    let routes = kernel.routes().filter { route in route.path.contains("{") && route.path != "/d/{id}" }
+    // These two send the client's page, which is the same for everybody.
+    let pages = ["/d/{id}", "/{page...}"]
+    let routes = kernel.routes().filter { route in route.path.contains("{") && !pages.contains(route.path) }
     #expect(routes.count >= 16)
 
     for route in routes {

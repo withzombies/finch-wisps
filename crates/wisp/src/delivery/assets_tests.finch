@@ -1,0 +1,49 @@
+import fs
+import wisp
+
+func folder(_ css: String) -> fs.Root {
+    fs.MemFs.withFiles([
+        ("/public/app.css", css), ("/public/img/bird.svg", "<svg/>"), ("/public/.env", "secret"),
+    ]).andThen { files in files.openRoot("/public") }.ok()!
+}
+
+func assets(_ css: String) -> Assets { Assets.from(folder(css), at: wisp.Base.at("/assets")).ok()! }
+
+func serving(_ files: Assets) -> wisp.Kernel { files.attached(to: wisp.Routes.new().get("/{page...}") { _ in wisp.text("page") }).build().ok()! }
+
+@Test
+func filesWithADigestAreKeptForEver() {
+    let files = assets("a{}")
+    let kernel = serving(files)
+    let link = files.link("app.css").unwrapOr("")
+    #expect(link == f"/assets/{files.digest}/app.css")
+    let reply = kernel.handle(http.Request.get(link))
+    #expect(reply.text() == .ok("a{}") && reply.headers.get("Cache-Control") == .some("public, max-age=31536000, immutable"))
+    #expect(reply.headers.get("Content-Type") == .some("text/css; charset=utf-8"))
+    // What a style sheet beside it names as `img/bird.svg`.
+    #expect(kernel.handle(http.Request.get(f"/assets/{files.digest}/img/bird.svg")).text() == .ok("<svg/>"))
+    #expect(files.link("ap.css") == .err(.unknown("ap.css")))
+}
+
+@Test
+func aPlainNameIsAskedForEachTime() {
+    let kernel = serving(assets("a{}"))
+    let reply = kernel.handle(http.Request.get("/assets/app.css"))
+    #expect(reply.status == 200 && reply.headers.get("Cache-Control") == .some("public, no-cache"))
+    let tag = reply.headers.get("ETag") ?? ""
+    #expect(kernel.handle(http.Request.get("/assets/app.css").withHeader("If-None-Match", tag)).status == 304)
+}
+
+@Test(arguments: ["/assets/typo.js", "/assets/.env", "/assets/nothing/app.css", "/assets/%2e%2e/app.css", "/assets"])
+func nothingElseAnswers(_ target: String) { #expect(serving(assets("a{}")).handle(http.Request.get(target)).status == 404) }
+
+@Test
+func oneVersionNeverAnswersForAnother() {
+    let (old, new) = (assets("old{}"), assets("new{}"))
+    let link = old.link("app.css").unwrapOr("")
+    #expect(old.digest != new.digest)
+    let missing = serving(new).handle(http.Request.get(link))
+    #expect(missing.status == 404 && missing.headers.get("Cache-Control") == .some("no-store"))
+    let both = new.withEarlier(folder("old{}")).ok()!
+    #expect(serving(both).handle(http.Request.get(link)).text() == .ok("old{}") && both.link("app.css") == new.link("app.css"))
+}

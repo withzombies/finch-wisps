@@ -300,6 +300,8 @@ A site in two languages, written by people who know Finch, can stay with the tra
 
 The smallest useful first stage is `Locale`, `plural`, `whole` and `date`. The prototype has them, in 66 lines of Finch and 23 of Rust.
 
+**The flag cannot be used alone.** The Finch team tried it: with `-dead_strip` a trap no longer says in which line it happened. They will keep that table first, and test for it.
+
 ## Unresolved questions
 
 1. **Does the linker drop unused code in release builds?** Recommended: yes, first, and also without the rest of this RFC.

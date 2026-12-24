@@ -1,6 +1,6 @@
 # RFC 0013: Routes for the rest of a path, links that cannot break, and applications inside others
 
-**Status:** Accepted on 24 December 2026, not implemented. Questions 1 to 5 are answered, all with yes. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples ran against a changed copy of `wisp`. They are marked `ignore` because the package does not have these functions yet.
+**Status:** Accepted on 24 December 2026 and **implemented**. The starter has no page with a parameter, so there `Path` would only add lines, and it uses plain texts. No real application mounts another yet: only the forum of `scenarios/mount_tests.finch` does, so expect faults there. `Kernel.url(for:)` is gone, and names of routes stay for [RFC 0007](0007-languages.md).
 
 ## Summary
 

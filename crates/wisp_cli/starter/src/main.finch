@@ -10,7 +10,8 @@ func main() -> Result<Void, wisp_cli.Failure> {
     wisp_cli.Console.new("starter", about: "Which birds people saw")
         .site(address: "127.0.0.1:8080") {
             let db = starter.open().mapError { e in wisp_cli.Failure.failed(f"{e}") }?
-            return starter.kernel(db, folder: "public", overHttps: overHttps()?)
+            let files = starter.files().mapError { e in wisp_cli.Failure.failed(e.description()) }?
+            return starter.kernel(db, files: files, overHttps: overHttps()?)
                 .mapError { e in wisp_cli.Failure.failed(e.description()) }
         }
         .database(starter.migrator()) { starter.open() }

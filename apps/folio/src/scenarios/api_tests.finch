@@ -108,6 +108,10 @@ func everyReplyIsProtected() {
         #expect(kernel.handle(http.Request.get(path)).headers.get("X-Content-Type-Options") == .some("nosniff"))
     }
     #expect((kernel.handle(http.Request.get("/api/me")).headers.get("Cache-Control") ?? "").contains("no-store"))
+    // The client's page answers for all of its addresses, and for none of the API's.
+    for (path, status) in [("/account", 200), ("/d/x", 200), ("/d/x/typo", 404), ("/api/typo", 404), ("/api", 404)] {
+        #expect(kernel.handle(http.Request.get(path)).status == status)
+    }
     let asked = http.Request.get("/assets/elm.js").withHeader("Accept-Encoding", "gzip")
     #expect(kernel.handle(asked).headers.get("Content-Encoding") == .some("gzip"))
 }

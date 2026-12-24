@@ -1,0 +1,106 @@
+import http
+import random
+import uuid
+
+@Test
+func whatALinkSaysIsWhatTheRouteReads() {
+    let name = Path<String>.new("/n/{name}/x")
+    let file = Path<String>.new("/f/{file...}")
+    let kernel = Routes.new()
+        .get(at: name) { _, value in text("n:" + value) }
+        .get(at: file) { _, value in text("f:" + value) }.build().ok()!
+    let rng = Dice(rng: random.Xoshiro256PlusPlus.seeded(3))
+    let bits = [".", "..", "/", "%", "2F", "a", "é", "?", "#", " ", "\\", "\0", "\n", "+", "%2e", "//evil.test", ":"]
+    var wrong = 0
+    var good = 0
+    for _ in 0..<20000 {
+        var value = ""
+        for _ in 0..<(rng.below(5)) { value += bits[rng.below(bits.count)] }
+        for (tag, link) in [("n:", name.link(value)), ("f:", file.link(value))] {
+            #expect(!link.hasPrefix("//") && !link.split(separator: "/").contains(".."))
+            let reply = kernel.handle(http.Request.get(link))
+            if reply.status == 200 {
+                good += 1
+                #expect(reply.text() == .ok(tag + value))
+            } else {
+                wrong += 1
+                #expect(reply.status == 404)
+            }
+        }
+    }
+    #expect(good > 5000 && wrong > 5000)
+}
+
+struct InviteAt: Encode, Decode {
+    let id: uuid.Uuid
+    let invitation: Int
+}
+struct Misspelt: Encode, Decode {
+    let id: uuid.Uuid
+    let invitatoin: Int
+}
+
+@Test
+func pathsAreCheckedAtTheStart() {
+    let invite = Path<InviteAt>.new("/api/documents/{id}/invitations/{invitation}")
+    let id = uuid.Uuid.parse("00000000-0000-0000-0000-0000000000ab").ok()!
+    let link = invite.link(InviteAt(id: id, invitation: 7))
+    #expect(link == "/api/documents/00000000-0000-0000-0000-0000000000ab/invitations/7")
+    let kernel = Routes.new()
+        .group("/api") { api in api.delete(at: invite) { _, at in text(f"{at.id} {at.invitation}") } }.build()
+        .ok()!
+    #expect(kernel.handle(http.Request.delete(link)).text() == .ok(f"{id} 7"))
+    #expect(kernel.handle(http.Request.delete(link + "x")).status == 404)
+    let typo = Path<Misspelt>.new("/i/{id}/{invitation}")
+    let refusal = { (routes: Routes) in routes.build().err().map { e in e.description() } ?? "built" }
+    #expect(refusal(Routes.new().get(at: typo) { _, _ in noContent() }) == "/i/{id}/{invitation} has no parameter invitatoin")
+    #expect(refusal(Routes.new().get(at: Path<InviteAt>.new("/i/{id}")) { _, _ in noContent() }) == "/i/{id} has no parameter invitation")
+    #expect(refusal(Routes.new().get(at: Path<InviteAt>.new("/i/{id}/{invitation}/{more}")) { _, _ in noContent() })
+            == "/i/{id}/{invitation}/{more} has a parameter more that its value lacks")
+    #expect(refusal(Routes.new().get(at: Path<uuid.Uuid>.new("/i/{id}/{more}")) { _, _ in noContent() }) == "/i/{id}/{more} has 2 parameters for one value")
+    #expect(refusal(Routes.new().get(at: Path<uuid.Uuid>.new("/i")) { _, _ in noContent() }) == "/i has 0 parameters for one value")
+    #expect(refusal(Routes.new().get(at: Path<uuid.Uuid>.new("/i/{rest...}/x")) { _, _ in noContent() }) == "/i/{rest...}/x is malformed")
+    #expect(refusal(Routes.new().group("/api") { api in api.get(at: Path<Int>.new("/b/{n}")) { _, _ in noContent() } })
+            == "/b/{n} is outside of the group /api")
+    #expect(refusal(Routes.new().get("/a/{x...}") { _ in noContent() }.get("/a/{y...}") { _ in noContent() }) == "/a/{y...} conflicts with /a/{x...}")
+}
+
+@Test
+func aPathKeepsTheLimitOfItsGroup() {
+    let kernel = Routes.new()
+        .accepting(bytes: 3)
+        .post(at: Path<Int>.new("/b/{n}")) { req, n in text(req.text()? + f"{n}") }.build().ok()!
+    #expect(kernel.handle(http.Request.post("/b/1").withText("abc")).text() == .ok("abc1"))
+    #expect(kernel.handle(http.Request.post("/b/1").withText("abcd")).status == 413)
+}
+
+@Test
+func segmentsAndRedirects() {
+    let bird = Path<Int>.new("/birds/{id}")
+    let kernel = Routes.new()
+        .get(at: bird) { _, id in text(f"bird {id}") }
+        .moved(from: Path<Int>.new("/vogel/{id}"), to: bird)
+        .get("/m/{code}") { req in
+            let code: String = req.segment("code")?
+            return text(code)
+        }
+        .get("/t/{code}") { req in text(req.segment("cod")?) }
+        .get("/u/{id}") { req in
+            let id: uuid.Uuid = req.segment("id")?
+            return text(f"{id}")
+        }
+        .get("/about") { req in text(req.linkWith(["page": "3"], without: ["cursor"])) }
+        .build().ok()!.exposingFaults()
+    let ask = { (target: String) -> String in
+        let reply = kernel.handle(http.Request.get(target))
+        return f"{reply.status} {reply.headers.get("Location") ?? ""} {reply.text().unwrapOr("")}"
+    }
+    #expect(ask("/birds/7") == "200  bird 7")
+    #expect(ask("/birds/07").hasPrefix("404") && ask("/birds/x").hasPrefix("404"))
+    #expect(ask("/vogel/7?tab=songs") == "301 /birds/7?tab=songs " && ask("/vogel/x").hasPrefix("404"))
+    #expect(ask("/m/a%2Fb") == "200  a/b" && ask("/m/%00").hasPrefix("404") && ask("/u/1").hasPrefix("404"))
+    // A misspelt name is the program's mistake, and the log says which.
+    #expect(ask("/t/x").hasPrefix("500") && ask("/t/x").contains("the route /t/{code} has no segment"))
+    #expect(ask("/about?q=red%20kite&page=2&cursor=9&q=wren") == "200  /about?q=red%20kite&page=3&q=wren")
+    #expect(ask("/about") == "200  /about?page=3")
+}

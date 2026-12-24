@@ -1,0 +1,85 @@
+import http
+import random
+
+func kind(_ segment: Segment) -> Int {
+    match segment { case .word(_) => 0 case .parameter(_) => 1 case .rest(_) => 2 }
+}
+
+// Whether a pattern fits the beginning of a path, by rules written down a second time.
+func covers(_ pattern: [Segment], _ path: [String], whole: Bool) -> Bool {
+    for (index, segment) in pattern.enumerated() {
+        if index >= path.count { return false }
+        match segment {
+            case let .word(word) => { if path[index] != word { return false } }
+            case .parameter(_) => { if path[index].isEmpty || path[index].contains("\0") { return false } }
+            case .rest(_) => { return path.dropFirst(index).allSatisfy { part in !["", ".", "..", "a/b", "a\\b", "a\0"].contains(part) } }
+        }
+    }
+    return !whole || pattern.count == path.count
+}
+
+func goesFirst(_ a: [Segment], _ b: [Segment]) -> Bool {
+    for index in 0..<(if a.count < b.count { a.count } else { b.count }) {
+        if kind(a[index]) != kind(b[index]) { return kind(a[index]) < kind(b[index]) }
+    }
+    return false
+}
+
+@Test
+func aRestAgreesWithAPlainModel() {
+    let rng = Dice(rng: random.Xoshiro256PlusPlus.seeded(11))
+    let parts = ["a", "b", "{x}", "{r...}"]
+    let asked = ["a", "b", "c", "", ".", "..", "%2E%2e", "a%2Fb", "a%5Cb", "a%00", "%61"]
+    var hits = 0
+    var closed = 0
+    var refused = 0
+    for _ in 0..<20000 {
+        var patterns: [String] = []
+        var groups: [String] = []
+        var routes = Routes.new()
+        for index in 0..<((1 + rng.below(6))) {
+            let prefix = if rng.below(3) == 0 { some(["a", "b", "{y}"], rng) } else { "" }
+            let below = if rng.below(8) == 0 { "" } else { some(parts, rng) }
+            let whole = joinPath(prefix, below)
+            let answer: Handler = { _ in text(f"{index}") }
+            routes = if prefix.isEmpty {
+                routes.get(below, answer)
+            } else {
+                routes.group(prefix) { inner in inner.get(below, answer) }
+            }
+            if !prefix.isEmpty { groups = groups.appending(prefix) }
+            patterns = patterns.appending(whole)
+        }
+        guard let kernel = routes.build().ok() else {
+            refused += 1
+            continue
+        }
+        for _ in 0..<10 {
+            let target = some(asked, rng) + (if rng.below(3) == 0 { some(asked, rng) } else { "" })
+            let path = pathSegments(target)!
+            var best: Int? = nil
+            for (index, pattern) in patterns.enumerated() {
+                let segments = patternSegments(pattern)!
+                let hasRest = !segments.isEmpty && kind(segments[segments.count - 1]) == 2
+                if !covers(segments, path, whole: !hasRest) { continue }
+                if hasRest && groups.contains(where: { group in
+                    let owner = patternSegments(group)!
+                    return covers(owner, path, whole: false) && ownsBefore(owner, segments)
+                }) {
+                    closed += 1
+                    continue
+                }
+                if best == nil || goesFirst(segments, patternSegments(patterns[best!])!) { best = .some(index) }
+            }
+            let reply = kernel.handle(http.Request.get(target))
+            #expect(reply.status == (if best == nil { 404 } else { 200 }))
+            if let best {
+                hits += 1
+                #expect(reply.text() == .ok(f"{best}"))
+            }
+        }
+    }
+    #expect(hits > 1000 && closed > 100 && refused > 100)
+}
+
+func ownsBefore(_ group: [Segment], _ rest: [Segment]) -> Bool { goesFirst(group, rest) }

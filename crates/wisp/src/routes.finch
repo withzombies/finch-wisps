@@ -10,8 +10,19 @@
 // ```
 
 import http
+import strings
 
-/// One registered route, for listings and URL generation.
+/// Why routes do not fit together, for example `/b/{n} is outside of the group /api`.
+pub struct RouteError: Equatable, Debug {
+    pub let path: String
+    pub let reason: String
+}
+
+impl Display for RouteError {
+    func description() -> String { self.path + " " + self.reason }
+}
+
+/// One registered route, for listings.
 pub struct RouteInfo: Encode, Equatable, Debug {
     pub let method: String
     pub let path: String
@@ -36,10 +47,61 @@ pub struct Routes {
     let chainNames: [String] = []
     let table: [Route] = []
     let maxBody: Int = usualBodyBytes
+    // The prefixes of groups, below which no rest from outside answers.
+    let owned: [String] = []
+    let mistake: RouteError? = nil
+    let pages: [DrawnBelow] = []
 }
 
 impl Routes {
     pub static func new() -> Routes { Routes() }
+
+    /// The routes of an application that may stand below another. See `mount`.
+    pub static func new(at base: Base) -> Routes { Routes(prefix: if base.prefix == "/" { "" } else { base.prefix }) }
+
+    /// Where these routes stand, to give a place to another application.
+    pub func base() -> Base { Base.at(self.prefix) }
+
+    /// Take in the routes of another application, made with `Routes.new(at:)` for a place
+    /// inside this group. The middleware of this group stands around its own.
+    ///
+    /// Only the routes come along. Work that runs beside them has to be started by the
+    /// program.
+    pub func mount(_ other: Routes) -> Routes {
+        let head = joinPath("", self.prefix)
+        let place = joinPath("", other.prefix)
+        let isBelow = head == "/" || place == head || place.hasPrefix(head + "/")
+        let table = other.table.map { route in
+            route.copy(
+                info: route.info.copy(middleware: self.chainNames.appending(contentsOf: route.info.middleware)),
+                chain: self.chain.appending(contentsOf: route.chain)
+            )
+        }
+        let owned = if place == head { other.owned } else { other.owned.appending(place) }
+        let added = self.copy(
+            table: self.table.appending(contentsOf: table),
+            owned: self.owned.appending(contentsOf: owned),
+            pages: self.pages.appending(contentsOf: other.pages)
+        )
+        if self.mistake.isSome { return added }
+        if other.mistake.isSome { return added.copy(mistake: other.mistake) }
+        return if isBelow {
+            added
+        } else {
+            added.copy(mistake: .some(RouteError(path: place, reason: f"is outside of the group {head}")))
+        }
+    }
+
+    /// Draw the failures of every address below this place, also of those that no route has
+    /// and those that a guard refused. The longest prefix with a page decides. Programs
+    /// still get JSON.
+    ///
+    /// `draw` writes the HTML. Status and headers come from the kernel, which has also taken
+    /// out the reason of a 5xx. Escape `abort.reason`, since it can hold what a visitor sent.
+    pub func errorPage(_ draw: ErrorPage) -> Routes {
+        let place = joinPath("", self.prefix)
+        return self.copy(pages: self.pages.appending(DrawnBelow(prefix: place, draw: draw)))
+    }
 
     /// Wrap every route registered after this call, within the current group.
     pub func use<M: Middleware>(_ layer: M) -> Routes {
@@ -68,8 +130,11 @@ impl Routes {
         return self.copy(maxBody: bytes)
     }
 
-    /// Register a handler. Path segments in braces, such as `{id}`, become
-    /// `req.param("id")`.
+    /// Register a handler. It reads path segments in braces, such as `{id}`, with
+    /// `req.segment("id")`.
+    ///
+    /// `{path...}` as the last segment takes one or more, joined with `/`. It answers only
+    /// where no other route fits, and never below the prefix of a group that it is not in.
     pub func on(_ method: http.Method, _ path: String, _ handler: Handler) -> Routes {
         self.adding(method, method.asString(), path, .page(handler))
     }
@@ -84,6 +149,44 @@ impl Routes {
 
     pub func delete(_ path: String, _ handler: Handler) -> Routes { self.on(.delete, path, handler) }
 
+    /// Register a handler that gets the value in the path. The path is whole, so in a group it
+    /// begins with the prefix of that group.
+    pub func on<T: Encode & Decode>(_ method: http.Method, at path: Path<T>, _ handler: PathHandler<T>) -> Routes {
+        self.at(method, path) { req in handler(req, path.read(req)?) }
+    }
+
+    pub func get<T: Encode & Decode>(at path: Path<T>, _ handler: PathHandler<T>) -> Routes { self.on(.get, at: path, handler) }
+
+    pub func post<T: Encode & Decode>(at path: Path<T>, _ handler: PathHandler<T>) -> Routes { self.on(.post, at: path, handler) }
+
+    pub func put<T: Encode & Decode>(at path: Path<T>, _ handler: PathHandler<T>) -> Routes { self.on(.put, at: path, handler) }
+
+    pub func patch<T: Encode & Decode>(at path: Path<T>, _ handler: PathHandler<T>) -> Routes { self.on(.patch, at: path, handler) }
+
+    pub func delete<T: Encode & Decode>(at path: Path<T>, _ handler: PathHandler<T>) -> Routes { self.on(.delete, at: path, handler) }
+
+    /// Send whoever asks for an old address to the new one, for good. The query goes along.
+    pub func moved<T: Encode & Decode>(from old: Path<T>, to new: Path<T>) -> Routes {
+        self.on(.get, at: old) { req, value in
+            let (_, query) = strings.splitOnce(req.raw.url, separator: "?") ?? ("", "")
+            return redirect(to: new.link(value) + (if query.isEmpty { "" } else { "?" + query }), status: 301)
+        }
+    }
+
+    func at<T: Encode & Decode>(_ method: http.Method, _ path: Path<T>, _ handler: Handler) -> Routes {
+        let head = joinPath("", self.prefix)
+        let isBelow = head == "/" || path.pattern == head || path.pattern.hasPrefix(head + "/")
+        let problem = if isBelow {
+            path.problem()
+        } else {
+            .some(f"is outside of the group {head}")
+        }
+        let info = RouteInfo(method: method.asString(), path: path.pattern, name: "", middleware: self.chainNames)
+        let added = self.copy(table: self.table.appending(Route(info: info, method: method, chain: self.chain, endpoint: .page(handler), maxBody: self.maxBody)))
+        guard let problem else { return added }
+        return added.copy(mistake: .some(added.mistake ?? RouteError(path: path.pattern, reason: problem)))
+    }
+
     /// Register a WebSocket route. The group's middleware runs on the opening
     /// request, so a guard that protects pages protects the socket too. Then
     /// `handler` accepts with `websocket.accept(req.raw)` or refuses with an
@@ -96,7 +199,7 @@ impl Routes {
         return self.copy(table: self.table.appending(Route(info: info, method: method, chain: self.chain, endpoint: endpoint, maxBody: self.maxBody)))
     }
 
-    /// Name the route registered last, for `Kernel.url(for:)`.
+    /// Name the route registered last, for listings.
     pub func named(_ name: String) -> Routes {
         guard let last = self.table.last else { return self }
         return self.copy(table: self.table.removingLast().appending(last.copy(info: last.info.copy(name: name))))
@@ -105,7 +208,15 @@ impl Routes {
     /// Register routes under a shared prefix. Middleware added inside `body`
     /// stays inside it.
     pub func group(_ prefix: String, _ body: (Routes) -> Routes) -> Routes {
-        self.copy(table: body(self.copy(prefix: joinPath(self.prefix, prefix))).table)
+        let whole = joinPath(self.prefix, prefix)
+        let inside = body(self.copy(prefix: whole))
+        // `group("/")` shares middleware and owns nothing.
+        let owned = if whole == joinPath("", self.prefix) {
+            inside.owned
+        } else {
+            inside.owned.appending(whole)
+        }
+        return self.copy(table: inside.table, owned: owned, mistake: inside.mistake, pages: inside.pages)
     }
 
     /// Register the conventional five routes for a collection at `path`,
@@ -123,7 +234,7 @@ impl Routes {
     pub func list() -> [RouteInfo] { self.table.map { route in route.info } }
 
     /// Check the table and make it ready to serve, as `Kernel.new` does.
-    pub func build() -> Result<Kernel, http.HttpError> { Kernel.new(self) }
+    pub func build() -> Result<Kernel, RouteError> { Kernel.new(self) }
 }
 
 pub func joinPath(_ prefix: String, _ path: String) -> String {

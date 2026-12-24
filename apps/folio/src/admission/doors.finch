@@ -95,7 +95,7 @@ func caller(_ req: wisp.Request) -> Result<model.Person, wisp.Abort> {
 // yet hear of it from another says so instead.
 func opened(_ req: wisp.Request, _ rooms: Rooms, _ least: model.Role) -> Result<Readable, wisp.Abort> {
     let person = caller(req)?
-    let id = req.param("id") ?? ""
+    let id: String = req.segment("id")?
     guard let role = rooms.store.role(of: person.id, in: id).orAbort()? else {
         if rooms.store.isUnheard(id, by: person.id).orAbort()? {
             return .err(wisp.Abort.unavailable("this server has not heard of that document yet, or it does not exist"))

@@ -1,8 +1,6 @@
 // People note which birds they saw. The program is in main.finch, and the rest
 // is a library, so that tests can use it without a network.
 
-import fs
-import http
 import sql
 import sqlite
 import wisp
@@ -22,31 +20,34 @@ pub func migrator() -> wisp_orm.Migrator { wisp_orm.Migrator.new([sightings(), w
 /// `mysql.MySqlPool` here. Nothing else has to change.
 pub func open() -> Result<sqlite.SqlitePool, sql.SqlError> { sqlite.openPool("starter.sqlite", maxConnections: 8) }
 
-/// `folder` holds the files that anyone may fetch. Say `overHttps` if browsers reach
+/// The files that anyone may fetch.
+pub func files() -> Result<delivery.Assets, delivery.AssetError> { delivery.Assets.open("public", at: wisp.Base.at("/public")) }
+
+/// Say `overHttps` if browsers reach
 /// the program that way, and it keeps its cookies off plain HTTP.
 pub func kernel<DB: sql.SqlExecutor & Send>(
-    _ db: DB, folder: String, overHttps: Bool
+    _ db: DB, files: delivery.Assets, overHttps: Bool
 ) -> Result<wisp.Kernel, StartError> {
     let kept = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(db))
     let sessions = if overHttps { kept } else { kept.insecureForLocalWork() }
-    let files = delivery.StaticFiles.open(folder, at: "/public").mapError { e in StartError.files(e) }?
+    let css = files.link("app.css").mapError { e in StartError.files(e) }?
     let routes = wisp.Routes.new()
-        .get("/") { req in list(db, lastPlace(sessions, req)?) }.named("home")
-        .post("/sightings") { req in store(db, sessions, req) }.named("sightings.store")
+        .get("/") { req in list(db, css, lastPlace(sessions, req)?) }
+        .post("/sightings") { req in store(db, css, sessions, req) }
         .get("/api/sightings") { _ in wisp.json(latest(db).orAbort()?) }
-    let kernel = wisp.Kernel.new(observe.Health.new().attached(to: routes)).mapError { e in StartError.routes(e) }?
-    return .ok(kernel.use(observe.RequestId.new()).use(observe.AccessLog.new()).use(security.SecurityHeaders.new()).use(security.SameOrigin.new()).use(files))
+    let kernel = wisp.Kernel.new(observe.Health.new().attached(to: files.attached(to: routes))).mapError { e in StartError.routes(e) }?
+    return .ok(kernel.use(observe.RequestId.new()).use(observe.AccessLog.new()).use(security.SecurityHeaders.new()).use(security.SameOrigin.new()))
 }
 
 pub enum StartError: Debug {
-    case files(fs.FsError)
-    case routes(http.HttpError)
+    case files(delivery.AssetError)
+    case routes(wisp.RouteError)
 }
 
 impl Display for StartError {
     func description() -> String {
         match self {
-            case let .files(e) => "cannot open the folder with public files: " + e.description()
+            case let .files(e) => e.description()
             case let .routes(e) => "the routes do not fit together: " + e.description()
         }
     }

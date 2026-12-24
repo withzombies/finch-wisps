@@ -11,7 +11,7 @@ func lastPlace(_ sessions: auth.Sessions, _ req: wisp.Request) -> Result<html.Fo
     return .ok(html.Form.new(values: ["place": place], errors: [:]))
 }
 
-func list<DB: sql.SqlExecutor>(_ db: DB, _ form: html.Form, status: Int = 200) -> wisp.Reply {
+func list<DB: sql.SqlExecutor>(_ db: DB, _ css: String, _ form: html.Form, status: Int = 200) -> wisp.Reply {
     let seen = latest(db).orAbort()?
     let body = html.main([
         html.h1("Birds we saw"),
@@ -22,17 +22,17 @@ func list<DB: sql.SqlExecutor>(_ db: DB, _ form: html.Form, status: Int = 200) -
         ]),
         if seen.isEmpty { html.p("None yet.") } else { html.ul(seen.map { each in row(each) }) }
     ])
-    return wisp.html(html.page(title: "Birds we saw", head: [html.stylesheet("/public/app.css")], body: body).render(), status: status)
+    return wisp.html(html.page(title: "Birds we saw", head: [html.stylesheet(css)], body: body).render(), status: status)
 }
 
 func row(_ sighting: Sighting) -> html.Html {
     html.li([html.strong(sighting.bird), html.text(" in "), html.text(sighting.place)])
 }
 
-func store<DB: sql.SqlExecutor>(_ db: DB, _ sessions: auth.Sessions, _ req: wisp.Request) -> wisp.Reply {
+func store<DB: sql.SqlExecutor>(_ db: DB, _ css: String, _ sessions: auth.Sessions, _ req: wisp.Request) -> wisp.Reply {
     let sighting = match req.readForm(entered)? {
         case let .ok(sighting) => sighting
-        case let .err(refused) => { return list(db, html.Form.new(values: refused.values, errors: refused.errors()), status: 422) }
+        case let .err(refused) => { return list(db, css, html.Form.new(values: refused.values, errors: refused.errors()), status: 422) }
     }
     // Both are saved, or neither.
     sql.withTransaction(db) { tx in

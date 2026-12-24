@@ -9,7 +9,7 @@ import wisp.observe
 
 let routes = wisp.Routes.new()
     .get("/birds/{id}") { req in
-        let bird = (Bird.find(db, req.intParam("id")?).orAbort()?).orNotFound("bird")?
+        let bird = (Bird.find(db, req.segment("id")?).orAbort()?).orNotFound("bird")?
         return wisp.html(html.page(title: bird.name, body: html.h1(bird.name)).render())
     }
 let kernel = wisp.Kernel.new(routes)?

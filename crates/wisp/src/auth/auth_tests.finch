@@ -205,7 +205,8 @@ func abilitiesGuardRoutes() {
     let routes = wisp.Routes.new()
         .use(Authenticate.using(BearerAuth.new(ownerOf)))
         .use(RequireAbility.new("own page") { req in
-            .ok(if req.principal.isSome && req.param("id") == req.principal?.id {
+            let id: String = req.segment("id")?
+            return .ok(if req.principal.isSome && req.principal?.id == .some(id) {
                 .allow
             } else {
                 .hide

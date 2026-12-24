@@ -1,0 +1,157 @@
+// An application inside another: a forum, written alone.
+
+import fs
+import http
+import websocket
+import wisp
+import wisp.delivery
+
+struct ForumPaths { let at: wisp.Base }
+
+impl ForumPaths {
+    func home() -> wisp.Path<wisp.Nothing> { self.at.path("/") }
+    func topic() -> wisp.Path<Int> { self.at.path("/topics/{id}") }
+}
+
+struct Forum {
+    let at: wisp.Base
+    let back: wisp.Path<wisp.Nothing>
+    let title: String
+    let assets: delivery.Assets
+}
+
+impl Forum {
+    static func new(at base: wisp.Base, back: wisp.Path<wisp.Nothing>, title: String) -> Result<Forum, delivery.AssetError> {
+        let files = fs.MemFs.withFiles([("/files/forum.css", "p{}")]).mapError { e in delivery.AssetError.files(e) }?
+        let root = files.openRoot("/files").mapError { e in delivery.AssetError.files(e) }?
+        return .ok(Forum(at: base, back: back, title: title, assets: delivery.Assets.from(root, at: base.below("/files"))?))
+    }
+
+    func paths() -> ForumPaths { ForumPaths(at: self.at) }
+
+    func routes() -> wisp.Routes {
+        let paths = self.paths()
+        let css = self.assets.link("forum.css").unwrapOr("missing")
+        let own = wisp.Routes.new(at: self.at)
+            .errorPage { _, abort in f"{self.title} {abort.status} {abort.reason} back={self.back.link()}" }
+            .use("forum") { req, next in next.call(req).map { reply in reply.withHeader("X-Forum", self.title) } }
+            .get(at: paths.home()) { _, _ in wisp.html(f"{self.title} {paths.topic().link(7)} {self.back.link()} {css}") }
+            .get(at: paths.topic()) { req, id in
+                if id == 0 { return .err(wisp.Abort.notFound("topic")) }
+                if id == 13 { return .err(wisp.Abort.internal("secret")) }
+                return wisp.text(f"topic {id} {req.principal.map { p in p.name } ?? "nobody"}")
+            }
+            .post("/topics") { _ in wisp.redirect(to: paths.topic().link(8)) }
+            .socket("/live") { req in .ok(websocket.accept(req.raw) { _ in .ok(()) }) }
+        return self.assets.attached(to: own)
+    }
+}
+
+func forum(_ at: String, _ title: String) -> Forum { Forum.new(at: wisp.Base.at(at), back: wisp.Path.plain("/"), title: title).ok()! }
+
+func host() -> wisp.Kernel {
+    let one = forum("/forum", "one")
+    let two = forum("/staff/forum", "two")
+    let routes = wisp.Routes.new()
+        .errorPage { _, abort in f"host {abort.status}" }
+        .get("/") { _ in wisp.text("go to " + one.paths().topic().link(3)) }
+        .get("/{page...}") { _ in wisp.html("client") }
+        .use("person") { req, next in next.call(req.withPrincipal(wisp.Principal(id: "1", name: "ada"))) }
+        .mount(one.routes())
+        .group("/staff") { staff in
+            staff.use("staff only") { req, next in
+                if req.header("X-Staff").isNone { return .err(wisp.Abort.forbidden()) }
+                return next.call(req)
+            }.mount(two.routes())
+        }
+    return routes.build().ok()!
+}
+
+func seen(_ kernel: wisp.Kernel, _ request: http.Request) -> String {
+    let reply = kernel.handle(request.withHeader("Accept", "text/html"))
+    return f"{reply.status} {reply.text().unwrapOr("")} {reply.headers.get("X-Forum") ?? "-"}"
+}
+
+@Test(arguments: [
+    ("/", "200 go to /forum/topics/3 -"),
+    ("/forum", "200 one /forum/topics/7 / /forum/files/ one"),
+    ("/forum/topics/7", "200 topic 7 ada one"),
+    ("/%66orum/topics/7", "200 topic 7 ada one"),
+    // The forum draws its own failures, also where it has no route.
+    ("/forum/topics/0", "404 one 404 topic not found back=/ -"),
+    ("/forum/topics/x", "404 one 404 page not found back=/ -"),
+    ("/forum/topics/13", "500 one 500 internal server error back=/ -"),
+    ("/forum/typo", "404 one 404 page not found back=/ -"),
+    ("/elsewhere", "200 client -"),
+    ("/staff/typo", "404 host 404 -"),
+    ("/staff/forum/typo", "404 two 404 page not found back=/ -"),
+    ("/staff/forum/topics/7", "403 two 403 you may not do that back=/ -"),
+])
+func anApplicationInsideAnother(_ target: String, _ expected: String) {
+    let whole = seen(host(), http.Request.get(target))
+    // The digest of the files stands at the end of the front page.
+    #expect(whole == expected || (target == "/forum" && whole.hasPrefix("200 one /forum/topics/7 / /forum/files/") && whole.hasSuffix("/forum.css one")))
+}
+
+@Test
+func theHostSeesTheRoutesOfTheOther() {
+    let kernel = host()
+    let layers = kernel.routes().filter { route in route.path == "/staff/forum/topics/{id}" }.map { route in route.middleware.join(", ") }
+    #expect(layers == ["person, staff only, forum"])
+    let watched = kernel.use("route") { req, next in next.call(req).map { answer in answer.withHeader("X-Route", req.facts().route ?? "") } }
+    #expect(watched.handle(http.Request.get("/forum/topics/7")).headers.get("X-Route") == .some("/forum/topics/{id}"))
+    #expect(seen(kernel, http.Request.get("/staff/forum").withHeader("X-Staff", "1")).hasPrefix("200 two /staff/forum/topics/7 "))
+    #expect(kernel.handle(http.Request.head("/forum/topics/7")).status == 200)
+    let wrong = kernel.handle(http.Request.delete("/forum/topics/7"))
+    #expect(wrong.status == 405 && wrong.headers.get("Allow") == .some("GET, HEAD"))
+    // Programs get JSON.
+    #expect(wrong.headers.get("Content-Type") == .some("application/json"))
+    #expect(kernel.handle(http.Request.post("/forum/topics")).headers.get("Location") == .some("/forum/topics/8"))
+    #expect(kernel.handle(http.Request.get(forum("/forum", "one").assets.link("forum.css").unwrapOr(""))).text() == .ok("p{}"))
+    #expect(kernel.upgrade(http.Request.get("/forum/live")).isSome)
+}
+
+@Test(arguments: [("/", "200 alone /topics/7 / /files/"), ("/x", "200 alone /x/topics/7 / /x/files/")])
+func anApplicationStandsAloneToo(_ place: String, _ expected: String) {
+    #expect(seen(forum(place, "alone").routes().build().ok()!, http.Request.get(place)).hasPrefix(expected))
+}
+
+func whyNot(_ routes: wisp.Routes) -> String { routes.build().err().map { e in e.description() } ?? "built" }
+
+@Test
+func aMountInTheWrongPlaceIsRefused() {
+    let base = wisp.Base.at("/f")
+    let forgets = wisp.Routes.new(at: base)
+        .get(at: wisp.Path<Int>.new("/topics/{id}")) { _, _ in wisp.noContent() }
+    let tenant: wisp.Path<Int> = wisp.Base.at("/{tenant}/forum").path("/topics/{id}")
+    let one = forum("/forum", "x").routes()
+    #expect(whyNot(wisp.Routes.new().mount(forgets)) == "/topics/{id} is outside of the group /f")
+    #expect(whyNot(wisp.Routes.new().group("/admin") { admin in admin.mount(one) }) == "/forum is outside of the group /admin")
+    #expect(whyNot(wisp.Routes.new().mount(one).mount(one)) == "/forum conflicts with /forum")
+    #expect(whyNot(wisp.Routes.new().get("/forum/topics/{n}") { _ in wisp.noContent() }.mount(one)) == "/forum/topics/{id} conflicts with /forum/topics/{n}")
+    #expect(whyNot(wisp.Routes.new().get(at: tenant) { _, _ in wisp.noContent() }) == "/{tenant}/forum/topics/{id} has 2 parameters for one value")
+}
+
+@Test
+func oneApplicationInEachLanguage() {
+    var routes = wisp.Routes.new().get("/{page...}") { _ in wisp.text("client") }
+    for language in ["de", "en"] {
+        routes = routes.group("/" + language) { site in
+            let there = Forum.new(at: site.base().below("/forum"), back: site.base().path("/"), title: language)
+                .ok()!
+            return site.mount(there.routes())
+        }
+    }
+    let kernel = routes.build().ok()!
+    #expect(seen(kernel, http.Request.get("/de/forum")).hasPrefix("200 de /de/forum/topics/7 /de /de/forum/files/"))
+    #expect(seen(kernel, http.Request.get("/en/forum")).hasPrefix("200 en /en/forum/topics/7 /en /en/forum/files/"))
+    #expect(seen(kernel, http.Request.get("/de/forum/typo")) == "404 de 404 page not found back=/de -")
+    #expect(kernel.handle(http.Request.get("/de/typo")).status == 404 && kernel.handle(http.Request.get("/fr")).status == 200)
+}
+
+@Test
+func twoErrorPagesForOnePlaceAreRefused() {
+    let page: wisp.ErrorPage = { _, _ in "x" }
+    let inner = wisp.Routes.new(at: wisp.Base.at("/f")).errorPage(page)
+    #expect(whyNot(wisp.Routes.new().mount(inner).group("/f") { f in f.errorPage(page) }) == "/f has two error pages")
+}

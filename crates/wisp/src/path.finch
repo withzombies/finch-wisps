@@ -1,0 +1,243 @@
+// The address of a route as a value: it registers the route and makes the links to it.
+
+import encoding
+import strings
+
+/// Answers a request whose path held `T`.
+pub typealias PathHandler<T> = ((Request, T) -> Reply) & Send
+
+/// The address of a route. The same value registers the route and makes the links to it:
+///
+/// ```finch,ignore
+/// static func bird() -> wisp.Path<Uuid> { wisp.Path.new("/birds/{id}") }
+///
+/// routes.get(at: Paths.bird()) { req, id in show(db, id) }
+/// html.a("Wren").attr("href", Paths.bird().link(wren.id))
+/// ```
+///
+/// One parameter needs no name in the handler. Several are a struct, whose fields are the
+/// names in the braces. `Kernel.new` compares them.
+pub struct Path<T: Encode & Decode> {
+    pub let pattern: String
+}
+
+/// Where an application stands within another: the beginning of all its addresses. An
+/// application that takes one and makes its paths from it can be mounted anywhere. See
+/// `Routes.mount`.
+pub struct Base: Equatable, Debug {
+    let prefix: String
+}
+
+impl Base {
+    /// An application on its own.
+    pub static func root() -> Base { Base(prefix: "/") }
+    /// Below `prefix`, such as `/forum`.
+    pub static func at(_ prefix: String) -> Base { Base(prefix: joinPath("", prefix)) }
+    /// The base of an application inside this one.
+    pub func below(_ prefix: String) -> Base { Base(prefix: joinPath(self.prefix, prefix)) }
+    /// The address of a page of this application.
+    pub func path<T: Encode & Decode>(_ pattern: String) -> Path<T> { Path(pattern: joinPath(self.prefix, pattern)) }
+}
+
+/// Draws a failure as a page. The kernel adds the status and the headers, and has
+/// taken out the reason of a 5xx.
+pub typealias ErrorPage = ((Request, Abort) -> String) & Send
+
+struct DrawnBelow {
+    let prefix: String
+    let draw: ErrorPage
+}
+
+/// The value of a path without parameters.
+pub struct Nothing: Encode, Decode, Equatable, Debug {}
+
+impl<T: Encode & Decode> Path<T> {
+    /// A whole pattern, with the prefixes of all groups.
+    pub static func new(_ pattern: String) -> Path<T> { Path(pattern: pattern) }
+
+    /// The address for `value`. A text that no address can hold, such as `..`, makes one
+    /// that always answers 404.
+    pub func link(_ value: T) -> String {
+        let writer = PathWriter()
+        let written = value.encode(to: writer)
+        var parts: [String] = []
+        for segment in patternSegments(self.pattern) ?? [.parameter("")] {
+            match segment {
+                case let .word(word) => { parts = parts.appending(encoding.percentEncodePathSegment(word)) }
+                case let .parameter(name) => { parts = parts.appending(escaped(if written.isOk { writer.value(name) } else { nil })) }
+                case let .rest(name) => {
+                    let text = if written.isOk { writer.value(name) } else { nil }
+                    parts = parts.appending(contentsOf: (text ?? "").split(separator: "/").map { part in escaped(.some(part)) })
+                }
+            }
+        }
+        return "/" + parts.join("/")
+    }
+
+    // The value in a request that this pattern matched.
+    func read(_ req: Request) -> Result<T, Abort> { valueOf(PathReader(params: req.params, single: nil), at: self.pattern) }
+
+    // Nil if the fields of `T` are the parameters of the pattern.
+    func problem() -> String? {
+        guard let segments = patternSegments(self.pattern) else { return .some("is malformed") }
+        var names: [String] = []
+        for segment in segments {
+            match segment {
+                case let .parameter(name) => { names = names.appending(name) }
+                case let .rest(name) => { names = names.appending(name) }
+                case .word(_) => {}
+            }
+        }
+        let asked = Asked()
+        let made: Result<T, DecodeError> = T.decode(from: Prober(asked: asked))
+        if !asked.isRecord { return if names.count == 1 { nil } else { .some(f"has {names.count} parameters for one value") } }
+        for name in asked.names { if !names.contains(name) { return .some(f"has no parameter {name}") } }
+        // A field that nothing can stand in for ends the questions early.
+        if made.isErr { return nil }
+        for name in names { if !asked.names.contains(name) { return .some(f"has a parameter {name} that its value lacks") } }
+        return nil
+    }
+}
+
+impl Path<Nothing> {
+    pub static func plain(_ pattern: String) -> Path<Nothing> { Path(pattern: pattern) }
+    pub func link() -> String { self.link(Nothing()) }
+}
+
+// `%00` matches no parameter, and no client takes it for another path, as it does with
+// `..` and `%2E%2E`. An empty segment could make `//`, which begins another host.
+func escaped(_ text: String?) -> String {
+    guard let text, fits(text), text != ".", text != ".." else { return "%00" }
+    return encoding.percentEncodePathSegment(text)
+}
+
+func valueOf<T: Decode>(_ reader: PathReader, at pattern: String) -> Result<T, Abort> {
+    T.decode(from: reader).mapError { e in
+        match e {
+            case let .missingKey(name) => Abort.internal(f"the route {pattern} has no segment \"{name}\"")
+            case _ => Abort.notFound("page")
+        }
+    }
+}
+
+class PathWriter {
+    var pairs: [(String, String)] = []
+    var single: String? = nil
+}
+
+impl PathWriter {
+    func value(_ name: String) -> String? {
+        if self.single.isSome { return self.single }
+        for (key, value) in self.pairs { if key == name { return .some(value) } }
+        return nil
+    }
+}
+
+impl Encoder for PathWriter {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        let inner = PathWriter()
+        value.encode(to: inner)?
+        guard let text = inner.single else { return .err(.failed(name)) }
+        self.pairs = self.pairs.appending((name, text))
+        return .ok(())
+    }
+    func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func integer(_ value: Int) -> Result<Void, EncodeError> { self.string(f"{value}") }
+    func string(_ value: String) -> Result<Void, EncodeError> {
+        self.single = .some(value)
+        return .ok(())
+    }
+}
+
+struct PathReader {
+    let params: [Pair]
+    let single: String?
+}
+
+impl Decoder for PathReader {
+    func record(_ name: String) -> Result<PathReader, DecodeError> { .ok(self) }
+    func integer() -> Result<Int, DecodeError> {
+        let text = self.string()?
+        guard let number = strings.parseInt(text)
+            .ok(), f"{number}" == text else { return .err(.invalidValue("Int")) }
+        return .ok(number)
+    }
+    func string() -> Result<String, DecodeError> {
+        if let text = self.single { return .ok(text) }
+        if let only = self.params.first { return .ok(only.value) }
+        return .err(.invalidValue("String"))
+    }
+    func optional<T: Decode>() -> Result<T?, DecodeError> { .err(.invalidValue("an optional")) }
+}
+
+impl RecordDecoder for PathReader {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        guard let text = lookup(self.params, name) else { return .ok(.missing) }
+        let value: T = T.decode(from: PathReader(params: [], single: .some(text)))?
+        return .ok(.present(value))
+    }
+}
+
+class Asked {
+    var names: [String] = []
+    var isRecord: Bool = false
+}
+
+struct Prober {
+    let asked: Asked
+    let text: String = "00000000-0000-0000-0000-000000000000"
+}
+
+impl Decoder for Prober {
+    func record(_ name: String) -> Result<Prober, DecodeError> {
+        self.asked.isRecord = true
+        return .ok(self)
+    }
+    func integer() -> Result<Int, DecodeError> { .ok(0) }
+    func string() -> Result<String, DecodeError> { .ok(self.text) }
+    func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
+}
+
+impl RecordDecoder for Prober {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        self.asked.names = self.asked.names.appending(name)
+        let value: T = T.decode(from: Prober(asked: Asked()))?
+        return .ok(.present(value))
+    }
+}
+
+impl Request {
+    /// A segment of the path, as text, a number or a UUID. One that cannot be read as `T` is a
+    /// 404. A name that the route does not have is a mistake in the program, so a 500.
+    pub func segment<T: Decode>(_ name: String) -> Result<T, Abort> {
+        guard let text = lookup(self.params, name) else {
+            return .err(Abort.internal(f"the route {self.facts().route ?? self.path} has no segment \"{name}\""))
+        }
+        return T.decode(from: PathReader(params: [], single: .some(text))).mapError { _ in Abort.notFound("page") }
+    }
+
+    /// This address with other values in its query, for pages and filters. The rest of the
+    /// query keeps its order.
+    pub func linkWith(_ values: [String: String], without: [String] = []) -> String {
+        // `//name` would be another host.
+        var path = self.path
+        while path.hasPrefix("//") { path = path.dropFirst(1) }
+        var pairs: [(String, String)] = []
+        var left: [String] = []
+        for (key, _) in values { left = left.appending(key) }
+        left = left.sorted()
+        for pair in self.queryPairs {
+            if without.contains(pair.key) { continue }
+            guard let value = values[pair.key] else {
+                pairs = pairs.appending((pair.key, pair.value))
+                continue
+            }
+            if left.contains(pair.key) { pairs = pairs.appending((pair.key, value)) }
+            left = left.filter { key in key != pair.key }
+        }
+        for key in left { pairs = pairs.appending((key, values[key] ?? "")) }
+        if pairs.isEmpty { return path }
+        return path + "?" + pairs.map { pair in encoding.percentEncode(pair.0) + "=" + encoding.percentEncode(pair.1) }.join("&")
+    }
+}

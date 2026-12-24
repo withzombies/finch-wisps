@@ -2,7 +2,6 @@
 // is what a browser reaches over HTTP.
 
 import fs
-import http
 import roost.live
 import roost.storage
 import roost.web
@@ -19,8 +18,8 @@ import wisp_sessions
 /// The server itself speaks no HTTPS, so then a proxy stands before it. Without
 /// `proxies`, everybody has the proxy's address and shares one allowance of sign-ins.
 pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overHttps: Bool, proxies: security.TrustedProxies? = nil) -> Result<wisp.Kernel, StartError> {
-    let page = fs.readString(folder + "/index.html").mapError { e in StartError.files(e) }?
-    let files = delivery.StaticFiles.open(folder, at: "/assets").mapError { e in StartError.files(e) }?
+    let files = delivery.Assets.open(folder, at: wisp.Base.at("/assets")).mapError { e in StartError.files(e) }?
+    let page = linked(fs.readString(folder + "/index.html").mapError { e in StartError.files(.files(e)) }?, files).mapError { e in StartError.files(e) }?
     let kept = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(store.db))
         .lasting(idleSeconds: 604_800, lifetimeSeconds: 2_592_000)
     let accounts = web.Accounts.new(store, if overHttps { kept } else { kept.insecureForLocalWork() }).mapError { e in StartError.settings(e) }?
@@ -48,27 +47,33 @@ pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overH
     let headers = plain.feature(.camera, .sameOrigin)
         .feature(.microphone, .sameOrigin)
         .feature(.displayCapture, .sameOrigin)
-    let kernel = wisp.Kernel.new(observe.Health.new().attached(to: routes)).mapError { e in StartError.routes(e) }?
+    let kernel = wisp.Kernel.new(observe.Health.new().attached(to: files.attached(to: routes))).mapError { e in StartError.routes(e) }?
     let logged = kernel.use(observe.RequestId.new()).use(observe.AccessLog.new())
     let outside = if let proxies = proxies { logged.use(proxies) } else { logged }
     return .ok(outside
             .use(if overHttps { headers.servedOverHttps() } else { headers })
             .use(security.SameOrigin.new())
             .use(delivery.Compress.new())
-            .use(delivery.ETag.new())
-            .use(files))
+            .use(delivery.ETag.new()))
+}
+
+// The page with the addresses that change with the files. So its scripts always fit together.
+func linked(_ page: String, _ files: delivery.Assets) -> Result<String, delivery.AssetError> {
+    var page = page
+    for name in ["roost.css", "elm.js", "call.js", "roost.js"] { page = page.replacing(f"\"/assets/{name}\"", with: f"\"{files.link(name)?}\"") }
+    return .ok(page)
 }
 
 pub enum StartError: Debug {
-    case files(fs.FsError)
-    case routes(http.HttpError)
+    case files(delivery.AssetError)
+    case routes(wisp.RouteError)
     case settings(String)
 }
 
 impl Display for StartError {
     func description() -> String {
         match self {
-            case let .files(e) => "cannot open the page's files: " + e.description()
+            case let .files(e) => e.description()
             case let .settings(why) => why
             case let .routes(e) => "the routes do not fit together: " + e.description()
         }

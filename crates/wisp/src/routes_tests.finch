@@ -9,15 +9,15 @@ impl Middleware for Guard {
     }
 }
 
-func guarded() -> Result<Kernel, http.HttpError> {
+func guarded() -> Result<Kernel, RouteError> {
     Routes.new()
         .get("/open") { _ in text("open") }
         .group("/private") { inner in
             inner.use(Guard())
-                .get("/{name}") { req in text((req.param("name") ?? "") + (req.local("seen") ?? "")) }
+                .get("/{name}") { req in text(req.segment("name")? + (req.local("seen") ?? "")) }
                 .socket("/{name}/socket") { req in
                     // Reaching the handler proves the guard let the request through.
-                    .ok(.refused(http.Response.text(418, req.param("name") ?? "")))
+                    .ok(.refused(http.Response.text(418, req.segment("name")?)))
                 }
         }
         .build()

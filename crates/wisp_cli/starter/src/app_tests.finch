@@ -1,8 +1,11 @@
+import fs
+import http
 import strings
 
 func app(_ db: sqlite.SqlitePool) -> wisp.Kernel {
     _ = migrator().run(db)
-    return kernel(db, folder: ".", overHttps: false).ok()!
+    let files = fs.MemFs.withFiles([("/public/app.css", "body {}")]).andThen { made in made.openRoot("/public") }.ok()!
+    return kernel(db, files: delivery.Assets.from(files, at: wisp.Base.at("/public")).ok()!, overHttps: false).ok()!
 }
 
 func office() -> sqlite.SqlitePool { sqlite.openPool(":memory:", maxConnections: 1).ok()! }

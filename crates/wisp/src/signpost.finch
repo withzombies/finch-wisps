@@ -22,8 +22,23 @@ struct Route {
     let chain: [any Middleware & Send]
     let endpoint: Endpoint
     // Which segments of the path are parameters, and their names.
-    let captures: [(Int, String)] = []
+    let captures: [Capture] = []
     let maxBody: Int = usualBodyBytes
+}
+
+// `isRest` if the value is the segment at `index` and all after it.
+struct Capture {
+    let index: Int
+    let name: String
+    let isRest: Bool
+}
+
+// What looking for a path came to. `closed` means that a group owns it, so no rest
+// outside of that group may answer.
+enum Search {
+    case found(Signpost)
+    case nothing
+    case closed
 }
 
 // What follows a part of a path.
@@ -31,28 +46,53 @@ struct Signpost {
     let words: [String: Signpost] = [:]
     // One at most. A struct cannot hold itself other than in a collection.
     let parameter: [Signpost] = []
+    // What `{path...}` leads to. One at most, too.
+    let rest: [Signpost] = []
+    // Whether the prefix of a group ends here.
+    let isOwned: Bool = false
+    // What draws the failures from here on.
+    let page: [DrawnBelow] = []
     // Those that end here, at most one for each method.
     let routes: [Route] = []
 }
 
 impl Signpost {
-    static func over(_ routes: [Route]) -> Result<Signpost, http.HttpError> {
+    static func over(_ routes: [Route], owned: [String] = [], pages: [DrawnBelow] = []) -> Result<Signpost, RouteError> {
         var root = Signpost()
         for route in routes {
             let pattern = route.info.path
-            guard let segments = patternSegments(pattern) else { return .err(.invalidRoute(pattern, pattern)) }
-            var captures: [(Int, String)] = []
+            guard let segments = patternSegments(pattern) else { return .err(malformed(pattern)) }
+            var captures: [Capture] = []
             for (index, segment) in segments.enumerated() {
-                if case let .parameter(name) = segment { captures = captures.appending((index, name)) }
+                match segment {
+                    case let .parameter(name) => { captures = captures.appending(Capture(index: index, name: name, isRest: false)) }
+                    case let .rest(name) => { captures = captures.appending(Capture(index: index, name: name, isRest: true)) }
+                    case .word(_) => {}
+                }
             }
             root = root.adding(route.copy(captures: captures), segments, 0)?
+        }
+        for prefix in owned {
+            guard let segments = patternSegments(prefix) else { return .err(malformed(prefix)) }
+            root = root.owning(segments, 0)
+        }
+        for (index, page) in pages.enumerated() {
+            if pages.slice(0..<index).contains(where: { old in old.prefix == page.prefix }) {
+                return .err(RouteError(path: page.prefix, reason: "has two error pages"))
+            }
+            // The root is no segment, although a path `/` has an empty one.
+            let nothing: [Segment]? = .some([])
+            guard let segments = if page.prefix == "/" { nothing } else { patternSegments(page.prefix) } else {
+                return .err(malformed(page.prefix))
+            }
+            root = root.drawing(page, segments, 0)
         }
         return .ok(root)
     }
 
-    func adding(_ route: Route, _ segments: [Segment], _ depth: Int) -> Result<Signpost, http.HttpError> {
+    func adding(_ route: Route, _ segments: [Segment], _ depth: Int) -> Result<Signpost, RouteError> {
         if depth == segments.count {
-            if let old = self.route(for: route.method) { return .err(.invalidRoute(old.info.path, route.info.path)) }
+            if let old = self.route(for: route.method) { return .err(RouteError(path: route.info.path, reason: f"conflicts with {old.info.path}")) }
             return .ok(self.copy(routes: self.routes.appending(route)))
         }
         match segments[depth] {
@@ -64,7 +104,47 @@ impl Signpost {
             case .parameter(_) => {
                 return .ok(self.copy(parameter: [(self.parameter.first ?? Signpost()).adding(route, segments, depth + 1)?]))
             }
+            case .rest(_) => {
+                return .ok(self.copy(rest: [(self.rest.first ?? Signpost()).adding(route, segments, depth + 1)?]))
+            }
         }
+    }
+
+    func owning(_ segments: [Segment], _ depth: Int) -> Signpost {
+        if depth == segments.count { return self.copy(isOwned: true) }
+        match segments[depth] {
+            case let .word(word) => {
+                var words = self.words
+                words[word] = (words[word] ?? Signpost()).owning(segments, depth + 1)
+                return self.copy(words: words)
+            }
+            case .parameter(_) => { return self.copy(parameter: [(self.parameter.first ?? Signpost()).owning(segments, depth + 1)]) }
+            case .rest(_) => { return self }
+        }
+    }
+
+    func drawing(_ page: DrawnBelow, _ segments: [Segment], _ depth: Int) -> Signpost {
+        if depth == segments.count { return self.copy(page: [page]) }
+        match segments[depth] {
+            case let .word(word) => {
+                var words = self.words
+                words[word] = (words[word] ?? Signpost()).drawing(page, segments, depth + 1)
+                return self.copy(words: words)
+            }
+            case .parameter(_) => { return self.copy(parameter: [(self.parameter.first ?? Signpost()).drawing(page, segments, depth + 1)]) }
+            case .rest(_) => { return self }
+        }
+    }
+
+    // The page for the failures of a path: that of the longest prefix, a word first.
+    func page(for path: [String], _ depth: Int = 0) -> (Int, ErrorPage)? {
+        var best: (Int, ErrorPage)? = self.page.first.map { page in (depth, page.draw) }
+        if depth == path.count { return best }
+        for next in [self.words[path[depth]], if fits(path[depth]) { self.parameter.first } else { nil }] {
+            guard let next = next, let found = next.page(for: path, depth + 1) else { continue }
+            if best.map({ old in found.0 > old.0 }) ?? true { best = .some(found) }
+        }
+        return best
     }
 
     func route(for method: http.Method) -> Route? { self.routes.first(where: { route in route.method == method }) }
@@ -76,12 +156,27 @@ impl Signpost {
         return if method == .head { self.route(for: .get) } else { nil }
     }
 
-    // Where a path ends, or nil if no route has it, whatever the method.
-    func end(of path: [String], _ depth: Int = 0) -> Signpost? {
-        if depth == path.count { return if self.routes.isEmpty { nil } else { .some(self) } }
-        if let next = self.words[path[depth]], let end = next.end(of: path, depth + 1) { return .some(end) }
-        if path[depth].isEmpty { return nil }
-        return self.parameter.first?.end(of: path, depth + 1)
+    // Where a path ends, whatever the method.
+    func search(_ path: [String], _ depth: Int = 0, open: Bool = true) -> Search {
+        if depth == path.count { return if self.routes.isEmpty { .nothing } else { .found(self) } }
+        var open = open
+        for next in [self.words[path[depth]], if fits(path[depth]) { self.parameter.first } else { nil }] {
+            guard let next = next else { continue }
+            match next.search(path, depth + 1, open: open) {
+                case let .found(end) => { return .found(end) }
+                case .closed => { open = false }
+                case .nothing => { if next.isOwned { open = false } }
+            }
+        }
+        if !open { return .closed }
+        if let rest = self.rest.first, path.dropFirst(depth)
+            .allSatisfy({ segment in isPlain(segment) }) { return .found(rest) }
+        return .nothing
+    }
+
+    func end(of path: [String]) -> Signpost? {
+        if case let .found(end) = self.search(path) { return .some(end) }
+        return nil
     }
 
     // The route of a request, and the request with the route's parameters.
@@ -90,7 +185,13 @@ impl Signpost {
         guard let end = self.end(of: path) else { return .err(Abort.notFound("page")) }
         guard let route = end.answering(req.method()) else { return .err(Abort.methodNotAllowed(allow: end.allowed())) }
         req.noteRoute(route.info.path)
-        let params = route.captures.map { capture in Pair(key: capture.1, value: path[capture.0]) }
+        let params = route.captures.map { capture in
+            Pair(key: capture.name, value: if capture.isRest {
+                path.dropFirst(capture.index).join("/")
+            } else {
+                path[capture.index]
+            })
+        }
         return .ok((route, req.withParams(params)))
     }
 
@@ -104,6 +205,20 @@ impl Signpost {
 enum Segment {
     case word(String)
     case parameter(String)
+    case rest(String)
+}
+
+func malformed(_ pattern: String) -> RouteError { RouteError(path: pattern, reason: "is malformed") }
+
+// What a parameter may hold. No link can lead to an empty one, and databases refuse the
+// character 0.
+func fits(_ segment: String) -> Bool { !segment.isEmpty && !segment.contains("\0") }
+
+// What a rest may hold. Joined with slashes it can then neither leave a folder nor
+// be read in two ways.
+func isPlain(_ segment: String) -> Bool {
+    if segment.isEmpty || segment == "." || segment == ".." || segment.contains("/") || segment.contains("\\") { return false }
+    return segment.utf8.toArray().allSatisfy { byte in byte >= 32 && byte != 127 }
 }
 
 // Nil if a pattern is malformed or names a parameter twice.
@@ -111,8 +226,12 @@ func patternSegments(_ pattern: String) -> [Segment]? {
     if pattern.contains("?") || pattern.contains("#") || !pattern.hasPrefix("/") { return nil }
     var names: [String] = []
     var segments: [Segment] = []
-    for part in pattern.split(separator: "/").dropFirst(1) {
-        if part.contains("{") || part.contains("}") {
+    let parts = pattern.split(separator: "/").dropFirst(1)
+    for (index, part) in parts.enumerated() {
+        if part.hasSuffix("...}") {
+            guard index == parts.count - 1, let name = parameterName(part.dropLast(4) + "}"), !names.contains(name) else { return nil }
+            segments = segments.appending(.rest(name))
+        } else if part.contains("{") || part.contains("}") {
             guard let name = parameterName(part), !names.contains(name) else { return nil }
             names = names.appending(name)
             segments = segments.appending(.parameter(name))

@@ -7,7 +7,7 @@ import wisp
 
 func watched() -> wisp.Routes {
     wisp.Routes.new()
-        .get("/birds/{id}") { req in wisp.text(req.timed("db") { req.param("id") ?? "" }) }
+        .get("/birds/{id}") { req in wisp.text(req.timed("db") { req.segment("id") }?) }
         .get("/fail") { _ in .err(wisp.Abort.internal("no\ndisk")) }
         .group("/me") { inner in inner.use("sign in") { req, next in next.call(req.withPrincipal(wisp.Principal(id: "u\n1", name: "Ada"))) }
         .get("/") { _ in .err(wisp.Abort.forbidden()) } }

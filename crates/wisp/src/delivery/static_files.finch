@@ -24,10 +24,9 @@ import wisp
 /// suits the pages, scripts and images of an application. Put large downloads
 /// behind a proxy or a file host.
 ///
-/// The standard router has no route for "everything below this path", and
-/// middleware added to `Routes` runs only when a route matches. So files in
-/// nested directories need this in front of the router. Inside a group it
-/// serves the paths that group has routes for, such as `/assets/{file}`.
+/// Add it to the kernel. Middleware added to `Routes` runs only when a route
+/// matches. For files that belong to the program, such as scripts and styles, use
+/// `Assets`, which is a route.
 pub struct StaticFiles {
     let root: fs.Root
     let prefix: String

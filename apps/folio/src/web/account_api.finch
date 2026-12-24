@@ -106,7 +106,7 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
             return wisp.json(doc.invitations()?)
         })
         .delete("/documents/{id}/invitations/{invitation}", doors.owner { req, doc in
-            doc.withdraw(req.param("invitation") ?? "")?
+            doc.withdraw(req.segment("invitation")?)?
             return wisp.json(doc.invitations()?)
         })
 }

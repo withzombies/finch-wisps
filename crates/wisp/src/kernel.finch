@@ -10,7 +10,6 @@
 //     .run(on: "127.0.0.1:8080")
 // ```
 
-import encoding
 import http
 import process
 import time
@@ -42,10 +41,11 @@ impl Display for ServeError {
 }
 
 impl Kernel {
-    /// Check the route table and wrap it. Fails if two routes collide or a
-    /// pattern is malformed.
-    pub static func new(_ routes: Routes) -> Result<Kernel, http.HttpError> {
-        .ok(Kernel(signpost: Signpost.over(routes.table)?, table: routes.list()))
+    /// Check the route table and wrap it. Fails if two routes collide, a pattern is
+    /// malformed or the value of a `Path` does not fit it.
+    pub static func new(_ routes: Routes) -> Result<Kernel, RouteError> {
+        if let mistake = routes.mistake { return .err(mistake) }
+        return .ok(Kernel(signpost: Signpost.over(routes.table, owned: routes.owned, pages: routes.pages)?, table: routes.list()))
     }
 
     /// Add global middleware. The first one added is the outermost.
@@ -62,30 +62,6 @@ impl Kernel {
 
     /// Every registered route, for listings.
     pub func routes() -> [RouteInfo] { self.table }
-
-    /// The path of a named route that has no parameters.
-    pub func url(for name: String) -> String? {
-        let none: [String: String] = [:]
-        return self.url(for: name, with: none)
-    }
-
-    /// The path of a named route with its parameters filled in and escaped.
-    /// Nil when no route has that name or a parameter is missing, empty, `.` or `..`.
-    pub func url(for name: String, with params: [String: String]) -> String? {
-        guard !name.isEmpty, let route = self.table.first(where: { info in info.name == name }) else { return nil }
-        var parts: [String] = []
-        for segment in route.path.split(separator: "/") {
-            if !segment.hasPrefix("{") {
-                parts = parts.appending(segment)
-                continue
-            }
-            // An empty segment would not match the route again, and clients
-            // resolve dot segments to another path before sending them.
-            guard let value = params[segment.dropFirst(1).dropLast(1)], !value.isEmpty, value != ".", value != ".." else { return nil }
-            parts = parts.appending(encoding.percentEncodePathSegment(value))
-        }
-        return .some(parts.join("/"))
-    }
 
     /// Serve on `address` until the process is interrupted or terminated.
     /// Each open WebSocket holds one of the `maxInFlight` places.
@@ -149,7 +125,18 @@ impl Kernel {
     }
 
     func render(_ req: Request, _ abort: Abort) -> http.Response {
-        renderAbort(abort, requestId: req.facts().id, asHtml: req.wantsHtml(), exposeFaults: self.exposeFaults)
+        self.page(req, abort, requestId: req.facts().id)
+    }
+
+    func page(_ req: Request, _ abort: Abort, requestId: String) -> http.Response {
+        let plain = renderAbort(abort, requestId: requestId, asHtml: req.wantsHtml(), exposeFaults: self.exposeFaults)
+        guard req.wantsHtml(), let path = pathSegments(req.path), case let .some((_, draw)) = self.signpost.page(for: path) else { return plain }
+        let shown = if abort.isServerFault() && !self.exposeFaults {
+            abort.copy(reason: "internal server error")
+        } else {
+            abort
+        }
+        return plain.copy(body: draw(req, shown).utf8.toArray())
     }
 
     // A line break in a header would let whoever chose its text add headers and a
@@ -182,8 +169,10 @@ impl http.HttpHandler for Kernel {
     func refused(_ refusal: http.Refusal) -> http.Answer {
         var abort = Abort.status(refusal.status, refusal.text)
         for layer in self.chain.reversed() { abort = layer.refused(abort, request: refusal.request) }
-        let asHtml = refusal.request.map { raw in Request.from(raw).wantsHtml() } ?? false
-        let page = renderAbort(abort, requestId: "", asHtml: asHtml, exposeFaults: self.exposeFaults)
+        let page = match refusal.request {
+            case let .some(raw) => self.page(Request.from(raw), abort, requestId: "")
+            case nil => renderAbort(abort, requestId: "", asHtml: false, exposeFaults: self.exposeFaults)
+        }
         return if page.headers.validate().isOk {
             http.Answer.from(page)
         } else {

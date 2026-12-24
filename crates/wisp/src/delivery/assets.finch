@@ -1,0 +1,124 @@
+// The files that belong to a program, read once when it starts. Their addresses carry a
+// digest of all of them, so browsers may keep them for ever.
+//
+// ```finch,ignore
+// let assets = delivery.Assets.open("public", at: wisp.Base.at("/assets"))?
+// let css = assets.link("app.css")?       // /assets/VV2SLu7ArbOz6pKOF3dyAw/app.css
+// let routes = assets.attached(to: pages(css))
+// ```
+
+import encoding
+import fs
+import hash
+import wisp
+
+/// Why a program cannot start with its files.
+pub enum AssetError: Equatable, Debug {
+    case files(fs.FsError)
+    case unknown(String)
+}
+
+impl Display for AssetError {
+    func description() -> String {
+        match self {
+            case let .files(e) => "cannot read the public files: " + e.description()
+            case let .unknown(name) => f"there is no public file {name}"
+        }
+    }
+}
+
+struct Asset {
+    let data: [UInt8]
+    let tag: String
+}
+
+/// The digest is one for the whole folder, so `url(img/bird.svg)` in a style sheet and
+/// `import "./name.js"` in a script lead to the same version by themselves.
+///
+/// The plain name works too. Browsers then ask each time whether the file changed. All files
+/// are kept in memory, and a change shows after a restart. For large files and folders that
+/// change, use `StaticFiles`.
+pub struct Assets {
+    /// Changes with any file.
+    pub let digest: String
+    let base: wisp.Base
+    let files: [String: Asset]
+    // By digest. Those of earlier versions are here too.
+    let versions: [String: [String: Asset]]
+}
+
+impl Assets {
+    /// Read the files below `folder`. Hidden files and links are left out.
+    pub static func open(_ folder: String, at base: wisp.Base) -> Result<Assets, AssetError> {
+        Assets.from(fs.openRoot(folder).mapError { e in AssetError.files(e) }?, at: base)
+    }
+
+    /// Read an open directory, such as one from `fs.MemFs` in a test.
+    pub static func from(_ root: fs.Root, at base: wisp.Base) -> Result<Assets, AssetError> {
+        let files = readAll(root, "").mapError { e in AssetError.files(e) }?
+        let digest = digestOf(files)
+        return .ok(Assets(digest: digest, base: base, files: files, versions: [digest: files]))
+    }
+
+    /// Also serve the files of an earlier version, to pages that were opened before.
+    pub func withEarlier(_ root: fs.Root) -> Result<Assets, AssetError> {
+        let files = readAll(root, "").mapError { e in AssetError.files(e) }?
+        var versions = self.versions
+        versions[digestOf(files)] = files
+        return .ok(self.copy(versions: versions))
+    }
+
+    /// The address of a file. Ask when the program starts, so that a wrong name stops it.
+    pub func link(_ name: String) -> Result<String, AssetError> {
+        if self.files[name].isNone { return .err(.unknown(name)) }
+        let place: wisp.Path<String> = self.base.path("/{file...}")
+        return .ok(place.link(f"{self.digest}/{name}"))
+    }
+
+    /// Add the route that answers for the files.
+    pub func attached(to routes: wisp.Routes) -> wisp.Routes {
+        routes.mount(wisp.Routes.new(at: self.base).get("/{file...}") { req in self.answer(req, req.segment("file")?) })
+    }
+
+    func answer(_ req: wisp.Request, _ name: String) -> wisp.Reply {
+        if let slash = name.byteOffset(of: "/"), let files = self.versions[name.slice(utf8: 0..<slash) ?? ""] {
+            guard let asset = files[name.slice(utf8: (slash + 1)..<name.utf8.count) ?? ""] else { return missing() }
+            return send(req, name, asset, "public, max-age=31536000, immutable")
+        }
+        guard let asset = self.files[name] else { return missing() }
+        return send(req, name, asset, "public, no-cache")
+    }
+}
+
+// During a release two versions run. A page of one may ask the server of the other, so
+// nobody may keep this answer.
+func missing() -> wisp.Reply { .err(wisp.Abort.notFound("file").withHeader("Cache-Control", "no-store")) }
+
+func send(_ req: wisp.Request, _ name: String, _ asset: Asset, _ keeping: String) -> wisp.Reply {
+    let whole = wisp.bytes(asset.data, type: contentType(forFile: name))?
+    return .ok(notModifiedIfHeld(req, whole.withHeader("ETag", asset.tag)
+            .withHeader("Cache-Control", keeping)
+            .withHeader("X-Content-Type-Options", "nosniff")))
+}
+
+func readAll(_ root: fs.Root, _ folder: String) -> Result<[String: Asset], fs.FsError> {
+    var found: [String: Asset] = [:]
+    for entry in root.readDir(if folder.isEmpty { "." } else { folder })? {
+        // As in `StaticFiles`: no hidden files, and no links.
+        if entry.name.hasPrefix(".") { continue }
+        let path = if folder.isEmpty { entry.name } else { folder + "/" + entry.name }
+        if entry.isDir() {
+            for (name, asset) in readAll(root, path)? { found[name] = asset }
+        } else if entry.isFile() {
+            let data = root.readBytes(path)?
+            found[path] = Asset(data: data, tag: contentTag(data))
+        }
+    }
+    return .ok(found)
+}
+
+func digestOf(_ files: [String: Asset]) -> String {
+    var lines: [String] = []
+    for (name, asset) in files { lines = lines.appending(f"{name.utf8.count}:{name}{asset.tag}") }
+    return encoding.encodeBase64UrlNoPad(hash.sha256(lines.sorted().join("\n").utf8.toArray()).prefix(16))
+}

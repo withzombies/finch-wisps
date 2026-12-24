@@ -44,13 +44,13 @@ impl Rooms {
     func one(_ req: wisp.Request) -> wisp.Reply { wisp.json(self.line(self.find(req)?, req.user()?)) }
 
     func close(_ req: wisp.Request) -> wisp.Reply {
-        let code = req.param("code").unwrapOr("")
+        let code: String = req.segment("code")?
         if !(self.store.closeRoom(code, of: (req.user()?).id).orAbort()?) { return .err(wisp.Abort.notFound("room")) }
         self.hall.end(code, "the host has closed this room")
         return wisp.noContent()
     }
 
-    pub func find(_ req: wisp.Request) -> Result<storage.Room, wisp.Abort> { (self.store.room(req.param("code").unwrapOr("")).orAbort()?).orNotFound("room") }
+    pub func find(_ req: wisp.Request) -> Result<storage.Room, wisp.Abort> { (self.store.room(req.segment("code")?).orAbort()?).orNotFound("room") }
 
     func line(_ room: storage.Room, _ me: wisp.Principal) -> RoomLine {
         let isMine = f"{room.owner}" == me.id

@@ -7,7 +7,6 @@ import folio.storage
 import folio.web
 import fs
 import hash
-import http
 import path
 import websocket
 import wisp
@@ -43,7 +42,7 @@ impl Assets {
 /// `proxies` says which proxies may name the visitor. Nil when there are none.
 pub func app(
     _ library: live.Library, store: storage.Store, assets: Assets, secure: Bool, caretaker: mail.Caretaker, proxies: security.TrustedProxies?
-) -> Result<wisp.Kernel, http.HttpError> {
+) -> Result<wisp.Kernel, wisp.RouteError> {
     let kernel = wisp.Kernel.new(routes(library, store: store, assets: assets, secure: secure, caretaker: caretaker))?
     let headers = security.SecurityHeaders.new()
     let observed = kernel.use(observe.RequestId.new()).use(observe.AccessLog.new())
@@ -55,8 +54,8 @@ pub func app(
 }
 
 /// An application whose mail is never sent, for tests that do not look at it.
-pub func app(_ library: live.Library, store: storage.Store, assets: Assets, secure: Bool) -> Result<wisp.Kernel, http.HttpError> {
-    let from = wisp_mail.Address.new("folio@folio.invalid").mapError { _ in http.HttpError.protocolError("bad sender") }?
+pub func app(_ library: live.Library, store: storage.Store, assets: Assets, secure: Bool) -> Result<wisp.Kernel, wisp.RouteError> {
+    let from = wisp_mail.Address.new("folio@folio.invalid").mapError { _ in wisp.RouteError(path: "/", reason: "has a bad sender") }?
     let post = mail.Post.new(wisp_mail.MemoryMailer.new(), from: from, origin: "http://localhost")
     return app(library, store: store, assets: assets, secure: secure, caretaker: mail.Caretaker.new(store, post), proxies: nil)
 }
@@ -71,13 +70,10 @@ pub func routes(_ library: live.Library, store: storage.Store, assets: Assets, s
     return wisp.Routes.new()
         .get("/worker.js") { _ in script(worker) }
         .get("/") { _ in wisp.html(assets.page) }
-        .get("/login") { _ in wisp.html(assets.page) }
+    // The client has a page for each of its addresses. The groups below own theirs, so a
+    // wrong address of the API stays a 404.
+        .get("/{page...}") { _ in wisp.html(assets.page) }
         .get("/d/{id}") { _ in wisp.html(assets.page) }
-        .get("/account") { _ in wisp.html(assets.page) }
-        .get("/forgot") { _ in wisp.html(assets.page) }
-        .get("/reset") { _ in wisp.html(assets.page) }
-        .get("/confirm") { _ in wisp.html(assets.page) }
-        .get("/invite") { _ in wisp.html(assets.page) }
         .get("/assets/elm.js") { _ in script(assets.script) }
         .get("/assets/folio.js") { _ in script(assets.editor) }
         .get("/assets/folio.css") { _ in

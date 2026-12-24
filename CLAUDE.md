@@ -97,7 +97,7 @@ The core is the module `wisp`, in `crates/wisp/src` itself: errors, requests, re
 | --- | --- |
 | `wisp.traffic` | Rate and load limits, `Throttle`, `Idempotency`, `Maintenance` |
 | `wisp.security` | `SecurityHeaders`, content policy, `SameOrigin`, `Cors`, trusted hosts and proxies, `KeyRing`, signed cookies and addresses |
-| `wisp.delivery` | `StaticFiles`, `CacheControl`, `Compress`, `ETag` |
+| `wisp.delivery` | `Assets`, `StaticFiles`, `CacheControl`, `Compress`, `ETag` |
 | `wisp.observe` | `RequestId`, `AccessLog`, `Metrics`, `Health` |
 | `wisp.auth` | Passwords, tokens, JWT, sessions, policies |
 | `wisp.scenarios` | Only tests, of several parts together |
@@ -109,6 +109,9 @@ Requests and responses are immutable values; layers pass on modified copies.
 - **Errors**: handlers and middleware return `Reply`, which is `Result<http.Answer, Abort>`. An `Answer` is whole or comes in pieces (`http.Answer.stream`, `events`, `file`), and a layer that wants the bytes calls `whole()`, which is nil for pieces. A domain error implements `AbortError`, after which `result.orAbort()?` works in any handler. `optional.orNotFound("bird")?` does the same for lookups. `req.read` and `req.readForm` report every wrong field at once. **Their closure runs for wrong input too, with stand-ins, so it may only build the value**, never save or send. `renderAbort` turns an `Abort` into JSON or HTML and hides 5xx reasons unless told otherwise.
 - **Pipeline**: `Middleware` is a trait, and `use("name") { req, next in ... }` takes a closure instead. `Next` walks an array of `any Middleware & Send` and then calls the handler. **Layers run before the body is read**, so a guard refuses early. A layer that needs the body calls `next.withBody(req)?` and passes the result on. `routes.accepting(bytes:)` sets how large a body may be.
 - **Routing**: `Routes` is an immutable list of routes, each with its middleware and its handler. `Signpost` finds the route of a path, with the rules of the standard router: `signpost_tests.finch` compares the two on random tables. `group` scopes both prefix and middleware. `use` affects only routes registered after it.
+- **Addresses**: `req.segment("id")?` reads a part of the path as text, number or UUID. `Path<T>` is an address as a value, which registers a route (`get(at:)`) and makes the links to it. `{path...}` takes the rest of a path, only where nothing else fits and never below the prefix of a group that it is not in.
+- **Applications inside others**: `routes.mount(forum.routes())` takes in routes that were made with `Routes.new(at: base)`. Such an application makes every address from its `Base`. Test it below a prefix as well as alone. `errorPage` draws the failures below a place.
+- **Files of the program** go through `delivery.Assets`, whose addresses carry a digest of the folder. A changed file shows after a restart.
 - **Kernel**: `Kernel.new(routes)` checks the table. `use` adds global middleware, which runs around everything, including 404 and 405 answers and opening WebSocket requests. It answers HEAD through the GET route. It implements `http.HttpHandler`, renders the final `Abort` with the request id, and `run(on:)` or `serve(server)` stop cleanly on signals.
 - **Trail**: a `Request` is a value, so outer middleware never sees what inner layers added. All copies of one request share a `Trail`. Outer middleware calls `req.facts()` after `next.call(req)` to learn the id, the route pattern and the user.
 - **Observability**: `RequestId`, `AccessLog`, `Metrics` and `ServerTiming` (in the core, with `req.timed`) are middleware. `Health` adds `/livez` and `/readyz`. Label metrics by route pattern, never by path, and pass anything a client chose through `printable` before logging it.

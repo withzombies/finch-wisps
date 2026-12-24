@@ -55,16 +55,6 @@ impl Request {
 
     pub func method() -> http.Method { self.raw.method }
 
-    /// A named segment of the matched route, such as `id` in `/birds/{id}`.
-    pub func param(_ name: String) -> String? { lookup(self.params, name) }
-
-    /// A route segment that must be an integer. Anything else is a 404,
-    /// since `/birds/abc` names no bird.
-    pub func intParam(_ name: String) -> Result<Int, Abort> {
-        guard let text = self.param(name) else { return .err(Abort.notFound()) }
-        return strings.parseInt(text).mapError { _ in Abort.notFound() }
-    }
-
     pub func query(_ name: String) -> String? { lookup(self.queryPairs, name) }
 
     pub func query(_ name: String, default fallback: String) -> String {
