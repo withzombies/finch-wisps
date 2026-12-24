@@ -166,13 +166,13 @@ The console reads three settings before the closure and hands them over as `s.si
 
 A start is refused only for what is certainly wrong. The rest can be intended, and a server that is restarted at night must come back. A program with its own `serve` gets the same refusals with `command("serve", …, starting: true)`.
 
-`check` must not change anything. Today `Migrator.status` creates the table `wisp_migrations`, so `wisp_orm` needs `waiting(db)`, which only reads.
+`check` must not change anything. Today `Migrator.status` creates the table `wisp_migrations`. [RFC 0003 of `wisp_orm`](../../wisp_orm/rfcs/0003-checking-models.md) repairs that, and its `Migrator.ready(db)` only reads. **There is one such command.** With that RFC, `check` also compares the models with the tables, and reports migrations that were edited.
 
 ### Routes without a guard
 
-`RouteInfo` has only the names of a route's middleware, and any program may choose names. So in `wisp`, `Middleware` gets `func isGuard() -> Bool { false }`. `Csrf`, `SameOrigin`, `SignedUrls`, `RequireUser`, the roles and the policies say true. `Authenticate` does not, since it lets strangers pass. A closure says it with `use("editors only", guards: true)`. `RouteInfo` gets `isGuarded`. It counts global middleware too, which `routes()` leaves out today.
+`RouteInfo` has only the names of a route's middleware, and any program may choose names. So in `wisp`, `Middleware` gets `func isGuard() -> Bool { false }`. `SignedUrls`, `RequireUser` and the roles say true. `Authenticate` does not, since it lets strangers pass. `SameOrigin` does not either: it stands before all routes ([RFC 0015](0015-keys-and-forms.md)) and stops other sites, not strangers. If it counted, no route would ever be found. A closure says it with `use("editors only", guards: true)`. `RouteInfo` gets `isGuarded`. It counts global middleware too, which `routes()` leaves out today.
 
-For a route that anyone may write to, `use(wisp.OpenToAll.new())` says so. It does nothing but answer true, and `routes` shows it. So nobody needs a list of silenced warnings. This finds a forgotten group. It does not prove that a guard is the right one, and it cannot see checks inside handlers. A route with sign-in by cookie and without `Csrf` passes.
+For a route that anyone may write to, `use(wisp.OpenToAll.new())` says so. It does nothing but answer true, and `routes` shows it. So nobody needs a list of silenced warnings. This finds a forgotten group. It does not prove that a guard is the right one, and it cannot see checks inside handlers. A kernel without `SameOrigin` is a finding of its own.
 
 ### Where the code goes
 
@@ -225,7 +225,7 @@ By the [three questions](README.md#what-makes-something-belong-in-the-standard-l
 1. The starter reads `APP_HTTPS` as true or false, and refuses to make up a secret when it is true. This needs nothing else.
 2. `Settings`, `read` and `Site` in `wisp_cli`, with tests. Nothing uses them yet.
 3. `Console<S>`, the command `settings`, and the starter.
-4. `Migrator.waiting`, the command `check` and the refusals at start.
+4. `Migrator.ready` of `wisp_orm`, the command `check` and the refusals at start.
 5. `isGuard`, `RouteInfo.isGuarded` and `OpenToAll` in `wisp`, and the finding for routes.
 6. *Standard library:* the place of a value in `toml`. Then mistakes name the line.
 

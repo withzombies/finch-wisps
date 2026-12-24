@@ -162,7 +162,7 @@ It is a file and not an address of the server, so nobody can reach it over the n
 
 `List-Unsubscribe` and `List-Unsubscribe-Post` are written as in [RFC 8058](https://www.rfc-editor.org/rfc/rfc8058). The rest is the application's work, and the guide has to say it:
 
-- **The route must stand outside `Csrf`.** The POST has no cookie, so `Csrf` refuses it. We tried: 403 with it, 200 without.
+- **As long as there is `Csrf`, the route must stand outside it.** The POST has no cookie, so `Csrf` refuses it. We tried: 403 with it, 200 without. With the guard of [RFC 0015](../../wisp/rfcs/0015-keys-and-forms.md) nothing is needed, since a request with neither `Sec-Fetch-Site` nor `Origin` passes.
 - Protect the address with `security.SignedUrls`, signed for POST. Do not redirect. Following the link with GET must not unsubscribe anybody, since programs that look for viruses open links.
 - DKIM has to cover both headers. The provider signs, so ask it.
 - Google requires this from those who send [more than 5,000 a day](https://support.google.com/a/answer/81126), and only for [marketing](https://support.google.com/a/answer/14229414). A link in the letter itself is needed too. That is an `.action`.

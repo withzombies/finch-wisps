@@ -57,7 +57,7 @@ form.post("/accounts", [
 ```
 
 - **The name** begins every id. Two forms of a page need two names.
-- **`carrying`** adds a hidden field to every `post`. `html` does not know what it is for. It is left out if the form goes to another site.
+- **`carrying`** is only for as long as there is `Csrf`. **If [RFC 0015](0015-keys-and-forms.md) comes first, as recommended, it is not built**, and `carrying("_csrf", …)` is left out of every example here. It adds a hidden field to every `post`. `html` does not know what it is for. It is left out if the form goes to another site.
 - **`filling`** says what a field shows before anybody typed. It takes text, whole numbers, `Bool`, `[String]` and optional ones of these.
 - **`as:`** is any `input`, `select` or `textarea`. Without it, it is a text field. The form sets `id`, `name`, `value`, `checked` and `selected`, and leaves the rest alone.
 
@@ -231,7 +231,7 @@ The page's title, which should say that something is wrong. The look, by the cla
 1. **The error page lists the fields**, and `tick` leaves a box with `"false"` alone. Both are bugs and break nobody.
 2. **`SentForm`**, several values, `Debug` without values, and `req.sentForm`. `html.Form.new` takes the lists and pairs from then on. *After it, "is taken" keeps the page.*
 3. **`Form.new(name)`, `field(as:hint:)`, `filling`, `refused`** and the list in `post`. The starter and the READMEs move along.
-4. `radios`, `boxes` and `options`, and by itself `carrying`.
+4. `radios`, `boxes` and `options`, and by itself `carrying`, unless RFC 0015 made it unnecessary.
 
 ## Unresolved questions
 

@@ -228,7 +228,7 @@ The clock of the queue decides what is due, leased and behind. Waiting between t
 1. The timetable: moments instead of counts, refusals, `withClock`. This repairs a bug, so it comes first. `withClock` is also a step of [RFC 0005](../../wisp/rfcs/0005-testing.md).
 2. `limit`, `stuck` and unreadable jobs, with the new columns.
 3. `cancel`, `Which` and the larger `Tally`. Then the zone and `plan`.
-4. `Metrics.reading` in `wisp`, and the commands in `wisp_cli`.
+4. `Metrics.reading` in `wisp`, unless [RFC 0016](../../wisp/rfcs/0016-watching-a-program.md) is accepted, whose `families` replace it, and the commands in `wisp_cli`.
 
 ## Unresolved questions
 

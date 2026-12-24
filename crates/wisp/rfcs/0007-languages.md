@@ -306,7 +306,7 @@ Until then, a language writes its own rule, once. English and German need one `i
 ## Plan
 
 1. **Limits and codes** in `wisp_input`, and `Problem` in `check`, `matching` and `Abort.field`. **S. Now.**
-2. **`req.url(for:with:)`.** **S. Now.** The starter then stops writing `/sightings` as text.
+2. **`req.url(for:with:)`.** **S. Now.** The starter then stops writing `/sightings` as text. *If [RFC 0013](0013-routes-and-links.md) is accepted, as recommended, this step is not built:* its `Path` makes the links, and the words of each language hold the paths.
 3. **`Languages`, `Routes.each`, `redirect`, `req.language`, `inEachLanguage`**, the checks, `html.alternate`, `lang` and `dir`, and names for the sign-in page. **M.** Lands alone and needs no translated texts.
 4. **`answer`, `Sentences` and the function for error pages.** **S.** With the first translated site.
 5. *Standard library:* plurals, then patterns for dates. When a site has a language whose rule nobody here can write.

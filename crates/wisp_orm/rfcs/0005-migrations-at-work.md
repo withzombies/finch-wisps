@@ -114,7 +114,7 @@ Index.on(_ columns: [String]) -> Index
 Index.unique(_ columns: [String]) -> Index
 index.descending(_ columns: [String]) -> Index
 Migrator.waitingForLocks(milliseconds: Int, tries: Int) -> Migrator      // 5_000 and 10 without this
-Migrator.waiting(_ db: DB) -> Result<[String], sql.SqlError>             // replaces text(dialect)
+Migrator.sqlOfWaiting(_ db: DB) -> Result<[String], sql.SqlError>        // replaces text(dialect)
 ```
 
 `Table` also takes an `Index`, for one with directions. The names of existing indexes do not change. One with directions is named by a hash of them, so it can stand beside the plain one. `migrate:undo` takes an online step back online. It is for your own machine and for the minutes after a release. Later, write a new migration that goes forward, since undoing one deletes what people entered meanwhile.
@@ -127,7 +127,7 @@ Migrator.waiting(_ db: DB) -> Result<[String], sql.SqlError>             // repl
 - After the last try, `run` answers with the error of the database and the number of tries.
 - **Building or dropping an index online has no limit.** While it waits, it holds up no reader and no writer. With a limit of 1 s, `CREATE INDEX CONCURRENTLY` failed behind an open transaction and left half an index. An online `.run` has the limit and the tries, because we do not know which locks it takes.
 
-In the prototype, with a limit of 1 s and a report of 4 s, single reads waited at most 1 s and the others 0.05 s, on both servers. The migration was made at the third try. Until [RFC 0004](0004-transactions-and-errors.md) gives `.tryAgain`, the code has to look for `55P03` and `1205` in the text of the error.
+In the prototype, with a limit of 1 s and a report of 4 s, single reads waited at most 1 s and the others 0.05 s, on both servers. The migration was made at the third try. Until [RFC 0004](0004-transactions-and-errors.md) gives `.lockTimeout`, the code has to look for `55P03` and `1205` in the text of the error. That RFC never repeats a lock timeout by itself, since a request would only wait longer. A migration is different: it gives way on purpose, so that others get on, and comes back.
 
 ### Online steps
 
@@ -179,7 +179,7 @@ The rebuild itself is seldom needed now. SQLite 3.53 [learned](https://www.sqlit
 | Checks, and constraints that are validated later | One line on each database |
 | `NOT NULL`, types and defaults of a column | MySQL wants the whole definition again. Laravel's `change()` therefore [drops every attribute that is not repeated](https://laravel.com/docs/migrations) |
 
-**For the standard library** there is nothing new. `sql` has `pinned`, and `.tryAgain` is in RFC 0004. When to repeat a migration, and what is dangerous, is a matter of taste.
+**For the standard library** there is nothing new. `sql` has `pinned`, and `.lockTimeout` is in RFC 0004. When to repeat a migration, and what is dangerous, is a matter of taste.
 
 ## Drawbacks
 
@@ -237,7 +237,7 @@ On all three databases:
 
 1. **Is the limit for locks on without being asked for?** Recommended: yes, 5 s and ten tries. 5 s is a judgement: longer than most requests, and shorter than people wait before they reload. strong_migrations recommends 10 s and 3 tries.
 2. **One step for each online migration?** Recommended: yes.
-3. **Remarks, and never a refusal?** Recommended: yes. A program that wants to refuse can look for `-- careful` in `waiting` in a test.
+3. **Remarks, and never a refusal?** Recommended: yes. A program that wants to refuse can look for `-- careful` in `sqlOfWaiting` in a test.
 4. **May other servers wait without an end for a running migration?** Recommended: yes. They cannot work without it, and the lock goes when its holder does.
 
 **Later perhaps:** a field with another name than its column, like Ecto's `source:`. Then most renames need no migration. It belongs to the models, or to Finch's `Encode`.

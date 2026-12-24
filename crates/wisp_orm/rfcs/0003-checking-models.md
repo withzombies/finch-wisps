@@ -13,7 +13,7 @@ func theModelsFitTheTables() {
 }
 ```
 
-Three small things go with it: a server that refuses to start while migrations wait, a command `migrate:check` for a deployment, and `meter.scans()`, which names the queries of a test that read a whole table. Nothing here writes or proposes a migration.
+Three small things go with it: a server that refuses to start while migrations wait, findings for the command `check` of a deployment, and `meter.scans()`, which names the queries of a test that read a whole table. Nothing here writes or proposes a migration.
 
 ## Motivation
 
@@ -90,7 +90,7 @@ The starter gets this line. The error names every migration that waits. One that
 
 ### In a deployment
 
-`.database(starter.migrator(), expecting: starter.tables()) { starter.open() }` adds the command `migrate:check`. It ends with status 1 if a migration waits or was changed after it was made, or if a model does not fit. Run it after `migrate`, before the new version gets visitors.
+`.database(starter.migrator(), expecting: starter.tables()) { starter.open() }` adds three findings to the command `check` of [RFC 0008](../../wisp/rfcs/0008-settings.md). It ends with status 1 if a migration waits or was changed after it was made, or if a model does not fit. Run it after `migrate`, before the new version gets visitors.
 
 ### A query that reads everything
 
@@ -136,11 +136,11 @@ The package can do this already, for all fields and not only enums. On a copy of
 - **Each migration is saved with a mark**, a SHA-256 of its steps. They are values, so comments and layout do not change it. `undo` is not part of it, because adding one later is fine. `status` then answers `.edited(run)`.
 - **The mark is made of a text written for this purpose**, neither of the SQL nor of the debug text. The SQL changes when this package improves, as it did when `references` began to make an index. Then every migration would look edited. The text has a version (`1:`), and a mark of another version is not compared.
 - An existing table of migrations gets the new column at the next `run`. What was made before has no mark, and is never called edited.
-- **`run` does not refuse because of an edit.** The change was made, the tables may be right, and a deployment that stops there helps nobody. Only `migrate:check` and `migrate:status` report it.
+- **`run` does not refuse because of an edit.** The change was made, the tables may be right, and a deployment that stops there helps nobody. Only `check` and `migrate:status` report it.
 
 ### Where each check runs
 
-| | Test | `migrate:check` | Start of a server |
+| | Test | `check` | Start of a server |
 | --- | --- | --- | --- |
 | `differences` | Yes | Yes, once no migration waits | **No** |
 | Waiting | No meaning | Yes | Yes, `ready` |
@@ -176,7 +176,7 @@ A server should refuse to start only for a reason without doubt. A migration tha
 
 ### What stays in the application
 
-Its list of tables, which it has to keep complete. Triggers, views and `CHECK` rules. Whether the program before this one still works on the new tables: for that, run its own `migrate:check` against them.
+Its list of tables, which it has to keep complete. Triggers, views and `CHECK` rules. Whether the program before this one still works on the new tables: for that, run its own `check` against them.
 
 ## Drawbacks
 
@@ -222,8 +222,8 @@ The compiler could help. A list of a struct's fields, with whether each is optio
 
 Each step can land alone.
 
-1. `Migrator.ready`, a `status` that does not write, `migrate:check` for waiting migrations, and the line in the starter.
-2. `Expected`, `differences` and `tables()` of the two packages, with a test in each. `migrate:check` compares too.
+1. `Migrator.ready`, a `status` that does not write, the finding for waiting migrations, and the line in the starter. If RFC 0008 is not accepted, or comes later, the command is called `migrate:check` and does only this.
+2. `Expected`, `differences` and `tables()` of the two packages, with a test in each. `check` compares too.
 3. Relations in the same list. `HasMany.check` and `ManyToMany.check` go.
 4. The mark, and `.edited`.
 5. `meter.scans()`.
