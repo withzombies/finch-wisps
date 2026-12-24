@@ -101,7 +101,7 @@ export const importingANewDocument = async (world) => {
     field.dispatchEvent(new Event("change", { bubbles: true }));
   }`);
   await until("the story", () => ada.run(`document.querySelectorAll(".text p").length === 5000 && document.querySelector(".text h1").textContent === "Old tale"`));
-  assert.equal(await ada.run(`document.querySelector("#title").value`), "My tale.v2");
+  await until("the title", () => ada.run(`document.querySelector("#title").value === "My tale.v2"`));
   await ada.press("Mod+Z");
   await until("one step to undo it", async () => (await ada.text()) === "");
   // The next new document does not get it again.
