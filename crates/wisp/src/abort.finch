@@ -209,7 +209,7 @@ pub func renderAbort(_ abort: Abort, requestId: String, asHtml: Bool, exposeFaul
         abort.reason
     }
     let response = if asHtml {
-        http.Response.bytes(abort.status, errorPage(abort.status, reason, requestId).utf8.toArray(), contentType: "text/html; charset=utf-8")
+        http.Response.bytes(abort.status, errorPage(abort.status, reason, if abort.isServerFault() { [] } else { abort.fields }, requestId).utf8.toArray(), contentType: "text/html; charset=utf-8")
     } else {
         let detail = ErrorDetail(status: abort.status, reason: reason, fields: abort.fields, requestId: requestId)
         let body = json.encode(ErrorBody(error: detail)).unwrapOr("{\"error\":{}}")
@@ -221,7 +221,12 @@ pub func renderAbort(_ abort: Abort, requestId: String, asHtml: Bool, exposeFaul
     return response.copy(headers: http.Headers(entries: headers.entries.appending(contentsOf: abort.headers)))
 }
 
-func errorPage(_ status: Int, _ reason: String, _ requestId: String) -> String {
+func errorPage(_ status: Int, _ reason: String, _ fields: [FieldError], _ requestId: String) -> String {
+    let list = if fields.isEmpty {
+        ""
+    } else {
+        "<ul>" + fields.map { field in "<li>" + escapeHtml(f"{field}".trimmed()) + "</li>" }.join("") + "</ul>"
+    }
     let safe = escapeHtml(reason)
     let reference = if requestId.isEmpty {
         ""
@@ -230,7 +235,7 @@ func errorPage(_ status: Int, _ reason: String, _ requestId: String) -> String {
     }
     return f"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{status}</title></head>" +
         "<body style=\"font-family:system-ui;margin:4rem auto;max-width:32rem\">" +
-        f"<main><h1>{status}</h1><p>{safe}</p>{reference}</main></body></html>"
+        f"<main><h1>{status}</h1><p>{safe}</p>{list}{reference}</main></body></html>"
 }
 
 /// Escape text for an HTML body or a double-quoted attribute.

@@ -24,21 +24,34 @@ func jsonAnswersWithEveryProblem() {
 
 @Test
 func aFormIsReadOrComesBack() {
-    #expect(posted("bird=Wren&count=2&_method=put").readForm(bird).map { read in read.map { found in found.0 == "Wren" && found.1 == 2 } } == .ok(.ok(true)))
-    let refused = posted("bird=Bl%C3%A4ss%20gull&count=2")
-        .readForm(bird)
-        .ok()
-        ?.err()
-    #expect(refused?.values == .some(["bird": "Bläss gull", "count": "2"]) && refused?.errors()?.keys() == .some(["bird"]))
-    #expect(posted("").readForm(bird).ok()?.err()?.fields?.count == .some(2))
+    let sent = posted("bird=Wren&count=2&_method=put").sentForm().ok()!
+    #expect(sent.read(bird).map { found in found.0 == "Wren" && found.1 == 2 } == .ok(true))
+    // Also after it was read.
+    let taken = sent.refused("bird", "is taken", code: "taken")
+    #expect(taken.values == ["bird": ["Wren"], "count": ["2"]] && taken.fields == [FieldError(field: "bird", code: "taken", message: "is taken")])
+    let refused = posted("bird=Bl%C3%A4ss%20gull&count=2&sneaky=1")
+        .sentForm()
+        .ok()!
+        .read(bird)
+        .err()!
+    #expect(refused.values["bird"] == .some(["Bläss gull"]) && refused.errors().map { each in each.0 } == ["bird", "sneaky"])
+    #expect(posted("").sentForm().ok()!.read(bird).err()!.fields.count == 2)
 }
 
 @Test
 func whatIsNoFormIsAnError() {
-    let status = { (req: Request) in req.readForm(bird).err().map { abort in abort.status } }
+    let status = { (req: Request) in req.sentForm().err().map { abort in abort.status } }
     #expect(status(posted("--X", type: "multipart/form-data; boundary=X")) == .some(415) && status(posted("bird=%zz")) == .some(400))
-    #expect(status(posted("bird=&count=1&sneaky=1")) == .some(422))
     #expect(status(posted("bird=a&count=1", type: "application/x-www-form-urlencoded; charset=UTF-8")) == nil)
+}
+
+@Test
+func theErrorPageNamesTheFields() {
+    let abort = Abort.status(422, "validation failed")
+        .copy(fields: [FieldError(field: "na<me", code: "taken", message: "is taken"), FieldError(field: "", code: "no", message: "Not now")])
+    let page = { (abort: Abort) in renderAbort(abort, requestId: "", asHtml: true, exposeFaults: false).text().unwrapOr("") }
+    #expect(page(abort).contains("<ul><li>na&lt;me is taken</li><li>Not now</li></ul>"))
+    #expect(!page(abort.copy(status: 500)).contains("taken"))
 }
 
 @Test

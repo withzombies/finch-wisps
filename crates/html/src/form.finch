@@ -1,83 +1,258 @@
-// Forms that come back filled in, with what was wrong next to each field.
+// Forms that come back as they were sent, with everything that was wrong.
 //
 // ```finch,ignore
-// let form = html.Form.new(values: refused.values, errors: refused.errors())     // of `req.readForm`
-// form.post("/people", [
-//     form.field("email", label: "Email", kind: "email"),
-//     html.button("Save")
+// let form = html.Form.new("sign-up").filling("news", true)
+//
+// form.post("/accounts", [
+//     form.field("email", label: "Email", as: html.input().kind("email"), hint: "We send a letter there."),
+//     form.field("news", label: "Send me news", as: html.input().kind("checkbox")),
+//     html.button("Sign up")
 // ])
 // ```
 
-/// What a person entered last time, and what was wrong with it, by field name.
-pub struct Form: Equatable, Debug {
-    pub let values: [String: String]
-    pub let errors: [String: String]
+/// One form of a page: its name, what is in it and what was wrong with it.
+pub struct Form: Equatable {
+    let name: String
+    let values: [String: [String]] = [:]
+    let mistakes: [Mistake] = []
+}
+
+// Without what was typed, which may be a password.
+impl Debug for Form {
+    func debugDescription() -> String { f"Form({self.name}, values of {self.values.keys().sorted()!r}, mistakes: {self.mistakes!r})" }
+}
+
+// `field` is empty if it is about the whole form.
+struct Mistake: Equatable, Debug {
+    let field: String
+    let message: String
+}
+
+/// What a form can be filled with.
+pub trait Entry {
+    func entered() -> [String]
+}
+
+impl Entry for String {
+    func entered() -> [String] { [self] }
+}
+
+impl Entry for Int {
+    func entered() -> [String] { [f"{self}"] }
+}
+
+impl Entry for Bool {
+    func entered() -> [String] { [if self { "true" } else { "false" }] }
+}
+
+impl Entry for [String] {
+    func entered() -> [String] { self }
+}
+
+impl<T: Entry> Entry for T? {
+    func entered() -> [String] { self.map { value in value.entered() } ?? [] }
+}
+
+impl Html {
+    // What stands in an element.
+    func inner() -> Html {
+        guard case let .element(_, _, children) = self else { return self }
+        return .group(children)
+    }
 }
 
 impl Form {
-    pub static func new(values: [String: String], errors: [String: String]) -> Form { Form(values: values, errors: errors) }
+    /// `name` begins every id, so two forms of a page need two names.
+    pub static func new(_ name: String) -> Form { Form(name: name) }
 
-    /// Nothing entered yet.
-    pub static func blank() -> Form { Form(values: [:], errors: [:]) }
+    /// What a field shows before anybody typed, such as the value of a saved row.
+    pub func filling<V: Entry>(_ field: String, _ value: V) -> Form {
+        var values = self.values
+        values[field] = value.entered()
+        return self.copy(values: values)
+    }
 
-    pub func post<C: Content>(_ action: String, _ content: C) -> Html {
-        element("form", content)
+    /// What was sent, and what was wrong with it: pairs of a field and a message. The field
+    /// is "" for the whole form. This replaces everything that the form was filled with. A
+    /// box that was cleared is not sent, and must not be ticked again from the saved row.
+    ///
+    /// `form.refused(values: refused.values, errors: refused.errors())` takes what
+    /// `wisp_input.SentForm` answers with.
+    pub func refused(values: [String: [String]], errors: [(String, String)]) -> Form {
+        self.copy(values: values, mistakes: errors.map { each in Mistake(field: each.0, message: each.1) })
+    }
+
+    /// Whether anything was wrong. Such a page has the status 422.
+    pub func isRefused() -> Bool { !self.mistakes.isEmpty }
+
+    /// The form itself, which begins with a list of all that was wrong, if anything was. An
+    /// error of a field that `content` does not draw stands there as well.
+    pub func post<C: Content>(_ action: String, _ content: C, problems title: String = "There is a problem") -> Html {
+        let inside = content.html()
+        return element("form", [self.summary(title, inside), inside])
             .attr("method", "post")
             .attr("action", action)
     }
 
     /// Browsers send only GET and POST. This puts the method into a field that
     /// `wisp.MethodOverride` reads.
-    pub func send<C: Content>(_ method: String, _ action: String, _ content: C) -> Html {
-        self.post(action, [hidden("_method", method), content.html()])
+    pub func send<C: Content>(_ method: String, _ action: String, _ content: C, problems title: String = "There is a problem") -> Html {
+        self.post(action, [hidden("_method", method), content.html()], problems: title)
     }
 
-    /// A label, an input and what was wrong. A password is never filled in again.
-    pub func field(_ name: String, label words: String, kind: String = "text") -> Html {
-        let known: String? = if kind == "password" { nil } else { self.values[name] }
-        let box = input().kind(kind).name(name)
-        return self.wrapped(name, words, if let known { box.value(known) } else { box })
+    /// A label, a text field, a hint and what was wrong.
+    pub func field(_ name: String, label words: String, hint: String = "") -> Html { self.field(name, label: words, as: input().kind("text"), hint: hint) }
+
+    /// The same with an `input`, `select` or `textarea` of your own. The form sets its id,
+    /// name and value, or what is ticked or selected, and leaves the rest alone. What was
+    /// typed as a password is never filled in again.
+    pub func field(_ name: String, label words: String, as control: Html, hint: String = "") -> Html {
+        let id = self.id(name)
+        let box = self.described(name, hint, self.filled(name, control).id(id).name(name))
+        let title = label(words).attr("for", id)
+        let isBox = kindOf(control) == "checkbox"
+        return div([if isBox { group([box, title]) } else { group([title, box]) }, self.below(name, words, hint)]).classes("field")
     }
 
-    pub func area(_ name: String, label words: String) -> Html { self.wrapped(name, words, textarea(self.values[name] ?? "").name(name)) }
+    /// One of several. Nothing is chosen unless the form was filled.
+    pub func radios(_ name: String, label words: String, _ options: [(String, String)], hint: String = "") -> Html {
+        self.described(name, hint, self.several("radio", name, words, options, hint).role("radiogroup"))
+    }
 
-    /// `options` are pairs of a value and the words for it.
-    pub func choice(_ name: String, label words: String, _ options: [(String, String)]) -> Html {
-        let chosen = self.values[name]
-        return self.wrapped(name, words, select(options.map { each in
-            option(each.1)
+    /// Any number of several. All are sent under one name, for `Fields.list`.
+    pub func boxes(_ name: String, label words: String, _ options: [(String, String)], hint: String = "") -> Html {
+        let all = self.several("checkbox", name, words, options, hint)
+        let ids = self.descriptions(name, hint)
+        return if ids.isEmpty { all } else { all.aria("describedby", ids) }
+    }
+
+    func several(_ kind: String, _ name: String, _ words: String, _ options: [(String, String)], _ hint: String) -> Html {
+        let chosen = self.values[name] ?? []
+        let isWrong = kind == "checkbox" && !self.wrong(name).isEmpty
+        let parts = options.enumerated().map { entry in
+            let (index, each) = entry
+            // The list of problems leads to the first one.
+            let id = if index == 0 { self.id(name) } else { self.id(name) + f"-{index}" }
+            let box = input()
+                .kind(kind)
+                .name(name)
                 .value(each.0)
-                .flag("selected", chosen == .some(each.0))
-        }).name(name))
+                .id(id)
+                .flag("checked", chosen.contains(each.0))
+            return div([if isWrong { box.aria("invalid", "true") } else { box }, label(each.1).attr("for", id)])
+        }
+        return fieldset([legend(words), group(parts), self.below(name, words, hint)]).classes("field")
     }
 
-    /// Sends "on" when it is ticked and nothing otherwise.
-    pub func tick(_ name: String, label words: String) -> Html {
-        let box = input()
-            .kind("checkbox")
-            .name(name)
-            .id(fieldId(name))
-            .flag("checked", self.values[name].isSome)
-        return div([label([self.described(name, box), text(" " + words)]), self.problem(name)]).classes("field")
+    func id(_ field: String) -> String { self.name + "-" + field }
+
+    func wrong(_ field: String) -> [String] { self.mistakes.filter { each in each.field == field || listOf(each.field) == field }.map { each in each.message } }
+
+    func filled(_ name: String, _ control: Html) -> Html {
+        guard case let .element(kind, attributes, children) = control else { return control }
+        let entered = self.values[name] ?? []
+        let bare = Html.element(kind, attributes.filter { each in each.name != "value" && each.name != "checked" }, children)
+        match (kind, kindOf(control)) {
+            // Browsers ignore a value for a file.
+            case ("input", "password") | ("input", "file") => { return bare }
+            case ("input", "checkbox") => { return bare.flag("checked", ["on", "true", "1"].contains(entered.last ?? "")) }
+            case ("select", _) => { return bare.containing(choosing(group(children), entered)) }
+            case ("textarea", _) => { return bare.containing(entered.last ?? "") }
+            case _ => { return if let last = entered.last { bare.value(last) } else { bare } }
+        }
     }
 
-    func wrapped(_ name: String, _ words: String, _ box: Html) -> Html {
-        div([label(words).attr("for", fieldId(name)), self.described(name, box.id(fieldId(name))), self.problem(name)]).classes("field")
+    func descriptions(_ name: String, _ hint: String) -> String {
+        let hints: [String] = if hint.isEmpty { [] } else { [self.id(name) + "-hint"] }
+        let errors: [String] = if self.wrong(name).isEmpty {
+            []
+        } else {
+            [self.id(name) + "-error"]
+        }
+        return hints.appending(contentsOf: errors).join(" ")
     }
 
-    // Ties the message to the field, so a screen reader reads both.
-    func described(_ name: String, _ box: Html) -> Html {
-        if self.errors[name].isNone { return box }
-        return box.aria("invalid", "true").aria("describedby", fieldId(name) + "-error")
+    // Ties the hint and the message to the field, so a screen reader reads all.
+    func described(_ name: String, _ hint: String, _ box: Html) -> Html {
+        let own = box.attribute("aria-describedby") ?? ""
+        let ids = [own, self.descriptions(name, hint)].filter { each in !each.isEmpty }.join(" ")
+        let told = if ids.isEmpty { box } else { box.aria("describedby", ids) }
+        return if self.wrong(name).isEmpty { told } else { told.aria("invalid", "true") }
     }
 
-    func problem(_ name: String) -> Html {
-        guard let error = self.errors[name] else { return nothing() }
-        return p(error).id(fieldId(name) + "-error").classes("error")
+    func below(_ name: String, _ words: String, _ hint: String) -> Html {
+        let messages = self.wrong(name)
+        let id = self.id(name)
+        return group([
+            when(!hint.isEmpty) { p(hint).id(id + "-hint").classes("hint") },
+            when(!messages.isEmpty) { p(messages.map { each in words + " " + each }.join(". ")).id(id + "-error").classes("error") }
+        ])
+    }
+
+    // Everything that was wrong. Whatever is not drawn in `inside` stands here all
+    // the same, only without a link.
+    func summary(_ title: String, _ inside: Html) -> Html {
+        if self.mistakes.isEmpty { return nothing() }
+        var lines: [Html] = []
+        for mistake in self.mistakes {
+            let line = self.line(mistake, inside)
+            if !lines.contains(line) { lines = lines.appending(line) }
+        }
+        return div([strong(title).id(self.id("problems")), ul(lines)])
+            .classes("problems")
+            .role("alert")
+            .aria("labelledby", self.id("problems"))
+            .attr("tabindex", "-1")
+            .flag("autofocus")
+    }
+
+    func line(_ mistake: Mistake, _ inside: Html) -> Html {
+        if mistake.field.isEmpty { return li(mistake.message) }
+        for field in [mistake.field, listOf(mistake.field)] {
+            // The same words as beside the field.
+            if let message = found(self.id(field) + "-error", inside) { return li(a(message.inner()).href("#" + self.id(field))) }
+        }
+        return li(mistake.field + " " + mistake.message)
     }
 }
 
-func fieldId(_ name: String) -> String { "field-" + name }
+/// What a `select` offers: pairs of a value and the words for it. `prompt` stands
+/// first and sends nothing, since a browser would otherwise choose the first one
+/// without a word.
+pub func options(_ choices: [(String, String)], prompt: String) -> Html {
+    group([option(prompt).value("")].appending(contentsOf: choices.map { each in option(each.1).value(each.0) }))
+}
+
+func kindOf(_ control: Html) -> String { (control.attribute("type") ?? "").lowercased() }
+
+// An entry of a list, `tags.0`, belongs to the field `tags`.
+func listOf(_ field: String) -> String {
+    let parts = field.split(separator: ".")
+    guard let last = parts.last, parts.count > 1, last.utf8.toArray()
+        .allSatisfy({ byte in byte >= 48 && byte <= 57 }) else { return field }
+    return parts.slice(0..<(parts.count - 1)).join(".")
+}
+
+// The element with this id.
+func found(_ id: String, _ node: Html) -> Html? {
+    match node {
+        case let .group(parts) => { return parts.compactMap { part in found(id, part) }.first }
+        case let .element(_, _, children) => {
+            if node.attribute("id") == .some(id) { return .some(node) }
+            return found(id, .group(children))
+        }
+        case _ => { return nil }
+    }
+}
+
+func choosing(_ node: Html, _ chosen: [String]) -> Html {
+    match node {
+        case let .group(parts) => .group(parts.map { part in choosing(part, chosen) })
+        case let .element("option", _, _) => node.flag("selected", chosen.contains(node.attribute("value") ?? ""))
+        case let .element(name, attributes, parts) => .element(name, attributes, parts.map { part in choosing(part, chosen) })
+        case _ => node
+    }
+}
 
 /// A field that nobody sees.
 pub func hidden(_ name: String, _ value: String) -> Html { input().kind("hidden").name(name).value(value) }

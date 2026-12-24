@@ -33,7 +33,8 @@ func sent(_ query: String) -> [(String, String)] {
 }
 
 func form<T>(_ query: String, _ build: (Fields) -> T) -> Result<T, Refused> {
-    readForm(sent(query), ignoring: ["_method"], build).mapError { refused in Refused.fields(refused.fields) }
+    SentForm.new(sent(query), ignoring: ["_method"])
+        .read(build).mapError { refused in Refused.fields(refused.fields) }
 }
 
 @Test
@@ -68,9 +69,11 @@ func everyProblemInAFormIsReported(_ query: String, _ expected: String) {
 
 @Test
 func aFormComesBackWithWhatWasEntered() {
-    let refused = readForm(sent("_method=t&bird=Wrens!&count=0"), ignoring: ["_method"], entry).err()
-    #expect(refused?.values == .some(["bird": "Wrens!", "count": "0"]))
-    #expect(refused?.errors() == .some(["bird": "must have at most 5 characters", "count": "must be from 1 to 10"]))
+    let refused = SentForm.new(sent("_method=t&bird=Wrens!&count=0"), ignoring: ["_method"])
+        .read(entry)
+        .err()
+    #expect(refused?.values == .some(["bird": ["Wrens!"], "count": ["0"]]))
+    #expect((refused?.errors() ?? []).map { each in each.0 + " " + each.1 } == ["bird must have at most 5 characters", "count must be from 1 to 10"])
 }
 
 @Test
@@ -132,7 +135,7 @@ func aCheckSaysNothingAboutStandIns(_ query: String, _ expected: String) {
     #expect(said(form(query, stay)) == expected)
 }
 
-func one(_ text: String, _ rule: Rule<String>) -> Bool { readForm([("a", text)]) { f in f.text("a", rule) }.isOk }
+func one(_ text: String, _ rule: Rule<String>) -> Bool { SentForm.new([("a", text)]).read { f in f.text("a", rule) }.isOk }
 
 @Test
 func rulesTakeWhatTheyShould() {

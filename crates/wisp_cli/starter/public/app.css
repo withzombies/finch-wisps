@@ -5,4 +5,7 @@ main { max-width: 34rem; margin: 3rem auto; padding: 0 1rem; }
 .field label { display: block; }
 input { font: inherit; width: 100%; box-sizing: border-box; padding: 0.4rem; }
 button { font: inherit; padding: 0.4rem 1.2rem; }
+.hint { opacity: 0.75; margin: 0.2rem 0 0; }
+.problems { border: 2px solid light-dark(#b3261e, #ffb4ab); border-radius: 0.4rem; padding: 0.6rem 1rem; }
+.problems ul { margin: 0.3rem 0 0; padding-left: 1.2rem; }
 .error { color: light-dark(#b3261e, #ffb4ab); margin: 0.2rem 0 0; }

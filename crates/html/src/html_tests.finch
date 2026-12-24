@@ -40,7 +40,7 @@ func addressesThatRunScriptsAreReplaced(_ address: String) {
     #expect(form(address).render().contains("action=\"about:invalid\""))
 }
 
-func form(_ action: String) -> Html { Form.blank().post(action, "") }
+func form(_ action: String) -> Html { Form.new("f").post(action, "") }
 
 @Test(arguments: ["/a:b", "a?b=c:d", "#a:b", "https://x.example/", "HTTP://x", "mailto:a@b", "tel:+1", "", "../x", "//cdn.example/x"])
 func otherAddressesStay(_ address: String) {
@@ -72,16 +72,29 @@ func codeIsNeverMadeOfText() {
 
 @Test
 func aFormComesBackAsItWas() {
-    let form = Form.new(values: ["email": "a\"b", "password": "secret", "note": "\nx", "size": "m", "news": "on"], errors: ["email": "is <no> address"])
-    let email = form.field("email", label: "Email", kind: "email").render()
-    #expect(email == "<div class=\"field\"><label for=\"field-email\">Email</label><input type=\"email\" name=\"email\" value=\"a&quot;b\" id=\"field-email\" aria-invalid=\"true\" aria-describedby=\"field-email-error\"><p id=\"field-email-error\" class=\"error\">is &lt;no&gt; address</p></div>")
-    #expect(!form.field("password", label: "Password", kind: "password").render().contains("secret"))
-    // One line break for the browser to drop, and the one that was typed.
-    #expect(form.area("note", label: "Note").render().contains(">\n\nx</textarea>"))
-    let sizes = form.choice("size", label: "Size", [("s", "Small"), ("m", "Medium")]).render()
-    #expect(sizes.contains("<option value=\"s\">Small</option><option value=\"m\" selected>Medium</option>"))
-    #expect(form.tick("news", label: "News").render().contains(" checked>") && !Form.blank().tick("news", label: "News").render().contains("checked"))
+    let form = Form.new("a")
+        .refused(values: ["email": ["a\"b"], "password": ["secret"], "note": ["\nx"], "size": ["m"], "news": ["on"]], errors: [("email", "is <no> address")])
+    let email = form.field("email", label: "Email", as: input().kind("email")).render()
+    #expect(email.contains("value=\"a&quot;b\"") && email.contains("<p id=\"a-email-error\" class=\"error\">Email is &lt;no&gt; address</p>"))
+    for kind in ["password", "PassWord", "file"] { #expect(!form.field("password", label: "P", as: input().kind(kind).value("secret")).render().contains("secret")) }
+    #expect(form.field("note", label: "Note", as: textarea("")).render().contains(">\n\nx</textarea>"))
+    let sizes = form.field("size", label: "Size", as: select(options([("s", "Small"), ("m", "Medium")], prompt: "Choose")))
+        .render()
+    #expect(sizes.contains("<option value=\"\">Choose</option><option value=\"s\">Small</option><option value=\"m\" selected>Medium</option>"))
+    let news = { (form: Form) in form.field("news", label: "News", as: input().kind("checkbox")).render().contains(" checked") }
+    #expect(news(form) && news(Form.new("b").filling("news", true)) && !news(Form.new("b").filling("news", false)) && !news(Form.new("b")))
     #expect(form.send("DELETE", "/a", "").render().contains("<input type=\"hidden\" name=\"_method\" value=\"DELETE\">"))
+}
+
+@Test
+func nothingWrongIsLost() {
+    let errors = [("", "Not now"), ("tags.0", "is too long"), ("secret.x", "is <b>"), ("size", "is required")]
+    let form = Form.new("a").refused(values: [:], errors: errors)
+    let page = form.post("/", [form.radios("size", label: "Size", [("s", "S")]), form.boxes("tags", label: "Tags", [("x", "X")])])
+        .render()
+    let list = "<ul><li>Not now</li><li><a href=\"#a-tags\">Tags is too long</a></li><li>secret.x is &lt;b&gt;</li><li><a href=\"#a-size\">Size is required</a></li></ul>"
+    #expect(page.contains(list))
+    #expect(form.post("/", "").render().contains("<li>size is required</li>"))
 }
 
 @Test
@@ -90,4 +103,67 @@ func aLongPageIsQuick() {
     var all: [Html] = []
     for _ in 0..<20000 { all = all.appending(tr([rows, rows, rows])) }
     #expect(table(all).render().utf8.count == 15 + 20000 * 39)
+}
+
+@Test
+func typedTextIsInNoDebugAndTwoFormsShareNoId() {
+    let form = Form.new("a")
+        .refused(values: ["password": ["secret"]], errors: [("password", "is short")])
+    #expect(!f"{form!r}".contains("secret") && f"{form!r}".contains("password"))
+    let ids = { (form: Form) in form.post("/", [form.field("password", label: "P", hint: "h"), form.boxes("x", label: "X", [("1", "1"), ("2", "2")])]).render()
+            .split(separator: " id=\"").dropFirst().map { part in part.split(separator: "\"")[0] } }
+    let other = ids(Form.new("b").refused(values: [:], errors: [("password", "is short")]))
+    #expect(other.count == 6 && ids(form).allSatisfy { id in !other.contains(id) })
+}
+
+@Test
+func aRefusedFormShowsOnlyWhatWasSent() {
+    let saved = Form.new("bird")
+        .filling("name", "Wren")
+        .filling("rare", true)
+        .filling("seasons", ["spring"])
+        .filling("count", 3)
+    let draw = { (form: Form) in
+        [
+            form.field("name", label: "Name"), form.field("count", label: "Count"),
+            form.field("rare", label: "Rare", as: input().kind("CheckBox")),
+            form.boxes("seasons", label: "Seasons", [("spring", "Spring"), ("autumn", "Autumn")])
+        ].map { each in each.render() }.join("")
+    }
+    let before = draw(saved)
+    #expect(before.contains("value=\"Wren\"") && before.contains("value=\"3\"") && before.split(separator: " checked").count == 3)
+    // The box for rare was cleared, so it is not sent. It is not ticked again.
+    let after = draw(saved.refused(values: ["name": ["Owl"], "seasons": ["autumn"]], errors: [("name", "is taken")]))
+    #expect(!after.contains("Wren") && !after.contains("value=\"3\"") && after.split(separator: " checked").count == 2)
+    #expect(after.contains("value=\"autumn\" id=\"bird-seasons-1\" checked"))
+}
+
+// Whatever is wrong and whatever the page draws, each message is on it.
+@Test
+func noErrorIsEverHidden() {
+    let names = ["", "a", "b", "a.0", "b.12", "a.b", "a.b.3", "note", "q\"<"]
+    var seed = 7
+    for _ in 0..<400 {
+        var form = Form.new("f")
+        var errors: [(String, String)] = []
+        var drawn: [Html] = []
+        for n in 0..<6 {
+            seed = (seed * 1103 + 12345) % 65_536
+            let name = names[seed % names.count]
+            errors = errors.appending((name, f"is wrong{n}."))
+            let other = names[(seed / 16) % names.count]
+            if other.isEmpty { continue }
+            drawn = drawn.appending(match seed % 4 {
+                case 0 => form.boxes(other, label: "L", [("1", "One")])
+                case 1 => form.field(other, label: "L", as: textarea(""))
+                case _ => form.field(other, label: "L")
+            })
+        }
+        form = form.refused(values: [:], errors: errors)
+        // Drawn before and after it was refused, and not at all.
+        for page in [form.post("/", drawn).render(), form.post("/", [form.field("a", label: "A"), form.radios("b", label: "B", [("1", "One")])]).render(), form.post("/", "").render()] {
+            let list = page.split(separator: "</ul>")[0]
+            #expect(errors.allSatisfy { each in list.contains(each.1) })
+        }
+    }
 }

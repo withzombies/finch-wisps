@@ -35,14 +35,32 @@ It does not check CSS in a `style` attribute.
 
 ## Forms
 
-`html.Form` remembers what someone entered and what was wrong with it. Each field gets a label, and an error is tied to its field for screen readers. A password is never filled in again.
+`html.Form` has a name, what is in its fields, and what was wrong. A refused form comes back with everything that was typed.
 
 ```finch,ignore
-let form = html.Form.new(values: entered, errors: ["email": "is not an address"])
-form.post("/people", [
-    form.field("email", label: "Email", kind: "email"),
-    html.button("Save")
-])
+func signUpForm() -> html.Form { html.Form.new("sign-up").filling("news", true) }
+
+func signUpPage(_ form: html.Form) -> html.Html {
+    form.post("/accounts", [
+        form.field("name", label: "Name", as: html.input().attr("autocomplete", "username"), hint: "You sign in with this."),
+        form.field("password", label: "Password", as: html.input().kind("password").attr("autocomplete", "new-password")),
+        form.field("place", label: "Place", as: html.select(html.options([("bath", "Bath"), ("york", "York")], prompt: "Choose a place"))),
+        form.boxes("seasons", label: "Seasons", [("spring", "Spring"), ("autumn", "Autumn")]),
+        form.field("news", label: "Send me news", as: html.input().kind("checkbox")),
+        html.button("Sign up")
+    ])
+}
+
+// After a mistake, with the status 422:
+signUpPage(signUpForm().refused(values: refused.values, errors: refused.errors()))
 ```
+
+- **`post` begins with a list of everything that was wrong**, with links to the fields. An error of a field that the page does not draw stands there too, so none can stay hidden. An error of the field `""` is about the whole form.
+- **A refused form shows only what was sent**, never what it was filled with. A box that was cleared stays clear.
+- **What was typed as a password is never filled in again**, and what was typed is in no `Debug` text.
+- `as:` takes any `input`, `select` or `textarea`, with every attribute you like. The form sets the id, the name and the value.
+- Two forms on a page need two names, since every id begins with it.
+- A message stands after its label, "Name is taken". So a label should be a name and not a question.
+- For the look there are the classes `field`, `hint`, `error` and `problems`.
 
 `form.send("DELETE", ...)` adds the `_method` field that `wisp.MethodOverride` reads.

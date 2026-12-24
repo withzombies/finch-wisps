@@ -1,6 +1,6 @@
 # RFC 0006: Forms that lose nothing
 
-**Status:** Accepted on 24 December 2026, not implemented. *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. It was compiled and run against changed copies of the packages, see [What was checked](#what-was-checked).
+**Status:** Accepted on 24 December 2026 and **implemented**, see [What was built](#what-was-built). *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. It was compiled and run against changed copies of the packages, see [What was checked](#what-was-checked).
 
 ## Summary
 
@@ -252,3 +252,7 @@ Repeated groups such as `people.0.name`, and `form.get` for a search, when a pro
 - **Run in Chrome 159, headless:** the page above. The focus is on the list, its link leads into the field, and the field's description is "You sign in with this. Name is taken".
 - **Not tried:** other browsers and real screen readers. Whether one reads the list twice, for `role="alert"` and for the focus, is open. `carrying` was not run against the real `Csrf` with an address of another site, only its output was looked at.
 - **Read:** the linked pages, through summaries. The thread on Rails only as a search result. The row on widget-tweaks was taken from the comparison.
+
+## What was built
+
+Everything above without `carrying`, since `Csrf` went away with RFC 0015. A test draws 400 random forms with random errors and finds each message in the list. The page of the starter was refused by its running server and looked at in Chrome, Firefox and WebKit, all without a window: the focus is on the list, its link leads into the field, and the field is named as invalid. Still not tried with a real screen reader.

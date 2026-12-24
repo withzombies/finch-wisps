@@ -134,20 +134,22 @@ impl Request {
         return wisp_input.readJson(text, ignoringUnknownKeys: ignoringUnknownKeys, build).orAbort()
     }
 
-    /// The same for the form of a page. There are two results in one another: the
-    /// outer one fails if the body is no form, or has a field that the closure does not
-    /// read. The inner one has what the page
-    /// needs to show the form again.
+    /// The form of a page, as it was sent. An error if the body is no form.
     ///
     /// ```finch,ignore
-    /// match req.readForm(newSighting)? {
-    ///     case let .ok(sighting) => { … }
-    ///     case let .err(refused) => { … html.Form.new(values: refused.values, errors: refused.errors()) … }
+    /// let sent = req.sentForm()?
+    /// let new = match sent.read(newAccount) {
+    ///     case let .ok(new) => new
+    ///     case let .err(refused) => { return signUpPage(refused) }
+    /// }
+    /// if !new.insertUnlessTaken(db, conflict: Account.byName()).orAbort()? {
+    ///     return signUpPage(sent.refused("name", "is taken", code: "taken"))
     /// }
     /// ```
     ///
-    /// The field `_method` is passed over.
-    pub func readForm<T>(ignoringUnknownKeys: Bool = false, _ build: (wisp_input.Fields) -> T) -> Result<Result<T, wisp_input.RefusedForm>, Abort> {
+    /// The page draws it again with `form.refused(values: refused.values, errors:
+    /// refused.errors())` of `html.Form`. The field `_method` is passed over.
+    pub func sentForm() -> Result<wisp_input.SentForm, Abort> {
         let type = (self.header("Content-Type") ?? "").lowercased()
         if !type.isEmpty && !type.hasPrefix("application/x-www-form-urlencoded") {
             return .err(Abort.status(415, "expected a form of the type application/x-www-form-urlencoded"))
@@ -159,12 +161,7 @@ impl Request {
         } else {
             encoding.decodeFormQuery(text).mapError { _ in Abort.badRequest("request body is not a valid form") }?
         }
-        let read = wisp_input.readForm(pairs, ignoring: ["_method"], ignoringUnknownKeys: ignoringUnknownKeys, build)
-        // The page has no place to show this, and the visitor did nothing wrong.
-        if let refused = read.err(), let unknown = refused.fields.first(where: { error in error.code == "unknown" }) {
-            return .err(refused.abort().copy(reason: f"this form sends a field that nobody reads: {unknown.field}"))
-        }
-        return .ok(read)
+        return .ok(wisp_input.SentForm.new(pairs, ignoring: ["_method"]))
     }
 
     /// Decode an `application/x-www-form-urlencoded` body.

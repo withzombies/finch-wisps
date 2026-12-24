@@ -14,7 +14,7 @@ The following were written on 24 December 2026, after [the comparison with seven
 | RFC | In one sentence |
 | --- | --- |
 | [0005 Testing](0005-testing.md) | A browser as a value, which keeps cookies and fills in forms. A crate `wisp_testing` |
-| [0006 Forms](0006-forms.md) | A refused form comes back with everything that was typed, and all mistakes on top |
+| [0006 Forms](0006-forms.md) | A refused form comes back with everything that was typed, and all mistakes on top. **Done** |
 | [0007 Languages](0007-languages.md) | Routes for each language, and texts that do not compile if one is missing |
 | [0008 Settings](0008-settings.md) | File, variables and options become one struct, with every mistake at once, and `check` before a release |
 | [0009 Signing in](0009-signing-in.md) | Strangers cannot lock anybody out, and a new password ends every session. **Done** |

@@ -22,7 +22,7 @@ pub struct FieldError: Encode, Decode, Equatable, Debug {
 }
 
 impl Display for FieldError {
-    func description() -> String { self.field + " " + self.message }
+    func description() -> String { if self.field.isEmpty { self.message } else { self.field + " " + self.message } }
 }
 
 /// Takes a value and answers with the one to use, or with what is wrong. What it

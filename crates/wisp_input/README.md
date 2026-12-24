@@ -46,12 +46,18 @@ It always runs to its end. If a field is wrong or was not sent, that is noted, a
 }
 
 .post("/sightings") { req in
-    match req.readForm(sighting)? {
-        case let .ok(found) => { … }
-        case let .err(refused) => page(html.Form.new(values: refused.values, errors: refused.errors()), status: 422)
+    let sent = req.sentForm()?
+    let found = match sent.read(sighting) {
+        case let .ok(found) => found
+        case let .err(refused) => { return again(refused) }
     }
+    // What only the program can find out sends the form back as well, with all that was typed.
+    if !found.insertUnlessTaken(db, conflict: Sighting.byRing()).orAbort()? { return again(sent.refused("ring", "is taken", code: "taken")) }
+    return wisp.redirect(to: "/sightings")
 }
 ```
+
+`again` draws the page with `form.refused(values: refused.values, errors: refused.errors())` of `html.Form` and the status 422. `sent.refused("This name and password do not belong together")` is about the whole form.
 
 A client gets a code for programs and a message for people. Neither repeats what was sent:
 
@@ -77,7 +83,7 @@ Use `req.json<T>()` where programs send each other whole structs. It stops at th
 | `object(name) { a in … }` | Fields inside a field. Problems are named `address.city` |
 | `check(name, isRight, message, with:)` | Nothing. It is a rule about several fields |
 
-- A field that was sent and not read is a problem, so a misspelt name is noticed. `ignoringUnknownKeys: true` passes over those. `req.readForm` ends the request with a 422 for one, since the page has no place to show it.
+- A field that was sent and not read is a problem, so a misspelt name is noticed. `ignoringUnknownKeys: true` passes over those.
 - **In a form everything is text.** `int` reads `"12"` there, while in JSON the text `"12"` is no number. A box that is not ticked is not sent, so `flag` takes that for no. A list is one name sent several times. A field of an object is called `address.city`.
 - `check` needs `with:` for every other field that it looks at: `f.check("to", to > from, "must be after the first day", with: ["from"])`. If one of them is wrong already, it says nothing. Without `with:`, a stand-in could be compared and the wrong field blamed.
 
