@@ -22,7 +22,7 @@ The following were written on 24 December 2026, after [the comparison with seven
 | [0011 Answers in pieces](0011-answers-in-pieces.md) | Large files and events without holding them in memory, and refusals before the body is read. **Done, except `StaticFiles` from the disk** |
 | [0012 Conversations](0012-conversations.md) | Typed messages over a socket, and one way to end |
 | [0013 Routes and links](0013-routes-and-links.md) | An address is a value that registers a route and makes its links. Programs inside programs, and files that browsers keep for ever. **Done** |
-| [0014 Work beside the server](0014-work-beside-the-server.md) | Named work that starts with the server, and one order for stopping |
+| [0014 Work beside the server](0014-work-beside-the-server.md) | Named work that starts with the server, and one order for stopping. **Implemented** |
 | [0015 Keys and forms](0015-keys-and-forms.md) | `Csrf` goes away (**done**). One set of keys, and webhooks |
 | [0016 Watching a program](0016-watching-a-program.md) | Numbers of your own, and one id for a request and all that it caused |
 | [0017 Doors](0017-doors.md) | A test that visits every route as several people |

@@ -26,8 +26,7 @@ func main() -> Result<Void, String> {
                 }
             }
         print("ready")
-        ended = wisp.Kernel.new(routes)
-            .ok()!
+        ended = wisp.Program.new(wisp.Kernel.new(routes).ok()!)
             .run(on: place).mapError { e in f"{e}" }
         calls.stop()
         room.stop()

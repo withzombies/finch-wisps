@@ -120,7 +120,7 @@ func concurrentRequestsKeepTheirOwnFailures() {
 
 @Test
 func badAddressesAreReported() {
-    guard case .err(.bind(_)) = reviewKernel().run(on: "not an address") else {
+    guard case .err(.bind(_)) = wisp.Program.new(reviewKernel()).run(on: "not an address") else {
         #expect(false)
         return
     }

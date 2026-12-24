@@ -4,23 +4,17 @@
 import process
 import starter
 import wisp_cli
-import wisp_queue
 
 func main() -> Result<Void, wisp_cli.Failure> {
     wisp_cli.Console.new("starter", about: "Which birds people saw")
         .site(address: "127.0.0.1:8080") {
             let db = starter.open().mapError { e in wisp_cli.Failure.failed(f"{e}") }?
             let files = starter.files().mapError { e in wisp_cli.Failure.failed(e.description()) }?
-            return starter.kernel(db, files: files, overHttps: overHttps()?)
-                .mapError { e in wisp_cli.Failure.failed(e.description()) }
+            let kernel = starter.kernel(db, files: files, overHttps: overHttps()?).mapError { e in wisp_cli.Failure.failed(e.description()) }?
+            return .ok(starter.program(db, kernel))
         }
         .database(starter.migrator()) { starter.open() }
         .jobs(starter.queue()) { starter.open() }
-        .worker(
-            starter.queue(), starter.timetable(), wisp_queue.Shift.new(),
-            performer: { starter.open().map { db in starter.crew(db) }.mapError { e in wisp_cli.Failure.failed(f"{e}") } },
-            open: { starter.open() }
-        )
         .run()
 }
 

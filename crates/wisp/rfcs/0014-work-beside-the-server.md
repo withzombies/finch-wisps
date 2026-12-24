@@ -1,6 +1,6 @@
 # RFC 0014: Work beside the server, and how it all stops
 
-**Status:** Accepted on 24 December 2026, not implemented. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples marked `finch,ignore` need the proposed API. The core of it was built and run as a prototype, see [What was checked](#what-was-checked).
+**Status:** Accepted on 24 December 2026 and **implemented**, see [What was built](#what-was-built). *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples marked `finch,ignore` need the proposed API. The core of it was built and run as a prototype, see [What was checked](#what-was-checked).
 
 ## Summary
 
@@ -246,3 +246,20 @@ No signals and no second copy of the error texts. Its pause of 200 ms, so that l
 - **Run, as a prototype** in a copy of `wisp`, 283 lines plus small changes to `Kernel`, `Request` and `Health`: everything under *The API*, on port 0. The order as in the table, with 503 on both addresses during the pause and on the private one while the work ended. All three kinds of failure, early ends, late work, a broken listener, one and two signals to a real process. `queue.run`, `timetable.run` and `sessions.sweep` as work. The 381 tests of `wisp` that existed before still pass.
 - **Read:** the linked pages, issues and sources. The article on Django only as a search result.
 - **Not tried:** Linux, a real load balancer, Kubernetes, a foreign call that never returns, work that fails while stopping, many sockets at once, and moving `wisp_cli`, `folio` or `roost` to it.
+
+## What was built
+
+As proposed, with these differences:
+
+| | |
+| --- | --- |
+| `Step.listening(String)` | The address, `http://127.0.0.1:8080/`, so that a terminal makes a link of it. With a server that was already bound, only the port. `wisp_cli` used to say so before it had the port |
+| `Program.routes()` | New, for the command `routes` |
+| The starter | `serve` does its jobs and keeps its timetable, so a new project is one process. `worker` with `jobs:work` stays in `wisp_cli` for those who want another |
+| `wisp_queue` | Keeps its own copy of `rest`, since it does not depend on `wisp` |
+| `roost` | The scope, the counter and the loops of one second are gone. A failed sweep is logged and tried again after a minute |
+| `folio` | `Folio.program` has the letters and the links as work, and the address for other servers with `also` |
+
+- **Tests:** the whole order with both listeners, a slow request and an open socket. Each kind of failure, early ends, work that ignores `stop`, work that fails while stopping, and two real signals during a pause of an hour.
+- **Tried:** folio as a process, stopped with `SIGTERM`. Its scenarios with three servers, cut links and crashes pass.
+- **Not tried:** Linux, a real load balancer, Kubernetes, and a foreign call that never returns.

@@ -3,9 +3,9 @@
 // metrics on it and nothing that a user's browser should reach.
 
 import folio.live
+import folio.mail
 import folio.storage
 import http
-import process
 import tasks
 import tls
 import wisp
@@ -63,29 +63,27 @@ impl Folio {
         return .ok(Folio(store: store, library: library, cluster: .some(cluster)))
     }
 
-    /// Serve people on one address and other servers on another, until the
-    /// process is told to stop.
-    pub func serve(_ kernel: wisp.Kernel, on server: http.Server, nodes: http.Server?) -> Result<Void, String> {
-        guard let cluster = self.cluster, let nodes else { return kernel.serve(server).mapError { e in e.description() } }
-        let router = nodeKernel(cluster, self.store).mapError { e in e.description() }?
-        return process.withSignalCancel([.interrupt, .terminate]) { stop in
-            // Editors go first, then the links, so their last edits still reach
-            // another server.
-            let after = tasks.Cancellation()
-            par let linked = nodes.serve(router, until: after)
-            par let followed = cluster.run(until: after)
-            let served = server.serve(kernel, until: stop)
-            tasks.sleep(milliseconds: 200)
-            after.cancel()
-            followed
-            _ = linked
-            return served
-        }.mapError { e in
-            match e {
-                case .registration(_) => "cannot listen for signals"
-                case let .operation(error) => "the server failed: " + error.description()
-            }
+    /// The server for people with its letters, and another address for other servers.
+    pub func program(_ kernel: wisp.Kernel, _ caretaker: mail.Caretaker, nodes: http.Server?) -> Result<wisp.Program, String> {
+        let program = wisp.Program.new(kernel).beside("letters", onFailure: .stopTheProgram) { stop in
+            caretaker.run(until: stop)
+            return .ok(())
         }
+        guard let cluster = self.cluster, let nodes else { return .ok(program) }
+        let router = nodeKernel(cluster, self.store).mapError { e in e.description() }?
+        return .ok(program.also(router, on: nodes).beside("links", onFailure: .stopTheProgram) { stop in
+            // Every editor has gone by now. Give their last edits time to reach another server.
+            let after = tasks.Cancellation()
+            withScope { scope in
+                scope.spawn {
+                    while !wisp.rest(3_600_000, unless: stop) {}
+                    tasks.sleep(milliseconds: 200)
+                    after.cancel()
+                }
+                cluster.run(until: after)
+            }
+            return .ok(())
+        })
     }
 }
 

@@ -1,6 +1,7 @@
 // What is done after the reply was sent.
 
 import sql
+import wisp
 import wisp_orm
 import wisp_queue
 import wisp_sessions
@@ -17,6 +18,20 @@ pub func timetable() -> wisp_queue.Timetable<Work> {
     wisp_queue.Timetable<Work>.new(queue())
         .add("count", .daily(hour: 6, minute: 0), .count)
         .add("sessions", .hourly(minute: 20), .sweepSessions)
+}
+
+/// The site and the work that this process does beside it. To do the jobs in a process of
+/// their own instead, take `beside` out here and add `.worker(...)` in main.finch.
+pub func program<DB: sql.SqlExecutor & Send>(_ db: DB, _ kernel: wisp.Kernel) -> wisp.Program {
+    wisp.Program.new(kernel)
+        .beside("timetable", onFailure: .stopTheProgram) { stop in
+            timetable().run(db, wisp_queue.Shift.new(), until: stop)
+            return .ok(())
+        }
+        .beside("jobs", onFailure: .stopTheProgram) { stop in
+            queue().run(db, crew(db), wisp_queue.Shift.new(), until: stop)
+            return .ok(())
+        }
 }
 
 /// Does the work, with whatever that needs.

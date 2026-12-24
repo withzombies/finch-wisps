@@ -3,7 +3,7 @@
 // ```finch,ignore
 // func main() -> Result<Void, wisp_cli.Failure> {
 //     wisp_cli.Console.new("birds", about: "Who saw which bird")
-//         .site(address: "127.0.0.1:8080") { birds.kernel() }
+//         .site(address: "127.0.0.1:8080") { birds.program() }
 //         .database(birds.migrator()) { birds.open() }
 //         .command("greet", about: "Say hello") { given in
 //             print("Hello")

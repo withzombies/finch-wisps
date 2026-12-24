@@ -24,6 +24,8 @@ _ = queue.push(db, .welcome(email: "ada@example.org"))?
 queue.run(db, Crew(mailer: mailer), wisp_queue.Shift.new(), until: stop)
 ```
 
+In a server, `run` is work beside it: `wisp.Program.new(kernel).beside("jobs", onFailure: .stopTheProgram) { stop in ... }`.
+
 - **All kinds of work are one enum.** If a new case is not handled in `perform`, the program does not compile.
 - **A job can be part of a transaction.** Push it with the transaction, and it exists only if the rest was saved.
 - **Any number of servers can work on one queue.** Each job goes to one of them. If that server dies, another takes over after a minute, or whatever `takingOver` says.

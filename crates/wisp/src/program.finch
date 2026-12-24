@@ -1,0 +1,343 @@
+// A server with the work beside it, and the order in which it all stops:
+//
+// 1. `/readyz` answers 503, and `req.isStopping()` is true.
+// 2. The pause, in which requests are answered as before.
+// 3. The listener closes. Requests and sockets get the grace period of `http.Server`.
+// 4. All work is told to stop, and gets `grace`.
+// 5. The private listeners close, and `serve` returns.
+//
+// ```finch,ignore
+// wisp.Program.new(kernel)
+//     .beside("letters", onFailure: .stopTheProgram) { stop in
+//         queue.run(db, crew, shift, until: stop)
+//         return .ok(())
+//     }
+//     .run(on: "127.0.0.1:8080")
+// ```
+
+import http
+import log
+import process
+import tasks
+
+/// What becomes of the program when work beside it fails.
+pub enum AfterFailure: Equatable, Debug {
+    /// Stop in the usual order. `serve` answers with the error, so whatever started the
+    /// program can start it anew.
+    case stopTheProgram
+    /// Again after this pause, however often it fails.
+    case startAgain(afterMs: Int)
+    case goOnWithout
+}
+
+/// One step in the life of a program.
+pub enum Step: Equatable, Debug {
+    /// The address, or only the port if the program was given a server.
+    case listening(String)
+    /// `/readyz` answers 503 from now on. Requests are still taken.
+    case notReady
+    /// The listener is closed.
+    case closing
+    /// Every request and socket has ended.
+    case served
+    case ended(String)
+    case failed(String, why: String, AfterFailure)
+    /// These had not ended when the time was up, and are cancelled.
+    case overdue([String])
+    /// A second signal came, so nothing is waited for.
+    case hurried
+}
+
+struct Work {
+    let name: String
+    let after: AfterFailure
+    let isLasting: Bool
+    let body: Task
+}
+
+struct Inner {
+    let kernel: Kernel
+    let server: http.Server
+}
+
+/// Work that lasts as long as `stop` is not cancelled. The reason of a failure is only
+/// for the log.
+pub typealias Task = ((tasks.Cancellation) -> Result<Void, String>) & Send
+
+/// A kernel, the work beside it and how long stopping may take. What the work needs is
+/// opened in the lines before, and may be closed in the lines after, since `run` returns
+/// when everything has ended.
+pub struct Program {
+    let kernel: Kernel
+    let works: [Work]
+    let inner: [Inner]
+    let pauseMs: Int
+    let graceMs: Int
+    let tell: ((Step) -> Void) & Send
+}
+
+impl Program {
+    pub static func new(_ kernel: Kernel) -> Program {
+        let logger = log.consoleLogger(target: "program")
+        return Program(kernel: kernel, works: [], inner: [], pauseMs: 0, graceMs: 15_000, tell: { step in
+            match step {
+                case .failed(_, _, _) | .overdue(_) => logger.error(step.description())
+                case _ => logger.info(step.description())
+            }
+        })
+    }
+
+    /// Work that goes on until it is told to stop. If it ends before, it has failed, also
+    /// with `.ok`.
+    ///
+    /// It starts when the port is open. Work that needs an order among itself is one piece.
+    pub func beside(_ name: String, onFailure after: AfterFailure, _ body: Task) -> Program {
+        self.adding(Work(name: name, after: after, isLasting: true, body: body))
+    }
+
+    /// Work that is done once.
+    pub func once(_ name: String, onFailure after: AfterFailure, _ body: Task) -> Program {
+        self.adding(Work(name: name, after: after, isLasting: false, body: body))
+    }
+
+    /// Serve another kernel on an address of its own, for metrics, health checks or other
+    /// servers. It closes last, so the whole stop can be watched there.
+    pub func also(_ kernel: Kernel, on server: http.Server) -> Program {
+        self.copy(inner: self.inner.appending(Inner(kernel: kernel, server: server)))
+    }
+
+    /// How long to go on as before while `/readyz` already says no, so that a load balancer
+    /// looks elsewhere first. Choose more than its interval times the failures that it waits
+    /// for. None by default.
+    pub func pausing(ms: Int) -> Program { self.copy(pauseMs: ms.max(0)) }
+
+    /// How long the work may take to end, 15 seconds by default. The rest is cancelled and
+    /// named in the log. With the pause and the 10 seconds that listeners can take, stay
+    /// below what the system waits before it kills. That is 30 seconds in Kubernetes.
+    pub func grace(ms: Int) -> Program { self.copy(graceMs: ms.max(0)) }
+
+    /// Hear of each step. The console does by default.
+    pub func telling(_ tell: ((Step) -> Void) & Send) -> Program { self.copy(tell: tell) }
+
+    /// Every registered route, for listings.
+    pub func routes() -> [RouteInfo] { self.kernel.routes() }
+
+    func adding(_ work: Work) -> Program {
+        precondition(!self.works.contains(where: { other in other.name == work.name }))
+        if case let .startAgain(ms) = work.after { precondition(ms > 0) }
+        return self.copy(works: self.works.appending(work))
+    }
+
+    /// Serve on `address` until the process is interrupted or terminated. Each open
+    /// WebSocket holds one of the `maxInFlight` places.
+    pub func run(on address: String, maxInFlight: Int = 1024) -> Result<Void, ServeError> {
+        let server = http.Server.bind(address, maxInFlight: maxInFlight).mapError { e in ServeError.bind(e) }?
+        // The port was perhaps 0.
+        let host = address.split(separator: ":")
+            .removingLast()
+            .join(":")
+        return self.untilSignal(server, f"http://{host}:{server.localPort()}/")
+    }
+
+    /// Serve on a server that is already bound, until the process is interrupted or
+    /// terminated. After a second signal nothing is waited for.
+    pub func serve(_ server: http.Server) -> Result<Void, ServeError> { self.untilSignal(server, f"port {server.localPort()}") }
+
+    /// Serve until `stop` is cancelled, and leave signals alone. For tests, and for
+    /// programs with another reason to stop.
+    pub func serve(_ server: http.Server, until stop: tasks.Cancellation) -> Result<Void, ServeError> {
+        self.conduct(server, f"port {server.localPort()}", until: stop, hurry: tasks.Cancellation())
+    }
+
+    func untilSignal(_ server: http.Server, _ place: String) -> Result<Void, ServeError> {
+        let hurry = tasks.Cancellation()
+        let over = tasks.Cancellation()
+        let tell = self.tell
+        return process.withSignalCancel([.interrupt, .terminate]) { stop in
+            withScope { scope in
+                scope.spawn { waitForSecond(stop, over) {
+                    tell(.hurried)
+                    hurry.cancel()
+                } }
+                let result = self.conduct(server, place, until: stop, hurry: hurry)
+                over.cancel()
+                return result
+            }
+        }.mapError { e in
+            match e {
+                case let .registration(error) => ServeError.signals(error)
+                case let .operation(error) => error
+            }
+        }
+    }
+
+    func conduct(_ server: http.Server, _ place: String, until told: tasks.Cancellation, hurry: tasks.Cancellation) -> Result<Void, ServeError> {
+        let life = Life(tell: self.tell)
+        let tell = self.tell
+        let served: Result<Void, ServeError> = withScope { scope in
+            tell(.listening(place))
+            for each in self.inner {
+                scope.spawn {
+                    let kernel = each.kernel.copy(leaving: .some(life.leaving))
+                    let ended = tasks.withCancellation(hurry) { each.server.serve(kernel, until: life.closeInner) }
+                    if case let .err(.operation(error)) = ended { life.fail(.server(error)) }
+                }
+            }
+            scope.spawn {
+                self.tend(life)
+                life.workEnded.cancel()
+            }
+            scope.spawn {
+                // Told from outside, by failed work, or because the listener failed.
+                _ = tasks.withCancellation(told) { () -> Result<Void, Never> in
+                    _ = rest(forever, unless: life.begin)
+                    return .ok(())
+                }
+                life.leaving.cancel()
+                tell(.notReady)
+                if !life.listenerFailed.isCancelled() { _ = rest(self.pauseMs, unless: hurry) }
+                tell(.closing)
+                life.closing.cancel()
+            }
+            let kernel = self.kernel.copy(leaving: .some(life.leaving))
+            let served = tasks.withCancellation(hurry) { server.serve(kernel, until: life.closing) }
+            if !life.closing.isCancelled() {
+                life.listenerFailed.cancel()
+                life.begin.cancel()
+                _ = rest(forever, unless: life.closing)
+            }
+            tell(.served)
+            life.stopWork.cancel()
+            scope.spawn {
+                _ = tasks.withCancellation(hurry) { () -> Result<Void, Never> in
+                    _ = rest(self.graceMs, unless: life.workEnded)
+                    return .ok(())
+                }
+                let late = life.running.read()
+                if !late.isEmpty { tell(.overdue(late)) }
+                life.force.cancel()
+                _ = rest(forever, unless: life.workEnded)
+                life.closeInner.cancel()
+            }
+            return match served {
+                case let .err(.operation(error)) => .err(.server(error))
+                case _ => .ok(())
+            }
+        }
+        if let first = life.failure.read() { return .err(first) }
+        return served
+    }
+
+    func tend(_ life: Life) {
+        withScope { scope in
+            for work in self.works {
+                _ = life.running.update { names in names.appending(work.name) }
+                scope.spawn {
+                    life.keep(work)
+                    life.finished(work)
+                }
+            }
+        }
+    }
+}
+
+// Longer than any program runs.
+let forever = 1_099_511_627_776
+
+func noFailure() -> ServeError? { nil }
+func nobody() -> [String] { [] }
+
+// What the tasks of one run share.
+class Life {
+    let tell: ((Step) -> Void) & Send
+    let begin: tasks.Cancellation = tasks.Cancellation()
+    let listenerFailed: tasks.Cancellation = tasks.Cancellation()
+    let leaving: tasks.Cancellation = tasks.Cancellation()
+    let closing: tasks.Cancellation = tasks.Cancellation()
+    let stopWork: tasks.Cancellation = tasks.Cancellation()
+    let workEnded: tasks.Cancellation = tasks.Cancellation()
+    let force: tasks.Cancellation = tasks.Cancellation()
+    let closeInner: tasks.Cancellation = tasks.Cancellation()
+    let running: Mutex<[String]> = Mutex(nobody())
+    let failure: Mutex<ServeError?> = Mutex(noFailure())
+}
+
+impl Life {
+    func finished(_ work: Work) { _ = self.running.update { names in names.filter { name in name != work.name } } }
+
+    func fail(_ error: ServeError) {
+        _ = self.failure.update { first in if first.isSome { first } else { .some(error) } }
+        self.begin.cancel()
+    }
+
+    func keep(_ work: Work) {
+        let body = work.body
+        let tell = self.tell
+        while true {
+            let why = match tasks.withCancellation(self.force, { body(self.stopWork) }) {
+                case .err(.cancelled) => { return }
+                case .ok(_) if !work.isLasting || self.stopWork.isCancelled() => {
+                    tell(.ended(work.name))
+                    return
+                }
+                case .ok(_) => "it ended before it was told to"
+                case let .err(.operation(why)) => why
+            }
+            tell(.failed(work.name, why: why, work.after))
+            match work.after {
+                case .stopTheProgram => {
+                    self.fail(.work(work.name, why))
+                    return
+                }
+                case .goOnWithout => { return }
+                case let .startAgain(ms) => { if rest(ms, unless: self.stopWork) { return } }
+            }
+        }
+    }
+}
+
+// Signals reach every listener, so a second one can only be told from the first by a listener
+// that began after it.
+func waitForSecond(_ stop: tasks.Cancellation, _ over: tasks.Cancellation, _ act: () -> Void) {
+    _ = tasks.withCancellation(over) { () -> Result<Void, Never> in
+        _ = rest(forever, unless: stop)
+        let again: Result<Void, process.SignalError<Never>> = process.withSignalCancel([.interrupt, .terminate]) { second in
+            if rest(forever, unless: second) { act() }
+            return .ok(())
+        }
+        _ = again
+        return .ok(())
+    }
+}
+
+/// Sleep for `ms`, or until `stop` is cancelled. True if it was. So an hour is one sleep,
+/// and stopping takes no time.
+pub func rest(_ ms: Int, unless stop: tasks.Cancellation) -> Bool {
+    let slept: Result<Void, tasks.CancellationError<Never>> = tasks.withCancellation(stop) {
+        tasks.sleep(milliseconds: ms)
+        return .ok(())
+    }
+    return slept.isErr
+}
+
+impl Display for Step {
+    func description() -> String {
+        match self {
+            case let .listening(place) => "listening on " + place
+            case .notReady => "asked to stop, so not ready any more"
+            case .closing => "no new connections"
+            case .served => "every request has ended"
+            case let .ended(name) => f"{name} ended"
+            case let .failed(name, why, after) => {
+                let then = match after {
+                    case .stopTheProgram => "so the program stops"
+                    case let .startAgain(ms) => f"so it starts again in {ms} ms"
+                    case .goOnWithout => "and the program goes on without it"
+                }
+                f"{name} failed: {why}, {then}"
+            }
+            case let .overdue(names) => f"cancelled before they ended: {names.join(", ")}"
+            case .hurried => "asked again, so nothing is waited for"
+        }
+    }
+}

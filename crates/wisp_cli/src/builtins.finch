@@ -9,20 +9,18 @@ import wisp_orm
 import wisp_queue
 
 impl Console {
-    /// Add `serve` and `routes`. The kernel is only made when one of them runs.
-    pub func site(address: String, _ kernel: () -> Result<wisp.Kernel, Failure>) -> Console {
+    /// Add `serve` and `routes`. The program is only made when one of them runs. Its work
+    /// begins with `serve` alone.
+    pub func site(address: String, _ program: () -> Result<wisp.Program, Failure>) -> Console {
         self
             .command(
                 "serve", about: "Answer requests until interrupted",
                 options: { spec in spec.option(cli.Opt.string("address", short: "a", default: address, valueName: "HOST:PORT", help: "Where to listen")) },
                 action: { given in
-                    let ready = kernel()?
-                    let address = given.string("address")
-                    print(f"listening on http://{address}/")
-                    return ready.run(on: address).mapError { e in Failure.failed(e.description()) }
+                    (program()?).run(on: given.string("address")).mapError { e in Failure.failed(e.description()) }
                 }
             )
-            .routes { .ok((kernel()?).routes()) }
+            .routes { .ok((program()?).routes()) }
     }
 
     /// Add only `routes`, for a program with a `serve` of its own.
@@ -124,8 +122,8 @@ impl Console {
             )
     }
 
-    /// Add `jobs:work`, which does the jobs and keeps the timetable. Leave it out
-    /// if the server does that itself.
+    /// Add `jobs:work`, which does the jobs and keeps the timetable, for a process of its own.
+    /// Leave it out if the server does that beside it.
     pub func worker<J: Encode & Decode & Send, P: wisp_queue.Performer, DB: sql.SqlExecutor & Send>(
         _ queue: wisp_queue.JobQueue<J>,
         _ timetable: wisp_queue.Timetable<J>,

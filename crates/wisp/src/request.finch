@@ -5,6 +5,7 @@ import encoding
 import http
 import json
 import strings
+import tasks
 import wisp_input
 
 /// Who is making the request, as established by an authentication middleware.
@@ -42,6 +43,7 @@ pub struct Request {
     let siblings: [Sibling] = []
     // Shared by every copy of this request. See trail.finch.
     let trail: Trail? = nil
+    let leaving: tasks.Cancellation? = nil
 }
 
 impl Request {
@@ -55,6 +57,10 @@ impl Request {
         let (path, query) = strings.splitOnce(raw.url, separator: "?") ?? (raw.url, "")
         return Request(raw: raw, path: path, queryPairs: decodePairs(query))
     }
+
+    /// True once the program was asked to stop. A handler that waits long can end early
+    /// then. Always false with `kernel.handle`.
+    pub func isStopping() -> Bool { self.leaving?.isCancelled() ?? false }
 
     pub func method() -> http.Method { self.raw.method }
 

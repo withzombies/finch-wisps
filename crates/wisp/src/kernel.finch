@@ -4,14 +4,13 @@
 //
 // ```finch,ignore
 // let kernel = wisp.Kernel.new(routes)?
-// return kernel
-//     .use(observe.RequestId.new())
-//     .use(observe.AccessLog.new())
-//     .run(on: "127.0.0.1:8080")
+// let whole = kernel.use(observe.RequestId.new()).use(observe.AccessLog.new())
+// return wisp.Program.new(whole).run(on: "127.0.0.1:8080")
 // ```
 
 import http
 import process
+import tasks
 import time
 
 /// A complete application, ready to serve or to call from a test with
@@ -22,6 +21,8 @@ pub struct Kernel {
     let tongues: [SpokenBelow] = []
     let chain: [any Middleware & Send] = []
     let exposeFaults: Bool = false
+    // Cancelled once the program is asked to stop. See program.finch.
+    let leaving: tasks.Cancellation? = nil
 }
 
 /// Why a server could not start or stopped early.
@@ -29,6 +30,8 @@ pub enum ServeError: Debug {
     case bind(http.HttpError)
     case signals(process.ProcessError)
     case server(http.HttpError)
+    /// Work beside the server failed, by name and reason.
+    case work(String, String)
 }
 
 impl Display for ServeError {
@@ -37,6 +40,7 @@ impl Display for ServeError {
             case let .bind(e) => "cannot listen: " + e.description()
             case .signals(_) => "cannot listen for signals"
             case let .server(e) => "the server failed: " + e.description()
+            case let .work(name, why) => f"{name} failed: {why}"
         }
     }
 }
@@ -67,27 +71,6 @@ impl Kernel {
     /// Every registered route, for listings.
     pub func routes() -> [RouteInfo] { self.table }
 
-    /// Serve on `address` until the process is interrupted or terminated.
-    /// Each open WebSocket holds one of the `maxInFlight` places.
-    pub func run(on address: String, maxInFlight: Int = 1024) -> Result<Void, ServeError> {
-        let server = http.Server.bind(address, maxInFlight: maxInFlight).mapError { e in ServeError.bind(e) }?
-        return self.serve(server)
-    }
-
-    /// Serve on a server that is already bound, until the process is
-    /// interrupted or terminated. Requests in progress get the server's grace
-    /// period to finish. To stop for another reason, pass the kernel to
-    /// `server.serve(kernel, until: stop)` instead.
-    pub func serve(_ server: http.Server) -> Result<Void, ServeError> {
-        process.withSignalCancel([.interrupt, .terminate]) { stop in server.serve(self, until: stop) }
-            .mapError { e in
-                match e {
-                    case let .registration(error) => ServeError.signals(error)
-                    case let .operation(error) => ServeError.server(error)
-                }
-            }
-    }
-
     func dispatch(_ req: Request, _ arrival: Arrival) -> Reply {
         let (route, req) = self.signpost.find(req)?
         match route.endpoint {
@@ -111,7 +94,7 @@ impl Kernel {
 
     // The language is known before any layer runs, so a page that is not there is refused in it.
     func arriving(_ request: http.Request) -> Request {
-        let req = Request.from(request)
+        let req = Request.from(request).copy(leaving: self.leaving)
         return if self.tongues.isEmpty {
             req
         } else {

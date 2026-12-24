@@ -12,7 +12,6 @@ cd ../birds
 finch test
 finch run -- migrate
 finch run -- serve          # http://127.0.0.1:8080/
-finch run -- jobs:work      # in another terminal
 ```
 
 The project has a page with a form, a table, a migration, a job that runs after each entry, one that runs every morning, and tests. It uses SQLite. Its `finch.toml` names the checkout by its full path, so change that if you move it.
@@ -24,10 +23,9 @@ It is a copy of [`starter`](starter/src/lib.finch), which is tested here with ev
 ```finch,ignore
 func main() -> Result<Void, wisp_cli.Failure> {
     wisp_cli.Console.new("birds", about: "Who saw which bird")
-        .site(address: "127.0.0.1:8080") { kernel() }
+        .site(address: "127.0.0.1:8080") { .ok(wisp.Program.new(kernel()?)) }
         .database(migrator()) { open() }
         .jobs(queue()) { open() }
-        .worker(queue(), timetable(), wisp_queue.Shift.new(), performer: { .ok(crew()) }, open: { open() })
         .command("greet", about: "Say hello", options: { spec in spec.arg(cli.Arg.required("name")) }, action: { given in
             print("Hello, " + given.arg("name"))
             return .ok(())
@@ -48,5 +46,5 @@ func main() -> Result<Void, wisp_cli.Failure> {
 - The closures run only when a command needs them, so `birds --help` opens no database.
 - `migrate:undo` deletes tables with their data, so it only says what it would do until you add `--yes`.
 - `serve` does not migrate. Run `migrate` before starting a new version.
-- `jobs` and `worker` can be used once in a program, for one queue. Leave `worker` out if the server does the jobs itself.
+- `jobs` and `worker` can be used once in a program, for one queue. The server can do the jobs itself, as in the starter, or another process with `worker`: `.worker(queue(), timetable(), wisp_queue.Shift.new(), performer: { .ok(crew()) }, open: { open() })`. The second is for jobs that need much memory or could trap, since a trap ends the whole process.
 - A `Failure` that `main` returns goes to standard error, and the program ends with status 1. In a test, call `console.run(["greet", "Ada"])`.

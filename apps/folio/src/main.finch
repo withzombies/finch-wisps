@@ -6,7 +6,6 @@ import folio.mail
 import fs
 import http
 import process
-import tasks
 import wisp.security
 import wisp_cli
 
@@ -70,13 +69,7 @@ func serve(_ options: cli.Matches) -> Result<Void, String> {
     print(f"folio is at {here}/")
     if !settings.hasServer() { print(f"no mail server is configured, so letters are saved in {folder} and not sent") }
     if let address = cluster.address { print(f"other servers reach {app.store.journal.node} at {address}") }
-    return withScope { scope in
-        let stop = tasks.Cancellation()
-        scope.spawn { caretaker.run(until: stop) }
-        let result = app.serve(kernel, on: server, nodes: nodes)
-        stop.cancel()
-        return result
-    }
+    return (app.program(kernel, caretaker, nodes: nodes)?).serve(server).mapError { e in e.description() }
 }
 
 func contents(_ path: String) -> Result<String?, String> {

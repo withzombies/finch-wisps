@@ -1,0 +1,222 @@
+// What a program does while it starts, runs and stops.
+
+import http
+import log
+import process
+import tasks
+import websocket
+import wisp
+import wisp.observe
+
+class Diary {
+    let lines: Mutex<[String]> = Mutex(noLines())
+}
+
+func noLines() -> [String] { [] }
+
+impl Diary {
+    func note(_ line: String) { _ = self.lines.update { lines in lines.appending(line) } }
+}
+
+func kernelOf(_ routes: wisp.Routes) -> wisp.Kernel {
+    wisp.Kernel.new(routes).ok()!
+}
+
+func anyPort() -> http.Server {
+    http.Server.bind("127.0.0.1:0", maxInFlight: 16).ok()!
+}
+
+func ask(_ port: Int, _ path: String) -> Int {
+    http.clientWithTransport(http.GreenHttp1Transport.direct())
+        .get(f"http://127.0.0.1:{port}{path}").map { reply in reply.status }.unwrapOr(0)
+}
+
+@Test
+func stopsInOrder() {
+    let diary = Diary()
+    let health = observe.Health.new()
+    let arrived = tasks.Cancellation()
+    let kernel = kernelOf(health.attached(to: wisp.Routes.new())
+            .get("/slow") { _ in
+                arrived.cancel()
+                tasks.sleep(milliseconds: 400)
+                diary.note("the slow request answers")
+                return wisp.text("slow")
+            }
+            .get("/quick") { _ in wisp.text("quick") }
+            .socket("/talk") { req in .ok(websocket.accept(req.raw) { line in
+                if case .ok(.closed(_, _)) = line.receive() { diary.note("the socket hears that it is over") }
+                return .ok(())
+    }) })
+    let server = anyPort()
+    let nodes = anyPort()
+    let (port, inside) = (server.localPort(), nodes.localPort())
+    let leaving = tasks.Cancellation()
+    let program = wisp.Program.new(kernel)
+        .once("warm up", onFailure: .goOnWithout) { _ in .ok(()) }
+        .beside("writer", onFailure: .stopTheProgram) { stop in
+            _ = wisp.rest(3_600_000, unless: stop)
+            diary.note("the writer is told")
+            diary.note(f"the public port answers {ask(port, "/readyz")}, the private one {ask(inside, "/readyz")}")
+            diary.note("the writer has saved")
+            return .ok(())
+        }
+        .also(kernelOf(health.attached(to: wisp.Routes.new())), on: nodes)
+        .pausing(ms: 200)
+        .telling { step in
+            if step != .listening(f"port {port}") { diary.note(step.description()) }
+            if step == .notReady { leaving.cancel() }
+        }
+    let stop = tasks.Cancellation()
+    par let result = program.serve(server, until: stop)
+    #expect(ask(port, "/readyz") == 200 && ask(inside, "/readyz") == 200)
+    par let slow = ask(port, "/slow")
+    par let talk = websocket.connect(f"ws://127.0.0.1:{port}/talk").andThen { line in line.receive() }
+    _ = wisp.rest(5000, unless: arrived)
+    tasks.sleep(milliseconds: 50)
+    stop.cancel()
+    _ = wisp.rest(5000, unless: leaving)
+    #expect(ask(port, "/readyz") == 503 && ask(inside, "/readyz") == 503)
+    #expect(ask(port, "/livez") == 200 && ask(port, "/quick") == 200)
+    #expect(slow == 200)
+    _ = talk
+    #expect(result.isOk)
+    diary.note("resources close")
+    #expect(ask(port, "/quick") == 0 && ask(inside, "/readyz") == 0)
+    #expect(diary.lines.read() == [
+        "warm up ended", "asked to stop, so not ready any more", "no new connections", "the socket hears that it is over",
+        "the slow request answers", "every request has ended", "the writer is told", "the public port answers 0, the private one 503", "the writer has saved", "writer ended",
+        "resources close"
+    ])
+}
+
+func bare(_ tell: ((wisp.Step) -> Void) & Send) -> wisp.Program { wisp.Program.new(kernelOf(wisp.Routes.new())).telling(tell) }
+
+func hourly(_ stop: tasks.Cancellation) -> Result<Void, String> {
+    while !wisp.rest(3_600_000, unless: stop) {}
+    return .ok(())
+}
+
+@Test
+func failedWorkStopsTheProgram() {
+    let program = bare({ _ in })
+        .beside("feed", onFailure: .stopTheProgram) { _ in .err("no route to host") }
+        .beside("sweep", onFailure: .goOnWithout) { stop in hourly(stop) }
+    guard case let .err(.work(name, why)) = program.serve(anyPort(), until: tasks.Cancellation()) else {
+        #expect(false)
+        return
+    }
+    #expect(name == "feed" && why == "no route to host")
+}
+
+@Test
+func workThatEndsEarlyHasFailed() {
+    let program = bare({ _ in }).beside("loop", onFailure: .stopTheProgram) { _ in .ok(()) }
+    #expect(program.serve(anyPort(), until: tasks.Cancellation()).isErr)
+}
+
+@Test
+func startsAgainUntilItWorks() {
+    let stop = tasks.Cancellation()
+    let diary = Diary()
+    let program = bare({ step in
+        if step == .ended("fetch") { stop.cancel() }
+    }).once("fetch", onFailure: .startAgain(afterMs: 5)) { _ in
+        diary.note("try")
+        return if diary.lines.read().count < 3 { .err("offline") } else { .ok(()) }
+    }
+    #expect(program.serve(anyPort(), until: stop).isOk && diary.lines.read().count == 3)
+}
+
+@Test
+func cancelsWhatTakesTooLong() {
+    let diary = Diary()
+    let stop = tasks.Cancellation()
+    let program = bare({ step in
+        if case let .overdue(names) = step { diary.note(names.sorted(by: { a, b in a < b }).join(",")) }
+        if case .listening(_) = step { stop.cancel() }
+    })
+        .grace(ms: 50)
+        .beside("deaf", onFailure: .goOnWithout) { _ in
+            tasks.sleep(milliseconds: 60_000)
+            return .ok(())
+        }
+        .beside("spins", onFailure: .goOnWithout) { _ in
+            var n = 0
+            while n >= 0 { n = (n + 1) % 1000 }
+            return .ok(())
+        }
+        .beside("polite", onFailure: .goOnWithout) { stop in hourly(stop) }
+    let began = log.Instant.now()
+    #expect(program.serve(anyPort(), until: stop).isOk)
+    let ms = log.Instant.now().elapsedMicros(since: began) / 1000
+    #expect(ms < 1000 && diary.lines.read() == ["deaf,spins"])
+}
+
+@Test
+func aPrivateAddressStaysOpenWithoutAnyWork() {
+    let nodes = anyPort()
+    let inside = nodes.localPort()
+    let stop = tasks.Cancellation()
+    let program = bare({ _ in }).also(kernelOf(observe.Health.new().attached(to: wisp.Routes.new())), on: nodes)
+    par let ended = program.serve(anyPort(), until: stop)
+    tasks.sleep(milliseconds: 50)
+    #expect(ask(inside, "/readyz") == 200)
+    stop.cancel()
+    #expect(ended.isOk && ask(inside, "/readyz") == 0)
+}
+
+@Test
+func workThatFailsWhileStoppingIsReported() {
+    let stop = tasks.Cancellation()
+    let program = bare({ step in if case .listening(_) = step { stop.cancel() } })
+        .beside("writer", onFailure: .startAgain(afterMs: 1)) { stop in
+            _ = wisp.rest(3_600_000, unless: stop)
+            return .err("the disk is full")
+        }
+        .beside("diary", onFailure: .stopTheProgram) { stop in
+            _ = wisp.rest(3_600_000, unless: stop)
+            return .err("the disk is full")
+        }
+    guard case .err(.work("diary", "the disk is full")) = program.serve(anyPort(), until: stop) else {
+        #expect(false)
+        return
+    }
+}
+
+func signalMyself() { _ = process.run("/bin/kill", args: ["-TERM", f"{process.currentPid()}"]) }
+
+// The pause is an hour, and the second signal ends it at once.
+@Test
+func theSecondSignalEndsTheWaiting() {
+    let isReady = tasks.Cancellation()
+    let isLeaving = tasks.Cancellation()
+    let isHurried = tasks.Cancellation()
+    let isQuiet = tasks.Cancellation()
+    let program = bare({ step in
+        match step {
+            case .listening(_) => isReady.cancel()
+            case .notReady => isLeaving.cancel()
+            case .hurried => {
+                isHurried.cancel()
+                // Nobody may signal any more when this program has stopped listening for it.
+                _ = wisp.rest(5000, unless: isQuiet)
+            }
+            case _ => {}
+        }
+    })
+        .pausing(ms: 3_600_000)
+        .beside("sweep", onFailure: .stopTheProgram) { stop in hourly(stop) }
+    par let ended = program.serve(anyPort())
+    _ = wisp.rest(5000, unless: isReady)
+    signalMyself()
+    #expect(wisp.rest(5000, unless: isLeaving))
+    #expect(!isHurried.isCancelled())
+    // The listener for the second begins shortly after the first came.
+    for _ in 0..<100 {
+        if wisp.rest(50, unless: isHurried) { break }
+        signalMyself()
+    }
+    isQuiet.cancel()
+    #expect(isHurried.isCancelled() && ended.isOk)
+}

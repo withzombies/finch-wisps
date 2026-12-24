@@ -58,16 +58,21 @@ impl Health {
     pub func attached(to routes: wisp.Routes) -> wisp.Routes {
         routes
             .get("/livez") { _ in self.live() }.named("health.live")
-            .get("/readyz") { _ in self.ready() }.named("health.ready")
+            .get("/readyz") { req in self.ready(isStopping: req.isStopping()) }.named("health.ready")
     }
 
     /// 200 whenever the process can answer. A failing dependency must not
     /// change this, or an orchestrator would restart a healthy process.
     pub func live() -> wisp.Reply { wisp.text("ok").map { response in response.withHeader("Cache-Control", "no-store") } }
 
-    /// 200 when every check passes, otherwise 503.
-    pub func ready() -> wisp.Reply {
-        let report = self.report()
+    /// 200 when every check passes, otherwise 503. Whoever asks at `/readyz` also gets a 503
+    /// once the program was asked to stop.
+    pub func ready(isStopping: Bool = false) -> wisp.Reply {
+        let report = if isStopping {
+            HealthReport(ready: false, checks: [CheckResult(name: "stopping", ok: false)])
+        } else {
+            self.report()
+        }
         return wisp.json(report, status: if report.ready { 200 } else { 503 })
             .map { response in response.withHeader("Cache-Control", "no-store") }
     }

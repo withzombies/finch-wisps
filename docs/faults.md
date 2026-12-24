@@ -21,7 +21,6 @@ Found on 24 December 2026 at `90d5b11` with Finch `2704fca6`. Those that were re
 | `wisp_queue`: a program that cannot read a job gives it up at the first attempt | Run | `wisp_queue` 0001 |
 | `wisp_queue`: `.daily(hour: 25)` means 1:00, and weekday 9 is Tuesday | Run | `wisp_queue` 0001 |
 | Sockets of folio and roost: the reason for a refusal at the greeting never arrives, a message that cannot be encoded is skipped, and a flooding page stays for 26 s | Run, in a small program | 0012 |
-| `/readyz` refuses the connection while a program stops, instead of saying 503. A second Ctrl-C does nothing | Run | 0014 |
 | The error page for browsers leaves out which fields were wrong, and a strict content policy blocks its `style` | Read | 0006 |
 | `wisp_orm`: `startsWith` reads the whole table on SQLite | Read | |
 
