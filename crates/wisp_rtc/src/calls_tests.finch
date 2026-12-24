@@ -53,6 +53,8 @@ class Page {
     let sounds: Mutex<[Int: Int]>
     /// The last check of the connection that it sent.
     let check: Mutex<[UInt8]>
+    /// The bytes that came, with filling and all.
+    let traffic: Atomic<Int>
 }
 
 struct Came: Equatable, Debug {
@@ -75,7 +77,7 @@ class Habits {
 }
 
 impl Page {
-    static func new(every: Int = 40, bytes: Int = 200) -> Page { Page(id: Atomic(0), isLoud: Atomic(0), isOpen: Atomic(1), seen: Mutex([]), heard: Mutex([]), habits: Habits(every: every, bytes: bytes, sizes: Mutex(["q", "h", "f"]), noise: Atomic(0), isSlow: Atomic(0)), pictures: Mutex([]), sounds: Mutex([:]), check: Mutex([])) }
+    static func new(every: Int = 40, bytes: Int = 200) -> Page { Page(id: Atomic(0), isLoud: Atomic(0), isOpen: Atomic(1), seen: Mutex([]), heard: Mutex([]), habits: Habits(every: every, bytes: bytes, sizes: Mutex(["q", "h", "f"]), noise: Atomic(0), isSlow: Atomic(0)), pictures: Mutex([]), sounds: Mutex([:]), check: Mutex([]), traffic: Atomic(0)) }
 
     /// Who comes within the next `ms`.
     func look(_ ms: Int) -> ([Int], [Int]) {
@@ -108,6 +110,7 @@ impl Page {
         while self.isOpen.read() == 1 {
             isWhole = self.settle(peer, socket) || isWhole
             for (bytes, source) in packets.next(within: Int(peer.waitMs()).min(5).max(1)) {
+                _ = self.traffic.add(bytes.count)
                 _ = peer.receive(source, bytes)
                 isWhole = self.settle(peer, socket) || isWhole
             }

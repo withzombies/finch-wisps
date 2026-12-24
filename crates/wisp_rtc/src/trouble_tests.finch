@@ -250,3 +250,23 @@ func emptyPlacesTakeNothing() {
         #expect(eventually { (pages[0].pictures.read().last?.bytes ?? 0) > 201 })
     }
 }
+
+@Test
+func nobodyToSeeTakesNothing() {
+    withCall(2) { pages, lines, host in
+        let great = Rates.new(small: 200_000, middle: 600_000, large: 2_600_000)
+        lines[0].expect(Rates.usual(), hoping: .some(great))
+        lines[0].show([.some(lines[1]), nil], hearing: [])
+        #expect(eventually { host.isFitting(lines[0].id) })
+        // Hoping for better pictures needs no filling while there are none.
+        lines[0].show([nil, nil], hearing: [])
+        #expect(eventually { !host.isFitting(lines[0].id) })
+        tasks.sleep(milliseconds: 500)
+        let before = pages[0].traffic.read()
+        tasks.sleep(milliseconds: 1000)
+        #expect(pages[0].traffic.read() - before < 40_000)
+        // And it goes on as before when somebody comes.
+        lines[0].show([.some(lines[1]), nil], hearing: [])
+        #expect(eventually { host.isFitting(lines[0].id) })
+    }
+}

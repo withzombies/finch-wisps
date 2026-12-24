@@ -84,6 +84,8 @@ class Connection<H: Host & Send> {
     // Since when no picture fits, and whether filling is sent.
     var bareSince: Int = 0
     var isBare: Bool = false
+    /// How many places had somebody when the sizes were last worked out.
+    var filled: Int = 0
     var isFilled: Bool = true
     // By size: when it last came, when a whole one was last asked for, and whether
     // one is still wanted.
@@ -386,7 +388,7 @@ impl<H: Host & Send> Connection<H> {
             let taken = self.taken()
             let places = taken.count
             let step = oneBetter(taken.map { place in if place < self.sizes.count { self.sizes[place] } else { "" } }, self.rates, hasLarge: taken.first == .some(0))
-            let hoped = if let better = self.better, better != self.rates {
+            let hoped = if let better = self.better, better != self.rates, places > 0 {
                 better.needs(places)
             } else {
                 0
@@ -410,7 +412,16 @@ impl<H: Host & Send> Connection<H> {
     /// Tell the host whether the better sizes would fit on this line.
     func weigh() {
         guard let better = self.better else { return }
-        let needs = better.needs(self.taken().count)
+        let places = self.taken().count
+        if places == 0 {
+            // Nothing is sent that could show it, and that is not the line's fault.
+            if self.fits {
+                self.fits = false
+                self.host.fits(self.line, false)
+            }
+            return
+        }
+        let needs = better.needs(places)
         let now = millis()
         if self.fits && self.estimate < needs {
             self.weakAt = now
@@ -444,11 +455,13 @@ impl<H: Host & Send> Connection<H> {
                 careful[n]
             }
         }
-        if sizes == self.sizes { return }
+        if sizes == self.sizes && taken.count == self.filled { return }
         let places = sizes.count
+        let wasBare = self.isBare
         self.sizes = sizes
+        self.filled = taken.count
         self.isBare = !taken.isEmpty && sizes[taken[0]] == ""
-        if self.isBare { self.bareSince = millis() }
+        if self.isBare && !wasBare { self.bareSince = millis() }
         self.isFilled = !self.isBare
         self.setRates()
         for place in 0..<places {
