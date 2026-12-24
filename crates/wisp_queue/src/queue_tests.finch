@@ -1,4 +1,6 @@
 import fs
+import log
+import wisp_metrics
 import sqlite
 import tempfile
 
@@ -44,7 +46,7 @@ func jobs() -> JobQueue<Work> { JobQueue<Work>.new("test").trying(times: 3, firs
 func office(_ test: (sqlite.SqlitePool) -> Result<Void, sql.SqlError>) {
     let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
         let done = sqlite.openPool(folder.path() + "/db.sqlite", maxConnections: 8).andThen { db in
-            _ = wisp_orm.Migrator.new([migration()]).run(db)?
+            _ = wisp_orm.Migrator.new(migrations()).run(db)?
             return test(db)
         }
         #expect(done == .ok(()))
@@ -201,6 +203,91 @@ func oneServerQueuesEachMoment() {
         // Ten moments have passed, which are made up for once.
         #expect(queued.read() == 1 && (jobs().tally(db)?).waiting == 1)
         #expect((timetable.tick(db, at: start + 600_001)?) == [] && (timetable.tick(db, at: start)?) == [])
+        return .ok(())
+    }
+}
+
+// Says which trace is current while a job is done and while its log is told.
+class Follower {
+    let current: tasks.Scoped<trace.SpanContext?>
+    let seen: Mutex<[String]>
+}
+
+impl Follower {
+    func see(_ what: String) {
+        let id = self.current.value().map { span in span.traceId.toHex() } ?? "none"
+        _ = self.seen.update { now in now.appending(what + " " + id) }
+    }
+}
+
+impl Performer for Follower {
+    func perform(_ work: Work, _ turn: Turn) -> Result<Void, Setback> {
+        self.see("job")
+        return if turn.attempt == 1 { .err(.after(milliseconds: 0, "not yet")) } else { .ok(()) }
+    }
+}
+
+impl JobLog for Follower {
+    func note(_ event: JobEvent) { self.see("log") }
+    func trouble(_ queue: String, _ error: sql.SqlError) {}
+}
+
+@Test
+func aJobHasTheTraceOfItsRequest() {
+    office { db in
+        let current = tasks.Scoped<trace.SpanContext?>(default: nil)
+        let queue = jobs().tracing(current)
+        let given = "4bf92f3577b34da6a3ce929d0e0e4736"
+        let follower = Follower(current: current, seen: Mutex([]))
+        let lines = { () -> Result<[String], sql.SqlError> in
+            _ = queue.drain(db, follower, Shift.new(log: follower))?
+            return .ok(follower.seen.withLock { now in ([], now) })
+        }
+        _ = current.withValue(trace.SpanContext.parseTraceparent(f"00-{given}-00f067aa0ba902b7-01").ok()) { queue.push(db, .add(1)) }?
+        #expect((lines()?) == [f"job {given}", f"log {given}", f"job {given}", f"log {given}"] && current.value().isNone)
+        // One that no request queued has an id of its own, the same in each attempt.
+        _ = queue.push(db, .add(1))?
+        let own = lines()?
+        #expect(own.count == 4 && own[0] == own[2] && own[1] == own[3] && own[0] != "job none" && !own[0].contains(given))
+        // One from before the column was there, or from a queue without a key.
+        _ = jobs().push(db, .add(1))?
+        #expect((lines()?).allSatisfy { line in !line.hasSuffix("none") })
+        return .ok(())
+    }
+}
+
+@Test
+func jobLinesCannotBeForged() {
+    let (logger, sink) = log.memoryLogger(target: "jobs")
+    JobLines.to(logger)
+        .note(JobEvent(queue: "q", id: 7, attempt: 2, outcome: .failed("x\nINFO [jobs] done \u{1b}[2J")))
+    #expect(sink.formatAll(using: log.TextFormatter.compact()) == [
+        #"ERROR [jobs] not done, giving up queue=q number=7 attempt=2 reason="x\nINFO [jobs] done \u001b[2J""#
+    ])
+}
+
+@Test
+func aQueueShowsHowFarItIsBehind() {
+    office { db in
+        let page = wisp_metrics.Page.new(jobs().families(db, prefix: "test")).ok()!
+        #expect(page.render().contains("test_jobs{state=\"waiting\"} 0\ntest_jobs{state=\"failed\"} 0\n") && page.render().contains("test_jobs_behind_seconds 0\n"))
+        _ = jobs().push(db, .hopeless)?
+        _ = jobs().drain(db, crew(), quiet())?
+        // Due in a minute, so nobody is behind yet.
+        _ = jobs().push(db, .add(1), Terms.after(milliseconds: 60_000))?
+        #expect((jobs().behindMs(db)?) == 0)
+        _ = jobs().push(db, .add(1))?
+        _ = Entry.query()
+            .filter(Entry.dueAt.atMost(now()))
+            .filter(Entry.failedAt.isMissing())
+            .update(db, [Entry.dueAt.to(now() - 90_000)])?
+        let behind = jobs().behindMs(db)?
+        #expect(behind >= 90_000 && behind < 100_000)
+        #expect(page.render().contains("test_jobs{state=\"waiting\"} 2\ntest_jobs{state=\"failed\"} 1\n"))
+        _ = jobs().take(db)?
+        #expect((jobs().behindMs(db)?) == 0)
+        _ = sql.exec(db, "DROP TABLE wisp_jobs")?
+        #expect(page.render() == "")
         return .ok(())
     }
 }

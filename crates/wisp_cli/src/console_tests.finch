@@ -70,9 +70,9 @@ impl wisp_queue.Performer for Crew {
 @Test
 func jobsAreDoneAndRevived() {
     let db = office().ok()!
-    #expect(wisp_orm.Migrator.new([wisp_queue.migration()]).run(db).isOk)
-    #expect(wisp_orm.Migrator.new([wisp_queue.migration()]).rollBack(db) == .ok(["wisp_queue_1"]))
-    #expect(wisp_orm.Migrator.new([wisp_queue.migration()]).run(db).isOk)
+    #expect(wisp_orm.Migrator.new(wisp_queue.migrations()).run(db).isOk)
+    #expect(wisp_orm.Migrator.new(wisp_queue.migrations()).rollBack(db) == .ok(["wisp_queue_2", "wisp_queue_1"]))
+    #expect(wisp_orm.Migrator.new(wisp_queue.migrations()).run(db).isOk)
     let queue = wisp_queue.JobQueue<Work>.new("t")
     let console = plain().jobs(queue, { _ in lent(db) }).worker(
         queue, wisp_queue.Timetable<Work>.new(queue), wisp_queue.Shift.new(), performer: { _ in crew() }, open: { _ in lent(db) }

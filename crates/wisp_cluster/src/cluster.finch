@@ -34,6 +34,8 @@ pub struct Settings {
     pub let maxPauseMs: Int = 5_000
     /// For `wss://` peers whose certificates come from a private authority.
     pub let tlsConfig: tls.TlsClientConfig? = nil
+    /// Told when links begin and end. Without it, a line is written to standard output.
+    pub let tell: (((log.Level, String) -> Void) & Send)? = nil
 }
 
 pub class Cluster {
@@ -82,10 +84,10 @@ impl Cluster {
         let options = websocket.AcceptOptions(maxMessageBytes: maxPullBytes)
         return websocket.accept(request, options: options) { channel in
             match self.welcome(channel) {
-                case let .err(error) => logger().warn("turned a node away: " + error.description())
+                case let .err(error) => self.say(.warn, "turned a node away: " + error.description())
                 case let .ok((node, tunnel)) => {
                     let ended = self.feed(tunnel, node)
-                    if self.stopping.read() == 0 { logger().info(f"{node} stopped reading: " + ended.description()) }
+                    if self.stopping.read() == 0 { self.say(.info, f"{node} stopped reading: " + ended.description()) }
                 }
             }
             return .ok(())
@@ -119,7 +121,7 @@ impl Cluster {
         var pause = 100
         while true {
             let (error, lasted) = self.visit(address)
-            if self.peers.failed(address, error.description()) { logger().warn(f"no link to {address}: " + error.description()) }
+            if self.peers.failed(address, error.description()) { self.say(.warn, f"no link to {address}: " + error.description()) }
             pause = if lasted { 100 } else { (pause * 2).min(self.settings.maxPauseMs) }
             // Spread out, so nodes that lost each other do not return in step.
             tasks.sleep(milliseconds: pause / 2 + random.int(in: 0..<pause).unwrapOr(0))
@@ -143,7 +145,7 @@ impl Cluster {
                         case let .err(error) => (error, false)
                         case let .ok((node, tunnel)) => {
                             self.peers.connected(address, node, now: self.clock.now())
-                            logger().info(f"linked to {node} at {address}")
+                            self.say(.info, f"linked to {node} at {address}")
                             let ended = self.follow(tunnel, node, address)
                             self.replica.lost(node)
                             return (ended, true)
@@ -151,6 +153,14 @@ impl Cluster {
                     }
                 }
             }
+        }
+    }
+
+    func say(_ level: log.Level, _ text: String) {
+        if let tell = self.settings.tell {
+            tell(level, text)
+        } else {
+            log.consoleLogger(target: "cluster").log(level, text)
         }
     }
 
@@ -178,8 +188,6 @@ impl Cluster {
 }
 
 func withoutOutcome(_ result: Result<Void, CancellationError<Never>>) { _ = result }
-
-func logger() -> log.TextLogger { log.consoleLogger(target: "cluster") }
 
 /// The address to dial for a peer.
 func dialable(_ address: String) -> Result<String, String> {

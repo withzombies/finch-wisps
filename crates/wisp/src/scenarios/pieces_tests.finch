@@ -4,9 +4,9 @@ import http
 import io
 import strings
 import tasks
+import trace
 import wisp
 import wisp.delivery
-import wisp.observe
 import wisp.security
 import wisp.traffic
 
@@ -144,11 +144,11 @@ func eachRouteHasItsOwnLimit() {
 @Test
 func whatTheServerRefusesIsDressedToo() {
     let kernel = wisp.Routes.new().get("/x") { _ in wisp.noContent() }.build().ok()!
-        .use(observe.RequestId.new()).use(security.SecurityHeaders.new())
+        .tracing(tasks.Scoped<trace.SpanContext?>(default: nil)).use(security.SecurityHeaders.new())
     #expect(site(kernel) { client, root in
         let reply = client.send(http.Request.get(root + "/x").withHeader("X-Long", "a".repeating(100_000)))?
         #expect(reply.status == 431 && reply.headers.get("X-Content-Type-Options") == .some("nosniff"))
-        #expect(!(reply.headers.get("X-Request-ID") ?? "").isEmpty)
+        #expect((reply.headers.get("X-Request-ID") ?? "").utf8.count == 32)
         return .ok(())
     })
 }

@@ -1,0 +1,69 @@
+// One id for a request and all that it causes. The program makes a key and gives it to
+// the kernel, its loggers, its queues and its HTTP client, and each of them reads the
+// trace that is current in its task.
+//
+// ```finch,ignore
+// let current = tasks.Scoped<trace.SpanContext?>(default: nil)
+// let logger = observe.tracedLogger(log.consoleLogger(target: "birds"), by: current)
+// let kernel = (wisp.Kernel.new(routes)?).tracing(current)
+// ```
+//
+// The kernel sets the key and not a middleware, because a conversation over a socket and
+// an answer in pieces go on after all middleware has returned.
+
+import http
+import random
+import tasks
+import trace
+
+let requestIdHeader = "X-Request-Id"
+
+struct Tracing {
+    let current: tasks.Scoped<trace.SpanContext?>
+    let acceptsIncoming: Bool
+}
+
+impl Kernel {
+    /// Give each request a trace id. It is `req.id`, the header `X-Request-Id` of the reply
+    /// and what `current` holds while the request is answered, also in its child tasks, in
+    /// a conversation over a socket and in an answer that comes in pieces.
+    ///
+    /// With `acceptingIncoming`, a `traceparent` is continued, and without one an
+    /// `X-Request-Id` of 32 hexadecimal digits, such as a UUID, is kept. Then whoever sends
+    /// the request chooses what your log says, so use it only behind a proxy of your own.
+    pub func tracing(_ current: tasks.Scoped<trace.SpanContext?>, acceptingIncoming: Bool = false) -> Kernel {
+        self.copy(trace: .some(Tracing(current: current, acceptsIncoming: acceptingIncoming)))
+    }
+}
+
+impl Tracing {
+    func began(_ request: http.Request) -> trace.SpanContext {
+        if self.acceptsIncoming, let span = incoming(request) { return span }
+        return freshSpan()
+    }
+
+    func during<T>(_ span: trace.SpanContext, _ body: () -> T) -> T { self.current.withValue(.some(span), body) }
+
+    func marked(_ answer: http.Answer, _ span: trace.SpanContext) -> http.Answer {
+        let marked = answer.withHeader(requestIdHeader, span.traceId.toHex())
+        guard case let .pieces(length, write) = marked.body else { return marked }
+        return marked.copy(body: .pieces(length: length, { out in self.during(span) { write(out) } }))
+    }
+}
+
+func incoming(_ request: http.Request) -> trace.SpanContext? {
+    if let header = request.headers.get("traceparent") { return trace.SpanContext.parseTraceparent(header).ok() }
+    guard let id = request.headers.get(requestIdHeader) else { return nil }
+    return trace.TraceId.parseHex(id.replacing("-", with: "").lowercased())
+        .ok().map { traceId in freshSpan().copy(traceId: traceId) }
+}
+
+let spanCount = Atomic(0)
+
+func freshSpan() -> trace.SpanContext {
+    // Without randomness an id only has to differ within this process.
+    let part = { () -> UInt64 in random.nextU64().ok() ?? UInt64(spanCount.add(1)) }
+    return trace.SpanContext(
+        traceId: trace.TraceId(high: part(), low: part().max(1)), spanId: trace.SpanId(value: part().max(1)), sampled: true
+    )
+}

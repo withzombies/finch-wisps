@@ -1,0 +1,67 @@
+// Tells how long each statement took, to find the slow ones.
+//
+// ```finch,ignore
+// let db = wisp_orm.Timed<sqlite.SqlitePool>.over(pool) { took in
+//     if took.micros > 200_000 { logger.warn("slow statement", attrs: [log.Attr.str("text", took.text)]) }
+// }
+// ```
+
+import log
+import sql
+
+/// Passes everything on to `DB` and tells of each statement when it has ended, also of
+/// BEGIN and COMMIT. The closure runs in the task that asked, so a line that it logs
+/// has the id of the request. It is waited for, so keep it short.
+pub struct Timed<DB: sql.SqlExecutor> {
+    let db: DB
+    let tell: ((Took) -> Void) & Send
+}
+
+/// A statement that has ended.
+pub struct Took: Equatable, Debug {
+    /// The statement without its values, except those that somebody wrote into the text.
+    pub let text: String
+    /// Asked directly, a pool's time includes waiting for a connection. For `each` and
+    /// other reading in pieces it goes on until the last row was handled.
+    pub let micros: Int
+    pub let failed: Bool
+}
+
+impl<DB: sql.SqlExecutor> Timed<DB> {
+    pub static func over(_ db: DB, _ tell: ((Took) -> Void) & Send) -> Timed<DB> { Timed(db: db, tell: tell) }
+
+    func timed<T, E>(_ text: String, _ body: () -> Result<T, E>) -> Result<T, E> {
+        let began = log.Instant.now()
+        let result = body()
+        let tell = self.tell
+        tell(Took(text: text, micros: log.Instant.now().elapsedMicros(since: began), failed: result.isErr))
+        return result
+    }
+}
+
+impl<DB: sql.SqlExecutor> sql.SqlExecutor for Timed<DB> {
+    func dialect() -> sql.SqlDialect { self.db.dialect() }
+
+    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
+        self.timed(sqlText) { self.db.execute(sqlText, params: params) }
+    }
+
+    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.timed(sqlText) { self.db.query(sqlText, params: params) }
+    }
+
+    // A pool has its own way for each of these.
+    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Timed<DB>) -> Result<T, E>) -> Result<T, E> {
+        self.db.pinned(mapError: mapError) { inner in body(Timed(db: inner, tell: self.tell)) }
+    }
+
+    func withRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
+        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        self.timed(sqlText) { self.db.withRows(sqlText, params: params, mapError: mapError, body) }
+    }
+
+    func beginTransaction() -> Result<Void, sql.SqlError> { self.timed("BEGIN") { self.db.beginTransaction() } }
+    func commitTransaction() -> Result<Void, sql.SqlError> { self.timed("COMMIT") { self.db.commitTransaction() } }
+}

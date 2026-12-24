@@ -1,8 +1,8 @@
 import http
 import tasks
+import trace
 import websocket
 import wisp
-import wisp.observe
 
 // Adds a header to whatever comes back, and answers preflights as CORS would.
 struct Outer {}
@@ -36,7 +36,7 @@ func testKernel() -> wisp.Kernel? {
                     return .ok(websocket.accept(req.raw) { channel in echo(channel) })
                 }
         }
-    return (wisp.Kernel.new(routes).ok()?.use(observe.RequestId.new()))?.use(Outer())
+    return (wisp.Kernel.new(routes).ok()?.tracing(tasks.Scoped<trace.SpanContext?>(default: nil), acceptingIncoming: true))?.use(Outer())
 }
 
 func opening(_ path: String) -> http.Request {
@@ -74,12 +74,13 @@ func failuresAreRenderedOnceWithTheRequestId() {
         #expect(false)
         return
     }
-    let request = http.Request.get("/broken").withHeader("X-Request-Id", "abc-1")
+    let request = http.Request.get("/broken")
+        .withHeader("X-Request-Id", "4bf92f3577b34da6a3ce929d0e0e4736")
     let body = kernel.handle(request).text().unwrapOr("")
-    #expect(body.contains("\"requestId\":\"abc-1\"") && !body.contains("disk on fire"))
+    #expect(body.contains("\"requestId\":\"4bf92f3577b34da6a3ce929d0e0e4736\"") && !body.contains("disk on fire"))
     let page = kernel.handle(request.withHeader("Accept", "text/html"))
     #expect(page.headers.contentType() == .some("text/html; charset=utf-8"))
-    #expect(page.text().unwrapOr("").contains("abc-1"))
+    #expect(page.text().unwrapOr("").contains("4bf92f3577b34da6a3ce929d0e0e4736"))
     let open = kernel.exposingFaults().handle(request)
     #expect(open.text().unwrapOr("").contains("disk on fire"))
 }
@@ -90,19 +91,19 @@ func socketsPassThroughGlobalMiddleware() {
         #expect(false)
         return
     }
-    let request = opening("/private/live/a").withHeader("X-Request-Id", "ws-1")
+    let request = opening("/private/live/a").withHeader("X-Request-Id", "4bf92f3577b34da6a3ce929d0e0e4736")
     guard case let .some(.refused(refused)) = kernel.upgrade(request) else {
         #expect(false)
         return
     }
     #expect(refused.status == 401 && refused.headers.get("X-Outer") == .some("401"))
-    #expect(refused.text().unwrapOr("").contains("ws-1"))
+    #expect(refused.text().unwrapOr("").contains("4bf92f3577b34da6a3ce929d0e0e4736"))
 
     guard case let .some(.switching(headers, _)) = kernel.upgrade(request.withBearerToken("t")) else {
         #expect(false)
         return
     }
-    #expect(headers.get("X-Outer") == .some("101") && headers.get("X-Request-Id") == .some("ws-1"))
+    #expect(headers.get("X-Outer") == .some("101") && headers.get("X-Request-Id") == .some("4bf92f3577b34da6a3ce929d0e0e4736"))
     #expect(headers.contains("Sec-WebSocket-Accept"))
 
     #expect(refusal(kernel.upgrade(opening("/private/live/closed").withBearerToken("t"))) == 409)

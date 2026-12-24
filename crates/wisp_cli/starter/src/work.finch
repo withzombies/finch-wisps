@@ -1,7 +1,11 @@
 // What is done after the reply was sent.
 
+import log
 import sql
+import tasks
+import trace
 import wisp
+import wisp.observe
 import wisp_orm
 import wisp_queue
 import wisp_sessions
@@ -22,14 +26,17 @@ pub func timetable() -> wisp_queue.Timetable<Work> {
 
 /// To do the jobs in a process of their own instead, take `beside` out here and add
 /// `.worker(...)` in main.finch.
-func working<DB: sql.SqlExecutor & Send>(_ kernel: wisp.Kernel, _ db: DB) -> wisp.Program {
-    wisp.Program.new(kernel)
+func working<DB: sql.SqlExecutor & Send>(_ kernel: wisp.Kernel, _ db: DB, following current: tasks.Scoped<trace.SpanContext?>) -> wisp.Program {
+    let shift = wisp_queue.Shift.new(log: wisp_queue.JobLines.to(observe.tracedLogger(log.consoleLogger(target: "jobs"), by: current)))
+    return wisp.Program.new(kernel)
         .beside("timetable", onFailure: .stopTheProgram) { stop in
-            timetable().run(db, wisp_queue.Shift.new(), until: stop)
+            timetable().run(db, shift, until: stop)
             return .ok(())
         }
         .beside("jobs", onFailure: .stopTheProgram) { stop in
-            queue().run(db, crew(db), wisp_queue.Shift.new(), until: stop)
+            queue()
+                .tracing(current)
+                .run(db, crew(db), shift, until: stop)
             return .ok(())
         }
 }

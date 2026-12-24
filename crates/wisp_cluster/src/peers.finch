@@ -1,5 +1,7 @@
 // What is known about each configured peer, for readiness, metrics and logs.
 
+import wisp_metrics
+
 /// One peer as this node sees it.
 pub struct PeerStatus: Encode, Decode, Equatable, Debug {
     /// The address this node was told to dial.
@@ -74,22 +76,25 @@ impl Peers {
     func isSettled() -> Bool { self.books.read().peers.values().allSatisfy { known in known.settled } }
 }
 
+struct Peer: Hashable, Equatable { let address: String }
+
+impl wisp_metrics.Label for Peer {
+    static func names() -> [String] { ["peer"] }
+    func values() -> [String] { [self.address] }
+}
+
 impl Cluster {
-    /// The state of every peer in the text format that Prometheus reads.
-    pub func metrics(prefix: String) -> String {
-        let all = self.status()
-        var lines: [String] = []
-        let add = { (name: String, help: String, value: (PeerStatus) -> Int?) -> Void in
-            let full = f"{prefix}_peer_{name}"
-            lines = lines.appending(f"# HELP {full} {help}").appending(f"# TYPE {full} gauge")
-            for peer in all {
-                guard let number = value(peer) else { continue }
-                lines = lines.appending(f"{full}{{peer=\"{peer.address.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")}\"}} {number}")
+    /// The state of every peer, for a page of `wisp_metrics`. The names begin with `prefix`.
+    pub func families(prefix: String) -> [wisp_metrics.Family] {
+        let each = { (name: String, help: String, read: ((PeerStatus) -> Float64?) & Send) -> wisp_metrics.Family in
+            wisp_metrics.gauges(f"{prefix}_peer_{name}", help) {
+                self.status().compactMap { peer in read(peer).map { value in (Peer(address: peer.address), value) } }
             }
         }
-        add("connected", "Whether this node is reading from the peer.") { peer in .some(if peer.connected { 1 } else { 0 }) }
-        add("last_heard_timestamp_seconds", "When the peer last sent anything.") { peer in peer.lastHeard.map { at in at / 1000 } }
-        add("waiting_entries", "Entries here that the peer is not known to have.") { peer in .some(peer.waiting) }
-        return lines.join("\n") + "\n"
+        return [
+            each("connected", "Whether this node is reading from the peer.") { peer in .some(if peer.connected { 1.0 } else { 0.0 }) },
+            each("last_heard_timestamp_seconds", "When the peer last sent anything.") { peer in peer.lastHeard.map { at in Float64(at) / 1000.0 } },
+            each("waiting_entries", "Entries here that the peer is not known to have.") { peer in .some(Float64(peer.waiting)) },
+        ]
     }
 }

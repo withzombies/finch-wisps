@@ -6,7 +6,7 @@ import io
 import log
 import wisp
 
-/// Logs the method, path, status, duration, request id, client address and
+/// Logs the method, path, status, duration, trace id, client address and
 /// signed-in user.
 /// It never logs query strings, headers or bodies, which often hold secrets.
 /// A 5xx is logged as an error with the reason that the client does not see.
@@ -56,7 +56,7 @@ impl<S: log.LogSink> wisp.Middleware for AccessLog<S> {
             log.Attr.int("status", status),
             log.Attr.float("duration_ms", Float64(micros) / 1000.0),
         ]
-        if !facts.id.isEmpty { attrs = attrs.appending(log.Attr.str("request_id", wisp.printable(facts.id))) }
+        if !facts.id.isEmpty { attrs = attrs.appending(log.Attr.str("trace_id", wisp.printable(facts.id))) }
         if let address = facts.clientIp { attrs = attrs.appending(log.Attr.str("client", wisp.printable(address))) }
         if let user = facts.userId { attrs = attrs.appending(log.Attr.str("user_id", wisp.printable(user))) }
         if case let .err(abort) = reply, abort.isServerFault() {
@@ -92,7 +92,7 @@ impl<S: log.LogSink> AccessLog<S> {
                 log.Attr.int("heard", closing.heard),
                 log.Attr.float("duration_ms", Float64(log.Instant.now().elapsedMicros(since: began)) / 1000.0),
             ]
-            if !id.isEmpty { attrs = attrs.appending(log.Attr.str("request_id", wisp.printable(id))) }
+            if !id.isEmpty { attrs = attrs.appending(log.Attr.str("trace_id", wisp.printable(id))) }
             if !closing.reason.isEmpty { attrs = attrs.appending(log.Attr.str("reason", wisp.printable(closing.reason))) }
             logger.log(if closing.code == 1011 { .error } else { .info }, "socket closed", attrs: attrs)
         }
@@ -106,7 +106,8 @@ impl<S: log.LogSink> AccessLog<S> {
             let sink = Listening(out: out, failed: { isGone = true })
             let made = write(http.BodyWriter.over(sink, flush: { sink.flush() }))
             if case let .err(error) = made {
-                let attrs = [log.Attr.str("request_id", wisp.printable(id)), log.Attr.str("reason", wisp.printable(io.errorMessage(error)))]
+                var attrs = [log.Attr.str("reason", wisp.printable(io.errorMessage(error)))]
+                if !id.isEmpty { attrs = attrs.appending(log.Attr.str("trace_id", wisp.printable(id))) }
                 logger.log(if isGone { .info } else { .error }, if isGone { "client left" } else { "reply broke off" }, attrs: attrs)
             }
             return made

@@ -20,6 +20,8 @@ struct Entry: Encode, Decode, Equatable, Debug {
     let error: String? = nil
     // Only one job with the same key can wait.
     let onlyOne: String? = nil
+    // The `traceparent` that was current when it was queued.
+    let trace: String? = nil
 }
 
 /// A job that was given up.
@@ -72,11 +74,22 @@ impl Beat {
 
 /// Make the tables, for a program that has no migrations of its own.
 pub func install<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
-    wisp_orm.Migrator.new([migration()]).run(db).map { _ in () }
+    wisp_orm.Migrator.new(migrations()).run(db).map { _ in () }
 }
 
-/// The tables that queues need. Put it among the migrations of the program.
-pub func migration() -> wisp_orm.Migration {
+/// What queues need. Put all of it among the migrations of the program:
+///
+/// ```finch,ignore
+/// wisp_orm.Migrator.new([birds()].appending(contentsOf: wisp_queue.migrations()))
+/// ```
+pub func migrations() -> [wisp_orm.Migration] { [beginnings(), traces()] }
+
+func traces() -> wisp_orm.Migration {
+    let column = wisp_orm.NewColumn.of("trace", .string(60)).optional()
+    return wisp_orm.Migration.new("wisp_queue_2", [.addColumn("wisp_jobs", column)], undo: [.dropColumn("wisp_jobs", "trace")])
+}
+
+func beginnings() -> wisp_orm.Migration {
     let column = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.NewColumn in wisp_orm.NewColumn.of(name, kind) }
     let jobs = wisp_orm.Table.new("wisp_jobs")
         .id(.counted)

@@ -1,9 +1,11 @@
-// RequestId, the access log, metrics, server timing and health together.
+// The access log, metrics, server timing and health together.
 
 import http
 import log
 import tasks
+import trace
 import wisp
+import wisp_metrics
 
 func watched() -> wisp.Routes {
     wisp.Routes.new()
@@ -13,44 +15,6 @@ func watched() -> wisp.Routes {
         .get("/") { _ in .err(wisp.Abort.forbidden()) } }
 }
 
-@Test(arguments: [
-    ("abc-1.2_Z", true),
-    ("", false),
-    ("a b", false),
-    ("a\nb", false),
-    ("<script>", false),
-    ("é", false),
-])
-func onlySafeIdsAreKept(_ offered: String, _ kept: Bool) {
-    let built = wisp.Routes.new()
-        .use(RequestId.new())
-        .get("/") { req in wisp.text(req.id) }.build()
-    guard let router = built.ok() else {
-        #expect(false)
-        return
-    }
-    let reply = router.handle(http.Request.get("/").withHeader("X-Request-Id", offered))
-    let id = reply.headers.get("X-Request-Id") ?? ""
-    #expect((id == offered) == kept && isSafeId(id))
-    #expect(reply.text() == .ok(id))
-}
-
-@Test
-func longOrUnwantedIdsAreReplaced() {
-    var long = ""
-    for _ in 0..<65 { long = long + "a" }
-    #expect(!isSafeId(long) && isSafeId(long.dropLast(1)))
-    let built = wisp.Routes.new()
-        .use(RequestId.new().ignoringIncoming())
-        .get("/") { req in wisp.text(req.id) }.build()
-    guard let router = built.ok() else {
-        #expect(false)
-        return
-    }
-    let reply = router.handle(http.Request.get("/").withHeader("X-Request-Id", "mine"))
-    #expect(reply.text() != .ok("mine"))
-}
-
 @Test
 func logsWhatInnerLayersFound() {
     let (logger, sink) = log.memoryLogger(target: "http")
@@ -58,11 +22,12 @@ func logsWhatInnerLayersFound() {
         #expect(false)
         return
     }
-    let kernel = bare.use(AccessLog.to(logger).skipping(["/birds/quiet"])).use(RequestId.new())
+    let kernel = bare.use(AccessLog.to(logger).skipping(["/birds/quiet"]))
+        .tracing(tasks.Scoped<trace.SpanContext?>(default: nil), acceptingIncoming: true)
     let secret = http.Request.get("/birds/7?token=hunter2")
         .withHeader("Cookie", "s=hunter2")
         .withHeader("Authorization", "Bearer hunter2")
-        .withHeader("X-Request-Id", "r1")
+        .withHeader("X-Request-Id", "4bf92f3577b34da6a3ce929d0e0e4736")
     _ = kernel.handle(secret)
     _ = kernel.handle(http.Request.get("/me"))
     _ = kernel.handle(http.Request.get("/fail"))
@@ -74,7 +39,7 @@ func logsWhatInnerLayersFound() {
     #expect(lines.count == 6)
     #expect(!lines.join("|").contains("hunter2"))
     #expect(lines[0].hasPrefix("INFO [http] request method=GET path=/birds/7 status=200 duration_ms="))
-    #expect(lines[0].hasSuffix("request_id=r1"))
+    #expect(lines[0].hasSuffix("trace_id=4bf92f3577b34da6a3ce929d0e0e4736"))
     // Refused inside the group, yet both the user and the status are known.
     #expect(lines[1].contains("status=403") && lines[1].contains("user_id=u<U+000A>1"))
     #expect(lines[2].hasPrefix("ERROR") && lines[2].contains("no<U+000A>disk"))
@@ -97,26 +62,24 @@ func pathsCanBeHidden() {
 
 @Test
 func metricsAreLabelledByPattern() {
-    let metrics = Metrics.withBuckets(ms: [60000, 30000, 60000])
-    guard let kernel = wisp.Kernel.new(watched()).ok()?.use(metrics) else {
-        #expect(false)
-        return
-    }
+    let metrics = Metrics.over(watched())
+    let kernel = wisp.Kernel.new(watched().post("/later") { _ in wisp.noContent() }).ok()!
+        .use(metrics)
+    let page = wisp_metrics.Page.new(metrics.families()).ok()!
+    #expect(page.render().contains("http_requests_total{method=\"GET\",route=\"/fail\",status=\"5xx\"} 0\n"))
     withScope { scope in
         for n in 0..<50 { scope.spawn { _ = kernel.handle(http.Request.get(f"/birds/{n}")) } }
     }
-    _ = kernel.handle(http.Request.get("/nowhere/1"))
-    _ = kernel.handle(http.Request.get("/nowhere/2"))
-    let page = metrics.render()
+    _ = kernel.handle(http.Request.get("/birds/1").copy(method: .head))
+    for request in [http.Request.get("/nowhere/1"), http.Request.delete("/birds/1"), http.Request.get("/%zz")] { _ = kernel.handle(request) }
+    _ = kernel.handle(http.Request.post("/later"))
+    let text = page.render()
     let bird = "method=\"GET\",route=\"/birds/{id}\""
-    #expect(page.contains(f"http_requests_total{{{bird},status=\"200\"}} 50\n"))
-    #expect(page.contains("http_requests_total{method=\"GET\",route=\"unmatched\",status=\"404\"} 2\n"))
-    #expect(page.contains(f"http_request_duration_seconds_bucket{{{bird},le=\"30.000\"}} 50\n"))
-    #expect(page.contains(f"http_request_duration_seconds_bucket{{{bird},le=\"60.000\"}} 50\n"))
-    #expect(page.contains(f"http_request_duration_seconds_bucket{{{bird},le=\"+Inf\"}} 50\n"))
-    #expect(page.contains(f"http_request_duration_seconds_count{{{bird}}} 50\n"))
-    #expect(page.contains("http_requests_in_flight 0\n") && !page.contains("/nowhere"))
-    #expect(labelValue("a\"\\\n") == "a\\\"\\\\\\n")
+    let rest = "method=\"any\",route=\"unmatched\""
+    #expect(text.contains(f"http_requests_total{{{bird},status=\"2xx\"}} 51\n"))
+    #expect(text.contains(f"http_requests_total{{{rest},status=\"4xx\"}} 3\n") && text.contains(f"http_requests_total{{{rest},status=\"2xx\"}} 1\n"))
+    #expect(text.contains(f"http_request_duration_seconds_bucket{{{bird},le=\"+Inf\"}} 51\n") && text.contains(f"http_request_duration_seconds_count{{{bird}}} 51\n"))
+    #expect(text.contains("http_requests_in_flight 0\n") && !text.contains("nowhere") && !text.contains("later"))
 }
 
 @Test

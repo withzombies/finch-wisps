@@ -32,7 +32,12 @@ In a server, `run` is work beside it: `wisp.Program.new(kernel).beside("jobs", o
 - **Failures are tried again** after 15 seconds, 45 seconds and so on, five times in all. Then the job is kept with its error. See `failures`, `revive` and `forget`.
 - **Stopping loses nothing.** Jobs in progress get `grace` to finish, and the rest go back into the queue.
 
-Add `wisp_queue.migration()` to the migrations of the program.
+Add all of `wisp_queue.migrations()` to the migrations of the program.
+
+## Watching it
+
+- **`queue.tracing(current)`** keeps the trace of the request with each job, so all lines of a job have the id of the request that queued it. Pass the key that the kernel has, and a logger with it: `Shift.new(log: JobLines.to(observe.tracedLogger(logger, by: current)))`. All parts of a program that queue or do jobs need it. Without it the id is lost, and nothing says so.
+- **`queue.families(db, prefix: "mail")`** gives the numbers for a page of `wisp_metrics`: how many jobs wait and were given up, and `mail_jobs_behind_seconds`, which grows when nobody does the jobs.
 
 ## Things to know
 

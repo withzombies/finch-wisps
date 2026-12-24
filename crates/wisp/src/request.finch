@@ -32,7 +32,7 @@ pub struct Request {
     /// `/%61dmin` reaches the route `/admin`, so guard a group of routes with
     /// `Routes.use` instead of comparing paths.
     pub let path: String
-    /// Correlation id set by `RequestId`, empty when that middleware is absent.
+    /// Correlation id set by `Kernel.tracing`, empty without it.
     pub let id: String = ""
     pub let principal: Principal? = nil
     let params: [Pair] = []

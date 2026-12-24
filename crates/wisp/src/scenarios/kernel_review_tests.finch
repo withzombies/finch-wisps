@@ -3,6 +3,7 @@
 import http
 import log
 import tasks
+import trace
 import wisp
 import wisp.observe
 
@@ -64,13 +65,13 @@ func headAnswersLikeGet() {
 @Test
 func failuresKeepRepeatedHeaders() {
     let kernel = reviewKernel()
-        .use(observe.RequestId.new())
-        .use(observe.RequestId.new().ignoringIncoming())
-    let reply = kernel.handle(http.Request.get("/refuse").withHeader("X-Request-Id", "outer"))
+        .tracing(tasks.Scoped<trace.SpanContext?>(default: nil), acceptingIncoming: true)
+        .use("another id") { req, next in next.call(req).mapError { abort in abort.withHeader("X-Request-Id", "inner") } }
+    let reply = kernel.handle(http.Request.get("/refuse").withHeader("X-Request-Id", "4bf92f3577b34da6a3ce929d0e0e4736"))
     #expect(reply.headers.getAll("Set-Cookie") == ["a=1", "b=2"])
     #expect(reply.headers.getAll("Content-Type") == ["application/json"])
-    // The outer layer has the last word, as it does on a success.
-    #expect(reply.headers.getAll("X-Request-Id") == ["outer"])
+    // The kernel has the last word, as it does on a success.
+    #expect(reply.headers.getAll("X-Request-Id") == ["4bf92f3577b34da6a3ce929d0e0e4736"])
 }
 
 @Test
@@ -86,12 +87,6 @@ func valuesCannotForgeLogFields() {
 }
 
 @Test
-func hugeBucketsDoNotTrap() {
-    let kernel = reviewKernel().use(observe.Metrics.withBuckets(ms: [Int.max]))
-    #expect(kernel.handle(http.Request.get("/bird/1")).status == 200)
-}
-
-@Test
 func globalMiddlewareRunsOncePerOpening() {
     let calls = Calls()
     let kernel = reviewKernel().use("tally") { req, next in
@@ -104,14 +99,14 @@ func globalMiddlewareRunsOncePerOpening() {
 
 @Test
 func concurrentRequestsKeepTheirOwnFailures() {
-    let kernel = reviewKernel().use(observe.RequestId.new())
+    let kernel = reviewKernel().tracing(tasks.Scoped<trace.SpanContext?>(default: nil), acceptingIncoming: true)
     let wrong = Atomic(0)
     withScope { scope in
         for n in 0..<200 {
             scope.spawn {
-                let reply = kernel.handle(http.Request.get(f"/fail/n{n}x").withHeader("X-Request-Id", f"id-{n}"))
+                let reply = kernel.handle(http.Request.get(f"/fail/n{n}x").withHeader("X-Request-Id", f"{n + 1:032x}"))
                 let body = reply.text().unwrapOr("")
-                if !body.contains(f"no n{n}x") || !body.contains(f"\"id-{n}\"") { _ = wrong.add(1) }
+                if !body.contains(f"no n{n}x") || !body.contains(f"\"{n + 1:032x}\"") { _ = wrong.add(1) }
             }
         }
     }

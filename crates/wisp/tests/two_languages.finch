@@ -5,6 +5,7 @@ import http
 import wisp
 import wisp.auth
 import wisp.observe
+import wisp_metrics
 import wisp_input
 import html
 
@@ -145,7 +146,7 @@ func bodyOf(_ reply: http.Response) -> String { reply.text().unwrapOr("") }
 
 @Test
 func aSiteInTwoLanguages() {
-    let metrics = observe.Metrics.new()
+    let metrics = observe.Metrics.over(site())
     let kernel = wisp.Kernel.new(site()).ok()!.use(metrics)
     #expect(visit(kernel, "/").headers.get("Location") == .some("/de") && visit(kernel, "/", "fr").headers.get("Location") == .some("/en"))
     #expect(visit(kernel, "/b/7?x=1").headers.get("Location") == .some("/de/voegel/7?x=1"))
@@ -162,7 +163,9 @@ func aSiteInTwoLanguages() {
     #expect(visit(kernel, "/de/meine", "en").headers.get("Location") == .some("/de/anmelden?next=%2Fde%2Fmeine"))
     let account = visit(kernel, "/account")
     #expect(bodyOf(account).contains("lang=\"de\"") && account.headers.get("Content-Language") == .some("de"))
-    let counted = metrics.render()
+    let counted = wisp_metrics.Page.new(metrics.families())
+        .ok()!
+        .render()
     #expect(counted.contains("route=\"/{language}/birds/{id}\"") && !counted.contains("voegel"))
 }
 

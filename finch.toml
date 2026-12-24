@@ -11,6 +11,7 @@ members = [
     "crates/wisp_sessions",
     "crates/wisp_tickets",
     "crates/wisp_rtc",
+    "crates/wisp_metrics",
     "crates/wisp_cli",
     "crates/wisp_cli/starter",
     "apps/folio",
@@ -28,5 +29,6 @@ html = { path = "crates/html" }
 wisp_queue = { path = "crates/wisp_queue" }
 wisp_sessions = { path = "crates/wisp_sessions" }
 wisp_tickets = { path = "crates/wisp_tickets" }
+wisp_metrics = { path = "crates/wisp_metrics" }
 wisp_rtc = { path = "crates/wisp_rtc" }
 wisp_cli = { path = "crates/wisp_cli" }

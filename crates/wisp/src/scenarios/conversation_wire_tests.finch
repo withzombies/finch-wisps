@@ -3,6 +3,7 @@
 import json
 import log
 import tasks
+import trace
 import websocket
 import wisp
 import wisp.observe
@@ -22,7 +23,7 @@ func serving(_ terms: wisp.Terms, stillAllowed: (() -> Result<Void, wisp.Abort>)
             _ = ended.more()
             return result
         }
-    }).use(observe.AccessLog.to(logger)).use(observe.RequestId.new())
+    }).use(observe.AccessLog.to(logger)).tracing(tasks.Scoped<trace.SpanContext?>(default: nil))
     let server = anyPort()
     let stop = tasks.Cancellation()
     let port = server.localPort()
@@ -76,7 +77,7 @@ func codesCrossTheWire() {
         #expect(ending(crash) == (1011, ""))
         #expect(until { ended.read() == 6 && shop.lines.formatAll(using: log.TextFormatter.compact()).count == 12 })
         let lines = shop.lines.formatAll(using: log.TextFormatter.compact()).filter { each in each.contains("socket closed") }
-        #expect(lines.count == 6 && !lines.contains(where: { each in !each.contains("path=/chat code=") || !each.contains("request_id=") }))
+        #expect(lines.count == 6 && !lines.contains(where: { each in !each.contains("path=/chat code=") || !each.contains("trace_id=") }))
         #expect(lines.contains(where: { each in each.hasPrefix("ERROR") && each.contains("code=1011 heard=2") && each.contains("db7") }))
     }
 }

@@ -5,6 +5,8 @@ import fs
 import roost.live
 import roost.storage
 import roost.web
+import tasks
+import trace
 import wisp
 import wisp.auth
 import wisp.delivery
@@ -48,7 +50,7 @@ pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, at pl
         .feature(.microphone, .sameOrigin)
         .feature(.displayCapture, .sameOrigin)
     let kernel = wisp.Kernel.new(observe.Health.new().attached(to: files.attached(to: routes))).mapError { e in StartError.routes(e) }?
-    return .ok(place.layers(on: kernel.use(observe.RequestId.new()).use(observe.AccessLog.new()))
+    return .ok(place.layers(on: kernel.tracing(tasks.Scoped<trace.SpanContext?>(default: nil)).use(observe.AccessLog.new()))
             .use(if place.overHttps() { headers.servedOverHttps() } else { headers })
             .use(security.SameOrigin.new())
             .use(delivery.Compress.new())

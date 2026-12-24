@@ -23,6 +23,7 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp_queue`: jobs kept in the program's database, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_sessions`: sessions of `wisp.auth` kept in the program's database, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_tickets`: links that work once, such as for a new password, on top of `wisp_orm`. See its `README.md`.
+- `crates/wisp_metrics`: numbers that a program counts, and the page for Prometheus. `wisp`, `wisp_queue` and `wisp_cluster` use it, and it depends on nothing. See its `README.md`.
 - `crates/wisp_cli`: the commands of a program (`serve`, `migrate`, `jobs:work`), and `wisp new`, which copies `crates/wisp_cli/starter` under another name. See its `README.md`.
 - `crates/wisp_rtc`: sound and pictures between browsers, passed on by the server. It wraps the Rust library `str0m`. See its `README.md`.
 - `apps/roost`: the second demo, video calls for up to 50 people. Its client is in Elm too. Read `PLAN.md` there first.
@@ -99,7 +100,7 @@ The core is the module `wisp`, in `crates/wisp/src` itself: errors, requests, re
 | `wisp.traffic` | `Allowance` and `RateLimit`, `Places`, load limits, `Idempotency`, `Maintenance` |
 | `wisp.security` | `SecurityHeaders`, content policy, `SameOrigin`, `Cors`, trusted hosts and proxies, `KeyRing`, signed values, cookies and addresses, `Webhooks` |
 | `wisp.delivery` | `Assets`, `StaticFiles`, `CacheControl`, `Compress`, `ETag` |
-| `wisp.observe` | `RequestId`, `AccessLog`, `Metrics`, `Health` |
+| `wisp.observe` | `AccessLog`, `Metrics`, `Health`, `tracedLogger` and `tracedClient` |
 | `wisp.auth` | Passwords, tokens, JWT, sessions, policies |
 | `wisp.scenarios` | Only tests, of several parts together |
 
@@ -118,9 +119,10 @@ Requests and responses are immutable values; layers pass on modified copies.
 - **Kernel**: `Kernel.new(routes)` checks the table. `use` adds global middleware, which runs around everything, including 404 and 405 answers and opening WebSocket requests. It answers HEAD through the GET route. It implements `http.HttpHandler`, renders the final `Abort` with the request id, and `Program.new(kernel).run(on:)` serves it and stops cleanly on signals.
 - **Program**: a kernel with the work beside it. `beside("letters", onFailure: .stopTheProgram) { stop in ... }` lasts as long as the server and is told to stop after the last request. Never start such work in a scope of your own around `run`. The order in which everything stops is at the top of `program.finch`.
 - **Trail**: a `Request` is a value, so outer middleware never sees what inner layers added. All copies of one request share a `Trail`. Outer middleware calls `req.facts()` after `next.call(req)` to learn the id, the route pattern and the user.
-- **Observability**: `RequestId`, `AccessLog`, `Metrics` and `ServerTiming` (in the core, with `req.timed`) are middleware. `Health` adds `/livez` and `/readyz`. Label metrics by route pattern, never by path, and pass anything a client chose through `printable` before logging it.
+- **One id for a request and all it causes**: `kernel.tracing(current)`, where `current` is a `tasks.Scoped<trace.SpanContext?>` that the program makes. It is `req.id`, `X-Request-Id` and `trace_id` in the log. `observe.tracedLogger`, `observe.tracedClient` and `queue.tracing` take the same key. The kernel sets it, not a middleware, since sockets and answers in pieces outlast all middleware. What strangers send as an id is ignored without `acceptingIncoming: true`.
+- **Observability**: `AccessLog`, `Metrics` and `ServerTiming` (in the core, with `req.timed`) are middleware. `Health` adds `/livez` and `/readyz`. Metrics are labelled by route pattern, never by path, and every value of a label is known when the counter is made. A package gives its numbers as `families(prefix:)`, and the program puts all lists on one `wisp_metrics.Page`. Pass anything a client chose through `printable` before logging it.
 
-**Order of layers**, outermost first: `RequestId`, `AccessLog`, `TrustedProxies`, `TrustedHosts`, `HttpsRedirect`, `SecurityHeaders`, `Cors`, `SameOrigin`, sign-in (`Authenticate`), `CacheControl`, `Compress`, `ETag`, `StaticFiles`. A program with `wisp_cli` adds `TrustedProxies` with `settings.site.layers(on:)`. `Compress` must be outside `ETag`, and `SecurityHeaders` outside both. `MethodOverride` must be global, since it runs before routing.
+**Order of layers**, outermost first: `AccessLog`, `Metrics`, `TrustedProxies`, `TrustedHosts`, `HttpsRedirect`, `SecurityHeaders`, `Cors`, `SameOrigin`, sign-in (`Authenticate`), `CacheControl`, `Compress`, `ETag`, `StaticFiles`. A program with `wisp_cli` adds `TrustedProxies` with `settings.site.layers(on:)`. `Compress` must be outside `ETag`, and `SecurityHeaders` outside both. `MethodOverride` must be global, since it runs before routing.
 
 **Do not protect routes by testing `req.path` in global middleware.** The path is still percent-encoded and the router matches decoded segments, so `/%61dmin` slips past. Put the guard in the route's `group`. Middleware that refuses says so with `isGuard`, or `use("name", guards: true)`, and routes that anyone may write to stand behind `wisp.OpenToAll`. `check` names those with neither.
 

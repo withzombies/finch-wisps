@@ -1,6 +1,6 @@
 # RFC 0016: Numbers of your own, and one request followed through
 
-**Status:** Accepted on 24 December 2026, not implemented. *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Examples marked `ignore` do not compile with today's packages. Most of them compiled and ran against a prototype, and *What was checked* says which.
+**Status:** Accepted on 24 December 2026 and implemented on the same day, except step 5. *What was built* at the end says what came out otherwise. *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Examples marked `ignore` do not compile with today's packages. Most of them compiled and ran against a prototype, and *What was checked* says which.
 
 ## Summary
 
@@ -259,3 +259,23 @@ Each step can land alone.
 - **Run, a prototype of B** in copies of `wisp` and `wisp_queue`: a real server on a free port, a handler, its task, a slow statement, a request to itself with Finch's client, a socket, and a job done later. All had the right id. The 381 tests of `wisp` passed with `RequestId` still there. `withTrace` was a sink and a transport of our own.
 - **Read:** the linked pages, most through a tool that summarises them.
 - **Not tried:** `families` of the queue and the cluster, `Metrics.over`, `observe.reply`, a real Prometheus or collector, an id for jobs of the timetable, a malformed `traceparent`, the migration of `wisp_jobs`, PostgreSQL, HTTP/2, streamed replies, Linux.
+
+## What was built
+
+Steps 1 to 4, and all five questions as recommended. Otherwise than above:
+
+- **The loggers and the client are in `wisp.observe` for now**, as `tracedLogger(logger, by: current)` and `tracedClient(client, by: current)`. `Logger.withTrace` and `Client.withTrace` are asked for in Finch and will replace them. Until then a stored `log.TextLogger` changes its type with the key, so `ConsoleMailLog` does not have it yet.
+- **`AccessLog` writes `trace_id` itself**, so it has the id with any logger, and a logger with the key does not add it twice.
+- **An answer in pieces has the key as well**, while its pieces are made. So has a refusal of the server's own, such as 431.
+- **A job without a request gets its id when it is queued**, so all attempts share one.
+- **`JobLines` replaces `ConsoleJobLog`** and takes any logger. Folio's own version of it is gone.
+- **`wisp_queue.migrations()` replaces `migration()`**, since there are two now.
+- **`TimingBy` has labels**, because `observe.Metrics` needs it. `Timing` has the usual bounds without being told.
+- **`Metrics` counts HEAD as GET**, and what no route answers as method `any`, route `unmatched`.
+- **The queue shows** `<prefix>_jobs` by state and `<prefix>_jobs_behind_seconds`.
+- **The cluster takes a closure**, `Settings.tell`, and not a logger, whose type would have to be a parameter of `Cluster`.
+- **Roost has no page**, since it has no address that the public does not reach.
+
+Measured with 101 routes, in microseconds for a request (release build, other programs running): without middleware 3.9 with one task and 21 with 8, with `Metrics` 5.8 and 31, with `tracing` 6.8 and 31. The page has 141 KB and takes 4 ms. `promtool check metrics` accepts the page of a running Folio, and a letter's line there had the id of the request that asked for it.
+
+Not tried: a real Prometheus over time, a collector, HTTP/2.

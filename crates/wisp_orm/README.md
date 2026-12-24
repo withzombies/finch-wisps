@@ -324,6 +324,8 @@ Without an index on the foreign key, all of these read the whole table. `nests.c
 
 ## Finding a query in a loop
 
+`Timed<DB>.over(db) { took in ... }` is a database too, and tells of each statement how long it took. The program decides what is slow, and a line it logs there has the id of the request. `took.text` has no values, except those that were written into the text by hand.
+
 Calling `find` or `insert` for each record of a list sends one statement for each. `Meter` finds that. It is a database like any other, so give it to the code that you want to check:
 
 ```finch,ignore

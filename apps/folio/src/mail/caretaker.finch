@@ -3,8 +3,8 @@
 
 import folio.storage
 import log
-import sql
 import tasks
+import wisp.observe
 import wisp_mail
 import wisp_queue
 
@@ -23,15 +23,15 @@ impl Caretaker {
     pub func run(until stop: tasks.Cancellation) { self.run(until: stop, pollMs: 500) }
 
     pub func run(until stop: tasks.Cancellation, pollMs: Int) {
-        let shift = wisp_queue.Shift.new(log: ChoreLog(logger: log.consoleLogger(target: "chores")))
+        let shift = wisp_queue.Shift.new(log: wisp_queue.JobLines.to(observe.tracedLogger(log.consoleLogger(target: "chores"), by: self.store.current)))
             .workers(2)
             .polling(everyMs: pollMs)
             .grace(ms: 5000)
-        let daily = wisp_queue.Timetable<storage.Chore>.new(storage.chores())
+        let daily = wisp_queue.Timetable<storage.Chore>.new(self.store.chores())
             .add("tidy", .daily(hour: 3, minute: 30), .tidy)
         withScope { scope in
             scope.spawn { daily.run(self.store.turns(), shift, until: stop) }
-            storage.chores().run(self.store.turns(), self, shift, until: stop)
+            self.store.chores().run(self.store.turns(), self, shift, until: stop)
         }
     }
 
@@ -88,27 +88,6 @@ impl wisp_queue.Performer for Caretaker {
     }
 }
 
-// Says nothing about whom a letter was for.
-struct ChoreLog { let logger: log.TextLogger }
-
-impl wisp_queue.JobLog for ChoreLog {
-    func note(_ event: wisp_queue.JobEvent) {
-        let about = [log.Attr.int("number", event.id), log.Attr.int("attempt", event.attempt)]
-        match event.outcome {
-            case .done => self.logger.info("done", attrs: about)
-            case let .willRetry(reason, afterMs) => self.logger.warn(
-                "not done, trying again later", attrs: about.appending(log.Attr.str("reason", reason))
-                    .appending(log.Attr.int("after_ms", afterMs))
-            )
-            case let .failed(reason) => self.logger.error("not done, giving up", attrs: about.appending(log.Attr.str("reason", reason)))
-            case .interrupted => self.logger.info("put back, the program is stopping", attrs: about)
-            case .lost => self.logger.warn("took too long, and will be done again", attrs: about)
-        }
-    }
-
-    func trouble(_ queue: String, _ error: sql.SqlError) { self.logger.error("the queue cannot use the database", attrs: [log.Attr.str("reason", f"{error}")]) }
-}
-
 impl Caretaker {
     func tidy() -> Result<Void, wisp_queue.Setback> {
         let at = self.store.now()
@@ -116,7 +95,7 @@ impl Caretaker {
         if let folder = self.post.folder { _ = folder.forget(before: at - storage.keepMs).mapError { e in setback(e) }? }
         kept(self.registrar.forgetFormer())?
         // They say whom letters were for.
-        _ = storage.chores()
+        _ = self.store.chores()
             .forget(self.store.turns(), failedBefore: at - storage.keepMs).mapError { e in wisp_queue.Setback.again(f"{e}") }?
         return .ok(())
     }

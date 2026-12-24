@@ -25,17 +25,21 @@ pub func chores() -> wisp_queue.JobQueue<Chore> { wisp_queue.JobQueue<Chore>.new
 let maxLetters = 1000
 
 impl Store {
+    /// The queue, whose jobs keep the trace of the request that asked for them.
+    pub func chores() -> wisp_queue.JobQueue<Chore> { chores().tracing(self.current) }
+
     pub func turns() -> Turns { Turns(db: self.pool, journal: self.journal) }
 
     pub func later(_ chore: Chore) -> Result<Void, StoreError> {
-        chores().push(self.turns(), chore).map { _ in () }.mapError { e in StoreError.database(e) }
+        self.chores()
+            .push(self.turns(), chore).map { _ in () }.mapError { e in StoreError.database(e) }
     }
 
     /// Set a fact and queue what follows from it, or neither.
     pub func setFact(_ kind: String, _ key: String, _ value: String?, then chore: Chore) -> Result<Void, StoreError> {
         self.write { db in
             self.put(db, kind, key, value)?
-            _ = chores().push(db, chore)?
+            _ = self.chores().push(db, chore)?
             return .ok(())
         }
     }

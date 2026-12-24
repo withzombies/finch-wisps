@@ -32,9 +32,9 @@ func serve(_ settings: folio.Settings, renamed: Bool) -> Result<Void, String> {
         mail.keptPost(in: settings.mailFolder, origin: origin)?
     }
     let caretaker = mail.Caretaker.new(app.store, post)
-    let kernel = folio.app(app.library, store: app.store, assets: assets, at: settings.site, caretaker: caretaker).mapError { e in e.description() }?
+    let (kernel, requests) = folio.counted(app.library, store: app.store, assets: assets, at: settings.site, caretaker: caretaker).mapError { e in e.description() }?
     print(f"folio is at {origin}/")
     if settings.mail.isNone { print(f"no mail server is configured, so letters are saved in {settings.mailFolder} and not sent") }
     if let address = settings.cluster.address { print(f"other servers reach {app.store.journal.node} at {address}") }
-    return (app.program(kernel, caretaker, nodes: nodes)?).serve(server).mapError { e in e.description() }
+    return (app.program(kernel, requests, caretaker, nodes: nodes)?).serve(server).mapError { e in e.description() }
 }

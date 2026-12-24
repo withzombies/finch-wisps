@@ -7,7 +7,7 @@ import log
 
 /// Facts about a request that may be discovered after a middleware passed it on.
 pub struct RequestFacts: Equatable, Debug {
-    /// The correlation id, or empty when `RequestId` is not in use.
+    /// The correlation id, or empty without `Kernel.tracing`.
     pub let id: String = ""
     /// The pattern of the matched route, such as `/birds/{id}`. Nil when no
     /// route answered. Unlike the path, it takes few distinct values.

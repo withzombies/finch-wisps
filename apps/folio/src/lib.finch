@@ -42,14 +42,26 @@ impl Assets {
 pub func app(
     _ library: live.Library, store: storage.Store, assets: Assets, at site: wisp_cli.Site, caretaker: mail.Caretaker
 ) -> Result<wisp.Kernel, wisp.RouteError> {
-    let kernel = wisp.Kernel.new(routes(library, store: store, assets: assets, secure: site.overHttps(), caretaker: caretaker))?
+    counted(library, store: store, assets: assets, at: site, caretaker: caretaker).map { made in made.0 }
+}
+
+/// The application, and the numbers of its requests.
+pub func counted(
+    _ library: live.Library, store: storage.Store, assets: Assets, at site: wisp_cli.Site, caretaker: mail.Caretaker
+) -> Result<(wisp.Kernel, observe.Metrics), wisp.RouteError> {
+    let routes = routes(library, store: store, assets: assets, secure: site.overHttps(), caretaker: caretaker)
+    let kernel = wisp.Kernel.new(routes)?
+    let requests = observe.Metrics.over(routes)
     let headers = security.SecurityHeaders.new()
-    let observed = kernel.use(observe.RequestId.new()).use(observe.AccessLog.new())
-    return .ok(site.layers(on: observed)
-            .use(if site.overHttps() { headers.servedOverHttps() } else { headers })
-            .use(security.SameOrigin.new())
-            .use(delivery.Compress.new())
-            .use(delivery.ETag.new()))
+    let observed = kernel.tracing(store.current)
+        .use(observe.AccessLog.new())
+        .use(requests)
+    let whole = site.layers(on: observed)
+        .use(if site.overHttps() { headers.servedOverHttps() } else { headers })
+        .use(security.SameOrigin.new())
+        .use(delivery.Compress.new())
+        .use(delivery.ETag.new())
+    return .ok((whole, requests))
 }
 
 /// An application whose mail is never sent, for tests that do not look at it.

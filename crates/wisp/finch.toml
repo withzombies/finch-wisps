@@ -4,6 +4,7 @@ version = "0.1.0"
 
 [dependencies]
 wisp_input = { path = "../wisp_input" }
+wisp_metrics = { path = "../wisp_metrics" }
 
 [dev-dependencies]
 html = { path = "../html" }

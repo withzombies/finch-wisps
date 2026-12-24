@@ -1,0 +1,155 @@
+// One id through everything that a request causes.
+
+import http
+import io
+import log
+import tasks
+import trace
+import websocket
+import wisp
+import wisp.observe
+
+typealias Current = tasks.Scoped<trace.SpanContext?>
+
+let given = "4bf92f3577b34da6a3ce929d0e0e4736"
+let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+func seen(_ current: Current) -> String { current.value().map { span in span.traceId.toHex() } ?? "none" }
+
+func telling(_ current: Current) -> wisp.Kernel {
+    kernelOf(wisp.Routes.new().get("/") { req in wisp.text(req.id + " " + seen(current)) })
+}
+
+func ids(_ kernel: wisp.Kernel, _ headers: [(String, String)]) -> (String, String) {
+    var request = http.Request.get("/")
+    for (name, value) in headers { request = request.withHeader(name, value) }
+    let reply = kernel.handle(request)
+    return (reply.headers.get("X-Request-Id") ?? "", reply.text().unwrapOr(""))
+}
+
+@Test
+func anIdFromOutsideCountsOnlyWhereItIsWanted() {
+    let current: Current = tasks.Scoped(default: nil)
+    let open = telling(current).tracing(current, acceptingIncoming: true)
+    let closed = telling(current).tracing(current)
+    let taken = [
+        [("traceparent", parent)],
+        [("traceparent", parent), ("X-Request-Id", "11111111111111111111111111111111")],
+        [("X-Request-Id", given)],
+        [("X-Request-Id", "4BF92F35-77B3-4DA6-A3CE-929D0E0E4736")],
+    ]
+    for headers in taken {
+        #expect(ids(open, headers) == (given, given + " " + given))
+        #expect(ids(closed, headers).0 != given)
+    }
+    let wrong = [("traceparent", "00-xyz"), ("traceparent", parent.replacing("4bf9", with: "4BF9")), ("X-Request-Id", "a\nb"), ("X-Request-Id", ""), ("X-Request-Id", "0".repeating(32))]
+    for header in wrong {
+        for kernel in [open, closed] {
+            let (id, body) = ids(kernel, [header])
+            #expect(trace.TraceId.parseHex(id).isOk && body == id + " " + id)
+        }
+    }
+    #expect(current.value().isNone)
+    #expect(ids(telling(current), [("traceparent", parent)]) == ("", " none"))
+}
+
+@Test
+func manyRequestsKeepTheirIds() {
+    let current: Current = tasks.Scoped(default: nil)
+    let kernel = telling(current).tracing(current)
+    let all = "x".repeating(200).utf8
+        .toArray()
+        .parMap(limit: 50) { _ in ids(kernel, []) }
+    #expect(all.allSatisfy { pair in pair.1 == pair.0 + " " + pair.0 })
+    #expect(Set.from(all.map { pair in pair.0 }).count == 200)
+}
+
+// Everything below one server that asks itself.
+struct Follow {
+    let current: Current
+    let logger: log.Logger<observe.TracedSink<log.MemorySink>>
+}
+
+impl Follow {
+    func kernel(_ port: Int) -> wisp.Kernel {
+        let current = self.current
+        let logger = self.logger
+        let client = observe.tracedClient(http.defaultClient(), by: current)
+        let routes = wisp.Routes.new()
+            .get("/other") { req in
+                logger.info("the other server")
+                return wisp.text(req.header("traceparent") ?? "none")
+            }
+            .get("/start") { _ in
+                logger.info("the handler")
+                withScope { scope in scope.spawn { logger.info("a task") } }
+                let reply = client.get(f"http://127.0.0.1:{port}/other")
+                    .mapError { e in wisp.Abort.internal(f"{e}") }?
+                return wisp.text(reply.text().unwrapOr("?"))
+            }
+            .get("/pieces") { _ in
+                .ok(http.Answer.stream(contentType: "text/plain") { out in
+                    logger.info("a piece")
+                    return out.writeAll("x".utf8.toArray())
+                })
+            }
+            .socket("/talk") { req in
+                .ok(websocket.accept(req.raw) { socket in
+                    logger.info("the socket")
+                    return socket.send("hello")
+                })
+            }
+        return kernelOf(routes)
+            .use(observe.AccessLog.to(logger.withTarget("http")))
+            .tracing(current, acceptingIncoming: true)
+    }
+}
+
+@Test
+func oneIdFollowsARequestEverywhere() {
+    let current: Current = tasks.Scoped(default: nil)
+    let (plain, sink) = log.memoryLogger(target: "app")
+    let server = anyPort()
+    let root = f"127.0.0.1:{server.localPort()}"
+    let kernel = Follow(current: current, logger: observe.tracedLogger(plain.withAttr(log.Attr.str("app", "birds")), by: current)).kernel(server.localPort())
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        scope.spawn { _ = server.serve(kernel, until: stop) }
+        for path in ["/start", "/pieces"] {
+            let reply = http.send(http.Request.get(f"http://{root}{path}").withHeader("traceparent", parent))
+            #expect(reply.ok()?.headers?.get("X-Request-Id") == .some(given))
+            if path == "/start" { #expect(reply.ok()?.text() == .some(.ok(parent))) }
+        }
+        let line = websocket.connect(f"ws://{root}/talk").ok()!
+        #expect(line.receive().isOk)
+        _ = line.close()
+        stop.cancel()
+    }
+    let lines = sink.formatAll(using: log.TextFormatter.compact())
+    let marked = lines.filter { each in each.contains("trace_id=" + given) }
+    for part in ["the handler", "a task", "the other server", "a piece", "path=/start", "path=/other", "path=/pieces"] {
+        #expect(marked.contains(where: { each in each.contains(part) && each.contains("app=birds") }))
+    }
+    // The access log has written the id itself, so the logger does not add it again.
+    #expect(lines.allSatisfy { each in each.split(separator: "trace_id=").count == 2 })
+    let socket = lines.filter { each in each.contains("the socket") }.first ?? ""
+    #expect(!socket.isEmpty && !socket.contains(given))
+}
+
+struct Mirror {}
+
+impl http.HttpTransport for Mirror {
+    func send(_ request: http.Request) -> Result<http.Response, http.HttpError> { .ok(http.Response.ok(request.headers.get("traceparent") ?? "none")) }
+}
+
+@Test
+func aClientKeepsATraceThatIsThere() {
+    let current: Current = tasks.Scoped(default: nil)
+    let client = observe.tracedClient(http.clientWithTransport(Mirror()), by: current)
+    let ask = { (request: http.Request) in client.send(request).ok()!.text().unwrapOr("") }
+    #expect(ask(http.Request.get("http://a.test/")) == "none")
+    current.withValue(trace.SpanContext.parseTraceparent(parent).ok()) {
+        #expect(ask(http.Request.get("http://a.test/")) == parent)
+        #expect(ask(http.Request.get("http://a.test/").withHeader("traceparent", "mine")) == "mine")
+    }
+}

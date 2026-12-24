@@ -4,7 +4,7 @@
 //
 // ```finch,ignore
 // let kernel = wisp.Kernel.new(routes)?
-// let whole = kernel.use(observe.RequestId.new()).use(observe.AccessLog.new())
+// let whole = kernel.tracing(current).use(observe.AccessLog.new())
 // return wisp.Program.new(whole).run(on: "127.0.0.1:8080")
 // ```
 
@@ -23,6 +23,7 @@ pub struct Kernel {
     let exposeFaults: Bool = false
     // Cancelled once the program is asked to stop. See program.finch.
     let leaving: tasks.Cancellation? = nil
+    let trace: Tracing? = nil
 }
 
 /// Why a server could not start or stopped early.
@@ -110,6 +111,12 @@ impl Kernel {
 
     func answer(_ request: http.Request, _ arrival: Arrival) -> http.Answer {
         let req = self.arriving(request).tracked()
+        guard let tracing = self.trace else { return self.answered(req, arrival) }
+        let span = tracing.began(request)
+        return tracing.marked(tracing.during(span) { self.answered(req.withId(span.traceId.toHex()), arrival) }, span)
+    }
+
+    func answered(_ req: Request, _ arrival: Arrival) -> http.Answer {
         return match runPipeline(self.chain, req, arrival, { inner in self.dispatch(inner, arrival) }) {
             case let .ok(answer) => self.sound(req, answer)
             case let .err(abort) => self.sound(req, http.Answer.from(self.render(req, abort)))
@@ -170,11 +177,32 @@ impl http.HttpHandler for Kernel {
     }
 
     func refused(_ refusal: http.Refusal) -> http.Answer {
+        guard let tracing = self.trace else { return self.turnedAway(refusal, "") }
+        // Nothing about such a request is believed.
+        let span = freshSpan()
+        return tracing.marked(tracing.during(span) { self.turnedAway(refusal, span.traceId.toHex()) }, span)
+    }
+
+    func upgrade(_ request: http.Request) -> http.UpgradeReply? {
+        let req = self.arriving(request).tracked()
+        guard let tracing = self.trace else { return self.opened(req) }
+        let span = tracing.began(request)
+        let id = span.traceId.toHex()
+        return match tracing.during(span, { self.opened(req.withId(id)) }) {
+            case let .some(.switching(headers, run)) => .some(.switching(headers.set(requestIdHeader, id), { socket in tracing.during(span) { run(socket) } }))
+            case let .some(.refused(response)) => .some(.refused(response.withHeader(requestIdHeader, id)))
+            case nil => nil
+        }
+    }
+}
+
+impl Kernel {
+    func turnedAway(_ refusal: http.Refusal, _ id: String) -> http.Answer {
         var abort = Abort.status(refusal.status, refusal.text)
         for layer in self.chain.reversed() { abort = layer.refused(abort, request: refusal.request) }
         let page = match refusal.request {
-            case let .some(raw) => self.page(self.arriving(raw), abort, requestId: "")
-            case nil => renderAbort(abort, requestId: "", asHtml: false, exposeFaults: self.exposeFaults)
+            case let .some(raw) => self.page(self.arriving(raw), abort, requestId: id)
+            case nil => renderAbort(abort, requestId: id, asHtml: false, exposeFaults: self.exposeFaults)
         }
         return if page.headers.validate().isOk {
             http.Answer.from(page)
@@ -183,8 +211,7 @@ impl http.HttpHandler for Kernel {
         }
     }
 
-    func upgrade(_ request: http.Request) -> http.UpgradeReply? {
-        let req = self.arriving(request).tracked()
+    func opened(_ req: Request) -> http.UpgradeReply? {
         return match runOpening(self.chain, req, { inner in self.open(inner) }) {
             case let .ok(.refused(response)) => .some(.refused(collected(self.sound(req, http.Answer.from(response)))))
             case let .ok(.switching(headers, run)) => {

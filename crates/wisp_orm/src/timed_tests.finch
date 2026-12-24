@@ -1,0 +1,40 @@
+import sql
+import sqlite
+
+class Told { let all: Mutex<[Took]> }
+
+@Test
+func everyStatementIsToldOf() {
+    aviary { bare in
+        let told = Told(all: Mutex([]))
+        let db = Timed<sqlite.SqliteDb>.over(bare) { took in _ = told.all.update { now in now.appending(took) } }
+        #expect((Bird.query().filter(Bird.commonName.equals("hunter2")).count(db)?) == 0)
+        let done: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+            _ = Bird(commonName: "Emu").insert(tx)?
+            return Bird.query().count(tx)
+        }
+        #expect(done.isOk)
+        let undone: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in tx.query("SELECT nonsense", params: []).map { _ in 1 } }
+        #expect(undone.isErr)
+        #expect(Bird.query().each(db) { _ in .ok(()) } == .ok(()))
+        let all = told.all.read()
+        let kinds = all.map { took in took.text.split(separator: " ").first ?? "" }
+        #expect(kinds.count > 8 && kinds.slice(0..<8) == ["SELECT", "BEGIN", "INSERT", "SELECT", "COMMIT", "BEGIN", "SELECT", "ROLLBACK"])
+        #expect(all.filter { took in took.failed }.map { took in took.text } == ["SELECT nonsense"])
+        #expect(all.allSatisfy { took in took.micros >= 0 && !took.text.contains("hunter2") })
+        return .ok(())
+    }
+}
+
+@Test
+func theTimeIsThatOfTheStatement() {
+    aviary { bare in
+        let told = Told(all: Mutex([]))
+        let db = Timed<sqlite.SqliteDb>.over(bare) { took in _ = told.all.update { now in now.appending(took) } }
+        let count = { (most: Int) in f"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {most}) SELECT count(*) FROM n" }
+        for most in [10, 1_000_000] { _ = db.query(count(most), params: [])? }
+        let took = told.all.read().map { each in each.micros }
+        #expect(took.count == 2 && took[1] > 20 * took[0])
+        return .ok(())
+    }
+}

@@ -1,8 +1,10 @@
 // Doing the work of a queue.
 
 import json
+import log
 import sql
 import tasks
+import trace
 
 /// Does the jobs of a queue. It holds what they need, such as a mailer.
 pub trait Performer: Send {
@@ -53,19 +55,37 @@ pub trait JobLog: Send {
     func trouble(_ queue: String, _ error: sql.SqlError)
 }
 
-/// Writes everything but success to standard output.
-pub struct ConsoleJobLog {}
+/// A line for each attempt. A logger that adds the trace, given to it with `to`, adds the
+/// one of the job, see `JobQueue.tracing`.
+pub struct JobLines<S: log.LogSink> { let logger: log.Logger<S> }
 
-impl ConsoleJobLog {
-    pub static func new() -> ConsoleJobLog { ConsoleJobLog() }
+impl JobLines<log.ConsoleSink<log.TextFormatter>> {
+    /// To standard output, as text.
+    pub static func new() -> JobLines<log.ConsoleSink<log.TextFormatter>> { JobLines.to(log.consoleLogger(target: "jobs")) }
 }
 
-impl JobLog for ConsoleJobLog {
+impl<S: log.LogSink> JobLines<S> {
+    pub static func to(_ logger: log.Logger<S>) -> JobLines<S> { JobLines<S>(logger: logger) }
+}
+
+impl<S: log.LogSink> JobLog for JobLines<S> {
     func note(_ event: JobEvent) {
-        if event.outcome != .done { print(f"job {event.id} of {event.queue}, attempt {event.attempt}: {event.outcome.debugDescription()}") }
+        let about = [log.Attr.str("queue", event.queue), log.Attr.int("number", event.id), log.Attr.int("attempt", event.attempt)]
+        match event.outcome {
+            case .done => self.logger.info("done", attrs: about)
+            case let .willRetry(reason, afterMs) => self.logger.warn(
+                "not done, trying again later", attrs: about.appending(log.Attr.int("after_ms", afterMs))
+                    .appending(log.Attr.str("reason", reason))
+            )
+            case let .failed(reason) => self.logger.error("not done, giving up", attrs: about.appending(log.Attr.str("reason", reason)))
+            case .interrupted => self.logger.info("put back, the program is stopping", attrs: about)
+            case .lost => self.logger.warn("took too long, and will be done again", attrs: about)
+        }
     }
 
-    func trouble(_ queue: String, _ error: sql.SqlError) { print(f"queue {queue}: {error}") }
+    func trouble(_ queue: String, _ error: sql.SqlError) {
+        self.logger.error("the queue cannot use the database", attrs: [log.Attr.str("queue", queue), log.Attr.str("reason", f"{error}")])
+    }
 }
 
 /// How a server works on a queue.
@@ -78,7 +98,7 @@ pub struct Shift {
 
 impl Shift {
     /// Four jobs at a time, asking for more every second when there are none.
-    pub static func new() -> Shift { Shift.new(log: ConsoleJobLog.new()) }
+    pub static func new() -> Shift { Shift.new(log: JobLines.new()) }
 
     pub static func new<L: JobLog>(log: L) -> Shift {
         let boxed: any JobLog & Send = log
@@ -148,6 +168,14 @@ impl<J: Encode & Decode> JobQueue<J> {
     }
 
     func attempt<DB: sql.SqlExecutor & Send, P: Performer>(
+        _ db: DB, _ performer: P, _ shift: Shift, _ entry: Entry, _ force: tasks.Cancellation
+    ) where P.Job == J {
+        guard let current = self.current else { return self.tried(db, performer, shift, entry, force) }
+        let span = entry.trace.andThen { text in trace.SpanContext.parseTraceparent(text).ok() } ?? freshSpan()
+        current.withValue(.some(span)) { self.tried(db, performer, shift, entry, force) }
+    }
+
+    func tried<DB: sql.SqlExecutor & Send, P: Performer>(
         _ db: DB, _ performer: P, _ shift: Shift, _ entry: Entry, _ force: tasks.Cancellation
     ) where P.Job == J {
         let outcome = self.outcome(db, performer, entry, force)

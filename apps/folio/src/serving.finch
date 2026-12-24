@@ -11,6 +11,7 @@ import tls
 import wisp
 import wisp.observe
 import wisp_cluster
+import wisp_metrics
 
 /// Where a server's part in a cluster comes from. Alone, `address` is nil.
 pub struct ClusterOptions {
@@ -47,13 +48,18 @@ impl Folio {
     }
 
     /// The server for people with its letters, and another address for other servers.
-    pub func program(_ kernel: wisp.Kernel, _ caretaker: mail.Caretaker, nodes: http.Server?) -> Result<wisp.Program, String> {
+    pub func program(_ kernel: wisp.Kernel, _ requests: observe.Metrics, _ caretaker: mail.Caretaker, nodes: http.Server?) -> Result<wisp.Program, String> {
         let program = wisp.Program.new(kernel).beside("letters", onFailure: .stopTheProgram) { stop in
             caretaker.run(until: stop)
             return .ok(())
         }
         guard let cluster = self.cluster, let nodes else { return .ok(program) }
-        let router = nodeKernel(cluster, self.store).mapError { e in e.description() }?
+        let numbers = wisp_metrics.Page.new(
+            cluster.families(prefix: "folio")
+                .appending(contentsOf: self.store.chores().families(self.store.pool, prefix: "folio"))
+                .appending(contentsOf: requests.families())
+        ).mapError { e in e.description() }?
+        let router = nodeKernel(cluster, self.store, numbers).mapError { e in e.description() }?
         return .ok(program.also(router, on: nodes).beside("links", onFailure: .stopTheProgram) { stop in
             // Every editor has gone by now. Give their last edits time to reach another server.
             let after = tasks.Cancellation()
@@ -71,7 +77,7 @@ impl Folio {
 }
 
 /// What other servers, load balancers and monitoring may ask.
-func nodeKernel(_ cluster: wisp_cluster.Cluster, _ store: storage.Store) -> Result<wisp.Kernel, wisp.RouteError> {
+func nodeKernel(_ cluster: wisp_cluster.Cluster, _ store: storage.Store, _ numbers: wisp_metrics.Page) -> Result<wisp.Kernel, wisp.RouteError> {
     let health = observe.Health.new()
         .checking("database") { store.seen().map { _ in () }.mapError { e in f"{e!r}" } }
         .checking("cluster") {
@@ -83,9 +89,7 @@ func nodeKernel(_ cluster: wisp_cluster.Cluster, _ store: storage.Store) -> Resu
         }
         .exposingReasons()
     let routes = health.attached(to: wisp.Routes.new())
-        .get("/metrics") { _ in
-            wisp.bytes(cluster.metrics(prefix: "folio").utf8.toArray(), type: "text/plain; version=0.0.4; charset=utf-8")
-        }
+        .get("/metrics") { _ in observe.reply(numbers) }
         .get("/peers") { _ in wisp.json(cluster.status()) }
         .socket(wisp_cluster.path) { req in .ok(cluster.accept(req.raw)) }
     return wisp.Kernel.new(routes)

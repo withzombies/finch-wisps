@@ -1,0 +1,38 @@
+// What a queue shows on the page of `wisp_metrics`.
+
+import sql
+import wisp_metrics
+
+enum State: Hashable, Equatable { case waiting; case failed }
+
+impl wisp_metrics.Label for State {
+    static func names() -> [String] { ["state"] }
+    func values() -> [String] { [match self { case .waiting => "waiting" case .failed => "failed" }] }
+}
+
+impl<J: Encode & Decode> JobQueue<J> {
+    /// How many jobs wait and were given up, and how long the next one has been due. Raise
+    /// an alarm about the last: it grows when nobody does the jobs, or too few. The names
+    /// begin with `prefix`, since a program can have several queues. The database is asked
+    /// each time the page is, and is the same for all servers of a queue.
+    pub func families<DB: sql.SqlExecutor & Send>(_ db: DB, prefix: String) -> [wisp_metrics.Family] {
+        [
+            wisp_metrics.gauges(prefix + "_jobs", "Jobs that wait to be done, and that were given up.") {
+                self.tally(db).map { found in [(State.waiting, Float64(found.waiting)), (.failed, Float64(found.failed))] }.unwrapOr([])
+            },
+            wisp_metrics.gauge(prefix + "_jobs_behind_seconds", "How long the job that is due longest has waited.") {
+                self.behindMs(db).ok().map { ms in Float64(ms) / 1000.0 }
+            }
+        ]
+    }
+
+    // 0 if none is due. A job that is being done does not count.
+    func behindMs<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, sql.SqlError> {
+        let at = now()
+        let next = self.waiting()
+            .filter(Entry.leasedUntil.atMost(at))
+            .sorted(by: Entry.dueAt.ascending())
+            .first(db)?
+        return .ok(next.map { entry in (at - entry.dueAt).max(0) } ?? 0)
+    }
+}

@@ -105,7 +105,7 @@ beside the server, and ring the beacon after saving an entry.
 - **Give a copied or restored database a new node name.** Otherwise it can give
   out stamps that the others believe they have.
 - `isReady()` is false until each peer was caught up with or found to be away.
-  `status()` and `metrics(prefix:)` tell for each peer whether it is connected,
+  `status()` and `families(prefix:)`, for a page of `wisp_metrics`, tell for each peer whether it is connected,
   when it was last heard, and how many entries it lacks.
 
 ## Tests

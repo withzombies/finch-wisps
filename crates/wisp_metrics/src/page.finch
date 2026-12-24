@@ -1,0 +1,123 @@
+// The text format that Prometheus reads, version 0.0.4:
+// https://prometheus.io/docs/instrumenting/exposition_formats/
+
+import tasks
+
+/// One named number with all its series. This is what a package hands to the program, which
+/// puts it on a page.
+pub struct Family {
+    pub let name: String
+    let help: String
+    let kind: Kind
+    let labels: [String]
+    let read: (() -> [Line]) & Send
+}
+
+enum Kind { case counter; case gauge; case histogram }
+
+struct Line {
+    let suffix: String = ""
+    let labels: [String] = []
+    // The bound of a histogram.
+    let upTo: String? = nil
+    let value: Float64
+}
+
+impl Line {
+    func below(_ labels: [String]) -> Line { self.copy(labels: labels) }
+}
+
+pub enum MetricError: Equatable, Debug {
+    /// A name has only letters, digits and `_`. That of a counter ends in `_total`.
+    case name(String)
+    /// The name of a label has only letters, digits and `_`, and `le` is taken.
+    case label(String)
+    /// Two families would write the same name.
+    case twice(String)
+}
+
+impl Display for MetricError {
+    func description() -> String {
+        match self {
+            case let .name(name) => f"'{name}' cannot be the name of a number. A counter's ends in _total"
+            case let .label(name) => f"'{name}' cannot be the name of a label"
+            case let .twice(name) => f"two numbers have the name {name}"
+        }
+    }
+}
+
+/// What `/metrics` answers with. It describes your traffic, so keep it off the public address.
+pub struct Page { let families: [Family] }
+
+impl Page {
+    pub static let contentType = "text/plain; version=0.0.4; charset=utf-8"
+
+    /// Fails when the program starts, and not when somebody looks.
+    pub static func new(_ families: [Family]) -> Result<Page, MetricError> {
+        var seen = Set<String>.from([])
+        for family in families {
+            if !isName(family.name) || isCounter(family) != family.name.hasSuffix("_total") { return .err(.name(family.name)) }
+            for label in family.labels { if !isName(label) || label == "le" || label.hasPrefix("__") { return .err(.label(label)) } }
+            for name in written(family) {
+                if seen.contains(name) { return .err(.twice(name)) }
+                seen = seen.inserting(name)
+            }
+        }
+        return .ok(Page(families: families))
+    }
+
+    /// Asks for all numbers at the same time, so they are not of one moment. One that takes
+    /// longer than two seconds is left out, since a slow database should not hide the rest.
+    pub func render() -> String { self.render(withinMs: 2000) }
+
+    func render(withinMs: Int) -> String {
+        self.families.parMapOrdered(limit: 16) { family in
+            let read = family.read
+            let lines = tasks.withTimeout(milliseconds: withinMs) { () -> Result<[Line], Never> in .ok(read()) }
+            return lines.map { found in text(family, found) }.unwrapOr("")
+        }.join("")
+    }
+}
+
+func isCounter(_ family: Family) -> Bool { if case .counter = family.kind { true } else { false } }
+
+// All names that a family puts on the page.
+func written(_ family: Family) -> [String] {
+    match family.kind {
+        case .histogram => ["", "_bucket", "_sum", "_count"].map { suffix in family.name + suffix }
+        case _ => [family.name]
+    }
+}
+
+func text(_ family: Family, _ lines: [Line]) -> String {
+    if lines.isEmpty { return "" }
+    let kind = match family.kind { case .counter => "counter" case .gauge => "gauge" case .histogram => "histogram" }
+    let help = family.help.replacing("\\", with: "\\\\").replacing("\n", with: "\\n")
+    var all = [f"# HELP {family.name} {help}", f"# TYPE {family.name} {kind}"]
+    for line in lines {
+        var labels: [String] = []
+        for (at, value) in line.labels.enumerated() {
+            if let name = family.labels.get(at) { labels = labels.appending(f"{name}=\"{escaped(value)}\"") }
+        }
+        if let upTo = line.upTo { labels = labels.appending(f"le=\"{upTo}\"") }
+        let series = if labels.isEmpty { "" } else { "{" + labels.join(",") + "}" }
+        all = all.appending(family.name + line.suffix + series + " " + number(line.value))
+    }
+    return all.join("\n") + "\n"
+}
+
+func escaped(_ text: String) -> String { text.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"").replacing("\n", with: "\\n") }
+
+func number(_ value: Float64) -> String {
+    if value != value { return "NaN" }
+    if value - value != 0.0 { return if value > 0.0 { "+Inf" } else { "-Inf" } }
+    var text = f"{value:.6f}"
+    while text.hasSuffix("0") { text = text.dropLast(1) }
+    return if text.hasSuffix(".") { text.dropLast(1) } else { text }
+}
+
+func isName(_ name: String) -> Bool {
+    let bytes = name.utf8.toArray()
+    guard let first = bytes.first, first < 48 || first > 57 else { return false }
+    return bytes.allSatisfy { c in (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 }
+}

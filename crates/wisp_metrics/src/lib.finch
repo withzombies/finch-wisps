@@ -1,0 +1,203 @@
+// Numbers that a program counts, and the page that Prometheus reads them from.
+//
+// ```finch,ignore
+// let lost = wisp_metrics.Counter.new("lost_packets_total", "Packets the system threw away.")
+// let sending = wisp_metrics.Timing.new("mail_send_seconds", "Time to hand over a letter.")
+// lost.add(3)
+// sending.took(micros: micros)
+//
+// let page = wisp_metrics.Page.new([lost.family(), sending.family()])?
+// print(page.render())
+// ```
+//
+// Pass a counter to whoever counts. Copies of it count together, and counting waits for
+// nobody. Nothing is global, so what is not on the list of a page is not shown.
+
+/// What tells the series of one number apart. The number is given a list of all values when
+/// it is made, so it cannot grow. Never use a path, an id, an address of a visitor or the
+/// text of an error.
+///
+/// ```finch,ignore
+/// enum Outcome: Hashable, Equatable { case sent; case refused }
+///
+/// impl wisp_metrics.Label for Outcome {
+///     static func names() -> [String] { ["outcome"] }
+///     func values() -> [String] { [match self { case .sent => "sent" case .refused => "refused" }] }
+/// }
+/// ```
+pub trait Label: Hashable & Send {
+    static func names() -> [String]
+    /// One for each name.
+    func values() -> [String]
+}
+
+/// Goes up only. Its name ends in `_total`.
+pub struct Counter {
+    let by: CounterBy<Nothing>
+}
+
+/// A counter for each value of a label.
+pub struct CounterBy<L: Label> {
+    let name: String
+    let help: String
+    let places: Places<L>
+    let cells: [Cell]
+}
+
+/// How long something took. The page shows seconds, so its name ends in `_seconds`.
+pub struct Timing {
+    let by: TimingBy<Nothing>
+}
+
+/// Times for each value of a label.
+pub struct TimingBy<L: Label> {
+    let name: String
+    let help: String
+    let places: Places<L>
+    let boundsMs: [Int]
+    let rows: [Row]
+}
+
+impl Counter {
+    pub static func new(_ name: String, _ help: String) -> Counter { Counter(by: CounterBy<Nothing>.new(name, help, of: [Nothing()])) }
+    pub func add(_ count: Int = 1) { self.by.add(Nothing(), count) }
+    pub func family() -> Family { self.by.family() }
+}
+
+impl<L: Label> CounterBy<L> {
+    /// Each of `labels` is on the page from the start, with 0. Any other value is counted
+    /// as `other`.
+    pub static func new(_ name: String, _ help: String, of labels: [L]) -> CounterBy<L> {
+        let places = Places<L>.over(labels)
+        return CounterBy(name: name, help: help, places: places, cells: cells(places.count()))
+    }
+
+    /// Counts nothing if `count` is below 0.
+    pub func add(_ label: L, _ count: Int = 1) { _ = self.cells[self.places.find(label)].count.add(count.max(0)) }
+
+    pub func family() -> Family {
+        let places = self.places
+        let cells = self.cells
+        return Family(name: self.name, help: self.help, kind: .counter, labels: L.names(), read: {
+            places.shown { at in [Line(value: Float64(cells[at].count.read()))] } unless: { at in cells[at].count.read() == 0 }
+        })
+    }
+}
+
+impl Timing {
+    /// The page shows how many took at most each of the bounds.
+    pub static func new(_ name: String, _ help: String, upToMs bounds: [Int] = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]) -> Timing {
+        Timing(by: TimingBy<Nothing>.new(name, help, of: [Nothing()], upToMs: bounds))
+    }
+
+    pub func took(micros: Int) { self.by.took(Nothing(), micros: micros) }
+    pub func family() -> Family { self.by.family() }
+}
+
+impl<L: Label> TimingBy<L> {
+    pub static func new(
+        _ name: String, _ help: String, of labels: [L], upToMs bounds: [Int] = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]
+    ) -> TimingBy<L> {
+        let places = Places<L>.over(labels)
+        // One that no time can pass would overflow below, and is the same as +Inf.
+        let bounds = Set.from(bounds.filter { bound in bound > 0 && bound < Int.max / 1000 })
+            .toArray()
+            .sorted()
+        var rows: [Row] = []
+        for _ in 0..<places.count() { rows = rows.appending(Row(cells: cells(bounds.count + 1), sum: Cell())) }
+        return TimingBy(name: name, help: help, places: places, boundsMs: bounds, rows: rows)
+    }
+
+    pub func took(_ label: L, micros: Int) {
+        let row = self.rows[self.places.find(label)]
+        let slot = self.boundsMs.firstIndex { bound in micros <= bound * 1000 } ?? self.boundsMs.count
+        _ = row.cells[slot].count.add(1)
+        _ = row.sum.count.add(micros.max(0))
+    }
+
+    pub func family() -> Family {
+        let places = self.places
+        let bounds = self.boundsMs
+        let rows = self.rows
+        return Family(name: self.name, help: self.help, kind: .histogram, labels: L.names(), read: {
+            places.shown { at in linesOf(rows[at], bounds) } unless: { at in rows[at].cells.allSatisfy { cell in cell.count.read() == 0 } }
+        })
+    }
+}
+
+/// A number that is asked for when the page is, such as how many connections are open. Nil
+/// leaves it out, and so does taking longer than two seconds.
+pub func gauge(_ name: String, _ help: String, _ read: (() -> Float64?) & Send) -> Family {
+    Family(name: name, help: help, kind: .gauge, labels: [], read: { if let value = read() { [Line(value: value)] } else { [] } })
+}
+
+/// One for each value of a label. Nothing bounds these but `read` itself.
+pub func gauges<L: Label>(_ name: String, _ help: String, _ read: (() -> [(L, Float64)]) & Send) -> Family {
+    Family(name: name, help: help, kind: .gauge, labels: L.names(), read: { read().map { pair in Line(labels: pair.0.values(), value: pair.1) } })
+}
+
+struct Nothing: Hashable, Equatable {}
+
+impl Label for Nothing {
+    static func names() -> [String] { [] }
+    func values() -> [String] { [] }
+}
+
+class Cell { let count: Atomic<Int> = Atomic(0) }
+
+struct Row {
+    // One for each bound, then one for everything slower. Not added up.
+    let cells: [Cell]
+    let sum: Cell
+}
+
+func cells(_ count: Int) -> [Cell] {
+    var made: [Cell] = []
+    for _ in 0..<count { made = made.appending(Cell()) }
+    return made
+}
+
+// Where each value of a label is counted. The last place is for a value that is not known.
+struct Places<L: Label> {
+    let labels: [L]
+    let known: [L: Int]
+}
+
+impl<L: Label> Places<L> {
+    static func over(_ all: [L]) -> Places<L> {
+        var labels: [L] = []
+        var known: [L: Int] = [:]
+        for label in all {
+            if known[label].isSome { continue }
+            precondition(label.values().count == L.names().count)
+            known[label] = labels.count
+            labels = labels.appending(label)
+        }
+        return Places(labels: labels, known: known)
+    }
+
+    func count() -> Int { self.labels.count + 1 }
+    func find(_ label: L) -> Int { self.known[label] ?? self.labels.count }
+
+    // The place for the unknown is left out as long as nothing came to it.
+    func shown(_ lines: (Int) -> [Line], unless isUnused: (Int) -> Bool) -> [Line] {
+        var all: [Line] = []
+        for (at, label) in self.labels.enumerated() { all = all.appending(contentsOf: lines(at).map { line in line.below(label.values()) }) }
+        let rest = self.labels.count
+        if isUnused(rest) { return all }
+        let other = L.names().map { _ in "other" }
+        return all.appending(contentsOf: lines(rest).map { line in line.below(other) })
+    }
+}
+
+func linesOf(_ row: Row, _ bounds: [Int]) -> [Line] {
+    var lines: [Line] = []
+    var total = 0
+    for (at, cell) in row.cells.enumerated() {
+        total += cell.count.read()
+        let upTo = if at < bounds.count { number(Float64(bounds[at]) / 1000.0) } else { "+Inf" }
+        lines = lines.appending(Line(suffix: "_bucket", upTo: .some(upTo), value: Float64(total)))
+    }
+    return lines.appending(Line(suffix: "_sum", value: Float64(row.sum.count.read()) / 1_000_000.0))
+        .appending(Line(suffix: "_count", value: Float64(total)))
+}

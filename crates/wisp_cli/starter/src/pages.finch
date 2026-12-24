@@ -4,6 +4,7 @@ import html
 import sql
 import wisp
 import wisp.auth
+import wisp_queue
 
 func sightingForm() -> html.Form { html.Form.new("sighting") }
 
@@ -31,7 +32,7 @@ func row(_ sighting: Sighting) -> html.Html {
     html.li([html.strong(sighting.bird), html.text(" in "), html.text(sighting.place)])
 }
 
-func store<DB: sql.SqlExecutor>(_ db: DB, _ css: String, _ sessions: auth.Sessions, _ req: wisp.Request) -> wisp.Reply {
+func store<DB: sql.SqlExecutor>(_ db: DB, _ jobs: wisp_queue.JobQueue<Work>, _ css: String, _ sessions: auth.Sessions, _ req: wisp.Request) -> wisp.Reply {
     let sighting = match (req.sentForm()?).read(entered) {
         case let .ok(sighting) => sighting
         case let .err(refused) => { return list(db, css, sightingForm().refused(values: refused.values, errors: refused.errors())) }
@@ -39,7 +40,7 @@ func store<DB: sql.SqlExecutor>(_ db: DB, _ css: String, _ sessions: auth.Sessio
     // Both are saved, or neither.
     sql.withTransaction(db) { tx in
         let saved = sighting.insert(tx)?
-        _ = queue().push(tx, .announce(sighting: saved.id))?
+        _ = jobs.push(tx, .announce(sighting: saved.id))?
         return .ok(())
     }.orAbort()?
     return sessions.put(req, ["place": sighting.place], on: wisp.redirect(to: "/"))

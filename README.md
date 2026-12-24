@@ -13,7 +13,7 @@ let routes = wisp.Routes.new()
         return wisp.html(html.page(title: bird.name, body: html.h1(bird.name)).render())
     }
 let kernel = wisp.Kernel.new(routes)?
-kernel.use(observe.RequestId.new()).use(observe.AccessLog.new()).run(on: "127.0.0.1:8080")
+kernel.use(observe.AccessLog.new()).run(on: "127.0.0.1:8080")
 ```
 
 To start a project of your own, install Finch, then:
@@ -27,6 +27,7 @@ finch run -p wisp_cli --bin wisp -- new ../birds
 | `wisp` | Requests, routes, middleware, sign-in, sessions, WebSockets, metrics |
 | [`html`](crates/html/README.md) | Pages as typed values |
 | [`wisp_orm`](crates/wisp_orm/README.md) | Structs as rows, queries, relations, migrations |
+| [`wisp_metrics`](crates/wisp_metrics/README.md) | Counters, times and the page for Prometheus |
 | [`wisp_queue`](crates/wisp_queue/README.md) | Jobs that are done later and tried again |
 | [`wisp_cli`](crates/wisp_cli/README.md) | Commands for a program, and new projects |
 | `wisp_mail` | Writing and sending mail |

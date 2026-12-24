@@ -1,0 +1,57 @@
+// The trace id on every line of the log, and on requests to other servers. This is to
+// move into Finch's library as `Logger.withTrace` and `Client.withTrace`.
+
+import http
+import log
+import tasks
+import trace
+
+/// Adds `trace_id` to each record that is written while `current` holds a trace.
+pub struct TracedSink<S: log.LogSink> {
+    let inner: S
+    let current: tasks.Scoped<trace.SpanContext?>
+}
+
+/// `logger` with the id of the request, or job, that a line belongs to. Make one for the
+/// program and derive the others with `withTarget`, which keeps the key.
+pub func tracedLogger<S: log.LogSink>(_ logger: log.Logger<S>, by current: tasks.Scoped<trace.SpanContext?>) -> log.Logger<TracedSink<S>> {
+    let sink: TracedSink<S> = TracedSink(inner: logger.sink, current: current)
+    return log.makeLogger(sink: sink, target: logger.target, minLevel: logger.minLevel)
+        .with(attrs: logger.baseAttrs)
+}
+
+impl<S: log.LogSink> log.LogSink for TracedSink<S> {
+    func emit(_ record: log.LogRecord) {
+        let isMarked = record.attrs.contains(where: { attr in attr.key == "trace_id" })
+        guard !isMarked, let span = self.current.value() else { return self.inner.emit(record) }
+        self.inner.emit(record.copy(attrs: record.attrs.appending(log.Attr.str("trace_id", span.traceId.toHex()))))
+    }
+}
+
+/// Sends `traceparent` while `current` holds a trace.
+pub struct TracedTransport<T: http.HttpTransport> {
+    let inner: T
+    let current: tasks.Scoped<trace.SpanContext?>
+}
+
+/// `client`, telling each server it asks which trace the request belongs to. That shows
+/// them an id of yours, so use it for your own servers.
+pub func tracedClient<T: http.HttpTransport>(_ client: http.Client<T>, by current: tasks.Scoped<trace.SpanContext?>) -> http.Client<TracedTransport<T>> {
+    let transport: TracedTransport<T> = TracedTransport(inner: client.transport, current: current)
+    return http.clientWithBaseUrl(client.baseUrl, transport: transport)
+}
+
+impl<T: http.HttpTransport> TracedTransport<T> {
+    func marked(_ request: http.Request) -> http.Request {
+        guard request.headers.get("traceparent").isNone, let span = self.current.value() else { return request }
+        return request.withHeader("traceparent", span.toTraceparent())
+    }
+}
+
+impl<T: http.HttpTransport> http.HttpTransport for TracedTransport<T> {
+    func send(_ request: http.Request) -> Result<http.Response, http.HttpError> { self.inner.send(self.marked(request)) }
+}
+
+impl<T: http.StreamingTransport> http.StreamingTransport for TracedTransport<T> {
+    func openResponse(_ request: http.Request) -> Result<http.ResponseStream, http.HttpError> { self.inner.openResponse(self.marked(request)) }
+}

@@ -8,7 +8,10 @@
 import crypto
 import datetime
 import json
+import random
 import sql
+import tasks
+import trace
 import wisp_orm
 
 /// What a queue does with its jobs. `J` is usually an enum with a case for each
@@ -18,6 +21,7 @@ pub struct JobQueue<J: Encode & Decode> {
     let attempts: Int = 5
     let firstPauseMs: Int = 15_000
     let leaseMs: Int = 60_000
+    let current: tasks.Scoped<trace.SpanContext?>? = nil
 }
 
 /// When and how to queue a job.
@@ -56,11 +60,17 @@ impl<J: Encode & Decode> JobQueue<J> {
     /// must not differ by nearly this much. The default is a minute.
     pub func takingOver(afterMs: Int) -> JobQueue<J> { self.copy(leaseMs: afterMs.max(100)) }
 
+    /// Keep the trace that `current` holds with each job, and set it again while the job is
+    /// done and its `JobLog` is told. So the lines of a job have the id of the request that
+    /// queued it, in every attempt and on every server. A job that no request queued gets an
+    /// id of its own.
+    pub func tracing(_ current: tasks.Scoped<trace.SpanContext?>) -> JobQueue<J> { self.copy(current: .some(current)) }
+
     /// Queue a job. Pass a transaction, and the job exists only if everything
     /// else in the transaction does. False when `once` found another.
     pub func push<DB: sql.SqlExecutor>(_ db: DB, _ job: J, _ terms: Terms) -> Result<Bool, sql.SqlError> {
         let body = json.encode(job).mapError { e in sql.SqlError.decode(f"cannot write the job: {e}") }?
-        let entry = Entry(queue: self.name, body: body, dueAt: now() + terms.afterMs)
+        let entry = Entry(queue: self.name, body: body, dueAt: now() + terms.afterMs, trace: self.current.map { key in (key.value() ?? freshSpan()).toTraceparent() })
         guard let key = terms.onlyOne else { return entry.insert(db).map { _ in true } }
         return entry.copy(onlyOne: .some(self.name + "/" + key))
             .insertUnlessTaken(db, conflict: Entry.byOnlyOne())
@@ -173,6 +183,11 @@ impl<J: Encode & Decode> JobQueue<J> {
         for _ in 1..<entry.attempts.max(1) { pause = (pause * 3).min(6 * 3_600_000) }
         return pause + pause / 20 * (entry.id % 5)
     }
+}
+
+func freshSpan() -> trace.SpanContext {
+    let part = { () -> UInt64 in random.nextU64().unwrapOr(1).max(1) }
+    return trace.SpanContext(traceId: trace.TraceId(high: part(), low: part()), spanId: trace.SpanId(value: part()), sampled: true)
 }
 
 func now() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }

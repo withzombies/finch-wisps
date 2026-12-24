@@ -242,6 +242,13 @@ impl Routes {
 
     pub func list() -> [RouteInfo] { self.table.map { route in route.info } }
 
+    /// The method of each route, and its pattern as `Request.facts` names it. All languages
+    /// of a page have the same.
+    pub func patterns() -> [(String, String)] {
+        // A table that does not fit together is refused by `Kernel.new`.
+        withSiblings(self.table).unwrapOr(self.table).map { route in (route.method.asString(), route.label ?? route.info.path) }
+    }
+
     /// Check the table and make it ready to serve, as `Kernel.new` does.
     pub func build() -> Result<Kernel, RouteError> { Kernel.new(self) }
 }

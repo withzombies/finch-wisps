@@ -1,0 +1,131 @@
+import random
+import strings
+
+enum Outcome: Hashable, Equatable, Debug { case sent; case refused }
+
+impl Label for Outcome {
+    static func names() -> [String] { ["outcome"] }
+    func values() -> [String] { [match self { case .sent => "sent" case .refused => "refused" }] }
+}
+
+struct Peer: Hashable, Equatable {
+    let address: String
+    let zone: String = "eu"
+}
+
+impl Label for Peer {
+    static func names() -> [String] { ["peer", "zone"] }
+    func values() -> [String] { [self.address, self.zone] }
+}
+
+func shown(_ families: [Family]) -> String { Page.new(families).ok()!.render() }
+
+@Test
+func theWholePage() {
+    let lost = Counter.new("lost_total", "Lost \\ packets.\nBad.")
+    let letters = CounterBy<Outcome>.new("letters_total", "Letters.", of: [.sent, .sent])
+    let took = Timing.new("letter_seconds", "Time.", upToMs: [500, 5, 5, 0, Int.max])
+    let same = lost
+    lost.add()
+    same.add(2)
+    same.add(-5)
+    #expect(shown([letters.family()]) == "# HELP letters_total Letters.\n# TYPE letters_total counter\nletters_total{outcome=\"sent\"} 0\n")
+    letters.add(.refused, 4)
+    for micros in [5000, 5001, 700_000, -3] { took.took(micros: micros) }
+    let page = shown([
+        lost.family(), letters.family(), took.family(),
+        gauge("open", "Now.") { .some(2.5) }, gauge("unknown", "Not known.") { nil },
+        gauges("peer_up", "Peers.") { [(Peer(address: "a\"\\\nb"), 1.0)] },
+    ])
+    let expected = [
+        "# HELP lost_total Lost \\\\ packets.\\nBad.", "# TYPE lost_total counter", "lost_total 3",
+        "# HELP letters_total Letters.", "# TYPE letters_total counter", "letters_total{outcome=\"sent\"} 0", "letters_total{outcome=\"other\"} 4",
+        "# HELP letter_seconds Time.", "# TYPE letter_seconds histogram",
+        "letter_seconds_bucket{le=\"0.005\"} 2", "letter_seconds_bucket{le=\"0.5\"} 3", "letter_seconds_bucket{le=\"+Inf\"} 4",
+        "letter_seconds_sum 0.710001", "letter_seconds_count 4",
+        "# HELP open Now.", "# TYPE open gauge", "open 2.5",
+        "# HELP peer_up Peers.", "# TYPE peer_up gauge", "peer_up{peer=\"a\\\"\\\\\\nb\",zone=\"eu\"} 1",
+    ]
+    #expect(page == expected.join("\n") + "\n")
+}
+
+@Test
+func nobodyIsForgottenWhenManyCount() {
+    let letters = CounterBy<Outcome>.new("letters_total", "", of: [.sent])
+    let took = TimingBy<Outcome>.new("letter_seconds", "", of: [.sent, .refused], upToMs: [1, 2])
+    let every: [Outcome] = [.refused, .sent, .sent, .sent]
+    withScope { scope in
+        for _ in 0..<8 {
+            scope.spawn {
+                for i in 0..<10_000 {
+                    let outcome = every[i % 4]
+                    letters.add(outcome)
+                    took.took(outcome, micros: i % 3 * 1000)
+                }
+            }
+        }
+    }
+    let page = shown([letters.family(), took.family()])
+    #expect(page.contains("letters_total{outcome=\"sent\"} 60000\n") && page.contains("letters_total{outcome=\"other\"} 20000\n"))
+    #expect(page.contains("letter_seconds_count{outcome=\"sent\"} 60000\n") && page.contains("letter_seconds_bucket{outcome=\"refused\",le=\"+Inf\"} 20000\n"))
+    #expect(!page.contains("letter_seconds_count{outcome=\"other\"}"))
+}
+
+@Test
+func namesAreCheckedAtTheStart() {
+    let named = { (name: String) in Page.new([gauge(name, "") { nil }]).err() }
+    #expect(named("a_b9").isNone && named("9a") == .some(.name("9a")) && named("") == .some(.name("")) && named("a-b") == .some(.name("a-b")))
+    #expect(named("a_total") == .some(.name("a_total")) && Page.new([Counter.new("lost", "").family()]).err() == .some(.name("lost")))
+    let took = Timing.new("a_seconds", "").family()
+    #expect(Page.new([took, took]).err() == .some(.twice("a_seconds")))
+    #expect(Page.new([took, gauge("a_seconds_count", "") { nil }]).err() == .some(.twice("a_seconds_count")))
+}
+
+@Test
+func aLateNumberIsLeftOut() {
+    let page = Page.new([
+        gauge("slow", "") {
+            tasks.sleep(milliseconds: 60_000)
+            return .some(1.0)
+        },
+        gauge("quick", "") { .some(1.0) },
+    ]).ok()!.render(withinMs: 50)
+    #expect(page.contains("quick 1\n") && !page.contains("slow"))
+}
+
+@Test
+func numbersAreWrittenOut() {
+    let odd = [0.0, 1.0, 100.0, 0.25, 1_797_847_620.0, -3.5, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0]
+    #expect(odd.map { value in number(value) } == ["0", "1", "100", "0.25", "1797847620", "-3.5", "+Inf", "-Inf", "NaN"])
+}
+
+// Reads the label back as the format says.
+func unescaped(_ text: String) -> String {
+    var plain = ""
+    var isEscaped = false
+    for c in text {
+        if isEscaped {
+            plain += if c == "n" { "\n" } else { f"{c}" }
+            isEscaped = false
+        } else if c == "\\" {
+            isEscaped = true
+        } else {
+            plain += f"{c}"
+        }
+    }
+    return plain
+}
+
+@Test
+func anyTextSurvivesALabel() {
+    let parts = ["\\", "\"", "\n", "n", "é", "}", "=", " ", ","]
+    for _ in 0..<300 {
+        var given = ""
+        for _ in 0..<8 { given += parts[random.int(in: 0..<parts.count).unwrapOr(0)] }
+        let line = shown([gauges("x", "") { [(Peer(address: given), 1.0)] }])
+            .split(separator: "\n")
+            .get(2) ?? ""
+        let inner = strings.splitOnce(line, separator: "peer=\"")?.1 ?? ""
+        #expect(inner.hasSuffix("\",zone=\"eu\"} 1") && unescaped(inner.replacing("\",zone=\"eu\"} 1", with: "")) == given)
+    }
+}

@@ -24,7 +24,7 @@ The following were written on 24 December 2026, after [the comparison with seven
 | [0013 Routes and links](0013-routes-and-links.md) | An address is a value that registers a route and makes its links. Programs inside programs, and files that browsers keep for ever. **Done** |
 | [0014 Work beside the server](0014-work-beside-the-server.md) | Named work that starts with the server, and one order for stopping. **Implemented** |
 | [0015 Keys and forms](0015-keys-and-forms.md) | `Csrf` goes away. One set of keys, signed values and webhooks. **Implemented** |
-| [0016 Watching a program](0016-watching-a-program.md) | Numbers of your own, and one id for a request and all that it caused |
+| [0016 Watching a program](0016-watching-a-program.md) | Numbers of your own, and one id for a request and all that it caused. **Implemented**, except spans |
 | [0017 Doors](0017-doors.md) | A test that visits every route as several people |
 | [0018 More ways in](0018-more-ways-in.md) | Codes from an app, passkeys, other services. **Not accepted.** It stays as a test of 0009 |
 | [0019 One allowance](0019-one-allowance.md) | One limit for middleware and handlers, instead of two. **Done** |
