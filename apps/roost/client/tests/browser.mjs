@@ -408,6 +408,19 @@ const scenarios = {
     await bob.press("Camera"); await until("nothing to keep", () => ada.run(`!document.querySelector(".float")`));
     return [ada, bob];
   },
+  "a video that the browser pauses goes on": async () => {
+    // Safari does this as the small window opens, and again each time it plays.
+    const [ada, bob] = await meet("Ada", "Bob");
+    await ada.run(`(() => { const video = document.querySelector(".large video"); window.pauses = 0; video.addEventListener("playing", () => { if (++pauses < 4) video.pause(); }); video.pause(); })()`);
+    await until("it plays again", () => ada.run(`pauses === 4 && !document.querySelector(".large video").paused`)); await ada.see("Bob");
+    return [ada, bob];
+  },
+  "a connection that never begins is begun anew": async () => {
+    const ada = await Page.open(site, "Ada"), bob = await Page.open(await ada.openRoom("Weekly"), "Bob");
+    await bob.run(`(() => { const heard = call.heard; window.lost = 0; call.heard = function (link, message) { if (message.case === "answer" && !lost++) return; return heard.call(this, link, message); }; })()`);
+    await ada.enter(); await bob.enter(); await until("a second connection", () => bob.run("lost === 2 && call.link.peer.connectionState === 'connected'"), 20000); await ada.see("Bob"); await bob.see("Ada");
+    return [ada, bob];
+  },
   "another page takes the camera": async () => {
     // As Safari does it. The others never do, so this page pretends.
     const [ada, bob] = await meet("Ada", "Bob"); await ada.press("Camera"); await sleep(200);

@@ -158,7 +158,7 @@ class Call {
   // Hold a connection to the room until `leave`, and open it again whenever it breaks.
   join({ code, microphone, camera }) {
     this.leave();
-    this.link = { code, microphone, camera, delay: 500 };
+    this.link = { code, microphone, camera, delay: 500, patience: 8000 };
     this.open(this.link);
   }
 
@@ -211,9 +211,13 @@ class Call {
     // A short break heals by itself. "failed" does not.
     peer.onconnectionstatechange = () => {
       if (link.peer !== peer) return;
-      if (peer.connectionState === "connected") { this.say({ connected: true }); this.watch(link, peer); }
+      if (peer.connectionState === "connected") { clearTimeout(link.waiting); link.patience = 8000; this.say({ connected: true }); this.watch(link, peer); }
       if (peer.connectionState === "failed") this.again(link);
     };
+    // One that never begins does not fail either, for example if its answer got lost. A slow
+    // network gets more time with each attempt.
+    link.waiting = setTimeout(() => { if (link.peer === peer) { this.say({ lost: true }); this.connect(link); } }, link.patience);
+    link.patience = Math.min(link.patience * 2, 30000);
     try {
       await peer.setLocalDescription(await peer.createOffer());
       await new Promise((done) => { const look = () => peer.iceGatheringState === "complete" && done(); peer.onicegatheringstatechange = look; look(); setTimeout(done, 2000); });
@@ -257,6 +261,7 @@ class Call {
   allowSound() { for (const sound of this.link?.sounds ?? []) this.play(sound); }
 
   hangUp(link) {
+    clearTimeout(link.waiting);
     link.peer?.close(); link.peer = null;
     for (const sound of link.sounds ?? []) sound.srcObject = null;
     link.sounds = [];

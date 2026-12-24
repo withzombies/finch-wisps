@@ -9,12 +9,13 @@ const call = new Call((event) => app.ports.fromCall.send(event));
 const canFloat = (video) => video.webkitSupportsPresentationMode?.("picture-in-picture") ?? !!document.pictureInPictureEnabled;
 
 // <roost-video place="3">: what that place shows. <roost-video place="me">: one's own
-// camera. Elm puts them where it wants, and the stream follows. With `measured`, the size
+// camera. They have no `autoplay`, since Safari may pause such videos when it believes that
+// nobody sees them. Elm puts them where it wants, and the stream follows. With `measured`, the size
 // of the picture and its bits a second stand on it.
 customElements.define("roost-video", class extends HTMLElement {
   static observedAttributes = ["place", "measured"];
   connectedCallback() {
-    this.video ??= Object.assign(document.createElement("video"), { autoplay: true, playsInline: true, muted: true, onloadedmetadata: ({ target }) => app.ports.fromCall.send({ canFloat: canFloat(target) }) });
+    this.video ??= Object.assign(document.createElement("video"), { playsInline: true, muted: true, onpause: () => this.resume(), onloadedmetadata: ({ target }) => app.ports.fromCall.send({ canFloat: canFloat(target) }) });
     if (!this.video.isConnected) this.append(this.video);
     this.show();
   }
@@ -28,6 +29,14 @@ customElements.define("roost-video", class extends HTMLElement {
     if (!this.hasAttribute("measured")) return;
     this.append(this.figures = Object.assign(document.createElement("span"), { className: "figures" }));
     this.timer = setInterval(() => this.measure(), 1000); this.measure();
+  }
+  // Safari pauses a video as it goes into the small window, and leaves it so afterwards.
+  // Nobody can pause a call, so go on. If that is undone at once, wait longer each time.
+  // One's own camera is paused while another app is used, and comes back by itself.
+  resume() {
+    if (this.getAttribute("place") === "me") return;
+    const now = performance.now(); this.pause = now - (this.paused ?? -1e4) > 5000 ? 100 : Math.min(this.pause * 2, 3000); this.paused = now;
+    clearTimeout(this.resuming); this.resuming = setTimeout(() => this.isConnected && this.video.play().catch(() => {}), this.pause);
   }
   async measure() {
     const place = this.getAttribute("place"), figures = this.figures, had = this.had, lines = [], isSmall = !!this.closest(".small");
