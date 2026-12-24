@@ -1,0 +1,16 @@
+// finchc test test-returning-an-error-passes.finch
+// Expected: both tests fail and say why. Actual with finch-lang 2704fca6: "tests passed: 2".
+
+@Test
+func returnsAnError() -> Result<Void, String> { .err("this went wrong") }
+
+@Test
+func stopsEarly() -> Result<Void, String> {
+    let value = failing()?
+    #expect(value == 1)
+    return .ok(())
+}
+
+func failing() -> Result<Int, String> { .err("never reached the check") }
+
+func main() {}

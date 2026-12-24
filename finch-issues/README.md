@@ -40,6 +40,7 @@ Found while building this repository. Each has a small program here that shows i
 | 15 | A closure may be given a class, but not a struct that holds one | Bug | `closure-refuses-a-struct-with-a-class.finch` |
 | 16 | A UDP socket cannot ask for a larger receive buffer | Missing feature | `udp-receive-buffer.finch` |
 | 17 | Tasks that are started one by one mostly share one thread for ever | Performance | `tasks-stay-on-one-thread.finch` |
+| 18 | A test that returns an error counts as passed | Bug, hides failures | `test-returning-an-error-passes.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -294,3 +295,16 @@ A task stays on the thread where it first ran. When a loop waits for work and st
 **With finch-lang `926ab48e`** and without the workaround, in calls with 50 people on the same Mac mini, the busiest thread was at 61, 67, 40 and 64%, and at 27 and 30% with it. With the server on the four slow cores (`taskpolicy -b`), two threads were at 81 to 100% while others were below 50%. The reason was the HTTP server, which starts 1,088 tasks that wait for visitors, and all tasks counted the same.
 
 **With finch-lang `35024243`** a task that waits hardly counts any more. The busiest thread is then at 25 to 29% without the workaround, as with it. On the slow cores the workaround is still better, so it stays.
+
+## 18. A test that returns an error counts as passed
+
+A `@Test` may return a `Result`, and `?` in it then compiles. If it returns `.err`, the runner drops the value. Both tests of `test-returning-an-error-passes.finch` end with an error, the second before it reaches its `#expect`. With finch-lang `2704fca6`:
+
+```text
+tests passed:
+2
+```
+
+**Suggested fix:** let the test fail and show the error, or refuse a test that returns anything.
+
+**Here:** no test returns a `Result`, so none is wrong. It was found while trying out a test browser, where `?` would make tests shorter.
