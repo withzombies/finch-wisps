@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and 10 are fixed**, the last five of them in the toolchain of 2026-12-23 (finch-lang `c8ce9d2f`). 5 is as intended, 10 was added on 2026-12-22, and 11 to 16 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 10 and 17 are fixed**, the last five of them in the toolchain of 2026-12-23 (finch-lang `c8ce9d2f`). 5 is as intended, 10 was added on 2026-12-22, and 11 to 16 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -20,6 +20,7 @@ Found while building this repository. Each has a small program here that shows i
 | 14 | Fixed with `JsonError.path()`. `wisp` names the field |
 | 15 | Fixed. `Item` in `wisp_input` is a struct |
 | 16 | Fixed. A socket asks for 4 MiB, and all 3,000 packets arrive on macOS. `roost` logs dropped packets |
+| 17 | Open. `wisp_rtc` works around it |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -38,6 +39,7 @@ Found while building this repository. Each has a small program here that shows i
 | 14 | A JSON value of the wrong type is an error that does not say where it was | Missing feature | `json-wrong-type-names-the-type.finch` |
 | 15 | A closure may be given a class, but not a struct that holds one | Bug | `closure-refuses-a-struct-with-a-class.finch` |
 | 16 | A UDP socket cannot ask for a larger receive buffer | Missing feature | `udp-receive-buffer.finch` |
+| 17 | Tasks that are started one by one mostly share one thread for ever | Performance | `tasks-stay-on-one-thread.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -273,3 +275,18 @@ While a program is busy, packets wait in the socket's buffer. Once it is full, t
 **Suggested fix:** let `bind` take the size of the receive buffer, and perhaps of the send buffer. Offer a way to read the size that the system really gave, since Linux silently gives less when `net.core.rmem_max` is lower.
 
 **Here:** `wisp_rtc` receives the sound and pictures of all calls on one socket. No trouble has been traced to this yet, and calls with 50 people ran well.
+
+## 17. Tasks that are started one by one mostly share one thread for ever
+
+A task stays on the thread where it first ran. When a loop waits for work and starts a task for each piece, as every server does with its connections, the loop's own thread is usually the first that is free, so it gets nearly all of them. The others have nothing to do, and can take no task that has begun.
+
+`tasks-stay-on-one-thread.finch` lets 50 tasks calculate at the same time. On an idle Mac mini (M1, 8 processors), in two runs each:
+
+| Started | Time |
+| --- | --- |
+| All at once | 3.9 and 5.2 s |
+| One by one, 2 ms apart | 8.1 and 7.2 s |
+
+**Suggested fix:** give a new task to the thread with the fewest tasks, or let a task that waits move to another thread. A way to ask for the number of processors would help as well.
+
+**Here:** in a call with 50 people, `roost` had one thread 70% busy and four idle. Now and then that thread was full, packets piled up, and the call did not recover. `wisp_rtc` now starts one task for each processor at the same moment and deals out the connections among them (`admitAll` in `calls.finch`). The busiest thread is then at 25%.

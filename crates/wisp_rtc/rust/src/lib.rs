@@ -68,6 +68,9 @@ static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
 fn text(e: impl std::fmt::Display) -> String { e.to_string() }
 
 impl Peer {
+    /// How many threads can really run at once.
+    pub fn processors() -> i64 { std::thread::available_parallelism().map_or(1, |n| n.get() as i64) }
+
     /// Milliseconds on a clock that nobody sets, so that it never jumps. Far from 0, so
     /// that 0 can mean long ago.
     pub fn clock() -> i64 { 1_000_000_000 + BEGAN.elapsed().as_millis() as i64 }

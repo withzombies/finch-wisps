@@ -6,7 +6,7 @@ const PLACES = 9, VOICES = 3;
 const SIZES = [
   { rid: "q", scaleResolutionDownBy: 4, maxBitrate: 150000 },
   { rid: "h", scaleResolutionDownBy: 2, maxBitrate: 500000 },
-  { rid: "f", maxBitrate: 1500000 },
+  { rid: "f", maxBitrate: 2500000 },
 ];
 
 class Call {

@@ -106,7 +106,8 @@ const scenarios = {
     try {
       while (!(await fetch(there).then((r) => r.ok, () => false))) await sleep(50);
       const guess = async (from) => (await fetch(`${there}/api/session`, { method: "POST", headers: { Origin: "https://127.0.0.1:8195", "X-Forwarded-For": from, "X-Forwarded-Proto": "https", "Content-Type": "application/json" }, body: "{}" })).status;
-      const all = []; for (let n = 0; n < 201; n++) all.push(await guess("203.0.113.7")); check(`the first got ${all[0]}, the last ${all.at(-1)}`, all[0] === 422 && all.at(-1) === 429);
+      // 200 at once, and a few more for the time that this takes.
+      const all = []; while (all.length < 400 && all.at(-1) !== 429) all.push(await guess("203.0.113.7")); check(`the first got ${all[0]}, the last ${all.at(-1)}`, all.length > 200 && all[0] === 422 && all.at(-1) === 429);
       const other = await guess("203.0.113.8"); check(`somebody else got ${other}`, other === 422);
     } finally { second.kill("SIGKILL"); }
   },

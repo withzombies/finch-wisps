@@ -4,7 +4,7 @@
 let VOICES = 3
 
 /// The sizes a camera comes in, the best first, and the bits a second each may take.
-let LARGE = 1_500_000
+let LARGE = 2_500_000
 let MIDDLE = 500_000
 let SMALL = 150_000
 

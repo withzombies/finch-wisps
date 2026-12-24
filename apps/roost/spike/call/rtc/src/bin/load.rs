@@ -16,9 +16,9 @@ use str0m::{Candidate, Event, Input, Output, Rtc};
 
 const PLACES: usize = 9;
 const VOICES: usize = 3;
-/// Bytes of a picture of each size at 20 a second: 150, 500 and 1,500 kbit/s. A whole
+/// Bytes of a picture of each size at 20 a second: 150, 500 and 2,500 kbit/s. A whole
 /// one has six times as many.
-const SIZES: [(&str, usize); 3] = [("q", 940), ("h", 3100), ("f", 9400)];
+const SIZES: [(&str, usize); 3] = [("q", 940), ("h", 3100), ("f", 15600)];
 
 struct Person { n: usize, rtc: Rtc, socket: UdpSocket, mic: Mid, camera: Mid, large: Mid, connected: bool, until: Instant, whole: [bool; 3], pictures: u64, sounds: u64, count: u64, late: Vec<u32>, sound_late: Vec<u32>, heard: usize, changes: Vec<(u64, u8)>, shown: u8, received: u64 }
 

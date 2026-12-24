@@ -11,7 +11,9 @@ const people = Number(process.argv[2] ?? 50), seconds = Number(process.argv[3] ?
 const at = "127.0.0.1:8192", site = `http://${at}`, sleep = (ms) => new Promise((d) => setTimeout(d, ms));
 const server = spawn("target/release/roost", ["--at", at, "--media", "127.0.0.1:7192", "--database", ":memory:"], { stdio: ["ignore", "ignore", "pipe"] });
 let log = ""; server.stderr.on("data", (d) => { log += d; });
-while (!(await fetch(site).then((r) => r.ok, () => false))) await sleep(100);
+// Whatever ends this file must not leave a server behind, which the next run would talk to.
+process.on("exit", () => server.kill("SIGKILL"));
+while (!(await fetch(site).then((r) => r.ok, () => false))) { if (server.exitCode !== null) throw new Error("the server did not start: " + log); await sleep(100); }
 const post = (path, body, headers) => fetch(site + path, { method: "POST", headers: { Origin: site, "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
 // An account may have ten pages.
 const Cookies = await Promise.all(Array.from({ length: Math.ceil(people / 10) }, async (_, n) => (await post("/api/accounts", { name: `many${n}`, shown: `Many ${n}`, password: "correct horse" })).headers.get("set-cookie").split(";")[0]));
@@ -47,6 +49,7 @@ for (let round = 1; round <= rounds; round++) {
   if (rounds > 1) { await sleep(20000); console.log(`round ${round}, everybody gone: ${used()[1].toFixed(0)} MB`); }
 }
 console.log(`news over the sockets: ${(bytes / 1000).toFixed(0)} KB`, heard);
-door.close(); door.closeAllConnections(); await sleep(500); server.kill("SIGTERM"); await sleep(1500);
+door.close(); door.closeAllConnections(); await sleep(500);
+const ended = new Promise((d) => server.on("exit", d)), asked = Date.now(); server.kill("SIGTERM"); await Promise.race([ended, sleep(8000)]); console.log(`the server stopped after ${Date.now() - asked} ms`);
 if (server.exitCode !== 0) { console.log("the server ended with", server.exitCode, log.slice(-1500)); process.exit(1); }
 process.exit(0);

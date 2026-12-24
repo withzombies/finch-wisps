@@ -51,7 +51,7 @@ pc.addTransceiver(microphone, { direction: "sendonly" });
 pc.addTransceiver(camera, { direction: "sendonly", sendEncodings: [
   { rid: "q", scaleResolutionDownBy: 4, maxBitrate: 150000 },
   { rid: "h", scaleResolutionDownBy: 2, maxBitrate: 500000 },
-  { rid: "f", maxBitrate: 1500000 }] });
+  { rid: "f", maxBitrate: 2500000 }] });
 for (let n = 0; n < 9; n++) pc.addTransceiver("video", { direction: "recvonly" });
 for (let n = 0; n < 3; n++) pc.addTransceiver("audio", { direction: "recvonly" });
 ```

@@ -23,7 +23,8 @@ class Gate {
 pub class Calls<H: Host & Send> {
     let port: Port
     let host: H
-    let door: Inbox<Joining>
+    let doors: [Inbox<Joining>]
+    let turn: Atomic<Int>
     let gate: Gate
     let count: Atomic<Int>
 }
@@ -35,7 +36,9 @@ impl<H: Host & Send> Calls<H> {
         return .ok(Calls<H>(
             port: Port.open(address, announcing)?,
             host: host,
-            door: Inbox<Joining>.new(),
+            doors: (0..<Int(rtc.Peer.processors())).stream()
+                .toArray().map { _ in Inbox<Joining>.new() },
+            turn: Atomic(0),
             gate: Gate(coming: Atomic(0), isShut: Atomic(0)),
             count: Atomic(0)
         ))
@@ -46,7 +49,7 @@ impl<H: Host & Send> Calls<H> {
     pub func run() {
         withScope { scope in
             scope.spawn { self.port.run() }
-            self.admit()
+            self.admitAll()
             self.port.close()
         }
     }
@@ -59,16 +62,32 @@ impl<H: Host & Send> Calls<H> {
     /// that room was full. Nil if it does not say, as on macOS.
     pub func droppedPackets() -> Int? { self.port.socket.droppedPackets().ok() ?? nil }
 
-    func admit() {
+    // Finch keeps a task on the thread where it first ran, mostly that of the task which
+    // started it. With one task for all offers, a single thread carried nearly all
+    // connections while the others had nothing to do, and once it was full, the calls did
+    // not recover. So there is a door for each processor, and each has its own thread.
+    func admitAll() {
+        let here = Atomic(0)
         withScope { scope in
-            while !self.door.isClosed() { for one in self.door.next(within: 200) { scope.spawn { self.hold(one) } } }
+            for door in self.doors {
+                scope.spawn {
+                    spread(here, self.doors.count)
+                    self.admit(door)
+                }
+            }
+        }
+    }
+
+    func admit(_ door: Inbox<Joining>) {
+        withScope { scope in
+            while !door.isClosed() { for one in door.next(within: 200) { scope.spawn { self.hold(one) } } }
         }
     }
 
     /// Answer a browser's offer. The page gives the answer to `setRemoteDescription`.
     pub func join(_ offer: String) -> Result<Answer, Refusal> {
         let reply = Inbox<Result<Answer, Refusal>>.new()
-        if self.coming() >= MOST_COMING || !self.door.push(Joining(offer: offer, reply: reply), limit: MOST_WAITING_OFFERS) { return .err(.tooMany) }
+        if self.coming() >= MOST_COMING || !self.doors[self.turn.add(1) % self.doors.count].push(Joining(offer: offer, reply: reply), limit: (MOST_WAITING_OFFERS / self.doors.count).max(1)) { return .err(.tooMany) }
         // Only a server that has stopped in this very moment does not answer.
         for _ in 0..<50 { if let said = reply.next(within: 200).first { return said } }
         return .err(.tooMany)
@@ -80,7 +99,7 @@ impl<H: Host & Send> Calls<H> {
     /// Let nobody in any more. Those who are on their way are given up. Those who are
     /// connected stay until `Line.hangUp`.
     pub func stop() {
-        self.door.close()
+        for door in self.doors { door.close() }
         _ = self.gate.isShut.add(1)
     }
 
@@ -100,4 +119,12 @@ impl<H: Host & Send> Calls<H> {
         _ = self.port.names.remove(name)
         box.close()
     }
+}
+
+// Come back once `count` tasks are in here, and until then keep the thread busy, so that
+// each of them has one of its own. If the program is busy, it does without after a while.
+func spread(_ here: Atomic<Int>, _ count: Int) {
+    let began = millis()
+    _ = here.add(1)
+    while here.read() < count && millis() - began < 50 {}
 }
