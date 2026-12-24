@@ -1,6 +1,6 @@
 // Messages as they go out, checked against what the mail standards allow.
 
-@Test import tempfile
+import tempfile
 
 func postbox(_ text: String, name: String = "") -> Address {
     Address.new(text, name: name).ok() ?? Address(mailbox: "bad", shown: "bad")

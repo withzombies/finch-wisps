@@ -1,5 +1,5 @@
-@Test import tasks
-@Test import time
+import tasks
+import time
 
 // "word", then marks over all of it, each inside the one before when `nested`.
 func covered(_ names: [String], nested: Bool = false) -> Text {

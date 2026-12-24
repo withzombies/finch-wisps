@@ -4,7 +4,7 @@ import fs
 import http
 import wisp
 
-@Test import tempfile
+import tempfile
 
 func assets() -> StaticFiles {
     let files = fs.MemFs.empty()

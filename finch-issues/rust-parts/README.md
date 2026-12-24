@@ -2,6 +2,8 @@
 
 Four faults of Finch's build tool, found while writing [RFC 0001 of `wisp_cli`](../../crates/wisp_cli/rfcs/0001-packages-and-shipping.md). Each folder is one small program. Run on 24 December 2026 with the installed `finch 0.1.0` on macOS arm64.
 
+**Run again the same day with finch-lang `24703b7e`:** 1, 3 and 4 are fixed. 1 prints `1 2`, 3 is an error that names the key, and 4 only links. 2 is as below.
+
 Run the commands in this folder. They write `target/` and `.finch-cache/`; `finch clean --manifest-path …` removes both. `…` stands for this folder in the output.
 
 ## 1. Two packages cannot both have `[rust.native]`

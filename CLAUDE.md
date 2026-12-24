@@ -24,7 +24,7 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp_sessions`: sessions of `wisp.auth` kept in the program's database, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_tickets`: links that work once, such as for a new password, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_metrics`: numbers that a program counts, and the page for Prometheus. `wisp`, `wisp_queue` and `wisp_cluster` use it, and it depends on nothing. See its `README.md`.
-- `crates/wisp_testing`: a browser for the tests of a program, without a network. For `[dev-dependencies]`, and used by tests in `tests/`, since helpers in `src` cannot name it. `wisp` itself cannot use it. See its `README.md`.
+- `crates/wisp_testing`: a browser for the tests of a program, without a network. For `[dev-dependencies]`, and used in `tests/` and in `*_tests.finch`. `wisp` itself cannot use it. See its `README.md`.
 - `crates/wisp_files`: files that people send, kept in a folder or in S3, on top of `wisp`. See its `README.md`.
 - `crates/wisp_cli`: the commands of a program (`serve`, `migrate`, `jobs:work`), and `wisp new`, which copies `crates/wisp_cli/starter` under another name. See its `README.md`.
 - `crates/wisp_rtc`: sound and pictures between browsers, passed on by the server. It wraps the Rust library `str0m`. See its `README.md`.
@@ -285,6 +285,7 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 Bugs in Finch itself, each with a program that shows it, are in `finch-issues/README.md`. Add new ones there, and only with a repro that was run.
 
 - Modules cannot import each other in a circle, not even through `@Test import`. Only a type's own module may write `impl Type`, while a trait may be implemented anywhere in the package. Nothing can be exported again under another module's name, except a type through `typealias`.
+- A file in `src` whose name ends in `_tests.finch` belongs to the tests as a whole: helpers in it can use `[dev-dependencies]`, and ordinary code cannot use them. `finch check` does not read it, only `finch test` and `finch lint` do.
 - `finch test name` drops the tests that do not match before it compiles, so it says nothing about whether they compile. `finch lint` checks them all.
 - `Semaphore` traps without at least one permit, so `Semaphore(0)` cannot be a signal. See `Outbox`.
 - A stored closure can be shared between tasks only if its type says `& Send`, as in `((Request) -> Reply) & Send`. It may not write to a captured `var`. Use such a closure for one function that an application passes in, and a trait for what has a name, settings or several methods.

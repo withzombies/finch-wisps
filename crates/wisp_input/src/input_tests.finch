@@ -1,5 +1,5 @@
 // What is accepted, and what is said about the rest.
-@Test import random
+import random
 
 struct Entry: Equatable, Debug {
     let bird: String

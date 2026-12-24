@@ -1,4 +1,4 @@
-@Test import json
+import json
 
 // A small fixed generator keeps every failure reproducible from its seed.
 struct Dice { let state: Int }

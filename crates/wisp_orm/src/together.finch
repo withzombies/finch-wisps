@@ -8,10 +8,8 @@ func together<DB: sql.SqlExecutor, T>(_ db: DB, _ body: (DB) -> Result<T, sql.Sq
     db.pinned { conn in
         match conn.beginTransaction() {
             case .ok(_) => {}
-            // How a driver says that one is open already. SQLite's has another case for it, see
-            // finch-issues/sqlite-second-begin.
+            // How a driver says that one is open already.
             case .err(.transaction(_)) => { return body(conn) }
-            case let .err(.syntax(why)) if why.contains("within a transaction") => { return body(conn) }
             case let .err(error) => { return .err(error) }
         }
         // `body` gets a connection that ends with it, as in `sql.withTransaction`.

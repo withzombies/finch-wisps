@@ -1,6 +1,6 @@
 import sqlite
-@Test import fs
-@Test import tempfile
+import fs
+import tempfile
 
 let birds = "birds"
 

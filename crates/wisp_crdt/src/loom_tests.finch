@@ -1,8 +1,8 @@
 // The loom against the plain way of applying a log, one edit at a time, on
 // random histories that also hold edits no honest editor would send.
 
-@Test import tasks
-@Test import time
+import tasks
+import time
 
 func plainly(_ log: [Operation]) -> (Text, [Operation]) {
     var doc = Text.empty(site: "server")
