@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 10 and 17 are fixed**, the last five of them in the toolchain of 2026-12-23 (finch-lang `c8ce9d2f`). 5 is as intended, 10 was added on 2026-12-22, and 11 to 16 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and a part of 17 are fixed**, the last of them in the toolchain of 2026-12-24 (finch-lang `926ab48e`). 5 is as intended, 10 was added on 2026-12-22, and 11 to 16 on 2026-12-23. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -13,14 +13,14 @@ Found while building this repository. Each has a small program here that shows i
 | 7 | Fixed. `wisp_orm` no longer works around it |
 | 8 | Fixed for servers on the same machine. Elsewhere TLS is still needed |
 | 9 | Fixed |
-| 10 | Open |
+| 10 | Fixed with `withRows`. One million rows take 99 MB instead of 840, as much as making the table does |
 | 11 | Fixed. `wisp_mail` no longer has its own list of months |
 | 12 | Fixed |
 | 13 | Fixed |
 | 14 | Fixed with `JsonError.path()`. `wisp` names the field |
 | 15 | Fixed. `Item` in `wisp_input` is a struct |
 | 16 | Fixed. A socket asks for 4 MiB, and all 3,000 packets arrive on macOS. `roost` logs dropped packets |
-| 17 | Open. `wisp_rtc` works around it |
+| 17 | Fixed for the program here: 2.9 s one by one, and 3.2 to 3.4 s at once. In `roost` the connections still gather on two or three of eight threads, so `wisp_rtc` keeps its workaround. See the end of 17 |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -290,3 +290,5 @@ A task stays on the thread where it first ran. When a loop waits for work and st
 **Suggested fix:** give a new task to the thread with the fewest tasks, or let a task that waits move to another thread. A way to ask for the number of processors would help as well.
 
 **Here:** in a call with 50 people, `roost` had one thread 70% busy and four idle. Now and then that thread was full, packets piled up, and the call did not recover. `wisp_rtc` now starts one task for each processor at the same moment and deals out the connections among them (`admitAll` in `calls.finch`). The busiest thread is then at 25%.
+
+**With finch-lang `926ab48e`** and without the workaround, in calls with 50 people on the same Mac mini, the busiest thread was at 61, 67, 40 and 64%, and at 27 and 30% with it. With the server on the four slow cores (`taskpolicy -b`), two threads were at 81 to 100% while others were below 50%. We do not know why they gather. All tasks count the same, whether they work or wait, and a page brings several that wait, but in a small program that made only 10 to 35% of difference.

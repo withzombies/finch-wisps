@@ -3,6 +3,7 @@
 //     finchc build --release streaming-queries.finch -o /tmp/streaming-queries
 //     /usr/bin/time -l /tmp/streaming-queries whole
 //     /usr/bin/time -l /tmp/streaming-queries batches
+//     /usr/bin/time -l /tmp/streaming-queries rows
 
 import cli
 import sql
@@ -27,11 +28,23 @@ func batches(_ db: sqlite.SqliteDb) -> Result<Int, sql.SqlError> {
     }
 }
 
+func rows(_ db: sqlite.SqliteDb) -> Result<Int, sql.SqlError> {
+    db.withRows("SELECT id, body FROM t ORDER BY id", params: []) { rows in
+        var total = 0
+        for row in rows { total += (row?).int("id")? }
+        return .ok(total)
+    }
+}
+
 func run(_ path: String, _ mode: String) -> Result<Int, sql.SqlError> {
     let db = sqlite.open(path)?
     _ = sql.exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
     _ = sql.exec(db, "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 1000000) INSERT INTO t SELECT n, printf('%0100d', n) FROM c")?
-    return if mode == "whole" { whole(db) } else { batches(db) }
+    return match mode {
+        case "whole" => whole(db)
+        case "rows" => rows(db)
+        case _ => batches(db)
+    }
 }
 
 func main() -> Result<Void, cli.CliError> {

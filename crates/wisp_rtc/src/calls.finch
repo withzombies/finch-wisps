@@ -62,10 +62,11 @@ impl<H: Host & Send> Calls<H> {
     /// that room was full. Nil if it does not say, as on macOS.
     pub func droppedPackets() -> Int? { self.port.socket.droppedPackets().ok() ?? nil }
 
-    // Finch keeps a task on the thread where it first ran, mostly that of the task which
-    // started it. With one task for all offers, a single thread carried nearly all
-    // connections while the others had nothing to do, and once it was full, the calls did
-    // not recover. So there is a door for each processor, and each has its own thread.
+    // Finch keeps a task on the thread where it first ran, and starts a new one where there
+    // are few, whether those are busy or not. With one task for all offers, two of eight
+    // threads carried most connections. That is enough on a fast machine. On a slow one
+    // they were full while others had nothing to do, and pictures came half a second late.
+    // So there is a door for each processor, and each has its own thread.
     func admitAll() {
         let here = Atomic(0)
         withScope { scope in
