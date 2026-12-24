@@ -59,7 +59,8 @@ impl Entry {
 
 struct Beat: Encode, Decode {
     let name: String
-    let slot: Int
+    // The moment, in milliseconds since 1970.
+    let queuedFor: Int
 }
 
 impl wisp_orm.Model for Beat {
@@ -69,7 +70,7 @@ impl wisp_orm.Model for Beat {
 
 impl Beat {
     static let name = wisp_orm.Column<Beat, String>(name: "name")
-    static let slot = wisp_orm.Column<Beat, Int>(name: "slot")
+    static let queuedFor = wisp_orm.Column<Beat, Int>(name: "queued_for")
 }
 
 /// Make the tables, for a program that has no migrations of its own.
@@ -82,7 +83,15 @@ pub func install<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 /// ```finch,ignore
 /// wisp_orm.Migrator.new([birds()].appending(contentsOf: wisp_queue.migrations()))
 /// ```
-pub func migrations() -> [wisp_orm.Migration] { [beginnings(), traces()] }
+pub func migrations() -> [wisp_orm.Migration] { [beginnings(), traces(), moments()] }
+
+// Before this, a beat was a count of hours, days or weeks. Nobody can tell which, so each
+// entry waits for its next moment, as a new one does.
+func moments() -> wisp_orm.Migration {
+    wisp_orm.Migration.new("wisp_queue_3", [
+        .run("DELETE FROM wisp_beats", []), .renameColumn("wisp_beats", "slot", to: "queued_for")
+    ], undo: [.run("DELETE FROM wisp_beats", []), .renameColumn("wisp_beats", "queued_for", to: "slot")])
+}
 
 func traces() -> wisp_orm.Migration {
     let column = wisp_orm.NewColumn.of("trace", .string(60)).optional()

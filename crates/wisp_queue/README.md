@@ -51,8 +51,8 @@ Add all of `wisp_queue.migrations()` to the migrations of the program.
 | Move the time in a test | `queue.withClock(clock)`, with the `MovingClock` of `wisp_testing` |
 | Queue a job at set times | `Timetable.new(queue).add("tidy", .hourly(minute: 10), .tidy)`, then `run` it on every server |
 
-Times of day are in UTC. If no server runs when a moment comes, its job is queued once at the next start.
+Times of day are in UTC, and one that does not exist, such as hour 25, stops the program when it is added. An entry can get another time under the same name. If no server runs when a moment comes, its job is queued once at the next start.
 
-A case that is renamed or removed leaves jobs that nobody can read. They are given up at once and kept, so an older program can `revive` them.
+A case that is renamed or removed leaves jobs that nobody can read. Such a job is tried again like any other that failed, since a newer server may know it, and is then kept, so an older program can `revive` it. If servers are replaced over more than ten minutes, let the new ones learn a case before anybody queues it.
 
 The clocks of the servers must agree much better than the takeover time. The tests have run on SQLite, PostgreSQL 17 and MySQL 8.4.

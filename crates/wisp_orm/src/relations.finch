@@ -208,7 +208,14 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
 
     /// Pair `left` with these. Pairs that are there already stay.
     pub func attach<DB: sql.SqlExecutor>(_ db: DB, _ left: Left, _ rights: [Right]) -> Result<Void, sql.SqlError> {
-        self.add(db, soleValue(left)?, keysOf(rights)?)
+        let left = soleValue(left)?
+        let rights = keysOf(rights)?
+        // One statement is all or nothing by itself.
+        return if rights.count > 500 {
+            together(db) { db in self.add(db, left, rights) }
+        } else {
+            self.add(db, left, rights)
+        }
     }
 
     func add<DB: sql.SqlExecutor>(_ db: DB, _ left: sql.SqlValue, _ rights: [sql.SqlValue]) -> Result<Void, sql.SqlError> {
@@ -237,17 +244,41 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
 
     /// Take these pairs apart. The records themselves stay.
     pub func detach<DB: sql.SqlExecutor>(_ db: DB, _ left: Left, _ rights: [Right]) -> Result<Void, sql.SqlError> {
-        self.remove(db, soleValue(left)?, keysOf(rights)?)
+        let left = soleValue(left)?
+        let rights = keysOf(rights)?
+        return if rights.count > 500 {
+            together(db) { db in self.remove(db, left, rights) }
+        } else {
+            self.remove(db, left, rights)
+        }
     }
 
-    /// Pair `left` with exactly these. Wrap it in `sql.withTransaction`, so that
-    /// nobody sees it half done.
+    /// Pair `left` with exactly these. Nobody sees it half done, and of several calls at
+    /// once for the same record the last one counts.
     pub func set<DB: sql.SqlExecutor>(_ db: DB, _ left: Left, _ rights: [Right]) -> Result<Void, sql.SqlError> {
         let wanted = keysOf(rights)?
         let key = soleValue(left)?
-        let old = (self.pairs(db, [key], nil)?).map { pair in pair.1 }
-        self.remove(db, key, without(wanted, old))?
-        return self.add(db, key, without(old, wanted))
+        return together(db) { db in
+            self.lock(db, key)?
+            let old = (self.pairs(db, [key], nil, isLocking: true)?).map { pair in pair.1 }
+            self.remove(db, key, without(wanted, old))?
+            return self.add(db, key, without(old, wanted))
+        }
+    }
+
+    // Waits for others that are changing the pairs of this record. SQLite has one writer at
+    // a time, and `together` already is that one in a pool.
+    func lock<DB: sql.SqlExecutor>(_ db: DB, _ left: sql.SqlValue) -> Result<Void, sql.SqlError> {
+        if db.dialect() == .sqlite { return .ok(()) }
+        return Statement.over(db.dialect())
+            .add("SELECT 1 FROM ")
+            .name(Left.table())
+            .add(" WHERE ")
+            .name((soleKey<Left>()?).name)
+            .add(" = ")
+            .value(left)
+            .add(" FOR UPDATE")
+            .query(db).map { _ in () }
     }
 
     func remove<DB: sql.SqlExecutor>(_ db: DB, _ left: sql.SqlValue, _ rights: [sql.SqlValue]) -> Result<Void, sql.SqlError> {
@@ -269,7 +300,7 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
         return .ok(())
     }
 
-    func pairs<DB: sql.SqlExecutor>(_ db: DB, _ lefts: [sql.SqlValue], _ most: Int?) -> Result<[(sql.SqlValue, sql.SqlValue)], sql.SqlError> {
+    func pairs<DB: sql.SqlExecutor>(_ db: DB, _ lefts: [sql.SqlValue], _ most: Int?, isLocking: Bool = false) -> Result<[(sql.SqlValue, sql.SqlValue)], sql.SqlError> {
         let statement = Statement.over(db.dialect())
             .add("SELECT ")
             .names([self.left, self.right])
@@ -281,6 +312,8 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
             .values(lefts)
             .add(")")
         if let most { statement.add(f" LIMIT {most}") }
+        // MySQL would otherwise show a transaction what was there when it first read.
+        if isLocking && db.dialect() != .sqlite { statement.add(" FOR UPDATE") }
         return statement.query(db).map { result in result.rows.map { row in (row.values[0], row.values[1]) } }
     }
 }

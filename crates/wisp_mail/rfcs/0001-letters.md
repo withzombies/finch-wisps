@@ -2,6 +2,8 @@
 
 **Status:** Proposed, not implemented. *Today* means `90d5b11`. Examples marked `ignore` do not compile on it. Those under *Guide-level explanation* compiled against a prototype, except where it says otherwise.
 
+**Repaired already, on 24 December 2026:** folio's own `quotable` refuses text that is turned around. All the rest is only proposed.
+
 ## Summary
 
 A letter needs a text and an HTML form. Today a program writes both, and nothing makes them agree. This proposes a `Letter`: a list of a few parts, from which `wisp_mail` makes both.

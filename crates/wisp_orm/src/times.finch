@@ -1,0 +1,52 @@
+// Databases compare a time in a text column letter by letter. `datetime.Instant` leaves out
+// zeros at the end of a second, and then "10:00:00.5Z" would come before "10:00:00Z". So
+// every time is saved and compared with nine digits. Reading takes any number of them.
+
+import datetime
+import sql
+
+// The same time with nine digits after the point, or nil if this is no time in UTC, or has
+// them already.
+func withAllDigits(_ value: sql.SqlValue) -> sql.SqlValue? {
+    guard case let .text(text) = value else { return nil }
+    let count = text.utf8.count
+    // From "2026-12-24T10:00:00Z" to eight digits.
+    if count < 20 || count > 29 || !text.hasSuffix("Z") || datetime.Instant.parseRfc3339(text).isErr { return nil }
+    let point = if count == 20 { "." } else { "" }
+    return .some(.text(text.prefix(count - 1) + point + "000000000".prefix(if count == 20 { 9 } else { 30 - count }) + "Z"))
+}
+
+// What `cell` makes, with all digits if it is a time. A String may hold the same letters, so
+// the type is asked: if it reads the longer text and writes the shorter one again, the zeros
+// mean nothing to it.
+func settledCell<V: Encode & Decode>(_ value: V) -> Result<sql.SqlValue, EncodeError> {
+    let made = cell(value)?
+    guard let longer = withAllDigits(made) else { return .ok(made) }
+    let read: Result<V, DecodeError> = valueFrom(longer)
+    guard let again = read.ok() else { return .ok(made) }
+    return .ok(if cell(again)? == made { longer } else { made })
+}
+
+// The same for a whole record, whose encoder is not told the types of the fields.
+func settled<T: Encode & Decode>(_ row: [Cell], of record: T, _ labels: Labels) -> Result<[Cell], sql.SqlError> {
+    var settled = row
+    for (index, cell) in row.enumerated() {
+        guard let longer = withAllDigits(cell.value) else { continue }
+        if labels.times[cell.column].isNone {
+            if let isTime = isTime(record, row, index, longer) { labels.times[cell.column] = isTime }
+        }
+        if labels.times[cell.column] == .some(true) { settled = settled.replacing(at: index, with: cell.copy(value: longer)) }
+    }
+    return .ok(settled)
+}
+
+// Nil if the record cannot be read back at all.
+func isTime<T: Encode & Decode>(_ record: T, _ row: [Cell], _ index: Int, _ longer: sql.SqlValue) -> Bool? {
+    let values = row.map { cell in cell.value }.replacing(at: index, with: longer)
+    let columns = row.map { cell in cell.column }
+    // Another field may not be readable yet, such as a key that the database will give.
+    let reader = RowReader(row: sql.SqlRow(columns: columns, values: values), places: Places(columns: columns), isPatient: true)
+    let read: Result<T, DecodeError> = T.decode(from: reader)
+    guard let again = read.ok(), let written = writtenCells(again, Labels()).ok() else { return nil }
+    return .some(written[index].value == row[index].value)
+}

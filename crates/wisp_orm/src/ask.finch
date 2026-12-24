@@ -97,7 +97,7 @@ impl<M: Model> Query<M> {
             let result = (ordered.selectPart(db.dialect(), shape.columns, shape, last, size)?).query(db)?
             if result.rows.isEmpty { return .ok(()) }
             last = .some(ordered.place(result.rows[result.rows.count - 1])?)
-            body(readAll(result)?)?
+            body(readWhole(result)?)?
             if result.rows.count < size { return .ok(()) }
         }
     }

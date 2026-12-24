@@ -265,10 +265,21 @@ func takeBack<DB: sql.SqlExecutor>(_ db: DB, _ migration: Migration, _ steps: [S
 
 func perform<DB: sql.SqlExecutor>(_ db: DB, _ steps: [Step]) -> Result<Void, sql.SqlError> {
     for step in steps {
+        checkPragma(step, db.dialect())?
         if case let .dropColumn(table, column) = step { free(db, table, column)? }
         for statement in step.statements(db.dialect()) { _ = statement.execute(db)? }
     }
     return .ok(())
+}
+
+// SQLite's recipe for rebuilding a table begins by turning foreign keys off. In a transaction
+// that does nothing, and says nothing. Dropping the old table then deletes the rows that
+// point at it with `cascade`.
+func checkPragma(_ step: Step, _ dialect: sql.SqlDialect) -> Result<Void, sql.SqlError> {
+    guard case let .run(text, _) = step, dialect == .sqlite else { return .ok(()) }
+    let words = text.lowercased().split(separator: " ").filter { word in !word.isEmpty }.join(" ")
+    if !words.trimmed().hasPrefix("pragma foreign_keys") { return .ok(()) }
+    return .err(.syntax("PRAGMA foreign_keys does nothing inside a migration, and dropping a table would delete the rows that point at it. To change a column, add a new one, copy, drop the old one and rename"))
 }
 
 // SQLite does not drop a column that has an index, nor MySQL one with a foreign

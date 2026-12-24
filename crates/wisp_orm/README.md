@@ -346,6 +346,21 @@ A migration is a list of steps, and steps are values, so most can be taken back 
 
 `sql.SqlError` is an `AbortError`, so `.orAbort()?` works on every result here. A broken constraint is answered with 409. What the database said never reaches the client.
 
+## Times
+
+A `datetime.Instant` is saved as text in UTC with nine digits, `2026-12-24T10:00:00.500000000Z`, so that it sorts correctly on every database. Give its column at least 30 characters. In SQL of your own, pass a time as `wisp_orm.saved(time)?`, or it may not equal the one that is saved. Times before the year 0 do not sort.
+
+Rows from before 24 December 2026 can have fewer digits. They are read as ever, but have to be rewritten once before they compare correctly. This works on all three databases:
+
+```sql
+UPDATE birds SET seen = CONCAT(SUBSTR(seen, 1, 19), '.',
+    SUBSTR(CONCAT(REPLACE(SUBSTR(seen, 21), 'Z', ''), '000000000'), 1, 9), 'Z') WHERE LENGTH(seen) < 30
+```
+
+## All or nothing
+
+`insertAll`, `upsertAll`, `attach`, `detach` and `ManyToMany.set` do all of their work or none. They begin a transaction if they need more than one statement and you have none. In a transaction of yours they are a part of it, so pass their error on and it is undone as a whole. Of several `set` for one record at once, the last one counts.
+
 ## Limits
 
 - The tests always run against SQLite. `tests/databases.finch` says how to run the same checks against PostgreSQL and MySQL. They pass on PostgreSQL 17 and MySQL 8.4.
@@ -356,4 +371,6 @@ A migration is a list of steps, and steps are values, so most can be taken back 
 - A sum of integers that is too large for an `Int` is an error.
 - A `[UInt8]` field would be stored as a JSON list. Read and write large binary values with `sql`.
 - SQLite checks references only on connections with `PRAGMA foreign_keys = ON`. `sqlite.openPool` sets that for a file. For `:memory:`, and with `sqlite.open`, you have to.
-- If a field without a default is an enum, or a type that checks what it reads, list the columns in `columns()`. The error says so.
+- If a field without a default is an enum, or a type that checks what it reads, list the columns in `columns()`. The error says so. If the list forgets one, reading is an error too.
+- A migration on SQLite cannot turn foreign keys off, so `.run("PRAGMA foreign_keys …")` is refused. To change a column, add a new one, copy, drop the old one and rename.
+- On SQLite, `startsWith` reads the whole table, because the index knows capitals and the search does not.

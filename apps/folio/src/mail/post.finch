@@ -115,6 +115,13 @@ impl LetterPart {
 // them, as it does with `example.com`.
 pub func quotable(_ text: String) -> String? {
     let line = storage.shownName(text)
+    // Characters that turn the text after them around, end the line or hide. Two that nobody
+    // sees may stay: Persian needs U+200C, and pictures of people are joined by U+200D.
+    let isPlain = line.scalars.toArray().allSatisfy { scalar in
+        let code = scalar.value()
+        return !((code >= 0x80 && code < 0xa0) || code == 0x61c || code == 0x200b || code == 0x200e || code == 0x200f || (code >= 0x2028 && code <= 0x202e) || (code >= 0x2060 && code <= 0x2069) || code == 0xfeff)
+    }
+    if !isPlain { return nil }
     if line.isEmpty || line.contains("://") || line.contains("@") { return nil }
     let bytes = line.utf8.toArray()
     for (index, byte) in bytes.enumerated() {

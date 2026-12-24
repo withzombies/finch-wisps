@@ -2,6 +2,8 @@
 
 **Status:** Proposed, not implemented. *Today* means Wisps `90d5b11`, Finch's library at `925013a7`, and the Finch installed on 24 December 2026. Two repairs that the Finch team is making now count as given: a block refuses to go on after the database has ended its transaction, and a savepoint has the connection to itself.
 
+**Repaired already, on 24 December 2026:** `insertAll`, `upsertAll`, `attach`, `detach` and `set` are all or nothing, and `set` locks the record. In a transaction of the caller they have no savepoint, which needs part 1. All the rest is only proposed.
+
 Most of this belongs in Finch's module `sql` and its drivers. [Part 1](#part-1-the-standard-library) is written so that the Finch team can take it over as an RFC of its own. [Part 2](#part-2-wisp_orm) is what `wisp_orm` does with it.
 
 ## Summary

@@ -87,16 +87,17 @@ func value<M: Model>(of column: String, in record: M) -> Result<sql.SqlValue, sq
 // `picker` may be used for one record after another.
 func value<M: Model>(by picker: Picker, in record: M) -> Result<sql.SqlValue, sql.SqlError> {
     guard let found = picker.pick(from: record)? else { return .err(.columnNotFound(M.table() + "." + picker.column)) }
-    return .ok(found)
+    if withAllDigits(found).isNone { return .ok(found) }
+    // It may be a time, and then this is not how it is saved.
+    return .ok((cells(record)?).first(where: { cell in cell.column == picker.column })?.value ?? found)
 }
 
 // Rows in one statement, and values in one, that every database takes.
 let maxRows = 500
 let maxValues = 30_000
 
-/// Save many new rows with few statements. Answers with how many. Wrap it in
-/// `sql.withTransaction` if some must not be saved without the rest. Those that
-/// have a key already go first, so that the database does not give theirs away.
+/// Save many new rows with few statements, all of them or none. Answers with how many.
+/// Those that have a key already go first, so that the database does not give theirs away.
 pub func insertAll<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M]) -> Result<Int, sql.SqlError> {
     let labels = Labels()
     var named: [[Cell]] = []
@@ -110,30 +111,43 @@ pub func insertAll<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M]) -> R
             blank = blank.appending(sent)
         }
     }
-    return .ok((insertRows(db, M.table(), named, plainly)?) + (insertRows(db, M.table(), blank, plainly)?))
+    return insertRows(db, M.table(), [named, blank], plainly)
 }
 
 func plainly(_ statement: Statement, _ columns: [String]) {}
 
-// `finish` writes what comes after the values, which had these columns.
+// `finish` writes what comes after the values, which had these columns. The groups are
+// saved in their order. One statement needs no transaction.
 func insertRows<DB: sql.SqlExecutor>(
-    _ db: DB, _ table: String, _ rows: [[Cell]], _ finish: (Statement, [String]) -> Void
+    _ db: DB, _ table: String, _ groups: [[[Cell]]], _ finish: (Statement, [String]) -> Void
 ) -> Result<Int, sql.SqlError> {
-    var total = 0
+    let batches = groups.flatMap { rows in inStatements(rows) }
+    let send = { (db: DB) -> Result<Int, sql.SqlError> in
+        var total = 0
+        for rows in batches {
+            let statement = Statement.over(db.dialect())
+            writeInsert(statement, table, rows)
+            finish(statement, rows[0].map { cell in cell.column })
+            total += (statement.execute(db)?).rowsAffected
+        }
+        return .ok(total)
+    }
+    return if batches.count > 1 { together(db, send) } else { send(db) }
+}
+
+// The rows that go into one statement each, which has one list of columns.
+func inStatements(_ rows: [[Cell]]) -> [[[Cell]]] {
+    var batches: [[[Cell]]] = []
     var from = 0
     while from < rows.count {
-        // One statement has one list of columns.
         let columns = rows[from].map { cell in cell.column }
         let limit = maxRows.min((maxValues / columns.count.max(1)).max(1))
         var to = from
         while to < rows.count && to - from < limit && rows[to].map({ cell in cell.column }) == columns { to += 1 }
-        let statement = Statement.over(db.dialect())
-        writeInsert(statement, table, rows.slice(from..<to))
-        finish(statement, columns)
-        total += (statement.execute(db)?).rowsAffected
+        batches = batches.appending(rows.slice(from..<to))
         from = to
     }
-    return .ok(total)
+    return batches
 }
 
 // Gives a new row its UUID, if it should have one and has none. Unlike a number, it

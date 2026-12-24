@@ -23,15 +23,26 @@ pub enum Every: Equatable, Debug {
 }
 
 impl Every {
-    // Counts the moments that have passed.
-    func slot(at ms: Int) -> Int {
-        let minute = ms / 60_000
-        return match self {
-            case let .minutes(count) => minute / count.max(1)
-            case let .hourly(at) => (minute - at) / 60
-            case let .daily(hour, at) => (minute - hour * 60 - at) / 1440
+    /// The last moment that has come, in milliseconds since 1970. Whatever an entry is
+    /// changed to, a later moment is a greater number.
+    func moment(at ms: Int) -> Int {
+        let (first, length) = match self {
+            case let .minutes(count) => (0, count.max(1))
+            case let .hourly(at) => (at, 60)
+            case let .daily(hour, at) => (hour * 60 + at, 1440)
             // The first day of 1970 was a Thursday.
-            case let .weekly(day, hour, at) => (minute - ((day + 3) % 7) * 1440 - hour * 60 - at) / 10_080
+            case let .weekly(day, hour, at) => (((day + 3) % 7) * 1440 + hour * 60 + at, 10_080)
+        }
+        return ((ms / 60_000 - first) / length * length + first) * 60_000
+    }
+
+    func isPossible() -> Bool {
+        let isTime = { (hour: Int, minute: Int) -> Bool in hour >= 0 && hour < 24 && minute >= 0 && minute < 60 }
+        return match self {
+            case .minutes(_) => true
+            case let .hourly(minute) => isTime(0, minute)
+            case let .daily(hour, minute) => isTime(hour, minute)
+            case let .weekly(day, hour, minute) => day >= 1 && day <= 7 && isTime(hour, minute)
         }
     }
 }
@@ -50,9 +61,12 @@ pub struct Timetable<J: Encode & Decode> {
 impl<J: Encode & Decode> Timetable<J> {
     pub static func new(_ queue: JobQueue<J>) -> Timetable<J> { Timetable(queue: queue, moments: []) }
 
-    /// `name` must stay the same, and says which jobs of several servers are one.
+    /// `name` must stay the same, and says which jobs of several servers are one. A time that
+    /// does not exist, such as hour 25, stops the program here.
     pub func add(_ name: String, _ every: Every, _ job: J) -> Timetable<J> {
-        self.copy(moments: self.moments.appending(Moment(name: self.queue.name + "/" + name, every: every, job: job)))
+        if !every.isPossible() { print(f"the timetable has no such time: {name}, {every!r}") }
+        precondition(every.isPossible())
+        return self.copy(moments: self.moments.appending(Moment(name: self.queue.name + "/" + name, every: every, job: job)))
     }
 
     /// Queue what is due, and answer with the names. A moment that passed while
@@ -63,15 +77,15 @@ impl<J: Encode & Decode> Timetable<J> {
     func tick<DB: sql.SqlExecutor>(_ db: DB, at ms: Int) -> Result<[String], sql.SqlError> {
         var queued: [String] = []
         for moment in self.moments {
-            let slot = moment.every.slot(at: ms)
+            let latest = moment.every.moment(at: ms)
             let beat = Beat.query().keyed(moment.name)
             guard let last = beat.first(db)? else {
-                _ = Beat(name: moment.name, slot: slot).insertUnlessTaken(db, conflict: Beat.key())?
+                _ = Beat(name: moment.name, queuedFor: latest).insertUnlessTaken(db, conflict: Beat.key())?
                 continue
             }
-            if last.slot >= slot { continue }
+            if last.queuedFor >= latest { continue }
             let isMine = sql.withTransaction(db) { tx in
-                if (beat.filter(Beat.slot.below(slot)).update(tx, [Beat.slot.to(slot)])?) == 0 { return .ok(false) }
+                if (beat.filter(Beat.queuedFor.below(latest)).update(tx, [Beat.queuedFor.to(latest)])?) == 0 { return .ok(false) }
                 return self.queue.push(tx, moment.job)
             }?
             if isMine { queued = queued.appending(moment.name) }

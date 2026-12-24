@@ -135,6 +135,7 @@ func settingSendsOnlyWhatChanges() {
     db.expectQuery("SELECT", columns: ["walk_id", "person_id"], rows: there)
     db.expectExec("DELETE", rowsAffected: 1, lastInsertId: nil)
     db.expectExec("INSERT", rowsAffected: 1, lastInsertId: nil)
-    #expect(guests().set(db, walk, all).isOk && db.calls().count == 3)
-    #expect(db.calls()[1].params == [.int(1), .int(few + 1)] && db.calls()[2].params == [.int(1), .int(few)])
+    #expect(guests().set(db, walk, all).isOk)
+    let calls = db.calls().filter { call in !isControl(call.sql) }
+    #expect(calls.count == 3 && calls[1].params == [.int(1), .int(few + 1)] && calls[2].params == [.int(1), .int(few)])
 }

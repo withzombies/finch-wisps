@@ -2,6 +2,8 @@
 
 **Status:** Proposed, not implemented. *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Code marked `ignore` shows the proposal, or is part of a longer program. The need comes from [the comparison](../../../docs/comparison/work.md).
 
+**Repaired already, on 24 December 2026:** a beat is saved as its moment, impossible times are refused, and a job that cannot be read is tried again as often as any other. It does not wait for ever, which is question 2. All the rest is only proposed.
+
 ## Summary
 
 A job that never returns keeps its worker until the program ends. A server gives up jobs that only a newer server knows. A timetable entry changed from hourly to daily never runs again. This proposes:

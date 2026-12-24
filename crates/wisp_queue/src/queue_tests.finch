@@ -192,10 +192,20 @@ func stoppingFinishesWhatItCan() {
 }
 
 @Test
-func anUnreadableJobIsGivenUp() {
+func anUnreadableJobIsTriedAgain() {
     office { db in
-        _ = JobQueue<Int>.new("test").push(db, 7)?
-        #expect((jobs().drain(db, crew(), quiet())?) == 1)
+        let newer = JobQueue<Int>.new("test")
+        _ = newer.push(db, 7)?
+        // While a new version is rolled out, an older server may find the job first.
+        guard let entry = jobs().take(db)? else { return .err(.closed) }
+        let outcome = jobs().outcome(db, crew(), entry, tasks.Cancellation())
+        #expect(outcome == .willRetry("this program cannot read the job", afterMs: 0))
+        jobs().settle(db, entry, outcome)?
+        #expect((newer.take(db)?)?.body == .some("7"))
+        _ = Entry.query().everyRow().delete(db)?
+        // Nobody can read this one.
+        _ = newer.push(db, 7)?
+        #expect((jobs().drain(db, crew(), quiet())?) == 3)
         #expect((jobs().failures(db)?).map { each in each.error } == ["this program cannot read the job"])
         return .ok(())
     }
@@ -214,7 +224,15 @@ func momentsCome() {
     // Monday 21 December 2026, 10:07.
     let monday = 1_797_847_620_000
     let hour = 3_600_000
-    let changes = { (every: Every, from: Int, to: Int) -> Int in every.slot(at: to) - every.slot(at: from) }
+    let lengths = { (every: Every) -> Int in match every {
+        case let .minutes(count) => count * 60_000
+        case .hourly(_) => 3_600_000
+        case .daily(_, _) => 24 * 3_600_000
+        case .weekly(_, _, _) => 168 * 3_600_000
+    } }
+    let changes = { (every: Every, from: Int, to: Int) -> Int in (every.moment(at: to) - every.moment(at: from)) / lengths(every) }
+    #expect(Every.daily(hour: 10, minute: 7).moment(at: monday + 5 * hour) == monday && Every.weekly(day: 1, hour: 10, minute: 7).moment(at: monday + 9 * hour) == monday)
+    #expect(Every.hourly(minute: 0).moment(at: monday) == monday - 7 * 60_000 && Every.minutes(10).moment(at: monday) == monday - 7 * 60_000)
     #expect(changes(.minutes(10), monday, monday + 3 * 60_000) == 1 && changes(.minutes(10), monday, monday + 2 * 60_000) == 0)
     #expect(changes(.hourly(minute: 7), monday - 60_000, monday) == 1 && changes(.hourly(minute: 7), monday, monday + hour - 1) == 0)
     #expect(changes(.daily(hour: 10, minute: 7), monday - 1, monday) == 1 && changes(.daily(hour: 10, minute: 7), monday, monday + 24 * hour) == 1)
@@ -322,4 +340,32 @@ func aQueueShowsHowFarItIsBehind() {
         #expect(page.render() == "")
         return .ok(())
     }
+}
+
+// The number of an hour is greater than that of any day, so moments are compared.
+@Test
+func anEntryCanBeChanged() {
+    office { db in
+        let start = 1_797_847_620_000
+        let day = 86_400_000
+        let table = { (every: Every) in Timetable<Work>.new(jobs()).add("tidy", every, .add(1)) }
+        let orders: [[Every]] = [[.hourly(minute: 10), .daily(hour: 3, minute: 0)], [.daily(hour: 3, minute: 0), .weekly(day: 1, hour: 3, minute: 0)], [.weekly(day: 2, hour: 0, minute: 0), .minutes(5)]]
+        for (round, order) in orders.enumerated() {
+            let from = start + round * 100 * day
+            _ = table(order[0]).tick(db, at: from)?
+            #expect((table(order[0]).tick(db, at: from + 8 * day)?).count == 1)
+            var count = 0
+            for n in 1...14 { count += (table(order[1]).tick(db, at: from + (8 + n) * day)?).count }
+            #expect(count == if round == 1 { 2 } else { 14 })
+        }
+        return .ok(())
+    }
+}
+
+@Test
+func impossibleTimesAreKnown() {
+    let wrong: [Every] = [.hourly(minute: 60), .hourly(minute: -1), .daily(hour: 25, minute: 0), .daily(hour: 24, minute: 0), .weekly(day: 9, hour: 1, minute: 0), .weekly(day: 0, hour: 1, minute: 0)]
+    #expect(wrong.allSatisfy { every in !every.isPossible() })
+    let right: [Every] = [.minutes(5), .hourly(minute: 59), .daily(hour: 0, minute: 0), .daily(hour: 23, minute: 59), .weekly(day: 7, hour: 23, minute: 59)]
+    #expect(right.allSatisfy { every in every.isPossible() })
 }

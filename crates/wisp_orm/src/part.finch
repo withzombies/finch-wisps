@@ -103,7 +103,7 @@ impl<M: Model, Row: Encode & Decode> Only<M, Row> {
         }
         // One more shows whether there is a next part.
         let result = (ordered.selectPart(db.dialect(), names, shape, last, size + 1)?).query(db)?
-        let items: [Row] = readAll(result)?
+        let items: [Row] = readWhole(result)?
         if items.count <= size { return .ok(Part(items: items, next: nil)) }
         let values = ordered.place(result.rows[size - 1])?
         return .ok(Part(items: items.slice(0..<size), next: .some(Cursor(token: seal(values, ordered.plan)?))))

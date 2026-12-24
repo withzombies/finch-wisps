@@ -201,7 +201,7 @@ impl<J: Encode & Decode> JobQueue<J> {
         // Whoever began it last never said how it went.
         if entry.attempts > self.attempts { return .failed("the server stopped during every attempt") }
         let read: Result<J, JsonError> = json.decode(entry.body)
-        guard let job = read.ok() else { return .failed("this program cannot read the job") }
+        guard let job = read.ok() else { return self.again(entry, "this program cannot read the job", self.pause(entry)) }
         let turn = Turn(id: entry.id, attempt: entry.attempts, isLast: entry.attempts >= self.attempts)
         let ended = tasks.Cancellation()
         let lost = tasks.Cancellation()

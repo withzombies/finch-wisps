@@ -14,10 +14,15 @@ struct Cell: Equatable, Debug {
 }
 
 /// The cells of a record, in the order of its fields.
-func cells<T: Encode>(_ record: T) -> Result<[Cell], sql.SqlError> { cells(record, Labels()) }
+func cells<T: Encode & Decode>(_ record: T) -> Result<[Cell], sql.SqlError> { cells(record, Labels()) }
 
 // `labels` may be shared by records of one type, one after another.
-func cells<T: Encode>(_ record: T, _ labels: Labels) -> Result<[Cell], sql.SqlError> {
+func cells<T: Encode & Decode>(_ record: T, _ labels: Labels) -> Result<[Cell], sql.SqlError> {
+    settled(writtenCells(record, labels)?, of: record, labels)
+}
+
+// As the types write it, see `times.finch`.
+func writtenCells<T: Encode>(_ record: T, _ labels: Labels) -> Result<[Cell], sql.SqlError> {
     labels.next = 0
     let writer = RowWriter(labels: labels)
     record.encode(to: writer).mapError { e in unwritable(e) }?
@@ -38,8 +43,14 @@ func read<T: Decode>(_ row: sql.SqlRow) -> Result<T, sql.SqlError> { read(row, P
 
 /// Reads a record from each row of a result. This is much faster than `read` for
 /// each, because it looks for the columns only once.
-func readAll<T: Decode>(_ result: sql.QueryResult) -> Result<[T], sql.SqlError> {
-    let places = Places(columns: result.columns.map { column in column.name })
+func readAll<T: Decode>(_ result: sql.QueryResult) -> Result<[T], sql.SqlError> { readAll(result, isWhole: false) }
+
+/// The same for a statement that names every column. One that is missing is an error, also
+/// if its field has a default: `columns()` forgot it, and a `save` would write the default.
+func readWhole<T: Decode>(_ result: sql.QueryResult) -> Result<[T], sql.SqlError> { readAll(result, isWhole: true) }
+
+func readAll<T: Decode>(_ result: sql.QueryResult, isWhole: Bool) -> Result<[T], sql.SqlError> {
+    let places = Places(columns: result.columns.map { column in column.name }, isWhole: isWhole)
     var records: [T] = []
     for row in result.rows {
         let record: T = read(row, places)?
@@ -78,6 +89,8 @@ class Labels {
     var fields: [String] = []
     var columns: [String] = []
     var next: Int = 0
+    // Whether a column that looks like a time is one.
+    var times: [String: Bool] = [:]
 }
 
 impl Labels {
@@ -105,6 +118,7 @@ impl Labels {
 // Where the fields of a type are in the rows of one result.
 class Places {
     let columns: [String]
+    let isWhole: Bool = false
     let labels: Labels = Labels()
     // For each label. Nil if the result has no such column.
     var found: [Int?] = []
@@ -202,6 +216,8 @@ impl Encoder for Picker {
 struct RowReader {
     let row: sql.SqlRow
     let places: Places
+    // Takes a cell that cannot be read for one that is missing.
+    let isPatient: Bool = false
 }
 
 impl Decoder for RowReader {
@@ -213,10 +229,13 @@ impl Decoder for RowReader {
 
 impl RecordDecoder for RowReader {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
-        guard let index = self.places.place(of: name) else { return .ok(.missing) }
+        guard let index = self.places.place(of: name) else {
+            return if self.places.isWhole { .err(.missingKey(name)) } else { .ok(.missing) }
+        }
         let value = self.row.values[index]
         let read: Result<T, DecodeError> = valueFrom(value)
         if let found = read.ok() { return .ok(.present(found)) }
+        if self.isPatient { return .ok(.missing) }
         return .err(.invalidValue(f"column {columnName(name)} from {value.typeName()}"))
     }
 }

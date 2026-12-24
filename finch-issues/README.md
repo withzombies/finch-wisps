@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, a part of 17 and perhaps 20 are fixed**, the last of them in the toolchain of 2026-12-24 (finch-lang `6ca47d3d`). 5 is as intended, 10 was added on 2026-12-22, 11 to 17 on 2026-12-23, and 18 to 20 on 2026-12-24. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, a part of 17, 21 and perhaps 20 are fixed**, the last of them in the toolchain of 2026-12-24 (finch-lang `6ca47d3d`). 5 is as intended, 10 was added on 2026-12-22, 11 to 17 on 2026-12-23, and 18 to 20 on 2026-12-24. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -24,6 +24,7 @@ Found while building this repository. Each has a small program here that shows i
 | 18 | Fixed. The test fails and shows the error |
 | 19 | Fixed. The row of the task that succeeded was there in 24 of 24 runs |
 | 20 | Not looked at again |
+| 21 | New |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -46,6 +47,7 @@ Found while building this repository. Each has a small program here that shows i
 | 18 | A test that returns an error counts as passed | Bug, hides failures | `test-returning-an-error-passes.finch` |
 | 19 | Two savepoints at once in one SQLite transaction lose a row that was reported as saved | Bug, wrong data without an error | `savepoints-of-two-tasks.finch` |
 | 20 | Dependencies and Rust parts: two packages with `[rust.native]` do not link, a Rust path may leave the package, `version` and `features` mean nothing, and a changed Rust part compiles all Finch code again | Three bugs, one slow build | `rust-parts/` |
+| 21 | SQLite answers a second `BEGIN` with `.syntax`, not `.transaction` | Bug, small | `sqlite-second-begin.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -334,3 +336,17 @@ The row of the task that succeeded is gone. In the other two runs `ok([1])` was 
 Four small programs, with the command, the expected and the actual output of each, are in [`rust-parts/README.md`](rust-parts/README.md). All four were run with finch-lang `2704fca6` on macOS arm64.
 
 **Here:** only `wisp_rtc` has a Rust part, so nothing is blocked. It matters as soon as somebody uses two such packages from elsewhere.
+
+## 21. A second transaction on SQLite is a syntax error
+
+`SqlExecutor.beginTransaction` says that a connection which already has a transaction returns `.transaction`. PostgreSQL and MySQL do. SQLite, run with finch-lang `6ca47d3d`:
+
+```text
+one connection: err(SqlError.syntax("cannot start a transaction within a transaction (SQLite error 1)"))
+```
+
+A pool does the same. So a function that begins a transaction only if there is none has to look for English words.
+
+**Suggested fix:** SQLite's `beginTransaction` asks `inTransaction()` first, as the other drivers do.
+
+**Here:** `together` in `wisp_orm` takes both answers.

@@ -125,3 +125,28 @@ func eachDatabaseGetsItsOwnTables() {
     let long = indexName("a_rather_long_table_name_for_birds", Index(columns: ["a_rather_long_column_name", "another"]))
     #expect(long.utf8.count <= 60 && long.hasPrefix("index_"))
 }
+
+// Turning the checks off does nothing in a transaction, and the answers would be deleted.
+@Test
+func aRebuildCannotDeleteWhatPointsAtTheTable() {
+    let tables: [Step] = [
+        .create(Table.new("rooms").id(.counted).column("size", .integer)),
+        .create(Table.new("answers").id(.counted).column(NewColumn.of("room_id", .integer).references("rooms", onDelete: .cascade)))
+    ]
+    let rebuild: [Step] = [
+        .run("PRAGMA  foreign_keys = OFF", []),
+        .run("CREATE TABLE new_rooms (id INTEGER PRIMARY KEY, size TEXT)", []),
+        .run("INSERT INTO new_rooms SELECT id, size FROM rooms", []),
+        .drop("rooms"), .rename("new_rooms", to: "rooms")
+    ]
+    let done: Result<Void, sql.SqlError> = sqlite.open(":memory:").andThen { db in
+        _ = db.execBatch("PRAGMA foreign_keys = ON")?
+        let first = Migration.new("1", tables)
+        _ = Migrator.new([first]).run(db)?
+        _ = db.execBatch("INSERT INTO rooms (size) VALUES (3); INSERT INTO answers (room_id) VALUES (1), (1), (1)")?
+        #expect(Migrator.new([first, Migration.new("rebuild", rebuild)]).run(db).isErr)
+        #expect((db.query("SELECT COUNT(*) FROM answers", params: [])?).rows[0].intAt(0) == .ok(3))
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}

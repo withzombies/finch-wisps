@@ -22,9 +22,8 @@ impl<M> Winner<M> {
 }
 
 /// Save many records as `upsert` does, 500 in a statement. If several have the same
-/// values in `conflict`, they are saved one after another, in this order.
-///
-/// Wrap it in `sql.withTransaction` if all or none should be saved.
+/// values in `conflict`, they are saved one after another, in this order. All are saved or
+/// none.
 pub func upsertAll<M: Model, DB: sql.SqlExecutor, K>(_ db: DB, _ records: [M], conflict: Key<M, K>) -> Result<Void, sql.SqlError> {
     upsertMany(db, records, Clash.on(conflict, nil))
 }
@@ -229,8 +228,6 @@ func upsertMany<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M], _ clash
         let round = 2 * time + (if row.count == full.count { 0 } else { 1 })
         rounds[round] = (rounds[round] ?? []).appending(row)
     }
-    for round in rounds.keys().sorted() {
-        _ = insertRows(db, M.table(), rounds[round] ?? [], { statement, columns in clash.write(statement, columns) }).mapError { e in clash.explain(e) }?
-    }
-    return .ok(())
+    let groups = rounds.keys().sorted().map { round in rounds[round] ?? [] }
+    return insertRows(db, M.table(), groups, { statement, columns in clash.write(statement, columns) }).map { _ in () }.mapError { e in clash.explain(e) }
 }

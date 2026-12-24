@@ -1,0 +1,17 @@
+// `SqlExecutor.beginTransaction` says: "A connection that already has one returns
+// `.transaction`". PostgreSQL and MySQL do. SQLite does not.
+
+import sql
+import sqlite
+
+func main() {
+    let db = sqlite.open(":memory:").ok()!
+    let done: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+        print(f"one connection: {tx.beginTransaction()!r}")
+        return .ok(())
+    }
+    print(f"{done!r}")
+    // The same through `withTransaction`, where the case is right.
+    let nested: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in sql.withTransaction(tx) { _ in .ok(()) } }
+    print(f"withTransaction: {nested!r}")
+}

@@ -53,7 +53,7 @@ pub trait KeyValue {
 }
 
 /// What one column holds for this value.
-pub func saved<T: Encode>(_ value: T) -> Result<[sql.SqlValue], sql.SqlError> { cellOf(value).map { cell in [cell] } }
+pub func saved<T: Encode & Decode>(_ value: T) -> Result<[sql.SqlValue], sql.SqlError> { cellOf(value).map { cell in [cell] } }
 
 impl KeyValue for Int {
     func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }

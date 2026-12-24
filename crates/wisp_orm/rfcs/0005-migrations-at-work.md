@@ -2,6 +2,8 @@
 
 **Status:** Proposed, not implemented. *Today* means Wisps `90d5b11`, with the Finch installed on 24 December 2026, SQLite 3.54, PostgreSQL 17 and MySQL 8.4. Examples marked `ignore` show the proposed syntax.
 
+**Repaired already, on 24 December 2026:** `PRAGMA foreign_keys` in a migration is refused. All the rest is only proposed.
+
 ## Summary
 
 A migration can stop a running site in three ways. It can wait for a lock while everybody else queues behind it. It can hold a lock while it reads a long table. And it can remove something that servers of the last version still use. This proposes four small things:

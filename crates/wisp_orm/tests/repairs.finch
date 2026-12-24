@@ -1,0 +1,257 @@
+// What went wrong once, on every database. How to start PostgreSQL and MySQL is written in
+// databases.finch.
+
+import datetime
+import fs
+import mysql
+import postgres
+import process
+import sql
+import sqlite
+import strings
+import tasks
+import tempfile
+import wisp_orm
+
+enum Size: Encode, Decode, Equatable, Debug {
+    case small
+    case large
+}
+
+/// The size has no default, so the columns have to be listed.
+struct Sighting: Encode, Decode, Equatable, Debug {
+    let id: wisp_orm.Uuid = .unset
+    let size: Size
+    let seen: datetime.Instant
+    let ended: datetime.Instant? = nil
+    let note: String = ""
+}
+
+impl wisp_orm.Model for Sighting {
+    static func table() -> String { "wisp_seen" }
+    static func key() -> wisp_orm.Key<Sighting, wisp_orm.Uuid> { wisp_orm.Key.generated(Sighting.id) }
+    static func columns() -> Result<[String], sql.SqlError> { .ok(["id", "size", "seen", "ended", "note"]) }
+}
+
+impl Sighting {
+    static let id = wisp_orm.Column<Sighting, wisp_orm.Uuid>(name: "id")
+    static let seen = wisp_orm.Column<Sighting, datetime.Instant>(name: "seen")
+    static let ended = wisp_orm.OptionalColumn<Sighting, datetime.Instant>(name: "ended")
+    static let note = wisp_orm.Column<Sighting, String>(name: "note")
+    static func bySeen() -> wisp_orm.Key<Sighting, datetime.Instant> { wisp_orm.Key.of(Sighting.seen) }
+}
+
+/// The same table, by somebody who forgot a field.
+struct Forgetful: Encode, Decode, Equatable, Debug {
+    let id: wisp_orm.Uuid = .unset
+    let size: Size
+    let seen: datetime.Instant
+    let note: String = ""
+}
+
+impl wisp_orm.Model for Forgetful {
+    static func table() -> String { "wisp_seen" }
+    static func key() -> wisp_orm.Key<Forgetful, wisp_orm.Uuid> { wisp_orm.Key.generated(wisp_orm.Column<Forgetful, wisp_orm.Uuid>(name: "id")) }
+    static func columns() -> Result<[String], sql.SqlError> { .ok(["id", "size", "seen"]) }
+}
+
+struct Tag: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let name: String
+}
+
+impl wisp_orm.Model for Tag {
+    static func table() -> String { "wisp_marks" }
+    static func key() -> wisp_orm.Key<Tag, Int> { wisp_orm.Key.generated(wisp_orm.Column<Tag, Int>(name: "id")) }
+}
+
+impl Tag {
+    static func byName() -> wisp_orm.Key<Tag, String> { wisp_orm.Key.of(wisp_orm.Column<Tag, String>(name: "name")) }
+}
+
+struct Post: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let title: String
+}
+
+impl wisp_orm.Model for Post {
+    static func table() -> String { "wisp_posts" }
+    static func key() -> wisp_orm.Key<Post, Int> { wisp_orm.Key.generated(wisp_orm.Column<Post, Int>(name: "id")) }
+}
+
+func marked() -> wisp_orm.ManyToMany<Post, Tag> { wisp_orm.ManyToMany<Post, Tag>.through("wisp_marked", "post_id", "mark_id") }
+
+func tables<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for table in ["wisp_marked", "wisp_marks", "wisp_posts", "wisp_seen", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
+    let of = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.NewColumn in wisp_orm.NewColumn.of(name, kind) }
+    return wisp_orm.Migrator.new([wisp_orm.Migration.new("1", [
+        .create(wisp_orm.Table.new("wisp_seen").id(.uuid).column(of("size", .string(20))).column(of("seen", .string(40)))
+                .column(of("ended", .string(40)).optional()).column(of("note", .string(60))).unique(["seen"])),
+        .create(wisp_orm.Table.new("wisp_marks").id(.counted).column(of("name", .string(60))).unique(["name"])),
+        .create(wisp_orm.Table.new("wisp_posts").id(.counted).column(of("title", .string(60)))),
+        .create(wisp_orm.Table.new("wisp_marked").column(of("post_id", .integer)).column(of("mark_id", .integer)).key(["post_id", "mark_id"]))
+    ])]).run(db).map { _ in () }
+}
+
+func at(_ ms: Int) -> datetime.Instant { datetime.Instant.fromEpochMillis(1_797_847_620_000 + ms) }
+
+func times<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let ms = [1000, 0, 250, 500, 200]
+    // A text that looks like a time is still only a text.
+    let looksLikeATime = "2026-12-24T10:00:00.5Z"
+    _ = wisp_orm.insertAll(db, ms.prefix(3).map { n in Sighting(size: .small, seen: at(n), ended: .some(at(n)), note: looksLikeATime) })?
+    for n in ms.slice(3..<5) {
+        let one = Sighting(size: .large, seen: at(n), note: looksLikeATime).insert(db)?
+        #expect((Sighting.find(db, one.id)?) == .some(one))
+    }
+    let all = Sighting.query()
+    let shown = { (query: wisp_orm.Query<Sighting>) -> Result<[Int], sql.SqlError> in
+        query.fetchAll(db).map { rows in rows.map { row in (row.seen.toEpochMillis().unwrapOr(0)) - 1_797_847_620_000 } }
+    }
+    let inOrder = all.sorted(by: Sighting.seen.ascending())
+    #expect((shown(inOrder)?) == [0, 200, 250, 500, 1000])
+    #expect((shown(inOrder.filter(Sighting.seen.below(at(225))))?) == [0, 200])
+    #expect((shown(inOrder.filter(Sighting.seen.equals(at(500))))?) == [500])
+    #expect((shown(inOrder.filter(Sighting.seen.among([at(0), at(1000)])))?) == [0, 1000])
+    #expect((all.least(db, Sighting.seen)?) == .some(at(0)) && (all.most(db, Sighting.seen)?) == .some(at(1000)))
+    #expect((all.fetchAll(db)?).allSatisfy { row in row.note == looksLikeATime })
+    #expect((shown(inOrder.filter(Sighting.note.equals(looksLikeATime)))?).count == 5)
+    // Page by page, where each cursor holds a time.
+    var paged: [Int] = []
+    var cursor: wisp_orm.Cursor<Sighting>? = nil
+    for _ in 0..<5 {
+        let part = inOrder.part(db, after: cursor, size: 2)?
+        paged = paged.appending(contentsOf: part.items.map { row in (row.seen.toEpochMillis().unwrapOr(0)) - 1_797_847_620_000 })
+        cursor = part.next
+        if cursor.isNone { break }
+    }
+    #expect(paged == [0, 200, 250, 500, 1000])
+    // The later time stays, also where there was none.
+    _ = all.everyRow().update(db, [Sighting.ended.raised(to: at(500))])?
+    let ends = (inOrder.fetchAll(db)?).map { row in row.ended }
+    #expect(ends == [.some(at(500)), .some(at(500)), .some(at(500)), .some(at(500)), .some(at(1000))])
+    // By a key that is a time, and with every digit that a time can have.
+    let exact = datetime.Instant.parseRfc3339("2026-12-24T10:00:00.123456789Z").ok()!
+    let fine = Sighting(size: .small, seen: exact).insert(db)?
+    #expect((Sighting.find(db, fine.id)?) == .some(fine))
+    #expect(fine.copy(note: "again").insertUnlessTaken(db, conflict: Sighting.bySeen()) == .ok(false))
+    return .ok(())
+}
+
+// The statement in the README, for rows that were saved with fewer digits.
+func oldRows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let old = ["2026-12-24T10:00:00Z", "2026-12-24T10:00:00.5Z", "2026-12-24T10:00:00.123456789Z", "2026-12-24T10:00:00.25Z"]
+    for (n, text) in old.enumerated() {
+        _ = sql.exec(db, f"INSERT INTO wisp_seen (id, size, seen, note) VALUES ('00000000-0000-0000-0000-00000000000{n}', 'small', '{text}', '')")?
+    }
+    _ = sql.exec(db, "UPDATE wisp_seen SET seen = CONCAT(SUBSTR(seen, 1, 19), '.', SUBSTR(CONCAT(REPLACE(SUBSTR(seen, 21), 'Z', ''), '000000000'), 1, 9), 'Z') WHERE LENGTH(seen) < 30")?
+    let order = [0, 2, 3, 1].map { n in datetime.Instant.parseRfc3339(old[n]).ok()! }
+    #expect((Sighting.query().sorted(by: Sighting.seen.ascending()).fetchAll(db)?).map { row in row.seen } == order)
+    for time in order { #expect((Sighting.query().filter(Sighting.seen.equals(time)).count(db)?) == 1) }
+    return .ok(())
+}
+
+func forgotten<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    #expect(Sighting.query().count(db).isOk)
+    let read = Forgetful.query().fetchAll(db)
+    if case .err(.columnNotFound(let name)) = read {
+        #expect(name.contains("note"))
+    } else {
+        #expect(false)
+    }
+    return .ok(())
+}
+
+func together<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    // Number 651 has the name of number 1, so the second statement fails.
+    var marks: [Tag] = []
+    for n in 0..<700 { marks = marks.appending(Tag(name: if n == 650 { "m0" } else { f"m{n}" })) }
+    #expect(wisp_orm.insertAll(db, marks).isErr && (Tag.query().count(db)?) == 0)
+    // In a transaction of the caller, who decides about the rest.
+    let undone: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = Post(title: "x").insert(tx)?
+        return wisp_orm.insertAll(tx, marks)
+    }
+    #expect(undone.isErr && (Tag.query().count(db)?) == 0 && (Post.query().count(db)?) == 0)
+    let good = marks.prefix(650)
+    let kept: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in wisp_orm.insertAll(tx, good) }
+    #expect(kept == .ok(650))
+    #expect((Tag.query().count(db)?) == 650)
+    return .ok(())
+}
+
+// Two at once, each with a mark of its own. Whoever comes last has the say.
+func exactly<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for n in 0..<8 { _ = Tag(name: f"t{n}").insert(db)? }
+    let tags = Tag.query().fetchAll(db)?
+    for round in 0..<20 {
+        let post = Post(title: f"p{round}").insert(db)?
+        withScope { scope in
+            for tag in tags { scope.spawn { #expect(marked().set(db, post, [tag]) == .ok(())) } }
+        }
+        #expect((marked().load(db, for: [post])?).of(post).count == 1)
+        // Also for a caller that has read something before.
+        let all: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+            _ = Post.query().count(tx)?
+            return marked().set(tx, post, tags)
+        }
+        #expect(all == .ok(()))
+        #expect((marked().load(db, for: [post])?).of(post).count == tags.count)
+    }
+    return .ok(())
+}
+
+func contract<DB: sql.SqlExecutor & Send>(_ db: DB, _ what: String) -> Result<Void, sql.SqlError> {
+    tables(db)?
+    return match what {
+        case "times" => times(db)
+        case "forgotten" => {
+            _ = Sighting(size: .small, seen: at(0), note: "x").insert(db)?
+            return forgotten(db)
+        }
+        case "together" => together(db)
+        case "old rows" => oldRows(db)
+        case _ => exactly(db)
+    }
+}
+
+func port(_ name: String) -> Int? {
+    guard let text = process.envVar(name) else { return nil }
+    return strings.parseInt(text).ok()
+}
+
+@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly"])
+func onSqlite(_ what: String) {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(sqlite.openPool(folder.path() + "/db.sqlite", maxConnections: 4).andThen { pool in contract(pool, what) } == .ok(()))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+@Test
+func onOneConnection() {
+    #expect(sqlite.open(":memory:").andThen { db in
+        tables(db)?
+        times(db)?
+        return together(db)
+    } == .ok(()))
+}
+
+@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly"])
+func onPostgres(_ what: String) {
+    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
+    let pool = postgres.PostgresPool.create(config, maxConnections: 12)
+    #expect(contract(pool, what) == .ok(()))
+    pool.close()
+}
+
+@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly"])
+func onMySql(_ what: String) {
+    guard let port = port("WISP_MYSQL_PORT") else { return }
+    let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
+    let pool = mysql.MySqlPool.create(config, maxConnections: 12)
+    #expect(contract(pool, what) == .ok(()))
+    pool.close()
+}

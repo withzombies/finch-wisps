@@ -64,7 +64,7 @@ impl<M: Model, Row: Decode> Only<M, Row> {
     }
 
     pub func fetchAll<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Row], sql.SqlError> {
-        readAll((self.select(db.dialect())?).query(db)?)
+        readWhole((self.select(db.dialect())?).query(db)?)
     }
 
     func columns(_ shape: Shape) -> Result<[String], sql.SqlError> {
@@ -94,7 +94,7 @@ impl<M: Model, Row: Decode> Bounded<M, Row> {
         if self.isStrict && result.rows.count > self.count {
             return .err(.syntax(f"atMost({self.count}) found more rows of {M.table()} than that"))
         }
-        return readAll(result)
+        return readWhole(result)
     }
 
     /// The SQL that `fetch` sends, with `?` for each value.

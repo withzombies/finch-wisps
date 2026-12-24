@@ -280,7 +280,7 @@ func mixedKeysNeedTwoStatements() {
         #expect((Bird.query().count(db)?) == 9 && (Bird.find(db, 5)?)?.commonName == .some("b1"))
         let mock = sql.MockSqlDb.create(dialect: .sqlite)
         mock.stub("INSERT", reply: .exec(sql.ExecOutcome(rowsAffected: 3, lastInsertId: nil)))
-        #expect(insertAll(mock, birds) == .ok(6) && mock.calls().count == 2)
+        #expect(insertAll(mock, birds) == .ok(6) && mock.calls().filter({ call in call.sql.hasPrefix("INSERT") }).count == 2)
         return .ok(())
     }
 }

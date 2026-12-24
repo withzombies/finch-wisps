@@ -173,7 +173,7 @@ pub struct Order<M>: Equatable, Debug {
     let isDescending: Bool = false
 }
 
-func compare<M, V: Encode>(_ ref: Ref, _ comparison: Comparison, _ value: V) -> Filter<M> {
+func compare<M, V: Encode & Decode>(_ ref: Ref, _ comparison: Comparison, _ value: V) -> Filter<M> {
     match cellOf(value) {
         case let .ok(cell) => .test(Test(condition: .compare(ref, comparison, cell)))
         case let .err(error) => .test(Test(condition: .broken(error)))
@@ -181,7 +181,7 @@ func compare<M, V: Encode>(_ ref: Ref, _ comparison: Comparison, _ value: V) -> 
 }
 
 // `compare` where it matters which of two is greater.
-func rank<M, V: Encode>(_ ref: Ref, _ comparison: Comparison, _ value: V) -> Filter<M> {
+func rank<M, V: Encode & Decode>(_ ref: Ref, _ comparison: Comparison, _ value: V) -> Filter<M> {
     match rankedCell(value) {
         case let .ok(cell) => .test(Test(condition: .compare(ref, comparison, cell)))
         case let .err(error) => .test(Test(condition: .broken(error)))
@@ -190,7 +190,7 @@ func rank<M, V: Encode>(_ ref: Ref, _ comparison: Comparison, _ value: V) -> Fil
 
 // Databases compare JSON as text, in which 9 is greater than 10. An enum has no
 // size that this could get wrong.
-func rankedCell<V: Encode>(_ value: V) -> Result<sql.SqlValue, sql.SqlError> {
+func rankedCell<V: Encode & Decode>(_ value: V) -> Result<sql.SqlValue, sql.SqlError> {
     let cell = cellOf(value)?
     if hasNumbersInJson(value, cell) {
         return .err(.typeMismatch("a comparison by size", "a value that is saved as a number, and not JSON with numbers in it"))
@@ -217,7 +217,7 @@ func hasNumbersInJson<V: Encode>(_ value: V, _ cell: sql.SqlValue) -> Bool {
 }
 
 // The same as in a row, so that an enum is found by how it was saved.
-func cellOf<V: Encode>(_ value: V) -> Result<sql.SqlValue, sql.SqlError> { cell(value).mapError { e in unwritable(e) } }
+func cellOf<V: Encode & Decode>(_ value: V) -> Result<sql.SqlValue, sql.SqlError> { settledCell(value).mapError { e in unwritable(e) } }
 
 // What a model's table looks like, as far as its struct says.
 struct Shape: Equatable, Debug {
