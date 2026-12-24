@@ -97,6 +97,14 @@ impl SentForm {
     /// Something only the program could find out, such as that a name is taken.
     pub func refused(_ field: String, _ problem: Problem) -> RefusedForm { RefusedForm(values: self.values, fields: [problem.at(field)]) }
 
+    /// What `wisp_orm` found out while saving.
+    pub func refused(by found: Refused) -> RefusedForm {
+        match found {
+            case let .fields(errors) => RefusedForm(values: self.values, fields: errors)
+            case let .unreadable(why) => self.refused(Problem.of("unreadable", why))
+        }
+    }
+
     /// The same about the whole form. The message is a sentence of its own.
     pub func refused(_ problem: Problem) -> RefusedForm { self.refused("", problem) }
 }

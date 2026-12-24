@@ -434,9 +434,26 @@ func theModelsFitTheTables() {
 - **Rows that are there already** are not looked at. If an enum loses a case, its rows cannot be read any more. On a copy of the real data, `Bird.query().each(db, size: 500) { _ in .ok(()) }` reads every row and names the first that does not fit. Renaming a case needs an `UPDATE` in a migration.
 - `wisp_queue.tables()`, `wisp_sessions.tables()` and `wisp_tickets.tables()` are for the same list.
 
+## When a value is taken
+
+Two people can choose the same name at the same moment, so asking first is not enough. Let the unique index decide, and say which field it was about:
+
+```finch,ignore
+let saved = account.insert(db).unlessTaken([Account.byName().taken(), Account.byMail().taken()]).orAbort()?
+let account = saved.orAbort()?      // 422, with "is taken" at the field `name` or `mail`
+```
+
+- **There are two errors.** The inner one, a `wisp_input.Refused`, is for whoever filled in the form. The outer one is every other error. For a page with a form, `form.refused(by: refused)` shows it again with the message beside the field.
+- It works on the result of every statement that writes. **In a transaction, put it around the whole**, as in `sql.withTransaction(db) { tx in … }.unlessTaken([…])`. Inside, the refusal would no longer be an error, and what was written before would be saved.
+- `taken(field: "nick")` is for a form that calls it something else, and `taken(as: Problem.of("name-in-use", "belongs to somebody else"))` for other words, which need a code of their own.
+- **It never guesses.** An index that you do not list stays a 409, as does a broken reference. MySQL does not say which index stopped an `upsert`, other than the one in `conflict`, so that stays a 409 too.
+- PostgreSQL and MySQL tell only the name of the index. Those that this package makes are known. For another one, write `Key<Seat, String>.of(Seat.owner).index("one_seat_each")`, and `differences` checks that name if the key is in `unique`.
+
+`insertUnlessTaken` answers another question: it is no error if the row is there already.
+
 ## In a wisp handler
 
-`sql.SqlError` is an `AbortError`, so `.orAbort()?` works on every result here. A broken constraint is answered with 409. What the database said never reaches the client.
+`sql.SqlError` is an `AbortError`, so `.orAbort()?` works on every result here. A broken constraint is answered with 409, unless [`unlessTaken`](#when-a-value-is-taken) names the field. What the database said never reaches the client.
 
 ## Times
 

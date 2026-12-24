@@ -28,6 +28,7 @@ func aFormIsReadOrComesBack() {
     #expect(sent.read(bird).map { found in found.0 == "Wren" && found.1 == 2 } == .ok(true))
     // Also after it was read.
     let taken = sent.refused("bird", wisp_input.Problem.of("taken", "is taken"))
+    #expect(sent.refused(by: .fields(taken.fields)) == taken && sent.refused(by: .unreadable("no")).errors().count == 1)
     #expect(taken.values == ["bird": ["Wren"], "count": ["2"]] && taken.fields == [FieldError(field: "bird", code: "taken", message: "is taken")])
     let refused = posted("bird=Bl%C3%A4ss%20gull&count=2&sneaky=1")
         .sentForm()

@@ -10,6 +10,8 @@ import sql
 pub struct Key<M, K>: Equatable, Debug {
     let refs: [Ref]
     let isGenerated: Bool = false
+    // The unique index, if it has another name than this package gives.
+    let index: String? = nil
 }
 
 impl<M, K> Key<M, K> {

@@ -25,6 +25,7 @@ struct FoundReference {
 }
 
 struct FoundIndex {
+    let name: String
     let columns: [String]
     // Of every row, on whole columns.
     let isUnique: Bool
@@ -47,7 +48,7 @@ func found<DB: sql.SqlExecutor>(_ db: DB, _ table: String) -> Result<Found, sql.
         )
         case .postgres => (
             "SELECT attname::text, format_type(atttypid, NULL), NOT attnotnull, atthasdef OR attidentity <> '', attidentity <> '' OR COALESCE(pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%', false) FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE attrelid = to_regclass(?) AND attnum > 0 AND NOT attisdropped ORDER BY attnum",
-            "SELECT i.indexrelid::bigint::text, i.indisunique AND i.indisvalid AND i.indimmediate AND i.indpred IS NULL, COALESCE(a.attname::text, '') FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, place) LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum WHERE i.indrelid = to_regclass(?) AND k.place <= i.indnkeyatts ORDER BY i.indexrelid, k.place",
+            "SELECT n.relname::text, i.indisunique AND i.indisvalid AND i.indimmediate AND i.indpred IS NULL, COALESCE(a.attname::text, '') FROM pg_index i JOIN pg_class n ON n.oid = i.indexrelid CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, place) LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum WHERE i.indrelid = to_regclass(?) AND k.place <= i.indnkeyatts ORDER BY i.indexrelid, k.place",
             "SELECT a.attname::text, r.relname::text, false FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] JOIN pg_class r ON r.oid = c.confrelid WHERE c.conrelid = to_regclass(?) AND c.contype = 'f'"
         )
         case .mysql => (
@@ -74,9 +75,9 @@ func found<DB: sql.SqlExecutor>(_ db: DB, _ table: String) -> Result<Found, sql.
         let column = if row.values[2].isNull() { "" } else { row.textAt(2)? }
         if name == last, let index = foundIndexes.last {
             foundIndexes = foundIndexes.slice(0..<(foundIndexes.count - 1))
-                .appending(FoundIndex(columns: index.columns.appending(column), isUnique: index.isUnique && isTrue(row.values[1])))
+                .appending(FoundIndex(name: name, columns: index.columns.appending(column), isUnique: index.isUnique && isTrue(row.values[1])))
         } else {
-            foundIndexes = foundIndexes.appending(FoundIndex(columns: [column], isUnique: isTrue(row.values[1])))
+            foundIndexes = foundIndexes.appending(FoundIndex(name: name, columns: [column], isUnique: isTrue(row.values[1])))
         }
         last = name
     }

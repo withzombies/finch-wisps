@@ -64,12 +64,11 @@ impl Accounts {
     func signUp(_ req: wisp.Request) -> wisp.Reply {
         let given = req.read(newAccount)?
         let stored = self.passwords.hash(given.password)?
-        match self.store.signUp(name: given.name, shown: given.shown, password: stored) {
-            case let .ok(account) => self.sessions.signIn(req, auth.StoredLogin.new(account.principal(), name: account.name, password: stored), on: wisp.json(Me(name: account.name, shown: account.shown), status: 201))
-            case .err(.taken) => .err(wisp.Abort.field("name", wisp.Problem.of("taken", "is taken")))
-            case .err(.noRandomness) => .err(wisp.Abort.unavailable("no account could be made"))
-            case let .err(.database(e)) => .err(e.abort())
-        }
+        let saved = self.store.signUp(name: given.name, shown: given.shown, password: stored)
+            .orAbort()?
+        let account = saved.orAbort()?
+        let login = auth.StoredLogin.new(account.principal(), name: account.name, password: stored)
+        return self.sessions.signIn(req, login, on: wisp.json(Me(name: account.name, shown: account.shown), status: 201))
     }
 
     func signIn(_ req: wisp.Request) -> wisp.Reply {

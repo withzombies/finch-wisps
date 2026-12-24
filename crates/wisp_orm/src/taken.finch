@@ -1,0 +1,83 @@
+// Which field somebody has to change after a unique index refused a row.
+//
+// ```finch,ignore
+// let saved = account.insert(db).unlessTaken([Account.byName().taken(), Account.byMail().taken()])
+// ```
+
+import sql
+import wisp_input
+
+/// What to say if a unique index refuses a row of `M`. Made by `Key.taken`.
+pub struct Taken<M>: Equatable, Debug {
+    let columns: [String]
+    // What the databases that do not tell the columns call the index.
+    let names: [String]
+    let error: wisp_input.FieldError
+}
+
+impl<M: Model, K> Key<M, K> {
+    /// "is taken", with the code `taken`, at the field of the key's last column. `field` is for
+    /// a form that calls it something else.
+    pub func taken(field: String = "") -> Taken<M> { self.taken(as: wisp_input.Problem.of("taken", "is taken"), field: field) }
+
+    /// The same with a sentence of your own, which needs a code of its own.
+    pub func taken(as problem: wisp_input.Problem, field: String = "") -> Taken<M> {
+        let columns = self.refs.map { ref in ref.name }
+        // PostgreSQL shortens the table, so that the whole name has 63 bytes.
+        let own = if columns == keyNames<M>() {
+            ["PRIMARY", M.table().prefix(58) + "_pkey"]
+        } else {
+            []
+        }
+        let usual = indexName(M.table(), Index(columns: columns, isUnique: true))
+        return Taken(
+            columns: columns, names: [self.index ?? usual].appending(contentsOf: own),
+            error: problem.at(if field.isEmpty { fieldName(columns.last ?? "") } else { field })
+        )
+    }
+
+    /// The name of the unique index, if it was made by hand. One that `Table.unique` or
+    /// `Index.unique` made is known. `differences` checks it.
+    ///
+    /// `Key<Seat, String>.of(Seat.owner).index("one_seat_each")`
+    pub func index(_ name: String) -> Key<M, K> { self.copy(index: .some(name)) }
+}
+
+// `commonName` for `common_name`.
+func fieldName(_ column: String) -> String {
+    let parts = column.split(separator: "_")
+    return (parts.first ?? "") + parts.dropFirst(1).map { part in part.prefix(1).uppercased() + part.dropFirst(1) }.join("")
+}
+
+impl<M: Model> Taken<M> {
+    // Only what is certain. Otherwise somebody would be told to change the wrong field.
+    func fits(_ found: sql.Violation) -> Bool {
+        if found.sort != .unique { return false }
+        if let table = found.table, table != M.table() { return false }
+        if !found.columns.isEmpty { return found.columns.sorted() == self.columns.sorted() }
+        // Each table has one of these, so without the table it says nothing.
+        if found.name == .some("PRIMARY") && found.table.isNone { return false }
+        return found.name.map { name in self.names.contains(name) } ?? false
+    }
+}
+
+/// Adds `unlessTaken` to the result of a statement, and of a whole transaction.
+pub trait MayBeTaken {
+    associatedtype Value
+
+    /// The inner error is for whoever filled in the form, and names the field. The outer one is
+    /// every other error, also of a unique index that `keys` does not name.
+    func unlessTaken<M: Model>(_ keys: [Taken<M>]) -> Result<Result<Self.Value, wisp_input.Refused>, sql.SqlError>
+}
+
+impl<T> MayBeTaken for Result<T, sql.SqlError> {
+    func unlessTaken<M: Model>(_ keys: [Taken<M>]) -> Result<Result<T, wisp_input.Refused>, sql.SqlError> {
+        match self {
+            case let .ok(value) => { return .ok(.ok(value)) }
+            case let .err(error) => {
+                if case let .constraint(found) = error, let key = keys.first(where: { key in key.fits(found) }) { return .ok(.err(.fields([key.error]))) }
+                return .err(error)
+            }
+        }
+    }
+}

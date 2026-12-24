@@ -21,6 +21,8 @@ pub enum Mismatch: Equatable, Debug {
     /// Every insert will fail.
     case unfilled
     case notUnique
+    /// The unique index has this name, and not the one that `Key.index` says.
+    case indexNamed(String)
     case notCounted
     /// Finding rows by it reads the whole table.
     case noIndex
@@ -43,6 +45,7 @@ impl Display for Difference {
             case .allowsNull => f"{name} may be null, but its field is not optional"
             case .unfilled => f"{name} needs a value, and the model has no field for it"
             case .notUnique => f"no unique index of {self.table} is on exactly {self.column}"
+            case let .indexNamed(name) => f"the unique index of {self.table} on {self.column} is called {name}"
             case .notCounted => f"{name} is not counted up by the database"
             case .noIndex => f"no index of {self.table} begins with {self.column}"
             case let .pointsAt(other) => f"{name} points at {other}"
@@ -99,9 +102,16 @@ func compared(_ claim: Claim, _ found: Found, _ dialect: sql.SqlDialect) -> [Dif
             }
         }
     }
-    for columns in claim.unique {
-        let isThere = found.indexes.contains(where: { index in index.isUnique && index.columns.sorted() == columns.sorted() })
-        if !isThere { all = all.appending(differs(columns.join(", "), .notUnique)) }
+    for claim in claim.unique {
+        let fitting = found.indexes.filter { index in index.isUnique && index.columns.sorted() == claim.columns.sorted() }
+        let columns = claim.columns.join(", ")
+        if let first = fitting.first {
+            // SQLite has names of its own for what stands in CREATE TABLE.
+            let isNamed = fitting.contains(where: { index in claim.name == .some(index.name) || index.name.hasPrefix("sqlite_autoindex_") })
+            if claim.name.isSome && !isNamed { all = all.appending(differs(columns, .indexNamed(first.name))) }
+        } else {
+            all = all.appending(differs(columns, .notUnique))
+        }
     }
     for name in claim.leading {
         if !found.indexes.contains(where: { index in index.columns.first == .some(name) }) { all = all.appending(differs(name, .noIndex)) }

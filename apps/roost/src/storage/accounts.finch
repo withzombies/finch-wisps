@@ -4,6 +4,7 @@ import mem
 import sql
 import wisp.auth
 import wisp
+import wisp_input
 import wisp_orm
 
 pub struct Account: Encode, Decode, Equatable, Debug {
@@ -35,19 +36,11 @@ struct Login: Decode {
     let passwordHash: mem.Secret<String>
 }
 
-pub enum SignUpError: Equatable, Debug {
-    case taken
-    case noRandomness
-    case database(sql.SqlError)
-}
-
 impl Store {
     /// The caller has checked what somebody typed. `password` is what `PasswordLogin.hash` made.
-    pub func signUp(name: String, shown: String, password: String) -> Result<Account, SignUpError> {
-        let account = Account(id: wisp_orm.Uuid.fresh().mapError { _ in SignUpError.noRandomness }?, name: name, shown: shown)
-        let isNew = account.insertUnlessTaken(self.db, conflict: Account.byName(), with: [Account.passwordHash.to(mem.Secret(password))])
-            .mapError { e in SignUpError.database(e) }?
-        return if isNew { .ok(account) } else { .err(.taken) }
+    pub func signUp(name: String, shown: String, password: String) -> Result<Result<Account, wisp_input.Refused>, sql.SqlError> {
+        Account(name: name, shown: shown).insert(self.db, with: [Account.passwordHash.to(mem.Secret(password))])
+            .unlessTaken([Account.byName().taken()])
     }
 
     /// For signing in.

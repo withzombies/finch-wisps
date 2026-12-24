@@ -52,12 +52,13 @@ It always runs to its end. If a field is wrong or was not sent, that is noted, a
         case let .err(refused) => { return again(refused) }
     }
     // What only the program can find out sends the form back as well, with all that was typed.
-    if !found.insertUnlessTaken(db, conflict: Sighting.byRing()).orAbort()? { return again(sent.refused("ring", wisp_input.Problem.of("taken", "is taken"))) }
+    let saved = found.insert(db).unlessTaken([Sighting.byRing().taken()]).orAbort()?
+    if case let .err(refused) = saved { return again(sent.refused(by: refused)) }
     return wisp.redirect(to: "/sightings")
 }
 ```
 
-`again` draws the page with `form.refused(values: refused.values, errors: refused.errors())` of `html.Form` and the status 422. `sent.refused(problem)` without a field is about the whole form, as when a name and a password do not belong together. `sent.noting("photo", problem)` adds something that is known to be wrong before the form is read, and `read` then reports it with the rest.
+`again` draws the page with `form.refused(values: refused.values, errors: refused.errors())` of `html.Form` and the status 422. `sent.refused("ring", problem)` names a field that the program itself found wrong, and `sent.refused(problem)` without a field is about the whole form, as when a name and a password do not belong together. `sent.noting("photo", problem)` adds something that is known to be wrong before the form is read, and `read` then reports it with the rest.
 
 A client gets a code for programs and a message for people. Neither repeats what was sent:
 

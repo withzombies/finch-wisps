@@ -93,8 +93,10 @@ func onlyItsOwnerClosesARoom() {
 func aRoomRemembersWhatItsHostSaid() {
     let site = site()
     let store = site.store
-    let ada = store.signUp(name: "ada", shown: "Ada", password: "correct horse battery").ok()!
-    let bob = f"{store.signUp(name: "bob", shown: "Bob", password: "correct horse battery").ok()!.id}"
+    let ada = store.signUp(name: "ada", shown: "Ada", password: "correct horse battery")
+        .ok()!
+        .ok()!
+    let bob = f"{store.signUp(name: "bob", shown: "Bob", password: "correct horse battery").ok()!.ok()!.id}"
     let shut = store.openRoom(for: f"{ada.id}", title: "Board", isOpen: false).ok()!
     let open = store.openRoom(for: f"{ada.id}", title: "Coffee", isOpen: true).ok()!
     #expect(store.standing(shut, f"{ada.id}") == .ok(.host))

@@ -102,7 +102,8 @@ const scenarios = {
     same("nobody waits", await ada.text(".knocks"), "");
     // The room remembers it.
     await bob.press("Leave the room"); await bob.press("Join again"); await bob.enter(); await bob.see("Ada");
-    await ada.go(site); await until("the list", async () => (await ada.text(".rooms")).includes("Standup") && (await ada.text(".rooms")).includes("1 inside now"));
+    // The page asks once, perhaps before the server has noticed that Ada is no longer in the room.
+    await until("the list", async () => { await ada.go(site); await until("a room", async () => (await ada.text(".rooms")).includes("Standup")); return (await ada.text(".rooms")).includes("1 inside now"); });
     if (pictures) await ada.run.picture(`${pictures}/home.png`);
     await ada.press("Close Standup"); await ada.press("Close it");
     await until("Bob is told", async () => (await bob.text()).includes("The host has closed this room"));

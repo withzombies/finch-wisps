@@ -20,7 +20,7 @@ pub struct Claim {
     let fields: [FieldClaim] = []
     // Fields that `columns()` leaves out.
     let unlisted: [String] = []
-    let unique: [[String]] = []
+    let unique: [UniqueClaim] = []
     // Some index must begin with each of these.
     let leading: [String] = []
     let counted: String? = nil
@@ -37,6 +37,12 @@ struct FieldClaim {
     let isOptional: Bool?
 }
 
+struct UniqueClaim {
+    let columns: [String]
+    // Nil if any will do.
+    let name: String? = nil
+}
+
 struct Pointing {
     let column: String
     let table: String
@@ -45,7 +51,7 @@ struct Pointing {
 /// Made by `Model.expected`. The struct tells the columns, what they hold and the key.
 pub struct Expected<M: Model> {
     let secrets: [FieldClaim] = []
-    let unique: [[String]] = []
+    let unique: [UniqueClaim] = []
 }
 
 impl<M: Model> Expected<M> {
@@ -56,7 +62,7 @@ impl<M: Model> Expected<M> {
 
     /// `upsert` and `insertUnlessTaken` rely on a unique index of these columns. Without it
     /// MySQL adds a second row and says nothing.
-    pub func unique<K>(_ key: Key<M, K>) -> Expected<M> { self.copy(unique: self.unique.appending(key.refs.map { ref in ref.name })) }
+    pub func unique<K>(_ key: Key<M, K>) -> Expected<M> { self.copy(unique: self.unique.appending(UniqueClaim(columns: key.refs.map { ref in ref.name }, name: key.index))) }
 }
 
 impl<M: Model> Expecting for Expected<M> {
@@ -69,7 +75,7 @@ impl<M: Model> Expecting for Expected<M> {
             table: M.table(),
             fields: fields.appending(contentsOf: self.secrets),
             unlisted: names.columns.filter { name in !columns.contains(name) },
-            unique: [key.refs.map { ref in ref.name }].appending(contentsOf: self.unique),
+            unique: [UniqueClaim(columns: key.refs.map { ref in ref.name }, name: key.index)].appending(contentsOf: self.unique),
             counted: if key.isGenerated && key.refs[0].kind != "text" {
                 .some(key.refs[0].name)
             } else {
@@ -90,7 +96,7 @@ impl<Left: Model, Right: Model> Expecting for ManyToMany<Left, Right> {
     func claims() -> Result<Claim, sql.SqlError> {
         .ok(Claim(
             table: self.table,
-            unique: [[self.left, self.right]],
+            unique: [UniqueClaim(columns: [self.left, self.right])],
             leading: [self.left],
             pointing: [Pointing(column: self.left, table: Left.table()), Pointing(column: self.right, table: Right.table())]
         ))

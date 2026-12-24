@@ -11,6 +11,7 @@ import strings
 import tasks
 import tempfile
 import time
+import wisp_input
 import wisp_orm
 
 /// What is known, and from when and where. The newest wins.
@@ -90,6 +91,10 @@ func migrator() -> wisp_orm.Migrator {
         .column("stamp", .integer)
         .column("node", .string(40))
         .key(["kind", "name"])
+    let hand = wisp_orm.Migration.new("hand", [
+        .create(wisp_orm.Table.new("wisp_seats").column("hall", .string(20)).column("row_number", .integer).column("owner", .string(20)).key(["hall", "row_number"])),
+        .run("CREATE UNIQUE INDEX one_seat_each ON wisp_seats (owner)", [])
+    ])
     let tags = wisp_orm.Table.new("wisp_tags")
         .id(.counted)
         .column(column("code", .string(40)).optional())
@@ -106,7 +111,7 @@ func migrator() -> wisp_orm.Migrator {
         .column("tag_id", .integer)
         .column("use_id", .integer)
         .key(["tag_id", "use_id"])
-    return wisp_orm.Migrator.new([wisp_orm.Migration.new("saving", [.create(facts), .create(tags), .create(used), .create(pairs)])])
+    return wisp_orm.Migrator.new([wisp_orm.Migration.new("saving", [.create(facts), .create(tags), .create(used), .create(pairs)]), hand])
 }
 
 func fact(_ stamp: Int, _ node: String, _ value: String) -> Fact { Fact(kind: "k", name: "n", value: value, stamp: stamp, node: node) }
@@ -219,6 +224,76 @@ func many<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     return .ok(())
 }
 
+/// Somebody else made this table, and the names in it.
+struct Seat: Encode, Decode, Equatable, Debug {
+    let hall: String
+    let rowNumber: Int
+    let owner: String
+}
+
+impl wisp_orm.Model for Seat {
+    static func table() -> String { "wisp_seats" }
+    static func key() -> wisp_orm.Key<Seat, (String, Int)> { wisp_orm.Key.of(wisp_orm.Column<Seat, String>(name: "hall"), wisp_orm.Column<Seat, Int>(name: "row_number")) }
+}
+
+impl Seat {
+    static let owner = wisp_orm.Column<Seat, String>(name: "owner")
+    static func byOwner() -> wisp_orm.Key<Seat, String> { wisp_orm.Key<Seat, String>.of(Seat.owner).index("one_seat_each") }
+}
+
+func blamed<T>(_ result: Result<Result<T, wisp_input.Refused>, sql.SqlError>) -> String {
+    match result {
+        case .ok(.ok(_)) => "saved"
+        case let .ok(.err(refused)) => f"{refused}"
+        case .err(.constraint(_)) => "unknown"
+        case let .err(error) => f"{error!r}"
+    }
+}
+
+func naming<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    _ = Tag.query().everyRow().delete(db)?
+    let keys = [Tag.byLabel().taken(), Tag.byCode().taken(field: "short"), Tag.key().taken()]
+    let first = Tag(code: .some("a"), label: "a").insert(db)?
+    let second = Tag(code: .some("b"), label: "b").insert(db)?
+    #expect(blamed(Tag(code: .some("c"), label: "a").insert(db).unlessTaken(keys)) == "label is taken")
+    #expect(blamed(Tag(code: .some("a"), label: "c").insert(db).unlessTaken(keys)) == "short is taken")
+    #expect(blamed(first.copy(code: .some("c"), label: "c").insertUnlessTaken(db, conflict: Tag.byLabel()).unlessTaken(keys)) == "id is taken")
+    #expect(blamed(second.copy(label: "a").save(db).unlessTaken(keys)) == "label is taken")
+    #expect(blamed(Tag.query().keyed(second.id).update(db, [Tag.label.to("a")]).unlessTaken(keys)) == "label is taken")
+    // MySQL does not say which other index an upsert ran into.
+    let other = blamed(Tag(code: .some("a"), label: "b").upsert(db, conflict: Tag.byLabel()).unlessTaken(keys))
+    #expect(other == if db.dialect() == .mysql { "unknown" } else { "short is taken" })
+    #expect(blamed(wisp_orm.insertAll(db, [Tag(code: nil, label: "d"), Tag(code: nil, label: "a")]).unlessTaken(keys)) == "label is taken")
+    #expect(blamed(second.copy(uses: 1).save(db).unlessTaken(keys)) == "saved")
+    // Without the key that it was, nobody is blamed.
+    #expect(blamed(Tag(code: .some("a"), label: "c").insert(db).unlessTaken([Tag.byLabel().taken()])) == "unknown")
+    let own = Tag.byLabel()
+        .taken(as: wisp_input.Problem.of("label-in-use", "belongs to somebody else"))
+    #expect(blamed(Tag(code: nil, label: "a").insert(db).unlessTaken([own])) == "label belongs to somebody else")
+
+    // A name that somebody chose, and a key of two columns.
+    let seats = [Seat.byOwner().taken(), Seat.key().taken()]
+    _ = Seat(hall: "h", rowNumber: 1, owner: "ada").insert(db)?
+    #expect(blamed(Seat(hall: "h", rowNumber: 2, owner: "ada").insert(db).unlessTaken(seats)) == "owner is taken")
+    #expect(blamed(Seat(hall: "h", rowNumber: 1, owner: "bob").insert(db).unlessTaken(seats)) == "rowNumber is taken")
+    let columns = { (key: wisp_orm.Key<Seat, String>) in wisp_orm.differences(db, [Seat.expected().unique(key)]).map { all in all.map { each in f"{each}" } } }
+    #expect(columns(Seat.byOwner()) == .ok([]))
+    #expect(columns(Seat.byOwner().index("other")) == .ok(["the unique index of wisp_seats on owner is called one_seat_each"]))
+
+    // Around a whole transaction, which is undone. The key of another table is not blamed.
+    let both = { (seat: Seat) -> Result<Result<Void, wisp_input.Refused>, sql.SqlError> in
+        sql.withTransaction(db) { tx in
+            _ = Tag(code: nil, label: "gone").insert(tx)?
+            _ = seat.insert(tx)?
+            return .ok(())
+        }.unlessTaken(keys)
+    }
+    #expect(blamed(both(Seat(hall: "h", rowNumber: 1, owner: "eve"))) == "unknown")
+    #expect((Tag.query().filter(Tag.label.equals("gone")).count(db)?) == 0)
+    _ = Tag.query().everyRow().delete(db)?
+    return .ok(())
+}
+
 func raising<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let tag = Tag(code: nil, label: "r", uses: 5).insert(db)?
     let row = Tag.query().keyed(tag.id)
@@ -310,7 +385,7 @@ func indexes<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 }
 
 func clear<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
-    for table in ["wisp_more", "wisp_tag_uses", "wisp_uses", "wisp_tags", "wisp_facts", "wisp_migrations"] {
+    for table in ["wisp_seats", "wisp_more", "wisp_tag_uses", "wisp_uses", "wisp_tags", "wisp_facts", "wisp_migrations"] {
         _ = db.execute(f"DROP TABLE IF EXISTS {table}", params: [])?
     }
     return .ok(())
@@ -323,6 +398,7 @@ func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError
     racing(db)?
     many(db)?
     raising(db)?
+    naming(db)?
     counting(db)?
     indexes(db)?
     return clear(db)
