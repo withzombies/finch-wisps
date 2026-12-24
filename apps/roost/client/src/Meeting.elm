@@ -30,6 +30,9 @@ type alias Model =
     , isAsking : Bool
     , needsPress : Bool
     , isSharing : Bool
+
+    -- What was asked for. The server may not have heard it when the line breaks.
+    , wantsHand : Bool
     , place : Place
     , people : Room
     , isChatOpen : Bool
@@ -101,6 +104,7 @@ init origin room =
       , isAsking = True
       , needsPress = False
       , isSharing = False
+      , wantsHand = False
       , place = Outside { problem = "" }
       , people = Room.empty
       , isChatOpen = False
@@ -159,7 +163,7 @@ update msg model =
             ( model, command "share" (Encode.bool (not model.isSharing)) )
 
         HandPressed ->
-            ( model, command "send" (Protocol.hand (not (isMyHandUp model.people))) )
+            ( { model | wantsHand = not model.wantsHand }, command "send" (Protocol.hand (not model.wantsHand)) )
 
         FloatPressed ->
             ( model, command "float" Encode.null )
@@ -187,7 +191,7 @@ update msg model =
             ( { model | needsPress = False }, command "allowSound" Encode.null )
 
         LeavePressed ->
-            ( { model | place = Gone, has = { microphone = False, camera = False }, isSharing = False, remark = "" }, Cmd.batch [ command "leave" Encode.null, focus ] )
+            ( { model | place = Gone, has = { microphone = False, camera = False }, isSharing = False, wantsHand = False, remark = "" }, Cmd.batch [ command "leave" Encode.null, focus ] )
 
         MenuPressed id ->
             ( { model
@@ -316,7 +320,7 @@ heard news model =
             )
 
         FromServer (Refused reason) ->
-            ( { model | place = Outside { problem = sentence reason }, isSharing = False, people = Room.empty, remark = "" }
+            ( { model | place = Outside { problem = sentence reason }, isSharing = False, wantsHand = False, people = Room.empty, remark = "" }
             , Cmd.batch [ command "camera" (Encode.bool model.wants.camera), focus ]
             )
 
@@ -378,7 +382,7 @@ heard news model =
 
                           else
                             Cmd.none
-                        , if isMyHandUp model.people then
+                        , if model.wantsHand then
                             command "send" (Protocol.hand True)
 
                           else

@@ -167,6 +167,10 @@ const scenarios = {
     await bob.run("call.link.socket.close()"); await until("away", async () => (await ada.text(".hands")) === ""); await until("the hand again", async () => (await ada.text(".hands")).includes("Bob"));
     await until("Bob knows it", () => bob.run(`document.querySelector('[aria-label="Raise your hand"]:not(:disabled)')?.getAttribute("aria-pressed") === "true"`));
     await bob.press("Raise your hand"); await until("no hand", async () => (await ada.text(".hands")) === "");
+    // Also if it breaks before the server has answered.
+    await bob.run(`(() => { document.querySelector('[aria-label="Raise your hand"]').click(); call.link.socket.close(); })()`);
+    await until("away again", () => bob.run(`!!document.querySelector('[aria-label="Raise your hand"]:disabled')`)); await until("back again", () => bob.run(`!!document.querySelector('[aria-label="Raise your hand"]:not(:disabled)')`));
+    await until("a hand that was cut off", async () => (await ada.text(".hands")).includes("Bob"));
     return [ada, bob];
   },
   "a long name in another script": async () => {
