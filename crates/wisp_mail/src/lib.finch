@@ -1,2 +1,2 @@
-// Mail for programs: messages, an SMTP client, and a queue so nobody has to
-// wait for one. Start with `Message`, then pick a `Mailer`.
+// Mail for programs: letters, the messages they travel in, and an SMTP client. Start with
+// `Letter`, put it into a `Message`, then pick a `Mailer`. See README.md.

@@ -51,6 +51,7 @@ func otherAddressesStay(_ address: String) {
 @Test
 func picturesMayBeInThePage() {
     #expect(img("data:image/png;base64,AA", alt: "").render() == "<img src=\"data:image/png;base64,AA\" alt=\"\">")
+    #expect(img("cid:a@b", alt: "").render().contains("cid:a@b") && !a("x").href("cid:a@b").render().contains("cid:"))
     #expect(!element("iframe", "").attr("src", "data:image/png;base64,AA").render().contains("data:"))
 }
 

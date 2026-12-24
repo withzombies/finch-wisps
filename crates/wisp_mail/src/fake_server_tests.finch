@@ -14,6 +14,8 @@ enum Quirk: Equatable {
     case talksNonsense
     /// Hangs up in place of saying goodbye.
     case rudeAtTheEnd
+    /// Reads a message slowly.
+    case slow
 }
 
 class FakeServer {
@@ -95,6 +97,7 @@ impl FakeServer {
         while let line = wire.readLine().ok() {
             self.hear(line)
             if inside {
+                if self.quirk == .slow && self.heard.read().count % 100 == 0 { tasks.sleep(time.Duration.milliseconds(25)) }
                 if line == "." {
                     inside = false
                     say("250 2.0.0 taken")

@@ -299,7 +299,7 @@ func optionalsBecomeNotFound() {
 
 @Test
 func databaseErrorsDoNotLeak() {
-    let taken: Result<Int, sql.SqlError> = .err(.constraint("UNIQUE constraint failed: users.email"))
+    let taken: Result<Int, sql.SqlError> = .err(.constraint(sql.Violation(sort: .unique, text: "UNIQUE constraint failed: users.email")))
     let abort = taken.orAbort().err()
     #expect(abort?.status == .some(409) && !(abort?.reason ?? "").contains("email"))
     let lost: Result<Int, sql.SqlError> = .err(.connection("10.0.0.7 refused"))

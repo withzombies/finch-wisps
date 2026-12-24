@@ -6,7 +6,8 @@ import path
 import strings
 
 /// Sends messages, and returns once somebody else is responsible for each.
-/// That can take many seconds, so put a `MailQueue` between it and a request.
+/// That can take many seconds, so do it in a job, such as one of `wisp_queue`, and not in a
+/// request. Stamp the message before the first attempt if it may be repeated.
 pub trait Mailer: Send {
     func send(_ message: Message) -> Result<Void, MailError>
 }
@@ -14,6 +15,7 @@ pub trait Mailer: Send {
 /// Keeps messages in memory, for tests.
 pub actor MemoryMailer {
     var kept: [Message]
+    var trouble: [Trouble] = []
 }
 
 impl MemoryMailer {
@@ -22,6 +24,18 @@ impl MemoryMailer {
     /// Everything sent so far, oldest first.
     pub func sent() -> [Message] { self.kept }
 
+    /// The last one that this address got.
+    pub func latest(to address: String) -> Message? {
+        self.kept.filter { each in each.to.contains(where: { to in to.key() == address.lowercased() }) }.last
+    }
+
+    /// Fail the next `times` letters. With `taken`, each one arrives all the
+    /// same, as when the connection breaks before the server's answer.
+    pub func failNext(_ times: Int, with error: MailError, taken: Bool = false) {
+        self.trouble = []
+        for _ in 0..<times { self.trouble = self.trouble.appending(Trouble(error: error, taken: taken)) }
+    }
+
     pub func clear() { self.kept = [] }
 }
 
@@ -29,15 +43,23 @@ impl Mailer for MemoryMailer {
     func send(_ message: Message) -> Result<Void, MailError> {
         // Find the same mistakes a real server would.
         _ = message.render()?
-        self.kept = self.kept.appending(message)
-        return .ok(())
+        let trouble = self.trouble.first
+        self.trouble = self.trouble.dropFirst(1)
+        if trouble?.taken ?? true { self.kept = self.kept.appending(message) }
+        return trouble.map { each in .err(each.error) } ?? .ok(())
     }
+}
+
+struct Trouble {
+    let error: MailError
+    let taken: Bool
 }
 
 /// Writes each message to a file that mail programs can open, for development.
 /// Only the current user can read them, since they hold working links.
 pub struct FolderMailer {
     let folder: String
+    let pages: Bool = false
 }
 
 impl FolderMailer {
@@ -49,6 +71,9 @@ impl FolderMailer {
         }
         return .ok(FolderMailer(folder: folder))
     }
+
+    /// Also write each letter as a page beside it, to open in a browser.
+    pub func withPages() -> FolderMailer { self.copy(pages: true) }
 
     /// Delete letters written before `ms`, in milliseconds since 1970, and
     /// answer with how many. Files that this mailer did not name stay.
@@ -67,7 +92,7 @@ impl FolderMailer {
 // From a name such as 1797847620000-1a2b3c4d.eml. A .part was never finished.
 func writtenAt(_ name: String) -> Int? {
     let parts = name.split(separator: ".")
-    if parts.count != 2 || (parts[1] != "eml" && parts[1] != "part") { return nil }
+    if parts.count != 2 || (parts[1] != "eml" && parts[1] != "part" && parts[1] != "html") { return nil }
     let names = parts[0].split(separator: "-")
     if names.count != 2 || names[1].utf8.count != 8 || !names[1].utf8.toArray()
         .allSatisfy({ byte in isHexDigit(byte) }) { return nil }
@@ -84,9 +109,14 @@ impl Mailer for FolderMailer {
         let millis = stamp.at.toEpochMillis().unwrapOr(0)
         // Sorted by name, the newest is last. The rename makes a file appear whole.
         let name = path.join(self.folder, f"{millis}-{stamp.id.prefix(8)}")
-        fs.createNewBytes(name + ".part", []).mapError { e in MailError.storage(e.description()) }?
-        fs.setPermissions(name + ".part", mode: 0o600).mapError { e in MailError.storage(e.description()) }?
-        fs.write(name + ".part", text).mapError { e in MailError.storage(e.description()) }?
-        return fs.rename(from: name + ".part", to: name + ".eml").mapError { e in MailError.storage(e.description()) }
+        if self.pages { save(message.page()?, as: name, ".html")? }
+        return save(text, as: name, ".eml")
     }
+}
+
+func save(_ text: String, as name: String, _ ending: String) -> Result<Void, MailError> {
+    fs.createNewBytes(name + ".part", []).mapError { e in MailError.storage(e.description()) }?
+    fs.setPermissions(name + ".part", mode: 0o600).mapError { e in MailError.storage(e.description()) }?
+    fs.write(name + ".part", text).mapError { e in MailError.storage(e.description()) }?
+    return fs.rename(from: name + ".part", to: name + ending).mapError { e in MailError.storage(e.description()) }
 }

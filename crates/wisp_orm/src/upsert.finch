@@ -186,9 +186,10 @@ impl<M: Model> Clash<M> {
     }
 
     func explain(_ error: sql.SqlError) -> sql.SqlError {
-        let text = f"{error}"
-        if !text.contains("out of range") || !text.contains("exp(") { return error }
-        return .constraint(f"another row of {self.table} has a value that must be unique, and not in {self.conflict.join(", ")}")
+        let told = f"{error}"
+        if !told.contains("out of range") || !told.contains("exp(") { return error }
+        let text = f"another row of {self.table} has a value that must be unique, and not in {self.conflict.join(", ")}"
+        return .constraint(sql.Violation(sort: .unique, table: .some(self.table), text: text))
     }
 }
 

@@ -12,20 +12,6 @@ import time
 import wisp_mail
 import wisp_queue
 
-// A mail server that takes each letter but breaks off before it says so, as
-// often as it is told to.
-class Flaky {
-    let inner: wisp_mail.MemoryMailer
-    let failures: Int
-}
-
-impl wisp_mail.Mailer for Flaky {
-    func send(_ message: wisp_mail.Message) -> Result<Void, wisp_mail.MailError> {
-        self.inner.send(message)?
-        return if self.inner.sent().count <= self.failures { .err(.timedOut) } else { .ok(()) }
-    }
-}
-
 struct Quiet {}
 
 impl wisp_queue.JobLog for Quiet {
@@ -49,7 +35,7 @@ func rows(_ store: storage.Store) -> String {
         .join("\n")
 }
 
-func letters(_ mail: wisp_mail.MemoryMailer) -> [String] { mail.sent().map { each in each.text } }
+func letters(_ mail: wisp_mail.MemoryMailer) -> [String] { mail.sent().map { each in each.text() } }
 
 struct Household {
     let store: storage.Store
@@ -101,7 +87,9 @@ func lettersSurviveARestartAndNoRowHoldsALink() {
 @Test
 func everyLetterThatMayHaveArrivedWorks() {
     let home = Household.new()
-    let caretaker = mail.Caretaker.new(home.store, postTo(Flaky(inner: home.mail, failures: 4)))
+    // The mail server takes each letter but breaks off before it says so.
+    home.mail.failNext(4, with: .timedOut, taken: true)
+    let caretaker = home.caretaker()
     let registrar = caretaker.registrar
     #expect(registrar.invite("lin@example.com", to: home.document, as: .viewer, by: home.ada) == .ok(true))
     #expect(registrar.askToConfirm("ada@example.com", for: home.ada, proven: home.seal()) == .ok(()))

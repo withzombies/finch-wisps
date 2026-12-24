@@ -1,0 +1,212 @@
+// A letter as a few parts. Text and HTML come from the same words, so they
+// cannot differ.
+
+import html
+
+/// One part of a letter. Words are always plain: nothing in them is markup.
+pub enum Part {
+    /// A paragraph.
+    case words(String)
+    /// A button in HTML, and a label with the address below it in text.
+    case action(String, String)
+    case points([String])
+    /// Names and values, such as the lines of a receipt.
+    case rows([(String, String)])
+    /// PNG, JPEG or GIF, which travels with the letter. `alt` is for whoever does not see it, and
+    /// may be empty.
+    case picture(Attachment, alt: String)
+}
+
+/// How the letters of a program look. Without one they are plain.
+pub struct Look {
+    let name: String
+    let accent: String = "#1a56db"
+    let logo: Attachment? = nil
+}
+
+impl Look {
+    /// `name` stands at the top, as that of the program.
+    pub static func new(_ name: String) -> Look { Look(name: name) }
+
+    /// The colour of buttons, as `#1a56db`. Words on it are white or black,
+    /// whichever can be read.
+    pub func accent(_ colour: String) -> Look {
+        precondition(isColour(colour))
+        return self.copy(accent: colour)
+    }
+
+    /// Shown in place of the name. It has to work on white and on black.
+    pub func logo(_ picture: Attachment) -> Look { self.copy(logo: .some(picture)) }
+}
+
+/// What a message says, as a list of parts. The library adds no words of its own.
+///
+/// ```finch,ignore
+/// wisp_mail.Letter.new([.words("Someone, probably you, wants to use this address."), .action("Confirm it", link)])
+/// ```
+pub struct Letter {
+    let parts: [Part]
+    let look: Look? = nil
+    let language: String = "en"
+}
+
+impl Letter {
+    pub static func new(_ parts: [Part]) -> Letter { Letter(parts: parts) }
+
+    pub func with(_ look: Look) -> Letter { self.copy(look: .some(look)) }
+
+    /// The language of the words, for screen readers. It is English otherwise.
+    pub func language(_ code: String) -> Letter { self.copy(language: code) }
+
+    func text() -> String { self.parts.map { part in part.plain() }.filter { text in !text.isEmpty }.join("\n\n") + "\n" }
+
+    func links() -> [String] {
+        self.parts.compactMap { part in
+            guard case let .action(_, address) = part else { return nil }
+            return .some(address)
+        }
+    }
+
+    func pictures() -> [Attachment] {
+        var found: [Attachment] = []
+        if let logo = self.look?.logo { found = [logo] }
+        for part in self.parts {
+            if case let .picture(picture, _) = part, !found.contains(picture) { found = found.appending(picture) }
+        }
+        return found
+    }
+
+    func problem() -> MailError? {
+        if self.parts.isEmpty { return .some(.badLetter("it is empty")) }
+        if !self.links()
+            .allSatisfy({ link in isWebAddress(link, secure: false) }) { return .some(.badLetter("an action needs a whole address that begins with https:// or http://")) }
+        if !self.pictures()
+            .allSatisfy({ each in ["image/png", "image/jpeg", "image/gif"].contains(each.type) }) { return .some(.badLetter("a picture is not PNG, JPEG or GIF")) }
+        return nil
+    }
+
+    // One table, since Outlook on Windows knows widths and padding only there. No
+    // colour but that of the button, so that dark mode can choose the others.
+    func page(title: String) -> html.Page {
+        var inside: [html.Html] = []
+        if let look = self.look {
+            let head = look.logo.map { logo in shownPicture(logo, look.name) } ?? html.strong(look.name)
+            inside = [html.p(head)]
+        }
+        let accent = self.look?.accent ?? "#1a56db"
+        inside = inside.appending(contentsOf: self.parts.map { part in part.shown(accent) })
+        let cell = html.td(inside)
+            .attr("style", "padding:24px 16px;font-family:sans-serif;font-size:16px;line-height:1.5")
+        let scheme = html.Html.element("meta", [], [])
+            .name("color-scheme")
+            .attr("content", "light dark")
+        return html.page(title: title, language: self.language, head: [scheme], body: layout(cell)
+                .attr("align", "center")
+                .attr("width", "100%")
+                .attr("style", "max-width:560px"))
+    }
+}
+
+func layout(_ cell: html.Html) -> html.Html {
+    html.table(html.tr(cell))
+        .role("presentation")
+        .attr("cellpadding", "0")
+        .attr("cellspacing", "0")
+        .attr("border", "0")
+}
+
+func shownPicture(_ picture: Attachment, _ alt: String) -> html.Html {
+    html.img("cid:" + picture.contentId(), alt: alt).attr("style", "max-width:100%;height:auto")
+}
+
+impl Part {
+    func plain() -> String {
+        match self {
+            case let .words(text) => text
+            case let .action(label, address) => label + "\n" + address
+            case let .points(all) => all.map { each in "- " + each }.join("\n")
+            case let .rows(all) => all.map { row in row.0 + ": " + row.1 }.join("\n")
+            case let .picture(_, alt) => alt
+        }
+    }
+
+    func shown(_ accent: String) -> html.Html {
+        match self {
+            case let .words(text) => { return html.p(text) }
+            case let .points(all) => { return html.ul(all.map { each in html.li(each) }) }
+            case let .picture(picture, alt) => { return html.p(shownPicture(picture, alt)) }
+            case let .rows(all) => {
+                let rows = all.map { row in
+                    html.tr([
+                        html.th(row.0)
+                            .attr("scope", "row")
+                            .attr("align", "left")
+                            .attr("style", "padding:4px 16px 4px 0;font-weight:normal"),
+                        html.td(row.1)
+                            .attr("align", "right")
+                            .attr("style", "padding:4px 0"),
+                    ])
+                }
+                return html.table(rows)
+                    .attr("cellpadding", "0")
+                    .attr("cellspacing", "0")
+                    .attr("style", "margin:16px 0")
+            }
+            case let .action(label, address) => {
+                let link = html.a(label).href(address)
+                    .attr("style", "text-decoration:none;font-weight:bold;color:" + readableOn(accent))
+                let cell = html.td(link)
+                    .attr("bgcolor", accent)
+                    .attr("style", "padding:10px 18px;border-radius:6px")
+                return layout(cell)
+            }
+        }
+    }
+}
+
+func isWebAddress(_ text: String, secure: Bool) -> Bool {
+    let known = text.hasPrefix("https://") || (!secure && text.hasPrefix("http://"))
+    let clean = text.utf8.toArray().allSatisfy { byte in byte > 32 && byte < 127 && byte != 60 && byte != 62 && byte != 34 }
+    return known && clean && !text.hasSuffix("://")
+}
+
+func isColour(_ text: String) -> Bool {
+    text.hasPrefix("#") && text.utf8.count == 7 && text.lowercased().utf8
+        .toArray()
+        .dropFirst(1).allSatisfy { byte in isHexDigit(byte) }
+}
+
+func readableOn(_ colour: String) -> String {
+    let digits = colour.lowercased().utf8
+        .toArray()
+        .dropFirst(1).map { byte in if byte >= 97 { Int(byte) - 87 } else { Int(byte) - 48 } }
+    let light = 299 * (digits[0] * 16 + digits[1]) + 587 * (digits[2] * 16 + digits[3]) + 114 * (digits[4] * 16 + digits[5])
+    return if light > 150_000 { "#000000" } else { "#ffffff" }
+}
+
+/// Words that a stranger chose, such as a name or a title, made fit for a letter from you: one
+/// line of at most `atMost` characters. Nil if a mail program could make a link of them, as it
+/// does with `example.com`, or if something in them hides or turns text around. Then say
+/// "Someone" instead, since a name that was changed can still mislead.
+///
+/// It cannot judge what words mean. "Call +1 800 555 0100" passes.
+pub func quotable(_ text: String, atMost: Int = 60) -> String? {
+    if text.scalars.toArray()
+        .contains(where: { scalar in isDisguise(scalar.value()) }) { return nil }
+    // Sixty characters may be any number of bytes, since marks can be stacked.
+    let short = oneLine(text, maxScalars: atMost * 20).prefix(atMost)
+    let line = if short.utf8.count <= atMost * 4 { short } else { short.prefix(atMost / 5) }.trimmed()
+    if line.isEmpty || line.contains("://") || line.contains("@") { return nil }
+    // Full stops of other scripts work in domains too.
+    if line.contains("\u{3002}") || line.contains("\u{ff0e}") || line.contains("\u{ff61}") { return nil }
+    let bytes = line.utf8.toArray()
+    var numbers = 0
+    for (index, byte) in bytes.enumerated() {
+        guard byte == 46, let next = bytes.get(index + 1) else { continue }
+        // Bytes above 127 begin other letters, which domains may have as well.
+        if next > 127 || (isLetterOrDigit(next) && next > 57) { return nil }
+        if next >= 48 && next <= 57 { numbers += 1 }
+    }
+    // Three make an address such as 192.0.2.7.
+    return if numbers >= 3 { nil } else { .some(line) }
+}

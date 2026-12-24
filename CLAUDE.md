@@ -16,7 +16,7 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp`: the web framework.
 - `crates/wisp_crdt`: mergeable text, usable without the framework.
 - `crates/wisp_cluster`: links between nodes that exchange what each lacks. It knows nothing about documents. Read its `README.md` before changing it.
-- `crates/wisp_mail`: writing and sending mail, usable without the framework.
+- `crates/wisp_mail`: writing and sending mail, usable without the framework. See its `README.md`.
 - `crates/wisp_input`: reading forms and JSON field by field, with every problem at once. `wisp` and `wisp_orm` use it, and it depends on nothing. See its `README.md`.
 - `crates/wisp_orm`: structs as rows, queries, relations and migrations, usable without the framework. See its `README.md`.
 - `crates/html`: pages as typed values, escaped unless told otherwise. It depends on nothing.
@@ -69,7 +69,7 @@ Each server lists all the others. The secret comes from that file or from `FOLIO
 
 `finch run -p folio --bin folio -- --help` lists the other commands, and `settings --help` everything it can be told. Options without a command go to `serve`. Each setting is an option, a variable (`--mail-host`, `FOLIO_MAIL_HOST`) and a line in the TOML file that `--settings` names. `check` says what is wrong before a release.
 
-Without a mail server, letters are saved in `./folio.sqlite-mail/` for a month and the log says so. The settings `mail.*` name a server, see `mail_settings.finch`. **`public-address` tells a real server from work on this machine**, in both apps and in the starter: without it, a program listens and answers on this machine only, and with it `database` and the secrets are required, and `https://` keeps cookies off plain HTTP. Behind a proxy, pass `--trusted-proxies` too.
+Without a mail server, letters are saved in `./folio.sqlite-mail/` for a month, each with a page for the browser, and the log says so. The settings `mail.*` name a server, see `mail_settings.finch`. **`public-address` tells a real server from work on this machine**, in both apps and in the starter: without it, a program listens and answers on this machine only, and with it `database` and the secrets are required, and `https://` keeps cookies off plain HTTP. Behind a proxy, pass `--trusted-proxies` too.
 
 To run `roost`: `apps/roost/client/build.sh`, then `finch run -p roost` for http://127.0.0.1:8080/ (`--listen` for another port). Its tests with browsers are at the end of its `PLAN.md`. Browsers give cameras only over HTTPS or to `localhost`, so for others put a proxy before it and pass `--public-address https://… --trusted-proxies <its address>`. The Rust part of `wisp_rtc` has a test of its own: `cargo test` in `crates/wisp_rtc/rust`.
 
@@ -182,7 +182,7 @@ The folders of `apps/folio/src` are modules. Each may import only those above it
 - **Each kind of job says how long an attempt may take** (`Performer.limit`). A letter gets more than the two minutes that `wisp_mail` allows, so that its own error is kept.
 - **Letters are jobs** of `wisp_queue` in the server's own database, listed in `chores.finch`. A row says whom a letter is for and never holds a link: `Caretaker` makes the link when it sends the letter, and each attempt adds one without spoiling the earlier ones. The state of an invitation (`invite`) and the hashes of its links (`invite-link`) are separate facts, so a late letter cannot bring back an invitation that was withdrawn on another server.
 - **A replaced address can still win the account back for a week** (`former_addresses.finch`), so that somebody who learned the password cannot take the account by changing the address. The fact `email-former` holds the old one, and a reset through it restores it. An address held for less than a week gets no such week while an older one has it.
-- **Never let a reply depend on whether an address has an account.** `/password/forgot` only queues a job, and the `Caretaker` does the lookup. Titles and names in letters go through `quotable`, because strangers choose them.
+- **Never let a reply depend on whether an address has an account.** `/password/forgot` only queues a job, and the `Caretaker` does the lookup. Titles and names in letters go through `wisp_mail.quotable`, because strangers choose them.
 
 - **The queue waits its turn.** It uses the database through `Turns`, because only one write at a time may run in a server (`journal.turn`). `Store.write` also takes the file's lock before it reads, so that `folio jobs:retry` can run beside the server. Do not add a command that does the jobs in another process: its `Registrar` would not know of the server's.
 - **`unused_images.finch` deletes a picture only if no edit in the whole log names it**, a month after that was first noticed (`<hash>.unused` beside the file). A server that knows of others keeps every picture that has a fact, since another server may hold the edit.

@@ -92,7 +92,7 @@ func bodiesAreEncodedOnlyWhenNeeded() {
         .unwrapOr("")
     #expect(plain.contains("7bit") && plain.hasSuffix("Open\r\n" + link + "\r\nbye\r\n"))
     let accented = letter("Hi", "café = ☕ \n" + "é".repeating(60))
-        .withHtml("<p>caf&eacute;</p>")
+        .withHtml(html.raw("<p>caf&eacute;</p>"))
         .render()
         .unwrapOr("")
     #expect(accented.contains("caf=C3=A9 =3D =E2=98=95=20\r\n") && accented.contains("=\r\n"))
@@ -102,7 +102,9 @@ func bodiesAreEncodedOnlyWhenNeeded() {
 
 @Test
 func aStampedMessageRendersTheSameTwice() {
-    let message = letter("Hi", "x").withHtml("<p>x</p>").sentByProgram()
+    let message = letter("Hi", "x")
+        .withHtml(html.raw("<p>x</p>"))
+        .sentByProgram()
     #expect(message.render() != message.render())
     guard let once = message.stamped().ok() else {
         #expect(false)

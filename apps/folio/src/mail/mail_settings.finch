@@ -46,10 +46,11 @@ impl MailServer {
     pub func post(origin: String) -> Post { Post.new(wisp_mail.SmtpMailer.new(self.server), from: self.from, origin: origin) }
 }
 
-/// Letters that go to a folder, for a program without a mail server.
+/// Letters that go to a folder, for a program without a mail server. Beside each is a page to
+/// open in a browser.
 pub func keptPost(in folder: String, origin: String) -> Result<Post, String> {
     let mailer = wisp_mail.FolderMailer.new(folder).mapError { e in e.description() }?
-    return .ok(Post.new(mailer, from: nobody(), origin: origin).copy(folder: .some(mailer)))
+    return .ok(Post.new(mailer.withPages(), from: nobody(), origin: origin).copy(folder: .some(mailer)))
 }
 
 func nobody() -> wisp_mail.Address { wisp_mail.Address.new("folio@folio.invalid", name: "Folio").ok()! }

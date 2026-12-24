@@ -1,0 +1,34 @@
+// A letter as a page for a browser.
+
+import encoding
+import html
+
+impl Message {
+    /// The letter as somebody would see it, with its subject and its text. The
+    /// links in it work, so show it to nobody but the person it is for.
+    pub func page() -> Result<String, MailError> {
+        if let problem = self.problem() { return .err(problem) }
+        var inner = self.markup() ?? html.pre(self.text()).render()
+        for picture in self.pictures() {
+            inner = inner.replacing("cid:" + picture.contentId(), with: f"data:{picture.type};base64,{encoding.encodeBase64(picture.bytes)}")
+        }
+        // `html` leaves out `srcdoc`, which is a page of its own. The sandbox lets
+        // that page open links and nothing else.
+        let quoted = ("<base target=\"_blank\">" + inner).replacing("&", with: "&amp;")
+            .replacing("\"", with: "&quot;")
+        let frame = html.raw("<iframe sandbox=\"allow-popups allow-popups-to-escape-sandbox\" style=\"width:100%;height:32em;border:1px solid\" srcdoc=\"" + quoted + "\"></iframe>")
+        let about = [("From", person(self.from)), ("To", self.to.map { each in person(each) }.join(", ")), ("Subject", self.subject)]
+        let files = self.attachments.map { each in html.li(f"{each.name}, {each.type}, {each.bytes.count} bytes") }
+        return .ok(html.page(title: self.subject, language: "en", body: [
+            html.dl(about.flatMap { row in [html.dt(row.0), html.dd(row.1)] }), frame, html.pre(self.text()), html.ul(files),
+        ]).render())
+    }
+}
+
+func person(_ address: Address) -> String {
+    if address.name().isEmpty {
+        address.address()
+    } else {
+        address.name() + " <" + address.address() + ">"
+    }
+}

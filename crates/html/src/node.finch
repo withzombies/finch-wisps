@@ -208,6 +208,8 @@ pub func safeAddress(_ address: String, isPicture: Bool = false) -> String {
         .split(separator: "#")[0]
     if !start.contains(":") { return address }
     if ["http", "https", "mailto", "tel"].contains(start.split(separator: ":")[0]) { return address }
+    // A picture that a letter carries with it.
+    if isPicture && start.hasPrefix("cid:") { return address }
     if isPicture && ["png", "jpeg", "gif", "webp"].contains(where: { kind in plain.hasPrefix("data:image/" + kind + ";") }) { return address }
     return "about:invalid"
 }

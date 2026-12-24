@@ -69,7 +69,8 @@ impl SmtpServer {
         self.copy(trust: self.trust.withoutWebpkiRoots().withRootCaPem(rootCaPem))
     }
 
-    /// Limits in milliseconds for each reply and for a whole message.
+    /// Limits in milliseconds for each step and for a whole message. A large one gets a second
+    /// more for each 32 KiB, so 25 MB can take a quarter of an hour.
     pub func waiting(perStep: Int, inAll: Int) -> SmtpServer {
         precondition(perStep > 0 && inAll > 0)
         return self.copy(stepMs: perStep, totalMs: inAll)
@@ -111,8 +112,9 @@ impl SmtpMailer {
                 let talk = SmtpTalk<tls.TlsStream>(wire: stream, stepMs: server.stepMs)
                 if server.security == .implicit { talk.expect([220], during: "the connection")? }
                 let offers = talk.introduce(server.greeting)?
+                if let limit = sizeLimit(offers), text.utf8.count > limit { return .err(.tooLarge(limit: limit)) }
                 if let login = server.login { talk.signIn(login, offers)? }
-                talk.transfer(message, text)?
+                talk.transfer(message, text, extraMs: extraMs(text))?
                 // The server has taken the message. A failed goodbye must not
                 // make anyone send it again.
                 _ = talk.ask("QUIT", [221], during: "QUIT")
@@ -125,7 +127,7 @@ impl SmtpMailer {
 impl Mailer for SmtpMailer {
     func send(_ message: Message) -> Result<Void, MailError> {
         let text = message.render()?
-        match tasks.withTimeout(time.Duration.milliseconds(self.server.totalMs), { self.deliver(message, text) }) {
+        match tasks.withTimeout(time.Duration.milliseconds(self.server.totalMs + extraMs(text)), { self.deliver(message, text) }) {
             case .ok(_) => { return .ok(()) }
             case .err(.expired) => { return .err(.timedOut) }
             case let .err(.operation(e)) => { return .err(e) }

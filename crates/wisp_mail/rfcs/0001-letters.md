@@ -1,8 +1,8 @@
 # RFC 0001: Letters written once
 
-**Status:** Accepted as a whole on 24 December 2026, with the recommended answers. Not implemented yet. *Today* means `90d5b11`. Examples marked `ignore` do not compile on it. Those under *Guide-level explanation* compiled against a prototype, except where it says otherwise.
+**Status:** Accepted as a whole on 24 December 2026, with the recommended answers. Implemented the same day. *Today* means `90d5b11`. Examples marked `ignore` do not compile on it. Those under *Guide-level explanation* compiled against a prototype, except where it says otherwise.
 
-**Repaired already, on 24 December 2026:** folio's own `quotable` refuses text that is turned around. All the rest is only proposed.
+**Built otherwise than written here:** `quotable` is nil for text that hides something or is turned around, instead of dropping those characters. The type of an attachment may not be `message/…`, which has rules of its own.
 
 ## Summary
 

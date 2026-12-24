@@ -3,6 +3,7 @@
 
 import encoding
 import io
+import strings
 import tasks
 import time
 
@@ -44,14 +45,23 @@ impl<T: io.ByteTransport> SmtpTalk<T> {
         return .err(.login)
     }
 
-    func transfer(_ message: Message, _ text: String) -> Result<Void, MailError> {
+    // `extraMs` is what the server gets beside the usual time to take the whole of a large one.
+    func transfer(_ message: Message, _ text: String, extraMs: Int) -> Result<Void, MailError> {
         self.ask(f"MAIL FROM:<{message.from.address()}>", [250], during: "the sender")?
         for recipient in message.to {
             self.ask(f"RCPT TO:<{recipient.address()}>", [250, 251], during: "a recipient")?
         }
         self.ask("DATA", [354], during: "DATA")?
-        self.write(dotStuffed(text) + ".\r\n")?
-        self.expect([250], during: "the message")?
+        // Each piece has the time of a step, since a slow connection may need minutes for all.
+        let bytes = (dotStuffed(text) + ".\r\n").utf8.toArray()
+        var at = 0
+        while at < bytes.count {
+            let end = (at + pieceBytes).min(bytes.count)
+            self.send(bytes.slice(at..<end))?
+            at = end
+        }
+        // The last pieces may still be on their way.
+        self.expect([250], during: "the message", within: self.stepMs + extraMs)?
         return .ok(())
     }
 
@@ -60,16 +70,20 @@ impl<T: io.ByteTransport> SmtpTalk<T> {
         return self.expect(wanted, during: step)
     }
 
-    func expect(_ wanted: [Int], during step: String) -> Result<SmtpReply, MailError> {
-        let read = tasks.withTimeout(time.Duration.milliseconds(self.stepMs)) { self.readReply() }
+    func expect(_ wanted: [Int], during step: String) -> Result<SmtpReply, MailError> { self.expect(wanted, during: step, within: self.stepMs) }
+
+    func expect(_ wanted: [Int], during step: String, within ms: Int) -> Result<SmtpReply, MailError> {
+        let read = tasks.withTimeout(time.Duration.milliseconds(ms)) { self.readReply() }
         let reply = read.mapError { e in stepError(e) }?
         if wanted.contains(reply.code) { return .ok(reply) }
         return .err(.refused(code: reply.code, status: enhancedStatus(reply), during: step))
     }
 
-    func write(_ text: String) -> Result<Void, MailError> {
+    func write(_ text: String) -> Result<Void, MailError> { self.send(text.utf8.toArray()) }
+
+    func send(_ bytes: [UInt8]) -> Result<Void, MailError> {
         tasks.withTimeout(time.Duration.milliseconds(self.stepMs)) {
-            self.wire.writeAll(text.utf8.toArray()).mapError { e in connectionError(e) }
+            self.wire.writeAll(bytes).mapError { e in connectionError(e) }
         }.mapError { e in stepError(e) }
     }
 
@@ -93,6 +107,18 @@ impl<T: io.ByteTransport> SmtpTalk<T> {
         }
         return .err(.badReply)
     }
+}
+
+let pieceBytes = 65_536
+
+// A second for each 32 KiB beyond the first piece.
+func extraMs(_ text: String) -> Int { ((text.utf8.count - pieceBytes) / 32).max(0) }
+
+// RFC 1870. Zero means that there is no fixed limit.
+func sizeLimit(_ offers: [String]) -> Int? {
+    guard let line = offers.first(where: { line in line.hasPrefix("SIZE ") }) else { return nil }
+    guard let limit = strings.parseInt(line.dropFirst(5)).ok(), limit > 0 else { return nil }
+    return .some(limit)
 }
 
 func stepError(_ error: TimeoutError<MailError>) -> MailError {

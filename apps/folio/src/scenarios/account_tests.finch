@@ -44,7 +44,7 @@ impl Site {
     func letter(to address: String, count: Int) -> String {
         for _ in 0..<1000 {
             let all = self.mail.sent().filter { each in each.to.contains(where: { to in to.address() == address }) }
-            if all.count >= count { return all.last.map { each in each.subject + "\n" + each.text } ?? "" }
+            if all.count >= count { return all.last.map { each in each.subject + "\n" + each.text() } ?? "" }
             tasks.sleep(time.Duration.milliseconds(5))
         }
         return ""

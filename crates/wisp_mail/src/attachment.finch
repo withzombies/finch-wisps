@@ -1,0 +1,86 @@
+// Files that travel with a letter.
+
+import encoding
+import hash
+
+/// A file with a name and a type, such as `application/pdf`.
+pub struct Attachment: Equatable {
+    pub let name: String
+    pub let type: String
+    pub let bytes: [UInt8]
+}
+
+impl Attachment {
+    /// `name` may hold any script. A folder in front of it is dropped.
+    pub static func new(name: String, type: String, bytes: [UInt8]) -> Result<Attachment, MailError> {
+        let halves = type.split(separator: "/")
+        // Those two hold mail themselves, and have rules of their own.
+        let isMail = ["multipart", "message"].contains(halves[0].lowercased())
+        if halves.count != 2 || !halves.allSatisfy({ half in isTypeName(half) }) || type.utf8.count > 120 || isMail {
+            return .err(.badLetter("the type of an attachment is not like application/pdf"))
+        }
+        let last = oneLine(name, maxScalars: 200)
+            .replacing("\\", with: "/")
+            .split(separator: "/").last ?? ""
+        if last.isEmpty || last.utf8.count > 200 { return .err(.badLetter("the name of an attachment is empty or too long")) }
+        return .ok(Attachment(name: last, type: type, bytes: bytes))
+    }
+
+    // The same picture has the same name everywhere.
+    func contentId() -> String { hash.sha256Hex(self.bytes).prefix(32) + "@inline" }
+
+    func part(inline: Bool) -> String {
+        let place = if inline {
+            f"Content-ID: <{self.contentId()}>\r\nContent-Disposition: inline"
+        } else {
+            "Content-Disposition: attachment"
+        }
+        // Without this a reader guesses how to read the text.
+        let charset = if self.type.hasPrefix("text/") && String.fromUtf8(self.bytes).isSome {
+            "; charset=utf-8"
+        } else {
+            ""
+        }
+        return f"Content-Type: {self.type}{charset}\r\nContent-Transfer-Encoding: base64\r\n{place}{fileName(self.name)}\r\n\r\n" + base64Lines(self.bytes)
+    }
+}
+
+// RFC 6838, for one half of a type.
+func isTypeName(_ text: String) -> Bool {
+    let symbols = "!#$&-^_.+".utf8.toArray()
+    return !text.isEmpty && text.utf8.toArray().allSatisfy { byte in isLetterOrDigit(byte) || symbols.contains(byte) }
+}
+
+// RFC 2183, and RFC 2231 for names that are not plain ASCII.
+func fileName(_ name: String) -> String {
+    if isPlainAscii(name) && name.utf8.count <= 60 {
+        return ";\r\n filename=\"" + name.replacing("\"", with: "\\\"") + "\""
+    }
+    var pieces: [String] = []
+    var piece = "UTF-8''"
+    for scalar in name.scalars.toArray() {
+        let next = encoding.percentEncode(String.fromScalars([scalar])).replacing("~", with: "%7E")
+        if piece.utf8.count + next.utf8.count > 60 {
+            pieces = pieces.appending(piece)
+            piece = ""
+        }
+        piece = piece + next
+    }
+    pieces = pieces.appending(piece)
+    if pieces.count == 1 { return ";\r\n filename*=" + piece }
+    return pieces.enumerated().map { item in f";\r\n filename*{item.0}*={item.1}" }.join("")
+}
+
+// Must take time with the length alone, since a file can have many thousands of lines.
+func base64Lines(_ bytes: [UInt8]) -> String {
+    let text = encoding.encodeBase64(bytes)
+    let count = text.utf8.count
+    var lines: [String] = []
+    var at = 0
+    while at < count {
+        let end = if at + 76 < count { at + 76 } else { count }
+        lines = lines.appending(text.slice(utf8: at..<end) ?? "")
+        at = end
+    }
+    return lines.join("\r\n") + "\r\n"
+}

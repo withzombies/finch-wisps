@@ -4,19 +4,22 @@
 import encoding
 
 // Line breaks and other control characters become spaces, and what turns text
-// around or hides it is dropped, since it could disguise a name.
+// around or hides it is dropped, since it could disguise a name. Two that nobody sees stay:
+// Persian needs U+200C, and pictures of people are joined by U+200D.
 func oneLine(_ text: String, maxScalars: Int) -> String {
     var kept: [UnicodeScalar] = []
     for scalar in text.scalars.toArray() {
         if kept.count == maxScalars { break }
         let code = scalar.value()
-        if (code >= 0x200b && code <= 0x200f) || (code >= 0x202a && code <= 0x202e) || (code >= 0x2060 && code <= 0x2069) || code == 0xfeff {
-            continue
-        }
+        if isDisguise(code) { continue }
         let blank = code < 0x20 || (code >= 0x7f && code <= 0x9f) || code == 0x2028 || code == 0x2029
         kept = kept.appending(if blank { UnicodeScalar.fromInt(0x20) ?? scalar } else { scalar })
     }
     return String.fromScalars(kept).trimmed()
+}
+
+func isDisguise(_ code: Int) -> Bool {
+    code == 0x61c || code == 0x200b || code == 0x200e || code == 0x200f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2060 && code <= 0x2069) || code == 0xfeff
 }
 
 func isPlainAscii(_ text: String) -> Bool { text.utf8.toArray().allSatisfy { byte in byte >= 32 && byte < 127 } }

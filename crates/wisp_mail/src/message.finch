@@ -1,13 +1,14 @@
 // One message, from the words a program wrote to the text a server accepts.
 //
 // ```finch,ignore
-// let message = wisp_mail.Message.new(from: shop, to: [reader], subject: "Your order", text: "It is on its way.")
-//     .withHtml("<p>It is on its way.</p>")
+// let letter = wisp_mail.Letter.new([.words("It is on its way."), .action("See where", link)])
+// let message = wisp_mail.Message.new(from: shop, to: [reader], subject: "Your order", letter: letter)
 // mailer.send(message)?
 // ```
 
 import crypto
 import datetime
+import html
 
 /// Mail to send. There is no way to add a header by hand, and every value is
 /// cleaned on its way into one, so text from a stranger cannot add recipients.
@@ -17,9 +18,10 @@ pub struct Message {
     pub let from: Address
     pub let to: [Address]
     pub let subject: String
-    pub let text: String
-    pub let html: String? = nil
+    let body: Body
+    pub let attachments: [Attachment] = []
     pub let replyTo: Address? = nil
+    let unsubscribe: String? = nil
     let automatic: Bool = false
     let stamp: Stamp? = nil
 }
@@ -33,13 +35,67 @@ struct Stamp {
 }
 
 impl Message {
-    /// `text` is what readers without HTML see, so it should say everything.
-    pub static func new(from: Address, to: [Address], subject: String, text: String) -> Message {
-        Message(from: from, to: to, subject: subject, text: text)
+    /// A letter of parts, which gives the text and the HTML.
+    pub static func new(from: Address, to: [Address], subject: String, letter: Letter) -> Message {
+        Message(from: from, to: to, subject: subject, body: .letter(letter))
     }
 
-    /// Add a version in HTML. Escape whatever a stranger wrote.
-    pub func withHtml(_ html: String) -> Message { self.copy(html: .some(html)) }
+    /// Text alone. See `withHtml` for a page that was made elsewhere.
+    pub static func new(from: Address, to: [Address], subject: String, text: String) -> Message {
+        Message(from: from, to: to, subject: subject, body: .own(text, nil))
+    }
+
+    /// Show `page` to those who can see HTML, and the text to the others.
+    pub func withHtml(_ page: html.Html) -> Message { self.copy(body: .own(self.text(), .some(page))) }
+
+    /// Send a file along. Gmail and others refuse a message above about 25 MB, and a file grows by
+    /// 37% on the way, so a link is better for a large one.
+    pub func attaching(_ file: Attachment) -> Message { self.copy(attachments: self.attachments.appending(file)) }
+
+    /// For mail that people subscribed to. Mail programs show a button, which sends a POST to
+    /// `address`, without cookies. So the address has to say who it is for, and be signed. See
+    /// RFC 8058, and README.md for what the page behind it must do.
+    pub func unsubscribing(at address: String) -> Message { self.copy(unsubscribe: .some(address)) }
+
+    /// What readers without HTML see.
+    pub func text() -> String {
+        match self.body {
+            case let .letter(letter) => letter.text()
+            case let .own(text, _) => text
+        }
+    }
+
+    /// The addresses its actions lead to, in order.
+    pub func links() -> [String] {
+        match self.body {
+            case let .letter(letter) => letter.links()
+            case _ => []
+        }
+    }
+
+    func markup() -> String? {
+        match self.body {
+            case let .letter(letter) => .some(letter.page(title: self.subject).render())
+            case let .own(_, page) => page.map { page in page.render() }
+        }
+    }
+
+    func pictures() -> [Attachment] {
+        match self.body {
+            case let .letter(letter) => letter.pictures()
+            case _ => []
+        }
+    }
+
+    func problem() -> MailError? {
+        if self.to.isEmpty { return .some(.badAddress("nobody to send to")) }
+        if let address = self.unsubscribe {
+            if self.to.count != 1 { return .some(.badLetter("a link to unsubscribe is for one reader, and there are several")) }
+            if !isWebAddress(address, secure: true) || address.utf8.count > 900 { return .some(.badLetter("the address to unsubscribe at is not https")) }
+        }
+        if case let .letter(letter) = self.body { return letter.problem() }
+        return nil
+    }
 
     pub func replying(to address: Address) -> Message { self.copy(replyTo: .some(address)) }
 
@@ -59,7 +115,7 @@ impl Message {
     pub func render() -> Result<String, MailError> {
         let message = self.stamped()?
         guard let stamp = message.stamp else { return .err(.entropy) }
-        if self.to.isEmpty { return .err(.badAddress("nobody to send to")) }
+        if let problem = self.problem() { return .err(problem) }
         var headers = [
             "From: " + self.from.rendered(),
             "To: " + self.to.map { each in each.rendered() }.join(",\r\n "),
@@ -70,21 +126,32 @@ impl Message {
         ]
         if let address = self.replyTo { headers = headers.appending("Reply-To: " + address.rendered()) }
         if self.automatic { headers = headers.appending("Auto-Submitted: auto-generated") }
-        let top = headers.join("\r\n") + "\r\n"
-        guard let html = self.html else { return .ok(top + bodyPart(self.text, type: "text/plain")) }
+        if let address = self.unsubscribe {
+            headers = headers.appending(f"List-Unsubscribe: <{address}>")
+                .appending("List-Unsubscribe-Post: List-Unsubscribe=One-Click")
+        }
+        return .ok(headers.join("\r\n") + "\r\n" + self.content(stamp.boundary))
+    }
+
+    // mixed(related(alternative(text, html), pictures), attachments), without the
+    // layers that would hold a single part.
+    func content(_ edge: String) -> String {
+        let text = bodyPart(self.text(), type: "text/plain")
         // Readers show the last part they understand.
-        let edge = "--" + stamp.boundary
-        return .ok(top + f"Content-Type: multipart/alternative;\r\n boundary=\"{stamp.boundary}\"\r\n\r\n" +
-            edge + "\r\n" + bodyPart(self.text, type: "text/plain") +
-            edge + "\r\n" + bodyPart(html, type: "text/html") + edge + "--\r\n")
+        let words = self.markup().map { page in multipart("alternative", edge + "a", [text, bodyPart(page, type: "text/html")]) } ?? text
+        let shown = multipart("related", edge + "r", [words].appending(contentsOf: self.pictures().map { each in each.part(inline: true) }))
+        return multipart("mixed", edge + "m", [shown].appending(contentsOf: self.attachments.map { each in each.part(inline: false) }))
     }
 }
 
-/// Makes `text` safe to put inside HTML, in an element or a quoted attribute.
-pub func escapeHtml(_ text: String) -> String {
-    text.replacing("&", with: "&amp;")
-        .replacing("<", with: "&lt;")
-        .replacing(">", with: "&gt;")
-        .replacing("\"", with: "&quot;")
-        .replacing("'", with: "&#39;")
+enum Body {
+    case letter(Letter)
+    case own(String, html.Html?)
+}
+
+func multipart(_ kind: String, _ edge: String, _ parts: [String]) -> String {
+    if parts.count == 1 { return parts[0] }
+    let type = if kind == "related" { ";\r\n type=\"multipart/alternative\"" } else { "" }
+    return f"Content-Type: multipart/{kind}{type};\r\n boundary=\"{edge}\"\r\n\r\n" +
+        parts.map { part in "--" + edge + "\r\n" + part }.join("") + "--" + edge + "--\r\n"
 }

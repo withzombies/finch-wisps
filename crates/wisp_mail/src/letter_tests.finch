@@ -1,0 +1,133 @@
+// Letters of parts, strangers' words and the mailers for tests.
+
+@Test(arguments: [
+    ("Plan 1.2", true), ("Ada L.", true), ("Q3. Done", true), ("Zoë", true), ("2026-12-24", true),
+    ("evil.example", false), ("Visit http://x", false), ("a@b", false), ("аррӏе.com", false), ("x。com", false), ("", false),
+    ("1.2.x", false), ("192.0.2.7", false), ("evil.\u{200b}example", false), ("evil\u{200b}.example", false),
+])
+func wordsOfStrangers(_ text: String, _ good: Bool) {
+    #expect(quotable(text).isSome == good)
+}
+
+@Test
+func textCannotBeTurnedAround() {
+    for text in ["\u{202e}moc", "Plan \u{202e}moc.live", "a\u{2066}b", "a\u{200b}b"] { #expect(quotable(text).isNone) }
+    for text in ["👩\u{200d}🚀 plan", "می\u{200c}خواهم"] { #expect(quotable(text) == .some(text)) }
+    #expect(quotable("a\nb") == .some("a b") && quotable("x".repeating(90)) == .some("x".repeating(60)))
+}
+
+func written(_ parts: [Part]) -> Message {
+    Message.new(from: postbox("shop@example.com"), to: [postbox("ada@example.com")], subject: "Hi", letter: Letter.new(parts))
+}
+
+@Test
+func bothFormsSayTheSame() {
+    let message = written([.words("1 < 2"), .action("Open", "https://a.example/?a=1&b=2#t"), .points(["x"]), .rows([("Wrens", "2")])])
+    #expect(message.text() == "1 < 2\n\nOpen\nhttps://a.example/?a=1&b=2#t\n\n- x\n\nWrens: 2\n")
+    let page = message.markup() ?? ""
+    #expect(page.contains("<p>1 &lt; 2</p>") && page.contains("href=\"https://a.example/?a=1&amp;b=2#t\""))
+    #expect(message.links() == ["https://a.example/?a=1&b=2#t"])
+}
+
+@Test(arguments: ["/orders/7", "javascript:alert(1)", "https://", "https://a b", "https://a>"])
+func aLinkThatLeadsNowhereIsAnError(_ link: String) {
+    #expect(written([.action("Open", link)]).render().isErr)
+}
+
+@Test
+func oneClickIsForOneReader() {
+    let message = written([.words("News")]).unsubscribing(at: "https://a.example/out?t=1")
+    #expect(headerOf(message).contains("List-Unsubscribe: <https://a.example/out?t=1>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click"))
+    #expect(message.copy(to: message.to.appending(postbox("b@example.com"))).render().isErr)
+    #expect(message.unsubscribing(at: "http://a.example").render().isErr)
+    #expect(message.unsubscribing(at: "https://a.example\r\nBcc: x").render().isErr)
+}
+
+@Test
+func aMailerFailsAsOftenAsItIsTold() {
+    let mail = MemoryMailer.new()
+    mail.failNext(1, with: .timedOut)
+    #expect(mail.send(written([.words("a")])) == .err(.timedOut) && mail.sent().isEmpty)
+    mail.failNext(1, with: .timedOut, taken: true)
+    #expect(mail.send(written([.words("b")])) == .err(.timedOut) && mail.sent().count == 1)
+    #expect(mail.send(written([.words("c")])).isOk && mail.latest(to: "ADA@example.com")?.text() == .some("c\n"))
+}
+
+@Test
+func pagesLieBesideLetters() {
+    let outcome: Result<Bool, fs.FsError> = tempfile.withTempDir { folder in
+        guard let mailer = FolderMailer.new(path.join(folder.path(), "m"))
+            .ok() else { return .ok(false) }
+        #expect(mailer.withPages().send(written([.words("</iframe><script>alert(1)</script>")])).isOk)
+        let files = fs.readDir(path.join(folder.path(), "m")).unwrapOr([])
+        #expect(files.count == 2)
+        for file in files { #expect(modeOf(file.path) == 0o600) }
+        #expect(mailer.forget(before: 9_999_999_999_999).ok() == .some(2))
+        return .ok(true)
+    }
+    #expect(outcome.ok() == .some(true))
+}
+
+@Test
+func piecesAreNestedAsNeeded() {
+    let wren = must(Attachment.new(name: "wren.png", type: "image/png", bytes: [137, 80, 78, 71]).ok())
+    let list = must(Attachment.new(name: "../a/Zählung für \"Zoë\".csv", type: "text/csv", bytes: "Zaunkönig;2".utf8.toArray()).ok())
+    #expect(list.name == "Zählung für \"Zoë\".csv")
+    // Used twice, sent once, and the logo of the look as well.
+    let letter = Letter.new([.picture(wren, alt: "A wren"), .words("Hi"), .picture(wren, alt: "")])
+        .with(Look.new("Birds").logo(wren))
+    let message = must(written([]).copy(body: .letter(letter)).attaching(list).stamped().ok())
+    let raw = message.render().unwrapOr("")
+    let kinds = raw.split(separator: "\r\n").filter { line in line.hasPrefix("Content-Type: ") }.map { line in line.dropFirst(14).split(separator: ";")[0] }
+    #expect(kinds == ["multipart/mixed", "multipart/related", "multipart/alternative", "text/plain", "text/html", "image/png", "text/csv"])
+    #expect(raw.contains("src=3D\"cid:" + wren.contentId()) || raw.contains("src=\"cid:" + wren.contentId()))
+    #expect(raw.contains(" filename*=UTF-8''Z%C3%A4hlung%20f%C3%BCr%20%22Zo%C3%AB%22.csv\r\n") && raw.contains("text/csv; charset=utf-8"))
+    for line in raw.split(separator: "\r\n") { #expect(line.utf8.count <= 900 && isPlainAscii(line)) }
+    let page = message.page().unwrapOr("")
+    #expect(page.contains("data:image/png;base64,iVBORw==") && !page.contains("cid:"))
+    #expect(must(message.text().split(separator: "\n").first) == "A wren")
+    let odd = must(Attachment.new(name: "a.svg", type: "image/svg+xml", bytes: [1]).ok())
+    #expect(written([.picture(odd, alt: "")]).render().isErr && written([]).render().isErr)
+}
+
+@Test(arguments: [
+    ("application/pdf", true), ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", true), ("image/svg+xml", true),
+    ("pdf", false), ("text/csv; charset=x", false), ("a/b\r\nBcc: x", false), ("multipart/mixed", false), ("Message/rfc822", false), ("/", false), ("", false)
+])
+func typesOfAttachments(_ type: String, _ good: Bool) {
+    #expect(Attachment.new(name: "a", type: type, bytes: []).isOk == good)
+}
+
+@Test
+func longNamesComeInPieces() {
+    let name = "ü".repeating(50) + ".pdf"
+    let header = fileName(name)
+    #expect(header.contains(" filename*0*=UTF-8''%C3%BC") && header.contains("\r\n filename*1*=%C3%BC"))
+    #expect(Attachment.new(name: "a/", type: "a/b", bytes: []).isErr && Attachment.new(name: "ü".repeating(150), type: "a/b", bytes: []).isErr)
+}
+
+// A first version copied the rest of the file for each line, and took 14 seconds for 10 MB.
+@Test
+func largeFilesTakeTimeWithTheirLength() {
+    let took = { (count: Int) -> Int in
+        let bytes = "x".repeating(count).utf8.toArray()
+        let start = time.elapsed()
+        #expect(base64Lines(bytes).utf8.count > count)
+        return time.elapsed()
+            .subtractingClamped(start)
+            .asMilliseconds()
+            .max(1)
+    }
+    let (small, large) = (took(500_000), took(8_000_000))
+    #expect(large < small * 80 + 400)
+}
+
+@Test
+func wordsOnAButtonCanBeRead() {
+    #expect(readableOn("#ffee00") == "#000000" && readableOn("#1a56db") == "#ffffff" && readableOn("#000000") == "#ffffff" && isColour("#1A56db"))
+    for wrong in ["red", "#12345", "#12345g", "#1234567"] { #expect(!isColour(wrong)) }
+    let page = written([])
+        .copy(body: .letter(Letter.new([.action("Open", "https://a.example")]).with(Look.new("B & Co").accent("#ffee00")).language("de")))
+        .markup() ?? ""
+    #expect(page.contains("bgcolor=\"#ffee00\"") && page.contains("color:#000000") && page.contains("B &amp; Co") && page.contains("lang=\"de\""))
+}

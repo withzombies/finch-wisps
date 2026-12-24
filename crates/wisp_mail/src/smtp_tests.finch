@@ -100,3 +100,34 @@ func aRudeGoodbyeIsNotAFailure() {
     let (result, _) = exchange(.rudeAtTheEnd, .implicit, unchanged)
     #expect(result.isOk)
 }
+
+@Test
+func aLetterThatIsTooLargeIsNotSent() {
+    let (result, lines) = delivery(of: 800_000, .none) { s in s }
+    #expect(result == .err(.tooLarge(limit: 1_000_000)) && result.err()?.isPermanent() == .some(true))
+    #expect(!lines.contains("MAIL FROM:<shop@example.com>"))
+}
+
+// All of it takes longer than a step and than a small message may, and each piece does not.
+@Test
+func aSlowConnectionHasTimeForALargeLetter() {
+    let start = time.elapsed()
+    let (result, lines) = delivery(of: 600_000, .slow) { s in s.waiting(perStep: 1500, inAll: 1600) }
+    #expect(result.isOk && lines.contains(".") && time.elapsed().subtractingClamped(start).asMilliseconds() > 1600)
+}
+
+func delivery(of size: Int, _ quirk: Quirk, _ change: (SmtpServer) -> SmtpServer) -> (Result<Void, MailError>, [String]) {
+    guard let fake = FakeServer.new(quirk) else { return (.err(.badReply), []) }
+    let mailer = SmtpMailer.new(change(fake.client(.implicit)))
+    let file = must(Attachment.new(name: "a.bin", type: "application/octet-stream", bytes: "x".repeating(size).utf8.toArray()).ok())
+    par let served = fake.serve(.implicit)
+    let result = mailer.send(letter("Hello", "x").attaching(file))
+    fake.listener.close()
+    _ = served
+    return (result, fake.lines())
+}
+
+func must<T>(_ value: T?) -> T {
+    precondition(value.isSome)
+    return value!
+}

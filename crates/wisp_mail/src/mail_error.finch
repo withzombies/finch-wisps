@@ -6,6 +6,11 @@
 pub enum MailError: Equatable, Debug {
     /// Not an address that mail can be sent to, and why.
     case badAddress(String)
+    /// The letter cannot be sent as it is, such as one with a link that leads
+    /// nowhere. The reason names the kind of mistake and quotes nothing.
+    case badLetter(String)
+    /// The server takes no message above `limit` bytes. Nothing was sent.
+    case tooLarge(limit: Int)
     /// The server could not be reached, or the connection broke.
     case connection(String)
     case timedOut
@@ -32,7 +37,7 @@ impl MailError {
     /// not count, since it is a setting that needs repair, not the message.
     pub func isPermanent() -> Bool {
         match self {
-            case .badAddress(_) => true
+            case .badAddress(_) | .badLetter(_) | .tooLarge(_) => true
             case let .refused(code, _, _) => code >= 500
             case _ => false
         }
@@ -43,6 +48,8 @@ impl Display for MailError {
     func description() -> String {
         match self {
             case let .badAddress(problem) => "not a usable mail address: " + problem
+            case let .badLetter(problem) => "the letter cannot be sent: " + problem
+            case let .tooLarge(limit) => f"the mail server takes at most {limit} bytes"
             case let .connection(problem) => "cannot talk to the mail server: " + problem
             case .timedOut => "the mail server took too long"
             case let .tls(problem) => "no secure connection to the mail server: " + problem

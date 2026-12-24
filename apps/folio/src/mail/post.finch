@@ -1,10 +1,8 @@
 // Letters folio writes, and the way out for them. What strangers may have
-// written, such as a title, is shortened and quoted, and left out if it could
-// pass for a link: the letter goes to people who trust folio, not its author.
+// written, such as a title, goes through `wisp_mail.quotable`, and is left out if
+// it could pass for a link: the letter goes to people who trust folio, not its author.
 
 import folio.model
-import folio.storage
-import html
 import wisp_mail
 
 /// Everything needed to send mail: what sends it, who it is from, and the address
@@ -29,13 +27,11 @@ impl Post {
     /// not appear in this server's log, a proxy's or a `Referer` header.
     func link(_ page: String, _ token: String) -> String { self.origin + "/" + page + "#" + token }
 
-    func write(to address: String, _ subject: String, _ parts: [LetterPart]) -> Result<wisp_mail.Message, wisp_mail.MailError> {
+    func write(to address: String, _ subject: String, _ parts: [wisp_mail.Part]) -> Result<wisp_mail.Message, wisp_mail.MailError> {
         let to = wisp_mail.Address.new(address)?
-        let text = parts.map { part in part.plain() }.join("\n\n") + "\n"
-        let page = html.div(parts.map { part in part.shown() })
-            .attr("style", "font: 16px/1.5 sans-serif; max-width: 34em")
-        return .ok(wisp_mail.Message.new(from: self.from, to: [to], subject: subject, text: text)
-                .withHtml("<!doctype html>\n" + page.render() + "\n")
+        // The colour is that of the buttons in the client's `folio.css`.
+        let letter = wisp_mail.Letter.new(parts).with(wisp_mail.Look.new("Folio").accent("#14614f"))
+        return .ok(wisp_mail.Message.new(from: self.from, to: [to], subject: subject, letter: letter)
                 .sentByProgram())
     }
 
@@ -57,8 +53,8 @@ impl Post {
 
     func invitation(_ found: InvitationLink) -> Result<wisp_mail.Message, wisp_mail.MailError> {
         let names = found.from.map { person in [person.display, person.name] } ?? []
-        let who = names.compactMap { name in quotable(name) }.first ?? "Someone"
-        let what = quotable(found.title).map { name in f"the document “{name}”" } ?? "a document"
+        let who = names.compactMap { name in wisp_mail.quotable(name) }.first ?? "Someone"
+        let what = wisp_mail.quotable(found.title).map { name in f"the document “{name}”" } ?? "a document"
         let may = match found.role {
             case .viewer => "read"
             case .commenter => "read and comment on"
@@ -88,50 +84,6 @@ impl Post {
             .action("Choose a new password", self.origin + "/forgot"),
         ])
     }
-}
-
-enum LetterPart {
-    case words(String)
-    case action(String, String)
-}
-
-impl LetterPart {
-    func plain() -> String {
-        match self {
-            case let .words(text) => text
-            case let .action(label, link) => label + ":\n" + link
-        }
-    }
-
-    func shown() -> html.Html {
-        match self {
-            case let .words(text) => html.p(text)
-            case let .action(label, link) => html.p(html.a(label).href(link))
-        }
-    }
-}
-
-// Words that somebody else chose, or nil if a mail program might make a link of
-// them, as it does with `example.com`.
-pub func quotable(_ text: String) -> String? {
-    let line = storage.shownName(text)
-    // Characters that turn the text after them around, end the line or hide. Two that nobody
-    // sees may stay: Persian needs U+200C, and pictures of people are joined by U+200D.
-    let isPlain = line.scalars.toArray().allSatisfy { scalar in
-        let code = scalar.value()
-        return !((code >= 0x80 && code < 0xa0) || code == 0x61c || code == 0x200b || code == 0x200e || code == 0x200f || (code >= 0x2028 && code <= 0x202e) || (code >= 0x2060 && code <= 0x2069) || code == 0xfeff)
-    }
-    if !isPlain { return nil }
-    if line.isEmpty || line.contains("://") || line.contains("@") { return nil }
-    let bytes = line.utf8.toArray()
-    for (index, byte) in bytes.enumerated() {
-        // Bytes above 127 begin other letters, which domains may have as well.
-        guard byte == 46, let next = bytes.get(index + 1) else { continue }
-        if next > 127 || (next >= 97 && next <= 122) || (next >= 65 && next <= 90) { return nil }
-    }
-    // Full stops of other scripts work in domains too.
-    if line.contains("\u{3002}") || line.contains("\u{ff0e}") || line.contains("\u{ff61}") { return nil }
-    return .some(line)
 }
 
 // An account name for a letter to somebody who may never have heard of the
