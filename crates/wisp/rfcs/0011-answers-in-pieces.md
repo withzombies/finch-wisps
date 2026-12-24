@@ -167,7 +167,7 @@ A block that writes gets an error at its next write, and `?` ends it. A block of
 - The tag is the size and the time of change to the nanosecond, and not a hash. nginx does the same with whole seconds *(from memory)*. So 304 needs no read. A file must be replaced and not overwritten in place, or a client could join two versions.
 - Text up to 1 MiB is still read whole, so that `Compress` can shrink it. Everything else goes out as `http.Answer.file`, with ranges. `withMaxBytes` and its 500 for large files go away.
 
-**This needs one thing from the standard library: `fs.Root.openFile(name)`**, which gives an `io.File` and its time of change. Today a `Root` can only read a file whole or from its start. The prototype joined paths instead, which follows links to other folders. That must not be shipped.
+**This needs one thing from the standard library: `fs.Root.openFile(name)`**, which gives an `io.File` and its time of change. Today a `Root` can only read a file whole or from its start. The prototype joined paths instead, which follows links to other folders. That must not be shipped. Finch's main has `io.SharedFile` since 24 December 2026, an open file that several tasks can read. `http.Answer` takes it, so `openFile` could return that. It is not installed yet, and the prototype did not use it.
 
 ### What is left of RFC 0002
 
