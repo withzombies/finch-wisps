@@ -1,15 +1,16 @@
-# RFC 0013: Routes for the rest of a path, and links that cannot break
+# RFC 0013: Routes for the rest of a path, links that cannot break, and applications inside others
 
-**Status:** Proposed, not implemented. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples ran against a changed copy of `wisp`. They are marked `ignore` because the package does not have these functions yet.
+**Status:** Accepted on 24 December 2026, not implemented. Questions 1 to 5 are answered, all with yes. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples ran against a changed copy of `wisp`. They are marked `ignore` because the package does not have these functions yet.
 
 ## Summary
 
-Four things that belong together:
+Five things that belong together:
 
 1. **`{path...}`** as the last segment takes the rest of a path. It answers only where no other route fits, and never below the prefix of a group that it is not in.
 2. **`req.segment("code")?`** replaces `req.param("code") ?? ""`. A misspelt name is a 500 that says so, and no longer a 404.
 3. **`wisp.Path<T>`** is the address of a route as a value. The same value registers the route and makes the links, so neither can be misspelt alone.
 4. **`delivery.Assets`** reads a folder when the program starts. Its files get addresses that browsers may keep for ever. There is no build step.
+5. **`routes.mount(forum.routes())`** takes in an application that was written alone, with its own routes, middleware, files and error pages.
 
 ```finch,ignore
 static func bird() -> wisp.Path<Uuid> { wisp.Path.new("/birds/{id}") }
@@ -109,7 +110,7 @@ site.origin() + Paths.bird().link(id)
 ### Files that browsers may keep
 
 ```finch,ignore
-let assets = delivery.Assets.open("public", at: "/assets")?
+let assets = delivery.Assets.open("public", at: wisp.Base.at("/assets"))?
 let css = assets.link("app.css")?                     // /assets/VV2SLu7ArbOz6pKOF3dyAw/app.css
 let routes = assets.attached(to: pages(css))
 ```
@@ -119,6 +120,34 @@ Ask for the links when the program starts. Then a wrong name stops it: `there is
 **The digest is one for the whole folder.** So `url(img/bird.svg)` in a style sheet and `import "./lib/name.js"` in a script lead to the same folder by themselves. Nothing is rewritten. In Chrome the first page asked for five files, and the second page for none.
 
 `/assets/app.css` still works. Browsers ask each time whether it changed.
+
+### An application inside another
+
+A forum, an admin area or a package from somebody else. It is told where it stands, and makes all its addresses from that:
+
+```finch,ignore
+// in ForumPaths, which holds the base
+pub func topic() -> wisp.Path<Int> { self.at.path("/topics/{id}") }
+
+pub func routes() -> wisp.Routes {          // of Forum, which has `at`, `back` and its store
+    wisp.Routes.new(at: self.at)
+        .errorPage { req, abort in self.sorry(abort) }
+        .get(at: self.paths().topic()) { req, id in self.show(id) }
+}
+```
+
+The host chooses the place, puts its own middleware around it, and links into it with the same paths:
+
+```finch,ignore
+let forum = Forum.new(at: wisp.Base.at("/staff/forum"), back: Paths.home(), store)
+let routes = wisp.Routes.new()
+    .get("/") { _ in home(forum.paths().topic().link(7)) }              // /staff/forum/topics/7
+    .group("/staff") { staff in staff.use(staffOnly).mount(forum.routes()) }
+```
+
+- **Links to itself** come from its `Base`, so they are right wherever it stands. **Links to the host** are arguments, like `back`. A package cannot know the pages of its host, so it has to ask, and the host cannot forget the answer.
+- **Alone**, it is `forum.routes().build()`. Test it below a prefix such as `/x` as well. Then an address that was written as text shows as a 404.
+- **It draws its own failures**, also for addresses that it does not have. `/staff/forum/typo` is the forum's 404, and `/staff/typo` the host's.
 
 ## Reference-level explanation
 
@@ -163,15 +192,15 @@ So a rest joined with `/` cannot leave a folder, and has one meaning. `{name}` s
 
 [RFC 0007](0007-languages.md) registers routes once for each language, by name, and proposes `req.url(for:)`. Paths fit in without a change to `each`: the words of a language hold them, as in `words.bird()` with `/de/voegel/{id}`. The handler has the words already, a letter has them too, and the check for groups refuses a wrong prefix. The names stay for what `each` compares, for the redirect at `/` and for the language switch. Each language owns its prefix, so `/de/tippfehler` is a 404 and not the page of a rest.
 
-But both together are two ways to make a link. See question 1.
+`Kernel.url(for:)` and step 2 of RFC 0007 are not needed, so there is one way to make links.
 
 ### Assets
 
 - **Read once, kept in memory.** If the bytes came from the disk later, a changed file could go out under the old digest. The digest covers names and contents, with 128 bits of SHA-256. Hidden files and links are left out, as in `StaticFiles`.
 - With a digest: `public, max-age=31536000, immutable`. By the plain name: `no-cache` and an `ETag`.
-- `attached` registers `/assets/{file...}` in a group, so the middleware of the routes around it holds, and `/assets/typo.js` is a 404 even beside a rest.
+- `attached` mounts `/assets/{file...}`, so the middleware of the routes around it holds, and `/assets/typo.js` is a 404 even beside a rest.
 - `assets.digest` is public, for a worker like folio's.
-- Large files and folders that change stay with `StaticFiles`. How replies are sent is the subject of RFC 0011, which did not exist when this was written. `Assets` only needs a reply with bytes and headers.
+- Large files and folders that change stay with `StaticFiles`. How replies are sent is the subject of [RFC 0011](0011-answers-in-pieces.md). `Assets` only needs a reply with bytes and headers.
 
 **During a release two versions run.** A page of one may ask the server of the other:
 
@@ -180,6 +209,41 @@ But both together are two ways to make a link. See question 1.
 - `assets.withEarlier(folder)` also serves the files of the last version, under their digest. (In the prototype it takes an open `fs.Root`.) That helps pages that were opened before and load a script later.
 
 **Import maps** are needed only for names without a path, as in `import "elm"`. The application writes the map with `assets.link`. It stands inline, so under a strict policy it needs the nonce.
+
+### Mounting
+
+```finch,ignore
+Base.root()   Base.at("/forum")   base.below("/files")          // -> Base
+base.path<T>("/topics/{id}")                                      // -> Path<T>, whole
+Routes.new(at: base)   routes.mount(other)   routes.base()        // where this group stands
+routes.errorPage(_ draw: ((Request, Abort) -> String) & Send)     // -> Routes
+```
+
+**The unit is `Routes`, and a `Kernel` cannot be mounted.** `mount` copies the routes into the one table, with whole patterns. So nothing is cut off a path and nothing has to be put back. A kernel has layers for everything, so mounting one would give two request ids, two log lines and two sets of security headers. Who wants the same application on a [private address](0014-work-beside-the-server.md) makes a kernel of its routes and gives it to `also`.
+
+| | What holds |
+| --- | --- |
+| Middleware | The kernel's, the host's group, then its own. As in any group, layers of `Routes` do not run for an address without a route |
+| 404, 405, HEAD, sockets, `/%66orum` | As for all routes. It owns its prefix, so no `{path...}` of the host answers for it |
+| Error pages | The longest prefix with an `errorPage` draws every failure below it, whoever refused, also the host's guard. It gives only the HTML. The kernel sets the status and the headers, and hides the reason of a 5xx. Programs still get JSON. On the outermost routes it is the function for error pages of RFC 0007 |
+| Metrics, the command `routes` | They see `/forum/topics/{id}`, and all names of layers in order |
+| `walk` of [RFC 0017](0017-doors.md) | It reads the same list. A route that comes with an update of a package has no row, so the test fails, as it should |
+| State, files | In the value that made the routes. `Assets.open(folder, at: base.below("/files"))` |
+| Who is signed in | `req.principal`, from the host. Sessions of its own need a cookie with another name. A narrower cookie `Path` [protects nothing](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Cookies) |
+| `Routes.each` of RFC 0007 | `site.mount(forum(at: site.base().below("/forum"), words))`, once for each language |
+
+**What finds which mistake.** A text instead of a `Base`, no way back, or a page of the host that needs a parameter: the compiler. The rest: `Kernel.new`.
+
+```text
+/topics/{id}                   is outside of the group /f            Path.new instead of base.path
+/forum                         is outside of the group /admin        mounted in the wrong group
+/forum/topics/{n}              conflicts with /forum/topics/{id}     the host has it too
+/{tenant}/forum/topics/{id}    has 2 parameters for one value        a parameter in the base
+```
+
+Two error pages for one prefix are refused as well. A place with a parameter does not work, because links would need its value. An application for many tenants knows of them, and has them in its own paths. An address written as text is found by no check.
+
+**Work beside the server is not mounted.** `Routes` starts nothing. An application with work of its own also offers `func working(in program: Program) -> Program`, and its README has to say so. Those with jobs in `wisp_queue` hand theirs to the host's queue.
 
 **The standard library** needs nothing. Only web programs want this, order and ownership are choices, and nothing needs private parts. The router of `http` can stay as it is.
 
@@ -191,6 +255,7 @@ But both together are two ways to make a link. See question 1.
 - One changed file makes browsers fetch all of them again. The client of folio is 1 MB, and roost's 0.3 MB.
 - A change to a style sheet shows only after a restart. Today it shows at once in the starter.
 - `get(at:)` stands beside `get`, since Finch refuses two functions that differ only in their types. Helpers for many routes, such as folio's `doors`, still read `req.segment("id")` by name.
+- A mounted application is trusted code, and can read the cookies of its host. Its package has no place for files, so it brings them as text in the source or asks for a folder.
 
 ## Rationale and alternatives
 
@@ -199,6 +264,8 @@ But both together are two ways to make a link. See question 1.
 - **`Path1<A>`, `Path2<A, B>`**, as `web.md` suggests. Two ids of one type can be swapped, and there is a type for each number.
 - **`link` answers with a `Result`.** Honest, but then `f"/birds/{id}"` is easier to write, and people will write it.
 - **A digest for each file.** Browsers keep more. But then `url()` and `import` have to be rewritten by patterns, or lead to plain names that are asked for each time. So does `?v=…` after the name.
+- **Mount a whole `Kernel` and cut the prefix off**, as most others do. Each link then has to find the prefix again, in the request or in a global, and the list of routes ends at the door.
+- **Give the base only inside `mount("/forum") { base in … }`.** Nobody could then link into the forum from routes that come before it, or from a letter.
 
 ## Prior art
 
@@ -214,6 +281,18 @@ But both together are two ways to make a link. See question 1.
 | **Spring** | [A version for the whole path](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/web/servlet/resource/VersionResourceResolver.html), "useful when using JavaScript module loaders". A wrong version [finds nothing](https://github.com/spring-projects/spring-framework/blob/main/spring-webmvc/src/main/java/org/springframework/web/servlet/resource/VersionResourceResolver.java) | The same design as ours, but there somebody chooses the version |
 | **Vite** | [Tells users to keep the files of the last release](https://vite.dev/guide/troubleshooting.html), since old pages load parts later | `withEarlier` |
 
+**Applications inside others:**
+
+| System | What it does | What it teaches |
+| --- | --- | --- |
+| **Rails engines** | [`isolate_namespace`, and `main_app.root_path`](https://guides.rubyonrails.org/engines.html) for the host. Without the proxy a link "may end up going to undesired locations" | Two kinds of links with one name. Here they are different values |
+| **Django** | `include` with [`app_name`](https://docs.djangoproject.com/en/6.0/topics/http/urls/) and an instance namespace, looked up in five steps. [`handler404`](https://docs.djangoproject.com/en/6.0/topics/http/views/) belongs to the root *(for included ones from memory)* | Names need rules for which one is meant |
+| **Flask** | A [blueprint](https://flask.palletsprojects.com/en/stable/blueprints/) cannot answer a wrong address, since it "does not "own" a certain URL space" | **Owning the prefix is what makes a 404 of one's own possible** |
+| **Phoenix** | [`forward`](https://phoenix.hexdocs.pm/Phoenix.Router.html) cuts the prefix off. A router can be forwarded to only once, or its links are wrong | The place must be a value, not a property of the module |
+| **Express** | [`app.mountpath`](https://expressjs.com/en/5x/api/application) can be a list, and `app.path()` "can become very complicated". Some settings are inherited, others not | Know the place before, not after. No settings to inherit |
+| **Axum** | [`nest`](https://docs.rs/axum/latest/axum/struct.Router.html) cuts the prefix off and inherits the fallback | A 404 of its own, else the host's: as here |
+| **FastAPI, Starlette** | [`mount`](https://fastapi.tiangolo.com/advanced/sub-applications/) with `root_path`, whose handling [broke mounted files](https://github.com/encode/starlette/discussions/2557) in 0.35. Startup code of a mounted application [never runs](https://github.com/encode/starlette/issues/649), open since 2019 | Say plainly that work is not mounted |
+
 Google calls a page with status 200 for a wrong address a [soft 404](https://developers.google.com/search/docs/crawling-indexing/javascript/fix-search-javascript), and advises a real 404 or `noindex`.
 
 ## Verification
@@ -226,16 +305,16 @@ The tests of the prototype come along: the matcher against the standard router a
 2. **`{path...}`** and groups that own their prefix. **S.** The comment in `StaticFiles` goes.
 3. **`Path`**, `get(at:)` and the others, `moved`, `linkWith`. **M.** The starter uses them.
 4. **`Assets`** with `withEarlier`. **M.** Needs step 2. The starter uses it instead of `StaticFiles`.
+5. **`Base`, `mount`** and `errorPage`. **M.** Needs steps 2 and 3. A second real application has to use it, or its faults stay hidden.
 
 `Kernel.new` needs an error of its own with a reason, as RFC 0007 says too. `HttpError.invalidRoute` prints ours as "conflicts with has no parameter".
 
 ## Unresolved questions
 
-1. **Is `Path` the one way to make links, so that `Kernel.url(for:)` goes and step 2 of RFC 0007 is not built?** Recommended: yes. The compiler finds more, and letters need no kernel. If no, leave out `Path`. `req.url(for:)` then makes the links, and the rest of this RFC stays as it is.
-2. **Does a group own its prefix?** Recommended: yes. Otherwise each API needs a rest of its own that says 404, and forgetting it is silent.
-3. **One digest for the whole folder?** Recommended: yes, while clients are about a megabyte.
-4. **Is an unknown digest a 404, and not the present file?** Recommended: yes, with `withEarlier` for releases.
-5. **Does `req.param` go?** Recommended: yes. Nobody wants the optional.
+Answered with yes on 24 December 2026: `Path` is the one way to make links (1), a group owns its prefix (2), one digest for the whole folder (3), an unknown digest is a 404 (4), `req.param` goes (5). Open, about mounting:
+
+6. **Does the error page follow the address, also when the host's guard refuses?** Recommended: yes. One rule, and a visitor stays in one design.
+7. **Is it enough to document work that a mounted application needs?** Recommended: yes, until a package has some. Later `Routes` could name it, and `Program` refuse to start without it.
 
 ## Future possibilities
 
@@ -248,5 +327,7 @@ A list of a program's `Path` values, so that a test finds those without a route.
 - **Random tests:** 20,000 tables with rests and groups, of which 6,433 were valid, with 10 requests each. The list and the matcher always agreed. 40,000 links from odd texts: 20,357 came back whole and 19,643 were 404.
 - **In Chrome**, against the prototype on this machine: `@import`, `url()`, a module that imports another, and one loaded later. The second page fetched no file. Other browsers were not tried.
 - **Two versions:** the 404 for the other's digest, and `withEarlier`. The prototype does not send `no-store` with that 404 yet. No proxy was tried.
-- **With RFC 0007:** only a path in `group("/de")` beside a rest, and not `each` itself.
-- **Not measured:** the speed of the search, and the start with many files. **Read:** the linked pages, mostly through summaries. Django's ticket only as a search result.
+- **Mounting**, in the prototype: a forum with links, layers, files, a socket and error pages, mounted twice in one host, once behind a guard, then alone, and once for each of two languages with `group`. HEAD, 405, `/%66orum`, the pattern in `facts()`, and all refusals shown, those of the compiler too. All 389 tests pass.
+- The copy is `wisp` at `90d5b11`. The code has changed since, and the prototype was not moved.
+- **Not run:** `Routes.each`, `walk` and `also`, which do not exist yet, a conversation over a mounted socket, and an application with its own sessions.
+- **Not measured:** the speed of the search, and the start with many files. **Read:** the linked pages, mostly through summaries. Vapor's page on routes says nothing of this, and Ktor's modules and Koa were not looked up. Django's ticket only as a search result.
