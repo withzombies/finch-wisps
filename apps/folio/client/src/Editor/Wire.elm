@@ -106,22 +106,26 @@ onSocket event model =
                 probe model.id
             )
 
+        Refused code reason ->
+            let
+                ( next, sending ) =
+                    apply (Connection.refused code reason model.session) model
+            in
+            case ( model.session.identity, next.session.status ) of
+                -- Edits given up because access changed or a suggestion was
+                -- settled. The page goes on under another name.
+                ( Just identity, Offline ) ->
+                    ( { next | handed = 0 }, Cmd.batch [ sending, Device.dropSite identity.site ] )
+
+                _ ->
+                    ( next, sending )
+
         Message raw ->
             case Decode.decodeString Protocol.serverMessageDecoder raw of
                 Ok message ->
                     let
-                        ( merged, sending ) =
-                            apply (Connection.received message model.session) model
-
-                        -- Edits given up because access changed or a suggestion
-                        -- was settled. The page goes on under another name.
                         ( next, cmd ) =
-                            case ( message, model.session.identity, merged.session.status ) of
-                                ( Protocol.Refused _, Just identity, Offline ) ->
-                                    ( { merged | handed = 0 }, Cmd.batch [ sending, Device.dropSite identity.site ] )
-
-                                _ ->
-                                    ( merged, sending )
+                            apply (Connection.received message model.session) model
 
                         untitled =
                             model.session.identity == Nothing && List.isEmpty (Text.entries "title" next.session.screen.doc)

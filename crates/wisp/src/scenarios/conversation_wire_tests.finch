@@ -1,0 +1,133 @@
+// Conversations over a real socket.
+
+import json
+import log
+import tasks
+import websocket
+import wisp
+import wisp.observe
+
+struct Shop {
+    let port: Int
+    let lines: log.MemorySink
+    let stop: tasks.Cancellation
+}
+
+// `ended` hears each time what follows the loop of a conversation has run.
+func serving(_ terms: wisp.Terms, stillAllowed: (() -> Result<Void, wisp.Abort>) & Send, _ ended: Tally, _ test: (Shop) -> Void) {
+    let (logger, sink) = log.memoryLogger(target: "http")
+    let kernel = kernelOf(wisp.Routes.new().socket("/chat") { req in
+        wisp.converse(req, terms, stillAllowed: stillAllowed) { (talk: wisp.Talk<FromPage, ToPage>) in
+            let result = chat(talk)
+            _ = ended.more()
+            return result
+        }
+    }).use(observe.AccessLog.to(logger)).use(observe.RequestId.new())
+    let server = anyPort()
+    let stop = tasks.Cancellation()
+    let port = server.localPort()
+    par let served = wisp.Program.new(kernel)
+        .grace(ms: 3000)
+        .serve(server, until: stop)
+    test(Shop(port: port, lines: sink, stop: stop))
+    stop.cancel()
+    #expect(served.isOk)
+}
+
+func dial(_ shop: Shop) -> websocket.Connection { websocket.connect(f"ws://127.0.0.1:{shop.port}/chat").ok()! }
+
+func say(_ line: websocket.Connection, _ message: FromPage) { _ = line.send(json.encode(message).unwrapOr("")) }
+
+// The code and reason with which the server ends it.
+func ending(_ line: websocket.Connection) -> (Int, String) {
+    while case let .ok(message) = line.receive() { if case let .closed(code, reason) = message { return (code ?? 0, reason) } }
+    return (0, "it broke")
+}
+
+func until(_ isSo: () -> Bool) -> Bool {
+    for _ in 0..<800 {
+        if isSo() { return true }
+        tasks.sleep(milliseconds: 10)
+    }
+    return false
+}
+
+@Test
+func codesCrossTheWire() {
+    let ended = Tally()
+    serving(terms(), stillAllowed: { .ok(()) }, ended) { shop in
+        let silent = dial(shop)
+        #expect(ending(silent) == (1013, "this page said nothing"))
+        let stranger = dial(shop)
+        say(stranger, .hello(name: "mallory"))
+        #expect(ending(stranger) == (4403, "you may not come in"))
+        for (wrong, code) in [("{", 4400), ("x".repeating(2000), 1009)] {
+            let line = dial(shop)
+            say(line, .hello(name: "ada"))
+            _ = line.send(wrong)
+            #expect(ending(line).0 == code)
+        }
+        let bytes = dial(shop)
+        _ = bytes.send(bytes: [1, 2])
+        #expect(ending(bytes).0 == 4400)
+        let crash = dial(shop)
+        say(crash, .hello(name: "ada"))
+        say(crash, .crash)
+        #expect(ending(crash) == (1011, ""))
+        #expect(until { ended.read() == 6 && shop.lines.formatAll(using: log.TextFormatter.compact()).count == 12 })
+        let lines = shop.lines.formatAll(using: log.TextFormatter.compact()).filter { each in each.contains("socket closed") }
+        #expect(lines.count == 6 && !lines.contains(where: { each in !each.contains("path=/chat code=") || !each.contains("request_id=") }))
+        #expect(lines.contains(where: { each in each.hasPrefix("ERROR") && each.contains("code=1011 heard=2") && each.contains("db7") }))
+    }
+}
+
+@Test
+func whoeverIsConnectedHearsThatTheServerStops() {
+    let ended = Tally()
+    serving(terms(), stillAllowed: { .ok(()) }, ended) { shop in
+        let line = dial(shop)
+        say(line, .hello(name: "ada"))
+        #expect(line.receive().isOk)
+        shop.stop.cancel()
+        #expect(ending(line).0 == 1001 && until { ended.read() == 1 })
+    }
+}
+
+// It asks for more than fits on the way, and takes nothing.
+func stuck(_ shop: Shop) -> websocket.Connection {
+    let line = dial(shop)
+    say(line, .hello(name: "ada"))
+    say(line, .flood(count: 40_000))
+    return line
+}
+
+@Test
+func whoeverSignsOutCannotStayByNotReading() {
+    let ended = Tally()
+    let isAway = Tally()
+    let wide = wisp.Terms(largest: 1000, behind: 1_000_000, lookEveryMs: 50)
+    serving(wide, stillAllowed: { if isAway.read() == 0 { .ok(()) } else { .err(wisp.Abort.unauthorized()) } }, ended) { shop in
+        let line = stuck(shop)
+        for _ in 0..<20 { say(line, .flood(count: 40_000)) }
+        tasks.sleep(milliseconds: 300)
+        #expect(ended.read() == 0)
+        _ = isAway.more()
+        #expect(until { ended.read() == 1 })
+        _ = line
+    }
+}
+
+// The handler has returned, and only the pings can notice that nobody takes the rest.
+@Test
+func theLastWordsDoNotWaitForEver() {
+    let ended = Tally()
+    let wide = wisp.Terms(largest: 1000, behind: 1_000_000, pingEveryMs: 300)
+    serving(wide, stillAllowed: { .ok(()) }, ended) { shop in
+        let line = stuck(shop)
+        for _ in 0..<20 { say(line, .flood(count: 40_000)) }
+        say(line, .crash)
+        #expect(until { shop.lines.formatAll(using: log.TextFormatter.compact()).contains(where: { each in each.contains("socket closed") }) })
+        #expect(ended.read() == 1)
+        _ = line
+    }
+}

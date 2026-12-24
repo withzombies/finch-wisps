@@ -69,10 +69,10 @@ func anOpenSocketDoesNotKeepASessionAlive() -> Result<Void, wisp.Abort> {
     let sessions = nestSessions(MemorySessionStore.new())
     let at = { (second: Int) in sessions.withClock(sessionClock(second)) }
     let req = following(at(0).signIn(freshRequest(), wrenLogin(), on: wisp.noContent())).withPrincipal(authWren())
-    #expect(at(3_000).stillHolds(req)? && at(7_100).stillHolds(req)? && !(at(7_200).stillHolds(req)?))
-    #expect(!(sessions.stillHolds(freshRequest())?))
+    #expect(at(3_000).stillHolds(req).isOk && at(7_100).stillHolds(req).isOk && at(7_200).stillHolds(req).isErr)
+    #expect(sessions.stillHolds(freshRequest()).err()?.status == .some(401))
     // Another account in the same browser is not the one the socket was opened for.
-    #expect(!(at(100).stillHolds(req.withPrincipal(wisp.Principal(id: "8", name: "Owl")))?))
+    #expect(at(100).stillHolds(req.withPrincipal(wisp.Principal(id: "8", name: "Owl"))).isErr)
     return .ok(())
 }
 

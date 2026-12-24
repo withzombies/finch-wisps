@@ -1,0 +1,210 @@
+// What a page and its handler tell each other, without a network.
+
+import random
+import tasks
+import wisp
+
+enum FromPage: Encode, Decode, Equatable, Debug {
+    case hello(name: String)
+    case say(text: String)
+    case flood(count: Int)
+    case riddle
+    case crash
+}
+
+enum ToPage: Encode, Decode, Equatable, Debug {
+    case welcome(name: String)
+    case said(text: String)
+    case strange(value: Int??)
+}
+
+func chat(_ talk: wisp.Talk<FromPage, ToPage>) -> Result<Void, wisp.Abort> {
+    guard case let .some(.hello(name)) = talk.first(withinMs: 200) else { return .err(wisp.Abort.badRequest("say hello first")) }
+    if name == "mallory" { return .err(wisp.Abort.forbidden("you may not come in")) }
+    _ = talk.outbox.push(.welcome(name: name))
+    while let message = talk.next() {
+        match message {
+            case let .say(text) => { _ = talk.outbox.push(.said(text: text)) }
+            case let .flood(count) => { for n in 0..<count { _ = talk.outbox.push(.said(text: f"{n}")) } }
+            case .riddle => { _ = talk.outbox.push(.strange(value: .some(nil))) }
+            case .crash => { return .err(wisp.Abort.internal("the disk of host db7 is full")) }
+            case .hello(_) => { return .err(wisp.Abort.badRequest("once is enough")) }
+        }
+    }
+    return .ok(())
+}
+
+func terms() -> wisp.Terms { wisp.Terms(largest: 1000, behind: 50) }
+
+func played(_ test: (Page<FromPage, ToPage>) -> Void) -> wisp.Closing { rehearse(terms(), stillAllowed: { .ok(()) }, chat, test) }
+
+@Test
+func aTalkGoesBothWays() {
+    let closing = played { page in
+        page.say(.hello(name: "ada"))
+        #expect(page.hear() == .some(.welcome(name: "ada")))
+        page.say(.say(text: "hi"))
+        #expect(page.hear() == .some(.said(text: "hi")))
+    }
+    #expect(closing == wisp.Closing(code: 1000, reason: "", heard: 2))
+}
+
+@Test
+func eachEndHasItsCode() {
+    _ = played { page in #expect(page.ended() == (1013, "this page said nothing")) }
+    _ = played { page in
+        page.say(.hello(name: "mallory"))
+        #expect(page.ended() == (4403, "you may not come in"))
+    }
+    for wrong in ["{", "{\"case\":\"dance\"}", ""] {
+        _ = played { page in
+            page.say(.hello(name: "ada"))
+            page.send(wrong)
+            #expect(page.ended().0 == 4400)
+        }
+    }
+    _ = played { page in
+        page.say(.hello(name: "ada"))
+        page.say(.say(text: "x".repeating(1000)))
+        #expect(page.ended().0 == 1009)
+    }
+    _ = played { page in
+        page.say(.hello(name: "ada"))
+        page.say(.flood(count: 1000))
+        #expect(page.ended() == (1013, "this page fell behind"))
+    }
+    // The page does not hear the reason, and the log does.
+    let crash = played { page in
+        page.say(.hello(name: "ada"))
+        page.say(.crash)
+        #expect(page.ended() == (1011, ""))
+    }
+    #expect(crash.reason == "the disk of host db7 is full")
+}
+
+@Test
+func whatCannotBeEncodedEndsTheTalk() {
+    let closing = played { page in
+        page.say(.hello(name: "ada"))
+        page.say(.riddle)
+        #expect(page.hear() == .some(.welcome(name: "ada")))
+        #expect(page.ended() == (1011, ""))
+    }
+    #expect(closing.code == 1011 && closing.reason.contains("cannot be encoded"))
+}
+
+// Something that a test and the tasks beside it count together.
+class Tally {
+    let count: Atomic<Int> = Atomic(0)
+}
+
+impl Tally {
+    func read() -> Int { self.count.read() }
+
+    func more() -> Int { self.count.add(1) }
+}
+
+@Test
+func whoeverSignsOutLeaves() {
+    let isAway = Tally()
+    _ = rehearse(terms().copy(lookEveryMs: 20), stillAllowed: { if isAway.read() == 0 { .ok(()) } else { .err(wisp.Abort.unauthorized("you have signed out")) } }, chat) { page in
+        page.say(.hello(name: "ada"))
+        #expect(page.hear() == .some(.welcome(name: "ada")))
+        _ = isAway.more()
+        #expect(page.ended() == (4401, "you have signed out"))
+    }
+}
+
+@Test
+func aFloodEndsTheTalk() {
+    let paced = terms().copy(pace: .some(wisp.Pace(atOnce: 10, aSecond: 100)))
+    let closing = rehearse(paced, stillAllowed: { .ok(()) }, chat) { page in
+        page.say(.hello(name: "ada"))
+        for _ in 0..<59 { page.say(.say(text: "x")) }
+        #expect(page.ended() == (1013, "this page says too much at once"))
+    }
+    #expect(closing.heard < 59)
+    let slow = rehearse(paced, stillAllowed: { .ok(()) }, chat) { page in
+        page.say(.hello(name: "ada"))
+        for _ in 0..<30 {
+            page.say(.say(text: "x"))
+            tasks.sleep(milliseconds: 20)
+        }
+        #expect(page.hear() == .some(.welcome(name: "ada")))
+    }
+    #expect(slow.heard == 31 && slow.code == 1000)
+}
+
+@Test
+func aFaultWhileLookingEndsNothing() {
+    let asked = Tally()
+    let closing = rehearse(terms().copy(lookEveryMs: 5), stillAllowed: { if asked.more() < 2 { .ok(()) } else { .err(wisp.Abort.unavailable("the database is away")) } }, chat) { page in
+        page.say(.hello(name: "ada"))
+        while asked.read() < 5 { tasks.sleep(milliseconds: 1) }
+        page.say(.say(text: "hi"))
+        #expect(page.hear() == .some(.welcome(name: "ada")) && page.hear() == .some(.said(text: "hi")))
+    }
+    #expect(closing.code == 1000)
+}
+
+@Test
+func whoeverMayNotBeHereSaysNothing() {
+    let closing = rehearse(terms(), stillAllowed: { .err(wisp.Abort.unauthorized("you have signed out")) }, chat) { page in
+        page.say(.hello(name: "ada"))
+        #expect(page.ended() == (4401, "you have signed out") && page.hear().isNone)
+    }
+    #expect(closing.heard == 0)
+}
+
+@Test
+func aLongReasonIsCutBetweenLetters() {
+    let long = "é".repeating(10_000)
+    let closing = rehearse(terms(), stillAllowed: { .err(wisp.Abort.forbidden(long)) }, chat) { page in #expect(page.ended() == (4403, "é".repeating(61))) }
+    #expect(closing.reason == long)
+}
+
+func flood(_ outbox: wisp.Outbox<ToPage>, _ message: FromPage) {
+    guard case let .flood(count) = message else { return }
+    for n in 0..<count { _ = outbox.push(.said(text: f"{n}")) }
+}
+
+// Several ways to end at the same moment. What follows the loop runs once, the page hears
+// one ending, and no task is left behind, or `rehearse` would not return.
+@Test
+func whatFollowsTheLoopRunsOnce() {
+    let rng = random.Xoshiro256PlusPlus.seeded(12)
+    let codes = [1000, 1009, 1011, 1013, 4400, 4401, 4403]
+    for _ in 0..<300 {
+        let after = Tally()
+        let kinds = [0, 1, 2].map { _ in rng.int(in: 0..<7).unwrapOr(0) }
+        let isAway = Tally()
+        let closing = rehearse(terms().copy(lookEveryMs: 1), stillAllowed: { if isAway.read() == 0 { .ok(()) } else { .err(wisp.Abort.unauthorized()) } }, { (talk: wisp.Talk<FromPage, ToPage>) in
+            var wasAsked = false
+            while let message = talk.next() {
+                if message == FromPage.riddle { _ = talk.outbox.push(.strange(value: .some(nil))) }
+                if message == FromPage.crash {
+                    wasAsked = true
+                    break
+                }
+                flood(talk.outbox, message)
+            }
+            _ = after.more()
+            return if wasAsked { .err(wisp.Abort.forbidden()) } else { .ok(()) }
+        }) { page in
+            for kind in kinds {
+                match kind {
+                    case 0 => { page.leave() }
+                    case 1 => { page.say(.riddle) }
+                    case 2 => { page.say(.crash) }
+                    case 3 => { page.say(.flood(count: 200)) }
+                    case 4 => { page.send("{") }
+                    case 5 => { page.send("x".repeating(2000)) }
+                    case _ => { _ = isAway.more() }
+                }
+            }
+        }
+        // Whoever was away before it began was never let in.
+        let wasRefused = closing.code == 4401 && closing.heard == 0 && kinds.contains(6)
+        #expect((after.read() == 1 || (after.read() == 0 && wasRefused)) && codes.contains(closing.code))
+    }
+}

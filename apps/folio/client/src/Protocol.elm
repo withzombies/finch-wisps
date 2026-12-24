@@ -47,7 +47,6 @@ type ServerMessage
     | Waiting Bool
     | Known (Dict String Person)
     | Saved Int
-    | Refused String
     | AccessChanged Role
     | Arrived String Person
     | Departed String
@@ -171,7 +170,6 @@ serverMessageDecoder =
         , ( "waiting", Decode.map Waiting (Decode.field "_0" Decode.bool) )
         , ( "known", Decode.map Known (Decode.field "people" (Decode.dict personDecoder)) )
         , ( "saved", Decode.map Saved (Decode.field "seq" Decode.int) )
-        , ( "refused", Decode.map Refused (Decode.field "reason" Decode.string) )
         , ( "access", Decode.map AccessChanged (Decode.field "role" roleDecoder) )
         , ( "arrived", Decode.map2 Arrived (Decode.field "site" Decode.string) (Decode.field "person" personDecoder) )
         , ( "departed", Decode.map Departed (Decode.field "site" Decode.string) )

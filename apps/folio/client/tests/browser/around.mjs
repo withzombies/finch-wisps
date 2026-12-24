@@ -95,10 +95,9 @@ export const openingAHugeHistory = async (world) => {
     const socket = new WebSocket(location.href.replace("http", "ws") + "/socket");
     let sent = false;
     socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} }, void: [] } }));
-    socket.onclose = () => done("closed");
+    socket.onclose = ({ code, reason }) => done("closed " + code + " " + reason);
     socket.onmessage = ({ data }) => {
       const message = JSON.parse(data);
-      if (message.case === "refused") done(message.data.reason);
       if (message.case !== "welcome" || sent) return;
       sent = true;
       const { identity: { site }, operations } = message.data._0;

@@ -5,7 +5,6 @@ import fs
 import roost.live
 import roost.storage
 import roost.web
-import websocket
 import wisp
 import wisp.auth
 import wisp.delivery
@@ -38,8 +37,9 @@ pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, at pl
             inner.use(accounts.recognise()).use(auth.RequireUser.new()).socket("/socket") { req in
                 let who = (req.user()?).id
                 let room = rooms.find(req)?
-                let visitor = live.Visitor.new(who, isStillThere: { () in accounts.isStillSignedIn(req) })
-                return .ok(websocket.accept(req.raw) { channel in live.talk(channel, visitor, in: room.code, of: hall) })
+                return wisp.converse(req, live.terms(), stillAllowed: { accounts.stillSignedIn(req) }) { (page: live.Talk) in
+                    live.talk(page, who, in: room.code, of: hall)
+                }
             }
         }
     let plain = security.SecurityHeaders.new()

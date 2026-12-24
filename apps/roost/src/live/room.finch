@@ -136,14 +136,7 @@ impl Room {
     func isHere(_ ticket: Ticket) -> Bool { self.everybody()[ticket.id]?.visit == .some(ticket.visit) }
 
     /// This connection is over. If its page has a newer one, nothing happens.
-    func end(_ ticket: Ticket, _ reason: String? = nil) {
-        guard self.isHere(ticket), let guest = self.everybody()[ticket.id] else { return }
-        if let reason = reason {
-            self.sendAway(ticket.id, guest, reason)
-        } else {
-            self.leave(ticket.id)
-        }
-    }
+    func end(_ ticket: Ticket) { if self.isHere(ticket) { self.leave(ticket.id) } }
 
     func leave(_ id: Int) {
         if let waiting = self.knocking[id] {
@@ -206,7 +199,7 @@ impl Room {
     }
 
     func sendAway(_ id: Int, _ guest: Guest, _ reason: String) {
-        _ = guest.news.push(.refused(reason: reason))
+        guest.news.close(wisp.Abort.forbidden(reason))
         self.leave(id)
     }
 
@@ -366,7 +359,11 @@ impl Room {
     func close(_ reason: String?) {
         self.isClosed = true
         for (id, guest) in self.everybody() {
-            if let reason = reason { _ = guest.news.push(.refused(reason: reason)) }
+            guest.news.close(if let reason {
+                wisp.Abort.status(410, reason)
+            } else {
+                wisp.Abort.unavailable("the server stops")
+            })
             self.leave(id)
         }
     }

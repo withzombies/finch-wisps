@@ -20,7 +20,7 @@ pub enum FromPage: Decode, Equatable, Debug {
 }
 
 pub enum ToPage: Encode, Equatable, Debug {
-    /// Until a host has said yes. A `welcome` or a `refused` follows.
+    /// Until a host has said yes. A `welcome` follows, or the end.
     case waiting
     case welcome(you: Int, people: [Person])
     case answer(sdp: String)
@@ -41,8 +41,6 @@ pub enum ToPage: Encode, Equatable, Debug {
     case watched(sizes: [String])
     /// A host has turned off this page's microphone. Its owner may turn it on again.
     case muted
-    /// The server ends the conversation, and why.
-    case refused(reason: String)
 }
 
 pub struct Person: Encode, Equatable, Debug {

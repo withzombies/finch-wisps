@@ -50,7 +50,7 @@ class Page {
     this.socket.onopen = () => this.send({ case: "hello", data: { identity: null, version: { seen: {} }, void: [] } });
     this.socket.onmessage = (event) => this.take(JSON.parse(event.data));
     this.socket.onerror = (event) => { this.problems.push(`socket: ${event.message ?? "error"}`); this.isReady(); };
-    this.socket.onclose = () => { if (!this.isDone) this.problems.push("closed by the server"); this.isReady(); };
+    this.socket.onclose = ({ code, reason }) => { if (!this.isDone) this.problems.push(`closed by the server: ${code} ${reason}`); this.isReady(); };
   }
 
   send(message) { this.socket.send(JSON.stringify(message)); }
@@ -71,7 +71,7 @@ class Page {
         this.sent.delete(seq);
       }
       if (this.live && !this.gap && !this.sent.size) this.edit();
-    } else if (kind === "refused" || kind === "ruled") {
+    } else if (kind === "ruled") {
       this.problems.push(JSON.stringify({ kind, data }).slice(0, 200));
     }
   }

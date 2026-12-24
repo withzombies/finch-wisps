@@ -188,26 +188,31 @@ class Call {
 
   open(link) {
     let isOpen = false;
+    const before = link.delay;
     const socket = link.socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/m/${link.code}/socket`);
     socket.onopen = () => { isOpen = true; if (link !== this.link) return; this.send({ case: "hello", data: { page: this.page, microphone: link.microphone, camera: link.camera } }); };
     socket.onmessage = ({ data }) => { if (link === this.link) this.heard(link, JSON.parse(data)); };
-    // Browsers do not say why a socket does not open, so ask in another way.
-    socket.onclose = async () => {
+    socket.onclose = async ({ code, reason }) => {
       if (link !== this.link) return;
+      // Only with these does the server say that coming back would not help.
+      if (code === 1009 || (code >= 4400 && code < 4500)) return this.refused(reason);
+      // The server has trouble, so come back later each time.
+      if (code === 1011 || code === 1013) link.delay = before;
+      // Browsers do not say why a socket does not open, so ask in another way.
       const status = isOpen ? 0 : await fetch(`/api/rooms/${link.code}`).then((r) => r.status, () => 0);
       if (link !== this.link) return;
       if (status !== 401 && status !== 404) return this.again(link);
-      this.heard(link, { case: "refused", data: { reason: status === 401 ? "you have signed out" : "the host has closed this room" } });
+      this.refused(status === 401 ? "you have signed out" : "the host has closed this room");
     };
   }
+
+  refused(reason) { this.leave(); this.say({ message: { case: "refused", data: { reason } } }); }
 
   heard(link, message) {
     if (message.case === "detail") { link.isHigh = message.data.isHigh; return this.resize(); }
     if (message.case === "watched") { link.watched = message.data.sizes; return this.resize(); }
     if (message.case === "welcome") { link.delay = 500; link.isHigh = false; this.connect(link); }
     if (message.case === "answer") return link.peer?.setRemoteDescription({ type: "answer", sdp: message.data.sdp }).catch(() => this.again(link));
-    // Coming back would not help.
-    if (message.case === "refused") this.leave();
     this.say({ message });
   }
 

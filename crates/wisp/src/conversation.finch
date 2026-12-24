@@ -1,0 +1,335 @@
+// A conversation with one page over a socket: typed messages both ways, one writer,
+// and one order at the end. The handler returns, the outbox closes, the writer sends
+// what is left and then the closing frame, and the page answers.
+//
+// ```finch,ignore
+// pub typealias Talk = wisp.Talk<FromPage, ToPage>
+//
+// .socket("/chat") { req in
+//     wisp.converse(req, wisp.Terms(largest: 100_000, behind: 500), stillAllowed: { sessions.stillHolds(req) }) { (talk: Talk) in
+//         guard case let .some(.hello(name)) = talk.first(withinMs: 10_000) else { return .err(wisp.Abort.badRequest("say hello first")) }
+//         let seat = room.enter(talk.outbox)
+//         while case let .some(.say(text)) = talk.next() { room.tell(.said(text: text), except: .some(seat)) }
+//         room.leave(seat)
+//         return .ok(())
+//     }
+// }
+// ```
+//
+// Such a room is an actor with the outboxes of whoever is present, see
+// `scenarios/room_tests.finch`. A message that is sent while a page is away is gone. If that
+// matters, save it first, and let the page say in its greeting what it has.
+//
+// The page must follow one rule. Only an explicit no keeps it away, and 1000 is none:
+//
+// ```js
+// socket.onclose = ({ code, reason }) => {
+//   if (code === 1009 || (code >= 4400 && code < 4500)) return stop(code, reason);
+//   setTimeout(open, delay * (0.5 + Math.random()));
+//   delay = Math.min(delay * 2, 10_000);
+// };
+// ```
+//
+// Set `delay` back after a while of peace, but not when it ended with 1011 or 1013. If the
+// opening request is refused, browsers hide why, so the page has to ask over HTTP.
+
+import http
+import json
+import log
+import tasks
+import websocket
+
+/// What one page may do. Only the application knows the first two.
+pub struct Terms {
+    /// The largest message that a page may send, in bytes.
+    pub let largest: Int
+    /// How many messages may wait for a slow page before it has to come again.
+    pub let behind: Int
+    /// A page that says more has to come again. Needed where a room passes each message
+    /// on to everybody.
+    pub let pace: Pace? = nil
+    /// How often to ask whether the caller may still be here.
+    pub let lookEveryMs: Int = 5000
+    pub let pingEveryMs: Int = 30_000
+}
+
+/// `atOnce` has to hold what a page collects while its line is stuck.
+pub struct Pace {
+    pub let atOnce: Int
+    pub let aSecond: Int
+}
+
+/// How a conversation ended, for logs.
+pub struct Closing: Equatable, Debug {
+    /// What `closingCode` gives. 1000 also when the page left or its line broke.
+    pub let code: Int
+    /// The whole reason, also what the page does not hear about a fault of the server.
+    pub let reason: String
+    /// How many messages the page sent.
+    pub let heard: Int
+}
+
+/// What a page is told. 4400 to 4499 and 1009 mean that coming back would not help.
+/// After any other code the page should come back.
+pub func closingCode(_ why: Abort?) -> Int {
+    guard let why else { return 1000 }
+    return match why.status {
+        case 413 => 1009
+        case 408 | 429 | 503 => 1013
+        case let n if (400...499).contains(n) => 4000 + n
+        case _ => 1011
+    }
+}
+
+// A closing frame has room for so many bytes.
+let LONGEST_REASON = 123
+
+func closingReason(_ why: Abort?) -> String {
+    guard let why else { return "" }
+    if why.isServerFault() && why.status != 503 { return "" }
+    var text = why.reason.prefix(LONGEST_REASON)
+    while text.utf8.count > LONGEST_REASON { text = text.dropLast(1) }
+    return text
+}
+
+/// What came from a page.
+pub enum Heard: Equatable, Debug {
+    case text(String)
+    case binary
+    /// More than the connection takes.
+    case tooLarge
+    case gone
+}
+
+/// What became of a message to a page.
+pub enum Said: Equatable, Debug {
+    case sent
+    /// More than the connection takes.
+    case tooLarge
+    case gone
+}
+
+/// The three things that a conversation needs from a connection. Tests have another.
+pub struct Wire {
+    pub let hear: () -> Heard
+    pub let say: ((String) -> Said) & Send
+    pub let end: ((Int, String) -> Void) & Send
+}
+
+/// One page, as its handler sees it. It belongs to one task. `outbox` may be given away.
+pub class Talk<In: Decode, Out: Encode & Send> {
+    /// What the page will be told. Anyone may push, and `close` ends the conversation.
+    pub let outbox: Outbox<Out>
+    let terms: Terms
+    let wire: () -> Heard
+    // Ends the connection, whatever the page does.
+    let cut: tasks.Cancellation
+    var isGone: Bool
+    var heard: Int
+    var left: Int
+    var at: log.Instant
+}
+
+impl<In: Decode, Out: Encode & Send> Talk<In, Out> {
+    /// The first message. A page that says nothing for this long is told to come again.
+    pub func first(withinMs: Int) -> In? {
+        let outbox = self.outbox
+        let done = tasks.Cancellation()
+        return withScope { scope in
+            scope.spawn { if waited(withinMs, unless: done) { outbox.close(Abort.status(408, "this page said nothing")) } }
+            let message = self.next()
+            done.cancel()
+            return message
+        }
+    }
+
+    /// The next message, or nil when the conversation is over for whatever reason. What
+    /// stands after a loop over it always runs, so leave the room there.
+    pub func next() -> In? {
+        if self.outbox.isClosed() { return nil }
+        let heard = self.hear()
+        if self.outbox.isClosed() { return nil }
+        match heard {
+            case .gone => { return nil }
+            case .tooLarge => { return self.over(tooLarge()) }
+            case .binary => { return self.over(unknownMessage()) }
+            case let .text(text) => {
+                self.heard += 1
+                if self.isTooFast() { return self.over(Abort.status(429, "this page says too much at once")) }
+                if text.utf8.count > self.terms.largest { return self.over(tooLarge()) }
+                let message: Result<In, JsonError> = json.decode(text)
+                guard case let .ok(known) = message else { return self.over(unknownMessage()) }
+                return .some(known)
+            }
+        }
+    }
+
+    func over(_ why: Abort) -> In? {
+        self.outbox.close(why)
+        return nil
+    }
+
+    func hear() -> Heard {
+        if self.isGone { return .gone }
+        let wire = self.wire
+        let got: Result<Heard, CancellationError<Never>> = tasks.withCancellation(self.cut) { .ok(wire()) }
+        let heard = got.unwrapOr(.gone)
+        if heard == .gone || heard == .tooLarge { self.isGone = true }
+        return heard
+    }
+
+    // Until the page has answered the closing frame. Without somebody who listens, a page
+    // that no longer reads would not be noticed.
+    func seeOff() { while self.hear() != .gone {} }
+
+    func isTooFast() -> Bool {
+        guard let pace = self.terms.pace else { return false }
+        let now = log.Instant.now()
+        let gained = now.elapsedMicros(since: self.at) * pace.aSecond / 1_000_000
+        if gained > 0 {
+            self.left = (self.left + gained).min(pace.atOnce)
+            self.at = now
+        }
+        self.left -= 1
+        return self.left < 0
+    }
+}
+
+func unknownMessage() -> Abort { Abort.badRequest("this page is out of date, please load it again") }
+
+func tooLarge() -> Abort { Abort.status(413, "this page sent a message that is too large") }
+
+// What the standard library allows for a message in either direction.
+let USUAL_BYTES = 8_388_608
+
+/// Accept a socket and hold a conversation on it. What `talk` returns ends it.
+///
+/// `stillAllowed` is asked before the conversation begins, and then again and again. Its
+/// refusal ends the conversation. A fault of the server (5xx) ends it only at the beginning,
+/// since a database that is away for a moment says nothing about the caller.
+pub func converse<In: Decode, Out: Encode & Send>(
+    _ req: Request,
+    _ terms: Terms,
+    stillAllowed: (() -> Result<Void, Abort>) & Send,
+    _ talk: (Talk<In, Out>) -> Result<Void, Abort>
+) -> Result<http.UpgradeReply, Abort> {
+    let trail = req.trail
+    let options = websocket.AcceptOptions(maxMessageBytes: terms.largest.max(USUAL_BYTES), pingIntervalMs: terms.pingEveryMs)
+    return .ok(websocket.accept(req.raw, options: options) { channel in
+        let sender = channel.sender()?
+        let wire = Wire(
+            hear: {
+                match channel.receive() {
+                    case let .ok(.text(text)) => .text(text)
+                    case .ok(.binary(_)) => .binary
+                    case .err(.tooLarge) => .tooLarge
+                    case _ => .gone
+                }
+            },
+            say: { text in
+                match sender.send(text) {
+                    case .ok(_) => .sent
+                    case .err(.tooLarge) => .tooLarge
+                    case _ => .gone
+                }
+            },
+            end: { code, reason in _ = sender.requestClose(code: code, reason: reason) }
+        )
+        let closing = hold(wire, terms, stillAllowed, talk)
+        if let trail { trail.tell(closing) }
+        return .ok(())
+    })
+}
+
+/// The conversation itself, on any wire. Two tasks help, and both are over when it returns.
+pub func hold<In: Decode, Out: Encode & Send>(
+    _ wire: Wire, _ terms: Terms, _ stillAllowed: (() -> Result<Void, Abort>) & Send, _ body: (Talk<In, Out>) -> Result<Void, Abort>
+) -> Closing {
+    let outbox = Outbox<Out>.new(limit: terms.behind)
+    let over = tasks.Cancellation()
+    let cut = tasks.Cancellation()
+    let talk = Talk<In, Out>(
+        outbox: outbox, terms: terms, wire: wire.hear, cut: cut, isGone: false,
+        heard: 0, left: terms.pace?.atOnce ?? 0, at: log.Instant.now()
+    )
+    let say = wire.say
+    let end = wire.end
+    let every = terms.lookEveryMs
+    withScope { scope in
+        scope.spawn { write(outbox, say, end, over, cut) }
+        if case let .err(why) = stillAllowed() {
+            outbox.close(why)
+        } else {
+            scope.spawn { look(outbox, stillAllowed, every, over, cut) }
+            outbox.end(body(talk).err())
+        }
+        talk.seeOff()
+        over.cancel()
+    }
+    let why = outbox.why()
+    return Closing(code: closingCode(why), reason: why?.reason ?? "", heard: talk.heard)
+}
+
+// How long a page may take to answer the closing frame. Browsers do it at once.
+let TO_ANSWER = 1000
+// How long the last messages may take to somebody who may no longer be here.
+let TO_LEAVE = 5000
+
+func write<Out: Encode & Send>(
+    _ outbox: Outbox<Out>, _ say: ((String) -> Said) & Send, _ end: ((Int, String) -> Void) & Send,
+    _ over: tasks.Cancellation, _ cut: tasks.Cancellation
+) {
+    while let batch = outbox.next() {
+        guard let sent = delivered(batch, say) else { continue }
+        if sent.isEmpty {
+            outbox.close()
+            cut.cancel()
+            return
+        }
+        outbox.fail(Abort.internal(sent))
+        break
+    }
+    let why = outbox.why()
+    end(closingCode(why), closingReason(why))
+    if waited(TO_ANSWER, unless: over) { cut.cancel() }
+}
+
+// Nil if all were sent, and else what went wrong. Nothing went wrong if the page left,
+// which is "".
+func delivered<Out: Encode & Send>(_ batch: [Out], _ say: ((String) -> Said) & Send) -> String? {
+    for each in batch {
+        match json.encode(each) {
+            case let .err(problem) => { return .some(f"a message cannot be encoded: {problem}") }
+            case let .ok(text) => {
+                match say(text) {
+                    case .sent => {}
+                    case .gone => { return .some("") }
+                    case .tooLarge => { return .some(f"a message of {text.utf8.count} bytes is more than a socket takes") }
+                }
+            }
+        }
+    }
+    return nil
+}
+
+func look<Out: Send>(
+    _ outbox: Outbox<Out>, _ stillAllowed: (() -> Result<Void, Abort>) & Send, _ everyMs: Int,
+    _ over: tasks.Cancellation, _ cut: tasks.Cancellation
+) {
+    while waited(everyMs, unless: over) {
+        guard case let .err(why) = stillAllowed(), !why.isServerFault() else { continue }
+        outbox.close(why)
+        // A page that has stopped reading would never hear of it.
+        if waited(TO_LEAVE, unless: over) { cut.cancel() }
+        return
+    }
+}
+
+// False if `stop` came first.
+func waited(_ milliseconds: Int, unless stop: tasks.Cancellation) -> Bool {
+    let slept: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
+        tasks.sleep(milliseconds: milliseconds)
+        return .ok(())
+    }
+    return slept.isOk
+}

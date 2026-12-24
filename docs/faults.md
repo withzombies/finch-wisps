@@ -19,7 +19,6 @@ Found on 24 December 2026 at `90d5b11` with Finch `2704fca6`. Those that were re
 | `wisp_queue`: a job that hangs keeps its worker for ever, and nothing is logged | Run | `wisp_queue` 0001 |
 | `wisp_queue`: a program that cannot read a job gives it up at the first attempt | Run | `wisp_queue` 0001 |
 | `wisp_queue`: `.daily(hour: 25)` means 1:00, and weekday 9 is Tuesday | Run | `wisp_queue` 0001 |
-| Sockets of folio and roost: the reason for a refusal at the greeting never arrives, a message that cannot be encoded is skipped, and a flooding page stays for 26 s | Run, in a small program | 0012 |
 | `wisp_orm`: `startsWith` reads the whole table on SQLite | Read | |
 
 Faults of Finch are in [finch-issues](../finch-issues/README.md).

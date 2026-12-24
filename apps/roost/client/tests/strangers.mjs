@@ -19,7 +19,7 @@ const enter = async (Cookie, code, page = randomBytes(16).toString("hex")) => {
   const socket = new WebSocket(`ws://${at}/m/${code}/socket`, { headers: { Cookie } }), me = { socket, news: [], isOpen: true };
   me.say = (name, data) => socket.send(JSON.stringify({ case: name, data }));
   me.heard = (name) => me.news.filter((m) => m.case === name).map((m) => m.data);
-  socket.onmessage = ({ data }) => me.news.push(JSON.parse(data)); socket.onclose = () => { me.isOpen = false; };
+  socket.onmessage = ({ data }) => me.news.push(JSON.parse(data)); socket.onclose = ({ code, reason }) => { Object.assign(me, { isOpen: false, code, reason }); };
   await new Promise((done, fail) => { socket.onopen = done; socket.onerror = () => fail(new Error("no socket")); });
   me.say("hello", { page, microphone: true, camera: true });
   await until("an answer to the hello", () => me.news.length > 0 || !me.isOpen);
@@ -51,7 +51,7 @@ const scenarios = {
   "what makes no sense ends only that page": async () => {
     const a = await account("Ada"), code = await room(a), ada = await enter(a, code), m = await account("Mallory");
     for (const nonsense of ["", "{", "[]", "null", '{"case":"say"}', '{"case":"hello","data":{}}', '{"case":"offer","data":{"sdp":"v=0"}}', "x".repeat(200000), '{"case":"mute","data":{"id":99999999999999999999}}', "[".repeat(50000)]) {
-      const mallory = await enter(m, code); mallory.socket.send(nonsense); await until(`the end after ${nonsense.slice(0, 30)}`, () => !mallory.isOpen);
+      const mallory = await enter(m, code); mallory.socket.send(nonsense); await until(`the end after ${nonsense.slice(0, 30)}`, () => !mallory.isOpen); check(`it ended with ${mallory.code}`, mallory.code === 4400 || mallory.code === 4409 || mallory.code === 1009);
     }
     check("Ada is gone", ada.isOpen); check("somebody is left", ada.heard("person").length === ada.heard("left").length);
   },
@@ -69,7 +69,7 @@ const scenarios = {
     const socket = new WebSocket(`ws://${at}/m/${code}/socket`, { headers: { Cookie: m } }), news = []; socket.onmessage = ({ data }) => news.push(JSON.parse(data)); await new Promise((d) => { socket.onopen = d; });
     check("not closed", (await fetch(`${site}/api/rooms/${code}`, { method: "DELETE", headers: { Origin: site, Cookie: a } })).status === 204);
     socket.send(JSON.stringify({ case: "hello", data: { page: "0".repeat(32), microphone: true, camera: true } }));
-    await until("an answer", () => news.length > 0); check(`got ${news[0].case}`, news[0].case === "refused");
+    const { code: end, reason } = await new Promise((done) => { socket.onclose = done; }); check(`got ${end} ${reason}`, end === 4410 && reason === "the host has closed this room");
   },
   "a program that signs out and stays": async () => {
     const a = await account("Ada"), code = await room(a), ada = await enter(a, code), b = await account("Bob");
@@ -114,12 +114,12 @@ const scenarios = {
   "many who knock": async () => {
     const a = await account("Ada"), code = await room(a, false), ada = await enter(a, code), m = await account("Mallory");
     const all = await Promise.all(Array.from({ length: 80 }, () => enter(m, code)));
-    check("no limit", all.some((one) => one.heard("refused").length > 0)); check("Ada is gone", ada.isOpen);
+    check("no limit", all.some((one) => one.code >= 4400)); check("Ada is gone", ada.isOpen);
     const bob = await enter(await account("Bob"), code);
     check("Bob was shut out", bob.news[0].case === "waiting");
     const [first] = (await until("Bob's name", () => { const now = ada.heard("knocks").at(-1).people; return now.length === 6 && now; }));
     ada.say("admit", { id: first.id, isWelcome: false });
-    await until("all refused at once", () => all.every((one) => !one.isOpen || one.heard("refused").length > 0));
+    await until("all refused at once", () => all.every((one) => !one.isOpen || one.code >= 4400));
     check("Bob had to go as well", bob.isOpen);
   },
   "memory after much coming and going": async () => {

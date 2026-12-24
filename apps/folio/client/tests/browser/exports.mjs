@@ -91,7 +91,7 @@ export const strangeTables = async (world) => {
     socket.close();
     // Values that make no sense are turned away.
     const other = await open();
-    const answer = new Promise((done) => { other.socket.onmessage = ({ data }) => { const message = JSON.parse(data); if (message.case === "refused") done(true); }; setTimeout(() => done(false), 2000); });
+    const answer = new Promise((done) => { other.socket.onclose = ({ code }) => done(code === 4409); setTimeout(() => done(false), 2000); });
     other.socket.send(JSON.stringify({ case: "edit", data: { operations: [{ site: other.site, seq: 1, change: { case: "put", data: { id: { counter: other.top + 1, site: other.site }, key: "table/<b>/gone/x", value: "yes" } } }] } }));
     const refused = await answer;
     other.socket.close();

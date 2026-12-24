@@ -242,14 +242,14 @@ impl Simulation {
                 case let .ruled(operations, _) => { self.tabs[index] = tab.taking(operations) }
                 case let .kept(seq) => { self.tabs[index] = tab.copy(unconfirmed: tab.unconfirmed.filter { op in op.seq > seq }) }
                 case let .access(role) => { self.tabs[index] = tab.copy(role: .some(role)) }
-                case let .refused(reason) => {
-                    // Losing access is the only reason there is for an honest page.
-                    #expect(reason != live.describe(.refused(.outOfOrder)))
-                    self.disconnect(index)
-                    self.tabs[index] = self.tabs[index].copy(stopped: true)
-                }
                 case _ => {}
             }
+        }
+        if let why = peer.outbox.why() {
+            // Losing access is the only reason there is for an honest page.
+            #expect(why.reason != live.describe(.refused(.outOfOrder)))
+            self.disconnect(index)
+            self.tabs[index] = self.tabs[index].copy(stopped: true)
         }
     }
 

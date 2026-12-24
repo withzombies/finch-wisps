@@ -63,6 +63,7 @@ impl<S: log.LogSink> wisp.Middleware for AccessLog<S> {
             attrs = attrs.appending(log.Attr.str("reason", wisp.printable(abort.reason)))
         }
         self.logger.log(if status >= 500 { .error } else { .info }, "request", attrs: attrs)
+        if status == 101 { self.following(req, facts.id, wisp.printable(path)) }
         return reply.map { answer in self.watching(answer, facts.id) }
     }
 
@@ -80,6 +81,23 @@ impl<S: log.LogSink> wisp.Middleware for AccessLog<S> {
 // The line of the request was written when the reply began. Whether its pieces all came
 // out is known only later, so a failure gets a line of its own.
 impl<S: log.LogSink> AccessLog<S> {
+    // The line of the request was written when the socket opened.
+    func following(_ req: wisp.Request, _ id: String, _ path: String) {
+        let logger = self.logger
+        let began = log.Instant.now()
+        req.whenClosed { closing in
+            var attrs = [
+                log.Attr.str("path", path),
+                log.Attr.int("code", closing.code),
+                log.Attr.int("heard", closing.heard),
+                log.Attr.float("duration_ms", Float64(log.Instant.now().elapsedMicros(since: began)) / 1000.0),
+            ]
+            if !id.isEmpty { attrs = attrs.appending(log.Attr.str("request_id", wisp.printable(id))) }
+            if !closing.reason.isEmpty { attrs = attrs.appending(log.Attr.str("reason", wisp.printable(closing.reason))) }
+            logger.log(if closing.code == 1011 { .error } else { .info }, "socket closed", attrs: attrs)
+        }
+    }
+
     func watching(_ answer: http.Answer, _ id: String) -> http.Answer {
         guard case let .pieces(length, write) = answer.body else { return answer }
         let logger = self.logger

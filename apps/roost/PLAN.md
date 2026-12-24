@@ -139,7 +139,7 @@ Each ends with something that works and is measured.
 - **The first build takes longer.** The encryption library contains C code and needs `cmake` or a C compiler. A complete first release build took 35 seconds.
 
 - **Firefox hides `127.0.0.1` from a page that may not use the camera.** Such a visitor cannot reach a server that listens only there. A real server is not affected, and the test uses the machine's own address.
-- **Whoever floods a room is read more slowly**, not refused. Forty messages at once and ten a second are more than anybody presses, and nothing gets lost.
+- **Whoever floods a room has to come again** (closing code 1013). Forty messages at once and ten a second are more than anybody presses. Reading such a page more slowly left it in the room for half a minute after it had closed.
 
 - **What was asked for can arrive after nobody wants it any more.** A browser may ask for the camera for many seconds. Somebody who had gone back meanwhile found it on, on the home page. `call.js` counts how often it has let go of the devices, and drops what belongs to an earlier count.
 - **Somebody whose connection breaks has to come back under the same number.** Otherwise a host who is about to remove or mute them presses on somebody who is no longer there.

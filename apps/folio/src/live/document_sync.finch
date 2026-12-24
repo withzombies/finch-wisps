@@ -4,6 +4,7 @@
 
 import folio.model
 import json
+import wisp
 import wisp_crdt
 
 /// Someone connected to another server.
@@ -315,7 +316,7 @@ impl Document {
             if seat.peer.connection != peer.connection || (operations.isEmpty && seat.waiting.isEmpty) { return seat }
             let size = operations.reduce(0) { total, op in total + weight(op.change) }
             if operations.count > maxWaiting || size > 4 * maxEditBytes {
-                seat.peer.outbox.close()
+                seat.peer.outbox.close(wisp.Abort.unavailable("too many edits wait for another server"))
             } else if seat.waiting.isEmpty != operations.isEmpty {
                 _ = seat.peer.outbox.push(.waiting(!operations.isEmpty))
             }
@@ -328,8 +329,7 @@ impl Document {
         for seat in self.seats {
             if seat.waiting.isEmpty { continue }
             if case let .err(error) = self.edit([], from: seat.peer) {
-                _ = seat.peer.outbox.push(.refused(reason: describe(error)))
-                seat.peer.outbox.close()
+                seat.peer.outbox.close(ending(error))
             }
         }
     }

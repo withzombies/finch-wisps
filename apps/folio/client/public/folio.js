@@ -23,9 +23,18 @@ const connect = async (mine) => {
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   mine.socket = new WebSocket(`${scheme}//${location.host}${mine.path}`);
   let opened = false;
+  const before = mine.delay;
   mine.socket.onopen = () => { opened = true; if (mine === link) app.ports.socketEvents.send({}); };
   mine.socket.onmessage = ({ data }) => { mine.delay = 500; if (mine === link) { device.heard(data); app.ports.socketEvents.send({ message: data }); } };
-  mine.socket.onclose = () => again(opened);
+  mine.socket.onclose = ({ code, reason }) => {
+    // The server has trouble, so come back later each time.
+    if (code === 1011 || code === 1013) mine.delay = before;
+    // With these it says that coming back would not help. Elm decides, and may drop the link.
+    // Only over HTTP does it say what to do about a sign-in that ended.
+    const ended = code === 1009 || (code >= 4400 && code < 4500 && code !== 4401);
+    if (ended && mine === link) app.ports.socketEvents.send({ code, reason });
+    again(opened && code !== 4401);
+  };
 };
 const drop = () => { if (link) { clearTimeout(link.timer); const { socket } = link; link = null; device.leave(); socket?.close(); } };
 app.ports.openSocket.subscribe((path) => { drop(); link = { path, delay: 500 }; device.enter(path.split("/")[2]); connect(link); });

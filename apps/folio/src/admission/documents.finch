@@ -8,7 +8,7 @@ import folio.model
 import folio.past
 import folio.storage
 import hash
-import websocket
+import http
 import wisp
 import wisp_crdt
 
@@ -64,10 +64,21 @@ impl Readable {
 
     /// Write and read together, until either side ends it. What each may change
     /// is up to their role at that moment, see access.finch.
-    pub func converse(session: String) -> Result<(websocket.Connection) -> Result<Void, websocket.WebSocketError>, wisp.Abort> {
+    pub func converse(_ req: wisp.Request) -> Result<http.UpgradeReply, wisp.Abort> {
         let document = self.document()?
         let (store, person) = (self.rooms.store, self.person)
-        return .ok({ channel in live.converse(channel, on: document, store: store, person: person, session: session) })
+        let session = req.cookie(sessionCookie) ?? ""
+        let stillAllowed: (() -> Result<Void, wisp.Abort>) & Send = {
+            let known = store.person(forSession: session).orAbort()?
+            return if known?.id == .some(person.id) {
+                .ok(())
+            } else {
+                .err(wisp.Abort.unauthorized("you have been signed out"))
+            }
+        }
+        return wisp.converse(req, live.terms(), stillAllowed: stillAllowed) { (page: live.Talk) in
+            live.converse(page, on: document, store: store, person: person, stillAllowed: stillAllowed)
+        }
     }
 }
 

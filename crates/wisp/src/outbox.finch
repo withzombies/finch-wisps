@@ -14,6 +14,7 @@ struct OutboxState<T> {
     let items: [T]
     let signalled: Bool
     let closed: Bool
+    let why: Abort? = nil
 }
 
 impl<T: Send> Outbox<T> {
@@ -41,7 +42,7 @@ impl<T: Send> Outbox<T> {
             if now.closed { return (now, (false, false)) }
             let waiting = now.items.filter { each in !stale(each) }
             if waiting.count >= self.limit {
-                return (now.copy(signalled: true, closed: true), (false, !now.signalled))
+                return (now.copy(signalled: true, closed: true, why: .some(fellBehind())), (false, !now.signalled))
             }
             return (now.copy(items: waiting.appending(item), signalled: true), (true, !now.signalled))
         }
@@ -71,16 +72,34 @@ impl<T: Send> Outbox<T> {
     }
 
     /// Stop accepting items. The writer still receives what is queued.
-    pub func close() {
-        _ = self.state.update { now in now.copy(closed: true) }
+    pub func close() { self.end(nil) }
+
+    /// Say why. The first reason counts.
+    pub func close(_ why: Abort) { self.end(.some(why)) }
+
+    func end(_ why: Abort?) {
+        _ = self.state.update { now in if now.closed { now } else { now.copy(closed: true, why: why) } }
         self.signal()
     }
+
+    // The writer could not go on, whatever anybody said before.
+    func fail(_ why: Abort) {
+        _ = self.state.update { now in now.copy(closed: true, why: .some(why)) }
+        self.signal()
+    }
+
+    pub func isClosed() -> Bool { self.state.read().closed }
+
+    /// Why it closed, or nil if nobody said.
+    pub func why() -> Abort? { self.state.read().why }
 
     func signal() {
         let needed = self.state.withLock { now in (now.copy(signalled: true), !now.signalled) }
         if needed { self.wake.release() }
     }
 }
+
+func fellBehind() -> Abort { Abort.unavailable("this page fell behind") }
 
 @Test
 func outboxDeliversAcrossTasks() {

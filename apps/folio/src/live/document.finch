@@ -299,8 +299,7 @@ impl Document {
                 } else {
                     ""
                 }
-                _ = seat.peer.outbox.push(.refused(reason: "you no longer have access to this document" + lost))
-                seat.peer.outbox.close()
+                seat.peer.outbox.close(wisp.Abort.forbidden("you no longer have access to this document" + lost))
                 continue
             }
             if role != seat.role { _ = seat.peer.outbox.push(.access(role: role)) }

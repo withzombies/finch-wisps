@@ -59,7 +59,7 @@ impl Accounts {
 
     /// Whether the session of this request goes on. If the database does not answer,
     /// nobody is thrown out for that.
-    pub func isStillSignedIn(_ req: wisp.Request) -> Bool { self.sessions.stillHolds(req).ok() ?? true }
+    pub func stillSignedIn(_ req: wisp.Request) -> Result<Void, wisp.Abort> { self.sessions.stillHolds(req) }
 
     func signUp(_ req: wisp.Request) -> wisp.Reply {
         let given = req.read(newAccount)?

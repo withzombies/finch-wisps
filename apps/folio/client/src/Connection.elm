@@ -1,4 +1,4 @@
-module Connection exposing (disconnected, opened, received, signedOut, stop, unheard)
+module Connection exposing (disconnected, opened, received, refused, signedOut, stop, unheard)
 
 {-| What an editing session does when the connection comes or goes, and with
 everything the server says. Each function returns the messages to send.
@@ -93,35 +93,6 @@ received message session =
         Known people ->
             ( { session | people = Dict.union people session.people }, [] )
 
-        Refused reason ->
-            if (session.demoted || session.role == Just Commenter) && not (String.contains "no longer" reason) then
-                -- An edit crossed with the change of access, or with an editor
-                -- accepting the suggestion it was about. Start over from the
-                -- server's copy, since that edit exists only here. It used up a
-                -- number, so start over under another name too.
-                ( { init
-                    | status = Offline
-                    , role = session.role
-                    , people = session.people
-                    , screen = Screen.restart session.screen
-                    , placed = session.placed
-                    , suggesting = session.suggesting
-                    , now = session.now
-                    , notice =
-                        Just
-                            (if session.demoted then
-                                Notice.demoted
-
-                             else
-                                Notice.settled
-                            )
-                  }
-                , []
-                )
-
-            else
-                stop reason session
-
         AccessChanged role ->
             ( { session
                 | role = Just role
@@ -164,6 +135,39 @@ merge operations session =
             else
                 session.notice
     }
+
+
+{-| The server ended the conversation and says that coming back would not help. That is
+so, except for one case. After a conflict (4409), an edit crossed with a change of
+access, or with an editor accepting the suggestion it was about. Start over from the
+server's copy, since that edit exists only here. It used up a number, so start over
+under another name too.
+-}
+refused : Int -> String -> Session -> ( Session, List ClientMessage )
+refused code reason session =
+    if code == 4409 && (session.demoted || session.role == Just Commenter) then
+        ( { init
+            | status = Offline
+            , role = session.role
+            , people = session.people
+            , screen = Screen.restart session.screen
+            , placed = session.placed
+            , suggesting = session.suggesting
+            , now = session.now
+            , notice =
+                Just
+                    (if session.demoted then
+                        Notice.demoted
+
+                     else
+                        Notice.settled
+                    )
+          }
+        , []
+        )
+
+    else
+        stop reason session
 
 
 {-| End editing for good, with the reason. The text stays so it can be copied.

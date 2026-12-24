@@ -1,0 +1,52 @@
+// The smallest room, as an example for `converse`: whoever is in `seats` is present.
+
+import wisp
+
+actor Room<News: Send> {
+    var seats: [Int: wisp.Outbox<News>] = [:]
+    var count: Int = 0
+}
+
+impl<News: Send> Room<News> {
+    func enter(_ outbox: wisp.Outbox<News>) -> Int {
+        self.count += 1
+        self.seats[self.count] = outbox
+        return self.count
+    }
+
+    func leave(_ seat: Int) { self.seats = self.seats.removing(seat) }
+
+    func tell(_ news: News, except seat: Int? = nil) {
+        for (each, outbox) in self.seats { if seat != .some(each) { _ = outbox.push(news) } }
+    }
+
+    func size() -> Int { self.seats.count }
+}
+
+@Test
+func whoeverIsInTheRoomHearsTheOthers() {
+    let room = Room<ToPage>()
+    let visit: ((wisp.Talk<FromPage, ToPage>) -> Result<Void, wisp.Abort>) & Send = { talk in
+        guard case let .some(.hello(name)) = talk.first(withinMs: 5000) else { return .err(wisp.Abort.badRequest("say hello first")) }
+        let seat = room.enter(talk.outbox)
+        _ = talk.outbox.push(.welcome(name: name))
+        while case let .some(.say(text)) = talk.next() { room.tell(.said(text: text), except: .some(seat)) }
+        room.leave(seat)
+        return .ok(())
+    }
+    _ = rehearse(terms(), stillAllowed: { .ok(()) }, visit) { ada in
+        ada.say(.hello(name: "ada"))
+        #expect(ada.hear() == .some(.welcome(name: "ada")))
+        _ = rehearse(terms(), stillAllowed: { .ok(()) }, visit) { bob in
+            bob.say(.hello(name: "bob"))
+            #expect(bob.hear() == .some(.welcome(name: "bob")) && room.size() == 2)
+            bob.say(.say(text: "hi"))
+            #expect(ada.hear() == .some(.said(text: "hi")))
+            ada.say(.say(text: "hello"))
+            // Not his own words.
+            #expect(bob.hear() == .some(.said(text: "hello")))
+        }
+        #expect(room.size() == 1)
+    }
+    #expect(room.size() == 0)
+}

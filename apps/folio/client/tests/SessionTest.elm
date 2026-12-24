@@ -157,11 +157,18 @@ suite =
                 in
                 typed
                     |> step (AccessChanged Viewer)
-                    |> step (Refused "you may not make that change")
+                    |> (Connection.refused 4409 "you may not make that change" >> Tuple.first)
                     |> Connection.disconnected
                     |> step (welcome Viewer [ ( "seed", 1 ) ] (Text.edit "seed" "cat" Text.empty |> Tuple.second))
                     |> (\session -> ( text session, session.status, Session.canEdit session ))
                     |> Expect.equal ( "cat", Live, False )
+        , test "losing the document stops the page, whatever it was doing" <|
+            \_ ->
+                begin "cat"
+                    |> (Connection.received (AccessChanged Commenter) >> Tuple.first)
+                    |> (Connection.refused 4403 "you no longer have access to this document" >> Tuple.first)
+                    |> (\session -> ( text session, session.status ))
+                    |> Expect.equal ( "cat", Stopped "you no longer have access to this document" )
         , test "a viewer cannot change anything" <|
             \_ ->
                 Connection.received (AccessChanged Viewer) (begin "cat")

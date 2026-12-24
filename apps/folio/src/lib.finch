@@ -8,7 +8,6 @@ import folio.web
 import fs
 import hash
 import path
-import websocket
 import wisp
 import wisp.delivery
 import wisp.observe
@@ -93,10 +92,8 @@ pub func routes(_ library: live.Library, store: storage.Store, assets: Assets, s
             return web.accountApi(guarded.use(admission.SignedIn.new(store)), desk)
         }
         .group("/d/{id}") { inner in
-            inner.use(admission.SignedIn.new(store)).socket("/socket", doors.reader { req, doc in
-                let converse = doc.converse(session: req.cookie(admission.sessionCookie) ?? "")?
-                return .ok(websocket.accept(req.raw) { channel in converse(channel) })
-            })
+            inner.use(admission.SignedIn.new(store))
+                .socket("/socket", doors.reader { req, doc in doc.converse(req) })
         }
 }
 

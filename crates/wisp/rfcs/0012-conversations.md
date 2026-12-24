@@ -1,6 +1,6 @@
 # RFC 0012: Conversations over a socket
 
-**Status:** Accepted on 24 December 2026, not implemented. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples ran against a prototype outside this repository. They are marked `ignore` because `wisp` does not have these functions yet.
+**Status:** Accepted on 24 December 2026 and implemented, see the end. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples ran against a prototype outside this repository. 
 
 ## Summary
 
@@ -248,3 +248,23 @@ Encoding a message once for a whole room. A small script for the page that knows
 - **Measured** on this Mac while it was busy, one page or 1,000 idle sockets: the 185,000 messages a second (one run), and the memory (two runs each).
 - **Read:** the linked pages, mostly as extracts.
 - **Not tried:** folio on `converse`, `AccessLog` with `whenClosed` (a small middleware used it), Firefox and WebKit, a proxy in between, Linux, a socket over TLS, endings at the same moment. The 4 % for `stillAllowed` is worked out and not measured.
+
+## What was built
+
+As proposed, and the five questions as recommended. Folio and roost both use it, and neither has a message `refused` any more. These parts differ:
+
+| | |
+| --- | --- |
+| `stillAllowed` | Is asked once before the handler runs, and not beside it, so nobody is heard who may not be there. Later a fault of the server (5xx) ends nothing, since a database that is away for a moment says nothing about the caller |
+| **Not reading as a way to stay** | Whoever signs out and takes no more messages is cut off after 5 s. Without that they stayed until the pings noticed, up to a minute |
+| After the handler has returned | The conversation goes on listening until the page has answered. Otherwise no ping could notice a page that takes nothing |
+| More than 8 MiB | Was an end without a reason. Now 1009 from the page, and 1011 with the size in the log to the page |
+| `sessions.stillHolds` | Answers with a `Result<Void, Abort>`, so that it fits |
+| A line in the log | `AccessLog` writes `socket closed` with the code, the reason, how many messages it heard and how long it took. An error for 1011 |
+| `rehearse` | Is with the tests of `wisp` until there is a `wisp_testing` ([RFC 0005](0005-testing.md)). `hold` and `Wire` are public already |
+
+In folio, an edit that does not fit ends with 4409, after which the page of a commenter starts over from the server's copy. Lost access is 4403 and ends it for good. Until now the page told these apart by the words "no longer". An edit that could not be saved is 1011, so the page comes back instead of stopping. A page in either application waits longer each time after 1011 and 1013.
+
+- **Tests:** every ending in the table, in memory and over a real port, with 1001 at a stop. 300 conversations with three random endings at the same moment, in each of which the line after the loop ran once. Pages that read nothing. The room with two pages.
+- **Tried:** all scenarios of both applications in Chrome, those of roost in Firefox, and one of folio's refusals in Firefox and WebKit. `strangers.mjs` with the codes: a flooding page is gone at once, and somebody who signs out and answers nothing leaves the room.
+- **Not tried:** a proxy in between, Linux, a socket over TLS. The cost of `stillAllowed` was still not measured.

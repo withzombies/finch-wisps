@@ -96,11 +96,12 @@ impl Sessions {
         self.live(self.presented(req), postponing: true).map { found in found.andThen { each in each.1 } }
     }
 
-    /// Whether the caller is still signed in, for a socket to ask now and then.
-    /// Asking does not postpone the end.
-    pub func stillHolds(_ req: wisp.Request) -> Result<Bool, wisp.Abort> {
+    /// Whether the caller is still signed in, for `wisp.converse` to ask now and then: 401
+    /// if not. Asking does not postpone the end.
+    pub func stillHolds(_ req: wisp.Request) -> Result<Void, wisp.Abort> {
         let found = self.live(self.presented(req), postponing: false)?
-        return .ok(req.principal.isSome && found.andThen { each in each.0.session.userId } == req.principal.map { who in who.id })
+        let isSame = req.principal.isSome && found.andThen { each in each.0.session.userId } == req.principal.map { who in who.id }
+        return if isSame { .ok(()) } else { .err(wisp.Abort.unauthorized("you have signed out")) }
     }
 
     /// Where the caller is signed in, the hundred used last, newest first.

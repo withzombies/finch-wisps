@@ -98,7 +98,7 @@ func whoeverIsRemovedHasToAskAgain() {
     #expect(room.account(1).isNone && room.account(2) == .some("Bob"))
     room.remove("Bob")
     #expect(room.names() == ["Ada"])
-    #expect((bob.next() ?? []).last == .some(.refused(reason: "the host has removed you from the room")))
+    #expect(bob.why() == .some(wisp.Abort.forbidden("the host has removed you from the room")))
     // Also if the database was asked before that.
     _ = guest(room, "Bob", .welcome)
     #expect(room.names() == ["Ada"])
@@ -112,7 +112,7 @@ func aRefusalEndsTheWaiting() {
     let eve = news()
     _ = guest(room, "Eve", .stranger, news: .some(eve))
     room.admit("Eve", isWelcome: false)
-    #expect(eve.next() == .some([.waiting, .refused(reason: "the host did not let you in")]))
+    #expect(eve.why() == .some(wisp.Abort.forbidden("the host did not let you in")))
     #expect(room.knocks().isEmpty)
 }
 
@@ -173,7 +173,7 @@ func anOldConnectionSaysNothingForTheNewOne() {
     let new = room.enter(bob, microphone: true, camera: true, news: news()).ok()!
     #expect(old.id == new.id && !room.isHere(old) && room.isHere(new))
     room.end(old)
-    room.end(old, .some("you have signed out"))
+    room.end(old)
     #expect(room.names() == ["Bob"])
     // The same in front of the door.
     let eve = caller("Eve", .stranger)
@@ -209,7 +209,7 @@ func whoeverIsLetInNeedsRoom() {
     for n in 0..<MOST_PEOPLE { _ = guest(room, f"{n}") }
     _ = guest(room, "Eve", .stranger, news: .some(eve))
     room.admit("Eve", isWelcome: true)
-    #expect(room.size() == MOST_PEOPLE && (eve.next() ?? []).last == .some(.refused(reason: "this room is full")))
+    #expect(room.size() == MOST_PEOPLE && eve.why() == .some(wisp.Abort.forbidden("this room is full")))
 }
 
 @Test

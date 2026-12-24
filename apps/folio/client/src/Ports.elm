@@ -25,12 +25,14 @@ port socketEvents : (Value -> msg) -> Sub msg
 
 
 {-| `Closed` says whether the connection had ever opened. When it had not, the
-browser hides why, so the page has to ask over HTTP.
+browser hides why, so the page has to ask over HTTP. `Refused` comes before it
+when the server says that coming back would not help, with its closing code.
 -}
 type Socket
     = Opened
     | Closed Bool
     | Message String
+    | Refused Int String
 
 
 socket : (Socket -> msg) -> Sub msg
@@ -40,6 +42,7 @@ socket toMsg =
             Decode.oneOf
                 [ Decode.map Message (Decode.field "message" Decode.string)
                 , Decode.map Closed (Decode.field "closed" Decode.bool)
+                , Decode.map2 Refused (Decode.field "code" Decode.int) (Decode.field "reason" Decode.string)
                 ]
     in
     socketEvents (Decode.decodeValue decoder >> Result.withDefault Opened >> toMsg)

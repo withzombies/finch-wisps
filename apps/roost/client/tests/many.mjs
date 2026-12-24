@@ -27,9 +27,8 @@ const join = (sdp) => new Promise((done, fail) => {
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data); heard[message.case] = (heard[message.case] ?? 0) + 1; bytes += data.length;
     if (message.case === "answer") done(message.data.sdp);
-    if (message.case === "refused") fail(new Error(message.data.reason));
   };
-  socket.onclose = () => { closed++; };
+  socket.onclose = ({ code, reason }) => { closed++; fail(new Error(`${code} ${reason}`)); };
 });
 const door = createServer((req, res) => {
   let body = ""; req.on("data", (d) => { body += d; });

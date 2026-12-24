@@ -27,12 +27,18 @@ struct Span {
 class Trail {
     let facts: Mutex<RequestFacts>
     let spans: Mutex<[Span]>
+    let listeners: Mutex<[((Closing) -> Void) & Send]>
 }
 
 impl Trail {
     static func new(clientIp: String?) -> Trail {
         let none: [Span] = []
-        return Trail(facts: Mutex(RequestFacts(clientIp: clientIp)), spans: Mutex(none))
+        let nobody: [((Closing) -> Void) & Send] = []
+        return Trail(facts: Mutex(RequestFacts(clientIp: clientIp)), spans: Mutex(none), listeners: Mutex(nobody))
+    }
+
+    func tell(_ closing: Closing) {
+        for each in self.listeners.read() { each(closing) }
     }
 
     func note(_ change: (RequestFacts) -> RequestFacts) { _ = self.facts.update(change) }
@@ -51,6 +57,12 @@ impl Request {
     pub func tracked() -> Request {
         if self.trail.isSome { return self }
         return self.copy(trail: .some(Trail.new(clientIp: self.clientIp())))
+    }
+
+    /// Call `body` when the conversation that this request opens is over, see `converse`.
+    /// Nothing happens if it opens none.
+    pub func whenClosed(_ body: ((Closing) -> Void) & Send) {
+        if let trail = self.trail { _ = trail.listeners.update { now in now.appending(body) } }
     }
 
     func noteRoute(_ pattern: String) {

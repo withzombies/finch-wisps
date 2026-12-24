@@ -158,9 +158,9 @@ export const aLyingCommenterIsRefused = async (world) => {
   const attempt = (changes) => lin.run(`new Promise((done) => {
     const socket = new WebSocket(location.href.replace("http", "ws") + "/socket");
     socket.onopen = () => socket.send(JSON.stringify({ case: "hello", data: { identity: null, version: { seen: {} }, void: [] } }));
+    socket.onclose = ({ code, reason }) => done(code + " " + reason);
     socket.onmessage = ({ data }) => {
       const message = JSON.parse(data);
-      if (message.case === "refused") done(message.data.reason);
       if (message.case === "welcome") {
         const { identity: { site }, operations } = message.data._0;
         const first = operations.find(({ change }) => change.case === "insert").change.data.id;
@@ -173,7 +173,7 @@ export const aLyingCommenterIsRefused = async (world) => {
       }
     };
   })`);
-  const refused = "you may not make that change";
+  const refused = "4409 you may not make that change";
   assert.equal(await attempt(`({ id, first }) => [{ case: "insert", data: { id: id(0), after: first, text: "!" } }]`), refused);
   assert.equal(await attempt(`({ first }) => [{ case: "delete", data: { spans: [{ start: first, length: 1 }] } }]`), refused);
   assert.equal(await attempt(`({ id, first, site, mark }) => [{ case: "insert", data: { id: id(0), after: first, text: "!!" } }, mark(2, "suggest-insert:" + site + "-1", id(0), id(0))]`), refused);

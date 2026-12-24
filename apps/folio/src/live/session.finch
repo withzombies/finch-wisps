@@ -1,110 +1,57 @@
-// One browser connection. This task receives. A child task sends, fed by the
-// outbox, so an editor on a slow network delays nobody but itself.
+// One page's conversation about a document, from its hello until it leaves.
 
 import folio.model
 import folio.storage
-import json
-import websocket
 import wisp
-import wisp_crdt
 
 /// Messages an editor may fall behind by before it is dropped. It reconnects
 /// and asks for what it missed.
 let outboxLimit = 1000
+/// How long a page may take to say hello. It says all that it has, over what may be a slow line.
+let greetingMs = 30_000
 
 pub let connections = Atomic(0)
 
+pub typealias Talk = wisp.Talk<ClientMessage, ServerMessage>
+
+pub func terms() -> wisp.Terms { wisp.Terms(largest: maxEditBytes, behind: outboxLimit) }
+
 /// Run a conversation until either side ends it.
 pub func converse(
-    _ channel: websocket.Connection,
-    on document: Document,
-    store: storage.Store,
-    person: model.Person,
-    session: String
-) -> Result<Void, websocket.WebSocketError> {
-    let opening = channel.receive()?
-    guard case let .text(text) = opening, let hello = readHello(text) else {
-        return refuse(channel, "expected a hello message")
-    }
-    var identity = hello.identity
-    if let known = hello.identity {
-        if !store.owns(known, person) { return refuse(channel, "unknown identity") }
-    } else {
-        identity = store.newIdentity(for: person).ok()
-    }
-    guard let identity else { return refuse(channel, "cannot create an identity") }
+    _ page: Talk, on document: Document, store: storage.Store, person: model.Person, stillAllowed: () -> Result<Void, wisp.Abort>
+) -> Result<Void, wisp.Abort> {
+    guard case let .some(.hello(claimed, version, void)) = page.first(withinMs: greetingMs) else { return .err(wisp.Abort.badRequest("expected a hello message")) }
+    let identity = claimed ?? store.newIdentity(for: person).mapError { e in wisp.Abort.internal(f"cannot create an identity: {e!r}") }?
+    if claimed.isSome && !store.owns(identity, person) { return .err(wisp.Abort.conflict("unknown identity")) }
 
-    let peer = Peer(identity: identity, person: person, outbox: wisp.Outbox<ServerMessage>.new(limit: outboxLimit), connection: connections.add(1))
-    let sender = channel.sender()?
-    let outbox = peer.outbox
-    if !document.join(peer, having: hello.version, void: hello.void) { return refuse(channel, "you do not have access to this document") }
-    // The session was checked when the socket opened, and it may have ended while
-    // this was waiting for a hello. From here on `disconnect` finds the peer.
-    if store.person(forSession: session).unwrapOr(nil)?.id != .some(person.id) {
-        document.leave(peer)
-        return refuse(channel, "you have been signed out")
-    }
-    par let delivered = deliver(outbox, to: sender)
-    let result = receiveEdits(channel, document, peer)
+    let peer = Peer(identity: identity, person: person, outbox: page.outbox, connection: connections.add(1))
+    if !document.join(peer, having: version, void: void) { return .err(wisp.Abort.forbidden("you do not have access to this document")) }
+    // They may have signed out while this was waiting for a hello. From here on
+    // `disconnect` finds the peer.
+    let result = stillAllowed().andThen { _ in receiveEdits(page, document, peer) }
     document.leave(peer)
-    // Let the last messages, such as a refusal, go out before the socket closes.
-    outbox.close()
-    _ = delivered
     return result
 }
 
-func receiveEdits(_ channel: websocket.Connection, _ document: Document, _ peer: Peer) -> Result<Void, websocket.WebSocketError> {
-    while true {
-        guard case let .text(text) = channel.receive()? else { return .ok(()) }
-        if text.utf8.count > maxEditBytes {
-            _ = peer.outbox.push(.refused(reason: "that change is too large"))
-            return .ok(())
-        }
-        let message: Result<ClientMessage, JsonError> = json.decode(text)
-        if case let .ok(.point(anchor, head)) = message {
-            document.point(peer, anchor: anchor, head: head)
-            continue
-        }
-        guard case let .ok(.edit(operations)) = message else {
-            _ = peer.outbox.push(.refused(reason: "expected an edit message"))
-            return .ok(())
-        }
-        if case let .err(error) = document.edit(operations, from: peer) {
-            _ = peer.outbox.push(.refused(reason: describe(error)))
-            return .ok(())
+func receiveEdits(_ page: Talk, _ document: Document, _ peer: Peer) -> Result<Void, wisp.Abort> {
+    while let message = page.next() {
+        match message {
+            case let .point(anchor, head) => { document.point(peer, anchor: anchor, head: head) }
+            case let .edit(operations) => { document.edit(operations, from: peer).mapError { e in ending(e) }? }
+            case .hello(_, _, _) => { return .err(wisp.Abort.badRequest("expected an edit message")) }
         }
     }
     return .ok(())
 }
 
-func deliver(_ outbox: wisp.Outbox<ServerMessage>, to sender: websocket.Sender) -> Int {
-    var sent = 0
-    while let batch = outbox.next() {
-        for message in batch {
-            guard let text = json.encode(message).ok() else { continue }
-            if sender.send(text).isErr { return sent }
-            sent += 1
-        }
+/// How an edit that was not taken ends the conversation. After a conflict the page may start
+/// over from the server's copy, see `Connection.elm`.
+func ending(_ error: EditError) -> wisp.Abort {
+    match error {
+        case .forbidden | .refused(_) => wisp.Abort.conflict(describe(error))
+        case .notPresent => wisp.Abort.unavailable(describe(error))
+        case let .unsaved(e) => wisp.Abort.internal(f"an edit could not be saved: {e!r}")
     }
-    // Reached when the conversation is over or the editor fell too far behind.
-    _ = sender.requestClose()
-    return sent
-}
-
-func refuse(_ channel: websocket.Connection, _ reason: String) -> Result<Void, websocket.WebSocketError> {
-    channel.send(json.encode(ServerMessage.refused(reason: reason)).unwrapOr(""))
-}
-
-struct Greeting {
-    let identity: model.Identity?
-    let version: wisp_crdt.Version
-    let void: [EditId]
-}
-
-func readHello(_ text: String) -> Greeting? {
-    let message: Result<ClientMessage, JsonError> = json.decode(text)
-    guard case let .ok(.hello(identity, version, void)) = message else { return nil }
-    return .some(Greeting(identity: identity, version: version, void: void))
 }
 
 pub func describe(_ error: EditError) -> String {

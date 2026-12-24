@@ -102,7 +102,7 @@ func onlyEditsAfterLosingAccessAreLost() {
     exchange(north, south)
     #expect(here.contents() == "kept " && there.contents() == "kept ")
     #expect(here.history().log == there.history().log && here.history().log.map { saved in saved.operation.void } == [false, true])
-    #expect(heard(peer) == [.refused(reason: "you no longer have access to this document. What you wrote after losing it was not kept")])
+    #expect(peer.outbox.why() == .some(wisp.Abort.forbidden("you no longer have access to this document. What you wrote after losing it was not kept")))
     #expect(past.revisions(there.history()) == past.revisions(here.history()))
 }
 
