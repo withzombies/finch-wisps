@@ -15,7 +15,7 @@ const canFloat = (video) => video.webkitSupportsPresentationMode?.("picture-in-p
 customElements.define("roost-video", class extends HTMLElement {
   static observedAttributes = ["place", "measured"];
   connectedCallback() {
-    this.video ??= Object.assign(document.createElement("video"), { playsInline: true, muted: true, onpause: () => this.resume(), onleavepictureinpicture: () => call.wake(), onloadedmetadata: ({ target }) => app.ports.fromCall.send({ canFloat: canFloat(target) }) });
+    this.video ??= Object.assign(document.createElement("video"), { playsInline: true, muted: true, onpause: () => this.resume(), onenterpictureinpicture: ({ target }) => target.play().catch(() => {}), onleavepictureinpicture: ({ target }) => { target.play().catch(() => {}); call.wake(); }, onloadedmetadata: ({ target }) => app.ports.fromCall.send({ canFloat: canFloat(target) }) });
     if (!this.video.isConnected) this.append(this.video);
     this.show();
   }
