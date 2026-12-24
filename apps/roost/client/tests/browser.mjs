@@ -397,7 +397,10 @@ const scenarios = {
     return [ada, bob];
   },
   "a video stays in a small window": async () => {
-    const [ada, bob] = await meet("Ada", "Bob");
+    // Safari says no to a video without a picture. Bob's browser always says no.
+    const ada = await Page.open(site, "Ada"), says = (page, answer) => page.run(`void (HTMLVideoElement.prototype.webkitSupportsPresentationMode = function () { return ${answer}; })`);
+    await says(ada, "this.readyState > 0"); const bob = await Page.open(await ada.openRoom("Weekly"), "Bob"); await says(bob, "false");
+    await ada.enter(); await bob.enter(); await ada.see("Bob"); await bob.see("Ada"); await until("no button for Bob", () => bob.run(`!document.querySelector(".float")`));
     // A test has no such window, and a press that a program makes does not count as one.
     await ada.run(`(() => { window.floated = []; Object.defineProperty(document, "pictureInPictureElement", { get: () => floated.at(-1) ?? null }); HTMLVideoElement.prototype.requestPictureInPicture = async function () { floated.push(this); }; document.exitPictureInPicture = async () => { floated.push(null); }; })()`);
     await ada.press("Small window"); same("the large one", await ada.run(`floated.length === 1 && floated[0] === document.querySelector(".large video")`), true);

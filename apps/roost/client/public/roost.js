@@ -3,13 +3,18 @@
 
 const call = new Call((event) => app.ports.fromCall.send(event));
 
+// Whether this video can stay in a small window while other apps or tabs are used. Safari
+// says no to any video that has no picture yet. In an app on the Home Screen of an iPhone
+// only the first of these questions gets a true answer.
+const canFloat = (video) => video.webkitSupportsPresentationMode?.("picture-in-picture") ?? !!document.pictureInPictureEnabled;
+
 // <roost-video place="3">: what that place shows. <roost-video place="me">: one's own
 // camera. Elm puts them where it wants, and the stream follows. With `measured`, the size
 // of the picture and its bits a second stand on it.
 customElements.define("roost-video", class extends HTMLElement {
   static observedAttributes = ["place", "measured"];
   connectedCallback() {
-    this.video ??= Object.assign(document.createElement("video"), { autoplay: true, playsInline: true, muted: true });
+    this.video ??= Object.assign(document.createElement("video"), { autoplay: true, playsInline: true, muted: true, onloadedmetadata: ({ target }) => app.ports.fromCall.send({ canFloat: canFloat(target) }) });
     if (!this.video.isConnected) this.append(this.video);
     this.show();
   }

@@ -259,7 +259,7 @@ setDevices wants model =
 heard : FromCall -> Model -> ( Model, Cmd Msg )
 heard news model =
     case news of
-        Devices { microphone, camera, why, choices, canShare, canFloat } ->
+        Devices { microphone, camera, why, choices, canShare } ->
             if model.place == Gone then
                 ( model, Cmd.none )
 
@@ -267,7 +267,6 @@ heard news model =
                 setDevices model.wants { model | has = { microphone = microphone, camera = camera }, trouble = why
                         , choices = choices
                         , canShare = canShare
-                        , canFloat = canFloat
                         , isAsking = False
 
                         -- What is wrong now matters more than what was said before.
@@ -278,6 +277,9 @@ heard news model =
                             else
                                 ""
                     }
+
+        CanFloat canFloat ->
+            ( { model | canFloat = canFloat }, Cmd.none )
 
         Copied isDone ->
             ( { model

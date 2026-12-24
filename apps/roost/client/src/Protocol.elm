@@ -41,7 +41,9 @@ type alias Choice =
 type FromCall
     = FromServer ToPage
       -- Which devices there are, and why one is missing.
-    | Devices { microphone : Bool, camera : Bool, why : Maybe String, choices : List Choice, canShare : Bool, canFloat : Bool }
+    | Devices { microphone : Bool, camera : Bool, why : Maybe String, choices : List Choice, canShare : Bool }
+      -- Whether a video that has just begun could stay in a small window.
+    | CanFloat Bool
     | Copied Bool
     | Connected
     | Lost
@@ -56,14 +58,14 @@ fromCall =
     Decode.oneOf
         [ Decode.field "message" (Decode.map FromServer toPage)
         , Decode.field "devices"
-            (Decode.map6 (\m c w all s f -> Devices { microphone = m, camera = c, why = w, choices = all, canShare = s, canFloat = f })
+            (Decode.map5 (\m c w all s -> Devices { microphone = m, camera = c, why = w, choices = all, canShare = s })
                 (Decode.field "microphone" Decode.bool)
                 (Decode.field "camera" Decode.bool)
                 (Decode.field "why" (Decode.nullable Decode.string))
                 (Decode.field "choices" (Decode.list choice))
                 (Decode.field "canShare" Decode.bool)
-                (Decode.field "canFloat" Decode.bool)
             )
+        , Decode.field "canFloat" (Decode.map CanFloat Decode.bool)
         , Decode.field "copied" (Decode.map Copied Decode.bool)
         , Decode.field "connected" (Decode.succeed Connected)
         , Decode.field "lost" (Decode.succeed Lost)

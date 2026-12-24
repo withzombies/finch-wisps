@@ -20,10 +20,6 @@ const sizes = (track, isHigh, isScreen, watched = ["q", "h", "f"]) => {
   }));
 };
 
-// Whether a video can stay in a small window while other apps or tabs are used. In an app on
-// the Home Screen of an iPhone only the first of these questions gets a true answer.
-const canFloat = document.createElement("video").webkitSupportsPresentationMode?.("picture-in-picture") ?? !!document.pictureInPictureEnabled;
-
 class Call {
   constructor(say) {
     this.say = say;
@@ -114,7 +110,7 @@ class Call {
     this.why = why;
     const [sound] = this.own.getAudioTracks(), [picture] = this.own.getVideoTracks(), used = (track) => track?.getSettings().deviceId;
     const choices = this.choices.map((one) => ({ ...one, isUsed: one.id === used(one.kind === "audio" ? sound : picture) }));
-    this.say({ devices: { microphone: !!sound, camera: !!picture, why, choices, canShare: !!navigator.mediaDevices?.getDisplayMedia, canFloat } });
+    this.say({ devices: { microphone: !!sound, camera: !!picture, why, choices, canShare: !!navigator.mediaDevices?.getDisplayMedia } });
   }
 
   // A track that is off sends silence or black, and the camera's light goes out where
