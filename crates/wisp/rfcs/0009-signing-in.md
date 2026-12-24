@@ -1,6 +1,6 @@
 # RFC 0009: Signing in with a password, and sessions that end with it
 
-**Status:** Proposed, not implemented. *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. It was compiled against changed copies of the packages, see [What was checked](#what-was-checked).
+**Status:** Accepted on 24 December 2026, not implemented. *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. It was compiled against changed copies of the packages, see [What was checked](#what-was-checked).
 
 ## Summary
 
@@ -182,6 +182,16 @@ Prototype, release build, Apple M5 Max with a load of about 14, second of two si
 ### Local addresses
 
 `wisp.localTarget(text)` answers with `text` if it begins with `/`, does not begin with `//`, and each byte is a visible ASCII character other than `\`. Browsers read `/\evil.test` as `//evil.test`, and leave out tabs and line breaks, so that `/<tab>/evil.test` is the same. The path of a real request always passes, since it is percent-encoded. There is no list of allowed hosts.
+
+### Room for other ways in
+
+Codes from an app, passkeys and other services are not built. The design must not stand in their way. [RFC 0018](0018-more-ways-in.md) shows what each would need, and it comes down to three things that hold here:
+
+- `signIn` takes a `StoredLogin` and does not ask how somebody proved who they are. A password is one way to get one.
+- An account may have no password. Its seal is then empty, and so are its sessions' seals.
+- A session can belong to nobody and still hold data, so it can remember a sign-in that is only half done. Every guard refuses it already.
+
+A test signs somebody in without a password, so that this stays true.
 
 ### What stays in the application
 

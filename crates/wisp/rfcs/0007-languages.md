@@ -1,6 +1,6 @@
 # RFC 0007: The visitor's language
 
-**Status:** Proposed, not implemented. *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. Most of it was compiled and run against a changed copy of `wisp`, see [What was checked](#what-was-checked).
+**Status:** Accepted on 24 December 2026, not implemented. Step 5 is now an RFC of its own, [0020](0020-localization.md), since the standard library should have a proper localization library. *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. Most of it was compiled and run against a changed copy of `wisp`, see [What was checked](#what-was-checked).
 
 ## Summary
 

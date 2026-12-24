@@ -1,6 +1,6 @@
 # RFC 0012: Conversations over a socket
 
-**Status:** Proposed, not implemented. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples ran against a prototype outside this repository. They are marked `ignore` because `wisp` does not have these functions yet.
+**Status:** Accepted on 24 December 2026, not implemented. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples ran against a prototype outside this repository. They are marked `ignore` because `wisp` does not have these functions yet.
 
 ## Summary
 

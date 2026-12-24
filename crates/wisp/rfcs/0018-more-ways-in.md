@@ -1,6 +1,6 @@
 # RFC 0018: A second factor, passkeys and signing in with others
 
-**Status:** Proposed, not implemented. *Today* means wisps `90d5b11` with the Finch installed on 24 December 2026, and its sources at `925013a7`. Code marked `ignore` shows the proposal. *What was checked* says which parts ran in a prototype. This is one map with three parts. Each can be accepted alone, and a fourth section is a request to Finch that can be handed over by itself. It builds on [RFC 0009](0009-signing-in.md) (`StoredLogin`, the seal, "signed in recently") and [RFC 0010](0010-links-that-work-once.md) (mailed links).
+**Status:** Not accepted, on 24 December 2026. OAuth, codes from an app and passkeys will not be built, and Finch is not asked for signatures. The text stays as a test of the design: [RFC 0009](0009-signing-in.md) has to leave room for them, so that they can be added without changing it. *Today* means wisps `90d5b11` with the Finch installed on 24 December 2026, and its sources at `925013a7`. Code marked `ignore` shows the proposal. *What was checked* says which parts ran in a prototype. This is one map with three parts. Each can be accepted alone, and a fourth section is a request to Finch that can be handed over by itself. It builds on [RFC 0009](0009-signing-in.md) (`StoredLogin`, the seal, "signed in recently") and [RFC 0010](0010-links-that-work-once.md) (mailed links).
 
 ## Summary
 

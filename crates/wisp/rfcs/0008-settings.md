@@ -1,6 +1,6 @@
 # RFC 0008: Settings, read once and checked
 
-**Status:** Proposed, not implemented. *Today* means wisps `4a972b9` with the Finch installed on 24 December 2026. All examples of the new API are marked `ignore`, since it does not exist. *What was checked* says which parts ran in a prototype.
+**Status:** Accepted on 24 December 2026, not implemented. *Today* means wisps `4a972b9` with the Finch installed on 24 December 2026. All examples of the new API are marked `ignore`, since it does not exist. *What was checked* says which parts ran in a prototype.
 
 ## Summary
 
@@ -31,6 +31,8 @@ One name gives a line in a TOML file, the variable `BIRDS_DATABASE` and the opti
 **Nothing notices what is missing before a release.** `serve` starts without its tables and does not say so.
 
 ## Guide-level explanation
+
+**What it is modelled on**, as decided on accepting it: the [twelve factors](https://12factor.net/config), so whatever differs between two installations can come from the environment, and the same program runs everywhere. Ktor, for defaults that are written where the setting is declared, so a program starts without any configuration. figment, for knowing where each value came from and saying so. If a detail below is in doubt, these decide.
 
 ### A program
 

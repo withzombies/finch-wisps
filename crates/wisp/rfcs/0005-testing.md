@@ -1,6 +1,6 @@
 # RFC 0005: Testing a program as a browser would
 
-**Status:** Proposed, not implemented. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples ran against a prototype outside this repository. They are marked `ignore` because the package does not exist here yet.
+**Status:** Accepted on 24 December 2026, not implemented. To be built after the others. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples ran against a prototype outside this repository. They are marked `ignore` because the package does not exist here yet.
 
 ## Summary
 

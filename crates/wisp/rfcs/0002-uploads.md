@@ -1,6 +1,6 @@
 # RFC 0002: File uploads
 
-**Status:** Proposed, not implemented. *Today* describes `wisp` at `4ab1e50` and Finch at `e6ea4945` (December 2026). Examples marked `ignore` show the proposed syntax.
+**Status:** Accepted on 24 December 2026, not implemented. *Today* describes `wisp` at `4ab1e50` and Finch at `e6ea4945` (December 2026). Examples marked `ignore` show the proposed syntax.
 
 ## Summary
 

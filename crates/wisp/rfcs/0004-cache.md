@@ -1,6 +1,6 @@
 # RFC 0004: A cache
 
-**Status:** Proposed, not implemented. *Today* describes `wisp` at `4ab1e50` and Finch at `e6ea4945` (December 2026). Examples marked `ignore` show the proposed syntax.
+**Status:** Accepted on 24 December 2026. Finch has it now as `sync.Cache`, so `wisp` has nothing to build. *Today* describes `wisp` at `4ab1e50` and Finch at `e6ea4945` (December 2026). Examples marked `ignore` show the proposed syntax.
 
 ## Summary
 

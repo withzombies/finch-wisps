@@ -1,6 +1,6 @@
 # RFC 0011: Answers in pieces
 
-**Status:** Proposed, not implemented. *Today* describes `wisp` at `90d5b11` and the Finch installed on 24 December 2026. The design ran as a [prototype](#what-was-checked) in a copy of this repository. Examples marked `ignore` show the proposed syntax.
+**Status:** Accepted on 24 December 2026, not implemented. *Today* describes `wisp` at `90d5b11` and the Finch installed on 24 December 2026. The design ran as a [prototype](#what-was-checked) in a copy of this repository. Examples marked `ignore` show the proposed syntax.
 
 ## Summary
 

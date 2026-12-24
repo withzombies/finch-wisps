@@ -1,6 +1,6 @@
 # RFC 0014: Work beside the server, and how it all stops
 
-**Status:** Proposed, not implemented. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples marked `finch,ignore` need the proposed API. The core of it was built and run as a prototype, see [What was checked](#what-was-checked).
+**Status:** Accepted on 24 December 2026, not implemented. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples marked `finch,ignore` need the proposed API. The core of it was built and run as a prototype, see [What was checked](#what-was-checked).
 
 ## Summary
 

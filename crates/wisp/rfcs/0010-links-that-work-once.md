@@ -1,6 +1,6 @@
 # RFC 0010: Links that work once
 
-**Status:** Proposed, not implemented. *Today* means `90d5b11`. The code below is taken from a prototype that ran, except where it says otherwise.
+**Status:** Accepted on 24 December 2026, not implemented. *Today* means `90d5b11`. The code below is taken from a prototype that ran, except where it says otherwise.
 
 ## Summary
 

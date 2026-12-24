@@ -1,6 +1,6 @@
 # RFC 0016: Numbers of your own, and one request followed through
 
-**Status:** Proposed, not implemented. *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Examples marked `ignore` do not compile with today's packages. Most of them compiled and ran against a prototype, and *What was checked* says which.
+**Status:** Accepted on 24 December 2026, not implemented. *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Examples marked `ignore` do not compile with today's packages. Most of them compiled and ran against a prototype, and *What was checked* says which.
 
 ## Summary
 

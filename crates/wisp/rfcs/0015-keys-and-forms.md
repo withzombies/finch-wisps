@@ -1,6 +1,6 @@
 # RFC 0015: One set of keys, and forms without tokens
 
-**Status:** Proposed, not implemented. *Today* means wisps `90d5b11` with the Finch installed on 24 December 2026. The examples are marked `ignore`, since the API does not exist. *What was checked* says which parts ran in a prototype.
+**Status:** Accepted on 24 December 2026, not implemented. *Today* means wisps `90d5b11` with the Finch installed on 24 December 2026. The examples are marked `ignore`, since the API does not exist. *What was checked* says which parts ran in a prototype.
 
 The two parts can be accepted alone. If only one is wanted, take B: it removes more than it adds.
 

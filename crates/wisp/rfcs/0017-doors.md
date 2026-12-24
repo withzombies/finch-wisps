@@ -1,6 +1,6 @@
 # RFC 0017: Doors, or permission checks that cannot be forgotten
 
-**Status:** Proposed, not implemented. *Today* means `40c53bb` with the Finch installed on 24 December 2026. The examples are parts of programs that were compiled and run outside this repository. They are marked `ignore` because they do not stand alone.
+**Status:** Accepted on 24 December 2026, not implemented. *Today* means `40c53bb` with the Finch installed on 24 December 2026. The examples are parts of programs that were compiled and run outside this repository. They are marked `ignore` because they do not stand alone.
 
 ## Summary
 

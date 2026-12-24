@@ -1,6 +1,6 @@
 # RFC 0006: Forms that lose nothing
 
-**Status:** Proposed, not implemented. *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. It was compiled and run against changed copies of the packages, see [What was checked](#what-was-checked).
+**Status:** Accepted on 24 December 2026, not implemented. *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. It was compiled and run against changed copies of the packages, see [What was checked](#what-was-checked).
 
 ## Summary
 

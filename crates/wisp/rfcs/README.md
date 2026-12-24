@@ -5,11 +5,11 @@ Proposals for what `wisp` lacks next to Rails, Django, Laravel and Vapor. The fo
 | RFC | State | Where it belongs |
 | --- | --- | --- |
 | [0001 Sessions in a database](0001-sessions-in-a-database.md) | Implemented | `wisp`: a small change to a trait, and a new crate `wisp_sessions` |
-| [0002 File uploads](0002-uploads.md) | Proposed, partly out of date | Finch now reads bodies and multipart in pieces. [0011](0011-answers-in-pieces.md) says what is left: the route, and a crate `wisp_files` for keeping files |
+| [0002 File uploads](0002-uploads.md) | Accepted, partly out of date | Finch now reads bodies and multipart in pieces. [0011](0011-answers-in-pieces.md) says what is left: the route, and a crate `wisp_files` for keeping files |
 | [0003 Reading and checking input](0003-validation.md) | Implemented | A new crate `wisp_input`. Paths in JSON errors are in Finch now, as `JsonError.path()`, and `wisp` does not use them yet |
-| [0004 A cache](0004-cache.md) | Proposed, done in Finch | `sync.Cache` is there. `wisp` needs nothing |
+| [0004 A cache](0004-cache.md) | Accepted, done in Finch | `sync.Cache` is there. `wisp` needs nothing |
 
-The following were written on 24 December 2026, after [the comparison with seven frameworks](../../../docs/comparison/README.md). All are **proposed**, and nothing of them is built.
+The following were written on 24 December 2026, after [the comparison with seven frameworks](../../../docs/comparison/README.md). Those of `wisp` were **accepted** on the same day, except 0018. Those of other packages, and 0020, are still **proposed**. What is built says so here.
 
 | RFC | In one sentence |
 | --- | --- |
@@ -26,7 +26,7 @@ The following were written on 24 December 2026, after [the comparison with seven
 | [0015 Keys and forms](0015-keys-and-forms.md) | `Csrf` goes away. One set of keys, and webhooks |
 | [0016 Watching a program](0016-watching-a-program.md) | Numbers of your own, and one id for a request and all that it caused |
 | [0017 Doors](0017-doors.md) | A test that visits every route as several people |
-| [0018 More ways in](0018-more-ways-in.md) | Codes from an app, passkeys, other services. Its own advice is to wait |
+| [0018 More ways in](0018-more-ways-in.md) | Codes from an app, passkeys, other services. **Not accepted.** It stays as a test of 0009 |
 | [0019 One allowance](0019-one-allowance.md) | One limit for middleware and handlers, instead of two |
 
 And those of other packages:
@@ -75,8 +75,8 @@ Those above make those below smaller. Lines do not wait for each other unless th
 1. **What removes or changes most:** 0015 part B, then 0011, then 0013. Each later step would otherwise be written twice.
 2. **Accounts:** 0019, 0009, 0010.
 3. **Pages:** 0006 after 0015, then 0007.
-4. **Tests:** 0005, then 0017.
-5. **The database:** `wisp_orm` 0002, 0003, 0005. 0004 waits for Finch.
-6. **Running a program:** 0014, then 0008 after `wisp_orm` 0003. `wisp_queue` 0001 at any time, and 0016 after it.
-7. **At any time:** `wisp_mail` 0001, 0012, and part A of 0015.
-8. **Later:** 0018, 0002.
+4. **The database:** `wisp_orm` 0002, 0003, 0005. 0004 waits for Finch.
+5. **Running a program:** 0014, then 0008 after `wisp_orm` 0003. `wisp_queue` 0001 at any time, and 0016 after it.
+6. **At any time:** `wisp_mail` 0001, 0012, and part A of 0015.
+7. **Uploads:** what is left of 0002.
+8. **Tests, after the others:** 0005, then 0017.
