@@ -386,6 +386,16 @@ const scenarios = {
     await until("a larger picture", async () => (await bob.run(`document.querySelector(".large video")?.videoHeight`)) >= 360, 15000);
     return [ada, bob];
   },
+  "bitrates stand on the pictures": async () => {
+    const [ada, bob] = await meet("Ada", "Bob"), figures = (where) => ada.run(`[...document.querySelectorAll("${where} .figures")].map((one) => one.textContent)`);
+    same("nothing at first", await figures(".tile"), []); await ada.press("Bitrates");
+    // Those of Bob, and one line for each size of her own.
+    await until("what comes", async () => /^\d+p · [\d.]+ [kM]bit\/s · \d+ fps/.test((await figures(".tile:not(.mine)"))[0])); await until("what goes", async () => (await figures(".mine"))[0]?.split("\n").filter((line) => /^\d+p · [\d.]+ [kM]bit/.test(line)).length > 1);
+    // At the width of a small phone every button has room.
+    same("the buttons fit", await ada.run(`(() => { const all = document.querySelectorAll(".room > .bar > *"); return all[0].getBoundingClientRect().left >= 0 && all[all.length - 1].getBoundingClientRect().right <= innerWidth; })()`), true);
+    await ada.press("Bitrates"); await until("nothing again", async () => (await figures(".tile")).length === 0);
+    return [ada, bob];
+  },
   "another page takes the camera": async () => {
     // As Safari does it. The others never do, so this page pretends.
     const [ada, bob] = await meet("Ada", "Bob"); await ada.press("Camera"); await sleep(200);

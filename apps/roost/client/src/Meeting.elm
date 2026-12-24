@@ -32,6 +32,7 @@ type alias Model =
     , place : Place
     , people : Room
     , isChatOpen : Bool
+    , isMeasured : Bool
     , unread : Int
     , draft : String
 
@@ -67,6 +68,7 @@ type Msg
     | SharePressed
     | HandPressed
     | ChatPressed
+    | BitratesPressed
     | DraftTyped String
     | WordsSent
     | CopyPressed
@@ -99,6 +101,7 @@ init origin room =
       , place = Outside { problem = "" }
       , people = Room.empty
       , isChatOpen = False
+      , isMeasured = False
       , unread = 0
       , draft = ""
       , menu = Nothing
@@ -154,6 +157,9 @@ update msg model =
 
         HandPressed ->
             ( model, command "send" (Protocol.hand (not (isMyHandUp model.people))) )
+
+        BitratesPressed ->
+            ( { model | isMeasured = not model.isMeasured }, Cmd.none )
 
         ChatPressed ->
             ( { model | isChatOpen = not model.isChatOpen, unread = 0 }, command "bottom" (Encode.string "words") )
@@ -545,7 +551,7 @@ viewInside link model =
             Room.tiles model.people
 
         tile =
-            viewTile { isHost = Room.isHost model.people, menu = model.menu, isAway = isAway }
+            viewTile { isHost = Room.isHost model.people, menu = model.menu, isAway = isAway, isMeasured = model.isMeasured }
 
         -- What is pressed now would reach nobody.
         isAway =
@@ -574,6 +580,7 @@ viewInside link model =
             , cameraButton model
             , toggle { icon = "screen", name = "Show your screen", isOn = model.isSharing, isWarning = False, isDisabled = not model.canShare } SharePressed
             , toggle { icon = "hand", name = "Raise your hand", isOn = isMyHandUp model.people, isWarning = False, isDisabled = isAway } HandPressed
+            , toggle { icon = "bitrates", name = "Bitrates", isOn = model.isMeasured, isWarning = False, isDisabled = False } BitratesPressed
             , div [ class "with-count" ]
                 [ toggle { icon = "chat", name = "Messages", isOn = model.isChatOpen, isWarning = False, isDisabled = False } ChatPressed
                 , if model.unread > 0 then
@@ -631,12 +638,21 @@ viewKnocks isAway knocks =
             )
 
 
-viewTile : { isHost : Bool, menu : Maybe Int, isAway : Bool } -> Tile -> Html Msg
-viewTile { isHost, menu, isAway } tile =
+viewTile : { isHost : Bool, menu : Maybe Int, isAway : Bool, isMeasured : Bool } -> Tile -> Html Msg
+viewTile { isHost, menu, isAway, isMeasured } tile =
     div [ classList [ ( "tile", True ), ( "speaking", tile.isSpeaking ), ( "mine", tile.isMe ), ( "sharing", tile.person.isSharing && not tile.isMe ) ], attribute "data-person" (String.fromInt tile.person.id) ]
         [ case tile.place of
             Just place ->
-                node "roost-video" [ attribute "place" place ] []
+                node "roost-video"
+                    (attribute "place" place
+                        :: (if isMeasured then
+                                [ attribute "measured" "" ]
+
+                            else
+                                []
+                           )
+                    )
+                    []
 
             Nothing ->
                 div [ class ("initials tint-" ++ String.fromInt (modBy 6 tile.person.id)), attribute "aria-hidden" "true" ] [ text (initials tile.person.name) ]

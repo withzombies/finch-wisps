@@ -4,19 +4,40 @@
 const call = new Call((event) => app.ports.fromCall.send(event));
 
 // <roost-video place="3">: what that place shows. <roost-video place="me">: one's own
-// camera. Elm puts them where it wants, and the stream follows.
+// camera. Elm puts them where it wants, and the stream follows. With `measured`, the size
+// of the picture and its bits a second stand on it.
 customElements.define("roost-video", class extends HTMLElement {
-  static observedAttributes = ["place"];
+  static observedAttributes = ["place", "measured"];
   connectedCallback() {
     this.video ??= Object.assign(document.createElement("video"), { autoplay: true, playsInline: true, muted: true });
     if (!this.video.isConnected) this.append(this.video);
     this.show();
   }
+  disconnectedCallback() { clearInterval(this.timer); }
   attributeChangedCallback() { if (this.video) this.show(); }
   show() {
     const place = this.getAttribute("place"), stream = place === "me" ? call.own : call.places[Number(place)];
     if (this.video.srcObject !== stream) this.video.srcObject = stream;
     this.video.play().catch(() => {});
+    clearInterval(this.timer); this.figures?.remove(); this.had = {};
+    if (!this.hasAttribute("measured")) return;
+    this.append(this.figures = Object.assign(document.createElement("span"), { className: "figures" }));
+    this.timer = setInterval(() => this.measure(), 1000); this.measure();
+  }
+  async measure() {
+    const place = this.getAttribute("place"), figures = this.figures, had = this.had, lines = [], isSmall = !!this.closest(".small");
+    for (const one of await call.counts(place).catch(() => [])) {
+      const old = had[one.id], bytes = one.bytesReceived ?? one.bytesSent; had[one.id] = { ...one, bytes };
+      const rate = old && one.timestamp > old.timestamp ? (bytes - old.bytes) * 8 / (one.timestamp - old.timestamp) : 0;
+      // A size that nobody watches still sends a few bytes in some browsers.
+      if (rate < 5) continue;
+      const lost = Math.max(0, (one.packetsLost ?? 0) - (old.packetsLost ?? 0)), came = (one.packetsReceived ?? 0) - (old.packetsReceived ?? 0);
+      // A phone held upright has its lines the other way round.
+      const size = Math.min(one.frameWidth ?? 0, one.frameHeight ?? 0);
+      lines.push([size, [size ? `${size}p` : "", rate < 1000 ? `${Math.round(rate)} kbit/s` : `${(rate / 1000).toFixed(1)} Mbit/s`, isSmall ? "" : `${Math.round(one.framesPerSecond ?? 0)} fps`, lost && !isSmall ? `${(100 * lost / (lost + came)).toFixed(1)}% lost` : ""].filter(Boolean).join(" · ")]);
+    }
+    // Something else may be shown here by now.
+    if (figures === this.figures) figures.textContent = lines.sort(([a], [b]) => b - a).map(([, text]) => text).join("\n");
   }
 });
 

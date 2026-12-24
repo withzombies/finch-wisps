@@ -200,6 +200,7 @@ class Call {
     peer.microphone = peer.addTransceiver(sound ?? "audio", { direction: "sendonly", streams: [this.own] });
     peer.camera = peer.addTransceiver(picture ?? "video", { direction: "sendonly", streams: [this.own], sendEncodings: sizes(picture, link.isHigh, !!this.screen) });
     const places = this.places.map(() => peer.addTransceiver("video", { direction: "recvonly" }));
+    peer.places = places;
     for (let n = 0; n < VOICES; n++) peer.addTransceiver("audio", { direction: "recvonly" });
     peer.ontrack = ({ track, transceiver }) => {
       const place = places.indexOf(transceiver);
@@ -235,6 +236,12 @@ class Call {
       if (quiet < 4 || link.peer !== peer) return;
       clearInterval(timer); this.say({ lost: true }); this.connect(link);
     }, 1000);
+  }
+
+  // What the browser counts for the picture on this place, or for each size of one's own.
+  async counts(place) {
+    const peer = this.link?.peer, end = place === "me" ? peer?.camera?.sender : peer?.places?.[place]?.receiver;
+    return [...(await end?.getStats())?.values() ?? []].filter((one) => one.type === "inbound-rtp" || one.type === "outbound-rtp");
   }
 
   hear(link, track) {
