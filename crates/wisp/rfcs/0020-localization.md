@@ -36,7 +36,7 @@ func main() {
 }
 ```
 
-A German reader expects `1.234.567`, and Ä before Z. A Turkish reader expects `İSTANBUL`. Nothing in the library can do this. These are sensible defaults for programs, and earlier RFCs chose them on purpose: [`.` is always the decimal point](../../../../finch-lang/docs/rfcs/closed/f-strings.md), [strings are sorted by bytes](../../../../finch-lang/docs/rfcs/closed/string-and-array-search.md), and [nothing has a default that depends on a locale](../../../../finch-lang/docs/rfcs/closed/string-conversions.md). Both leave output for people to a later change. This is that change.
+A German reader expects `1.234.567`, and Ä before Z. A Turkish reader expects `İSTANBUL`. Nothing in the library can do this. These are sensible defaults for programs, and earlier RFCs chose them on purpose: [`.` is always the decimal point](../../../../finch-lang/docs/rfcs/closed/f-strings.md), [strings are sorted by bytes](../../../../finch-lang/docs/rfcs/closed/string-and-array-search.md), and [nothing has a default that depends on a locale](../../../../finch-lang/docs/rfcs/closed/string-conversions.md). The first two leave output for people to a later change. This is that change.
 
 **Plurals are the part that people get wrong.** `if n == 1` is right for English and German. Russian needs three forms, and 21 takes the same one as 1. Whoever does not know that finds no hint.
 
@@ -60,25 +60,11 @@ func main() -> Result<Void, intl.LocaleError> {
 
 `ofUser` reads `LC_ALL`, `LC_MESSAGES` and `LANG`, in this order. It answers `nil` for `C` and `POSIX`, and an error for a language it does not have. **It never picks English by itself.** That is a line in the program.
 
-| Tag | Answer |
-| --- | --- |
-| `de`, `de-AT`, `en-SE` | A locale |
-| `de_DE` | `.malformed("de_DE")` |
-| `tlh` | `.noData("tlh")` |
-
-Language and region are separate wishes. `en-SE` writes English words and Swedish numbers: `24 December 2026`, `12 345,5`.
+`Locale.of("de_DE")` is `.malformed("de_DE")`, and `tlh` is `.noData("tlh")`. Language and region are separate wishes. `en-SE` writes English words and Swedish numbers: `24 December 2026`, `12 345,5`.
 
 ### Formats
 
-```finch,ignore
-locale.date(day)              locale.date(day, .short)      // .short, .medium, .long
-locale.time(clock)            locale.dateTime(civil)
-locale.whole(12345)           locale.number(0.5, digits: 2)
-locale.list(["A", "B"])       locale.plural(21)             // .one in Russian
-locale.isRightToLeft()
-```
-
-Real output of the prototype:
+A locale also has `time`, `dateTime`, `plural` and `isRightToLeft`. Real output of the prototype:
 
 | | `date(.long)` | `date(.short)` | `number(1234567.5, digits: 2)` | `list` |
 | --- | --- | --- | --- | --- |
@@ -105,7 +91,7 @@ one {{{$birds} bird on {$day}}}
 *   {{{$birds} birds on {$day}}}"""
 ```
 
-The text is [MessageFormat 2](https://github.com/unicode-org/message-format-wg), the Unicode standard for this. A short one is just `text = "Welcome, {$name}!"`. A translator writes `texts/de.toml`, without comments and types:
+This is [MessageFormat 2](https://github.com/unicode-org/message-format-wg), the Unicode standard for this. A short one is just `text = "Welcome, {$name}!"`. A translator writes `texts/de.toml`, without comments and types:
 
 ```toml
 [seen]
@@ -143,14 +129,13 @@ So the compiler checks each call. The editor shows the English sentence and the 
 
 ```text
 error: texts/de.toml: `welcome`: `*` uses {$nam}, which the source does not have. It has name
-error: texts/de.toml: `welcome`: {$name} is missing
 error: texts/de.toml: `seen` is not translated
 error: texts/ru.toml: `seen`: `one` stands for 1, 21, 31, 41, and does not show {$birds}
 error: texts/ru.toml: `seen`: `few` is missing, for 2, 3, 4, 22
 error: texts/ru.toml: `seen`: `two` never happens in ru
 ```
 
-The fourth is a mistake that a native speaker makes too: "одна птица" (one bird), shown for 21. The way out is a line for the number itself, `1 {{…}}`.
+The third is a mistake that a native speaker makes too: "одна птица" (one bird), shown for 21. The way out is a line for the number itself, `1 {{…}}`.
 
 ### A server
 
@@ -167,10 +152,7 @@ let words = texts.best(for: intl.Locale.wishes(header)) ?? texts.En.new()     //
 ### `intl`
 
 ```finch,ignore
-pub struct Locale: Equatable, Hashable, Debug, Display { /* a checked tag */ }
 pub enum LocaleError: Equatable, Debug, Display { case malformed(String)  case noData(String) }
-pub enum Plural: Equatable, Debug { case zero  case one  case two  case few  case many  case other }
-
 impl Locale {
     pub static func of(_ tag: String) -> Result<Locale, LocaleError>
     pub static func ofUser(_ variable: (String) -> String?) -> Result<Locale, LocaleError>?
@@ -193,15 +175,13 @@ Release builds on macOS arm64. Each program calls one function of the prototype:
 | Uses | Today | Linker drops unused code |
 | --- | ---: | ---: |
 | Nothing, `print("hi")` | 11.27 MB | 1.15 MB |
-| Direction of writing | 19.44 | 1.27 |
 | Plurals | 19.44 | 1.33 |
-| Whole numbers | 19.44 | 1.32 |
-| Lists | 19.44 | 1.37 |
+| Whole numbers, lists, or direction | 19.44 | 1.27 to 1.37 |
 | Dates, three lengths | 19.46 | 2.26 |
 | Sorting | 19.44 | 2.52 |
 | All of these | 19.51 | 3.84 |
 
-[`link.rs`](../../../../finch-lang/crates/finch-codegen/src/link.rs) passes no `-dead_strip` on macOS and no `--gc-sections` on Linux. So "hi" carries 1,916 symbols of rustls, and the flag removes all of them. **What `intl` adds to a program that does not use it** is therefore nothing with the flag. Without it, expect up to 8.2 MB, since the runtime links other unused parts in the same way. This was not tried inside the runtime.
+[`link.rs`](../../../../finch-lang/crates/finch-codegen/src/link.rs) passes no `-dead_strip` on macOS and no `--gc-sections` on Linux. So "hi" carries 1,916 symbols of rustls, and the flag removes all of them. **What does `intl` add to a program that does not use it?** With the flag it should be nothing. Without it, expect up to 8.2 MB, since the runtime links other unused parts in the same way. `intl` inside the runtime was not tried.
 
 **All languages of ICU4X are in these numbers.** So stages 1 to 3 need no way to choose languages. The rest of CLDR is different:
 
@@ -248,13 +228,9 @@ unfinished = ["fr"]          # gaps show the source, and each run counts them
 
 ### Together with RFC 0007
 
-RFC 0007 has a trait with one function for each sentence, written by hand. `finch texts` writes the same trait. A handler that calls `words.seen(birds: 3)` cannot tell the difference. To move:
+RFC 0007 has a trait with one function for each sentence, written by hand. `finch texts` writes the same trait, so a handler that calls `words.seen(birds: 3)` cannot tell the difference. Moving is easy if the hand-written trait has labels from the start, `seen(birds:)` and not `seen(_:)`. Paths, and texts with links in them, stay in a trait of the program: `trait Words: texts.Texts { func path() -> String }`. One language may stay by hand too, as `impl texts.Texts for Dutch`. If it lacks a sentence, the compiler says ``missing required method `welcome(name:)` in `impl Texts for Dutch` ``. All this was compiled and run.
 
-1. Give the arguments of the hand-written trait labels now, `seen(birds:)` and not `seen(_:)`.
-2. Put the sentences into the files. Paths, and texts with links in them, stay in a trait of the program: `trait Words: texts.Texts { func path() -> String }`.
-3. A language may stay by hand: `impl texts.Texts for Dutch`. Without one sentence the compiler says ``missing required method `welcome(name:)` in `impl Texts for Dutch` ``.
-
-This was compiled and run. A site in two languages, written by people who know Finch, can stay with the trait.
+A site in two languages, written by people who know Finch, can stay with the trait.
 
 ### In or out
 
@@ -270,12 +246,10 @@ This was compiled and run. A site in two languages, written by people who know F
 
 ## Drawbacks
 
-- The sentence is not where it is used. `words.seen(birds: 3)` says less than the sentence, until one looks at the documentation in the editor.
-- A new sentence stops the build until each complete language has it.
+- The sentence is not where it is used. `words.seen(birds: 3)` says less, until one looks at the documentation in the editor.
 - **Generated code is large.** 1,000 sentences in five languages gave 5.9 MB more than a program that only uses plurals (7.26 against 1.33, with the flag), about 1.2 KB for each. The tool took 0.8 s and the build 1.5 s. A table of pieces would be smaller. It can replace the bodies later without changing a caller.
 - A generated file is in the repository, and can be out of date without `--check`.
-- ICU4X is many crates, and it decides what CLDR data we have.
-- MessageFormat 2 is one more small language, and its braces are hard to read.
+- ICU4X is many crates, and it decides what CLDR data we have. MessageFormat 2 is one more small language, with braces that are hard to read.
 
 ## Rationale and alternatives
 
@@ -293,9 +267,8 @@ This was compiled and run. A site in two languages, written by people who know F
 | --- | --- | --- |
 | **Apple, Human Interface Guidelines** | People choose ["a language for text and a region for formatting values"](https://developer.apple.com/design/human-interface-guidelines/inclusion). Avoid needless gender, and offer more than two answers. [Digits keep their order](https://developer.apple.com/design/human-interface-guidelines/right-to-left) in right to left text, and Arabic uses two kinds of digits, by region | `en-SE` is a sensible wish. `*` is required. Digits belong to the locale |
 | **Swift, String Catalogs** | [One file](https://developer.apple.com/documentation/xcode/localizing-and-varying-text-with-a-string-catalog) that the build fills from the code, with plural forms, states and comments. [A gap shows the `defaultValue`, or else the key](https://developer.apple.com/forums/thread/831732), and not the source language. People copy English into the gaps and mark it for review | Forms prepared for each language, comments and states are right. A gap must be decided on, not discovered |
-| **Swift, `String(localized:defaultValue:comment:)`** | [`comment` tells the translator](https://developer.apple.com/documentation/xcode/preparing-your-apps-text-for-translation) where the text stands. `defaultValue` lets the key be a name instead of the sentence | Our entries have a name, a sentence and a comment |
-| **Swift, `LocalizedStringResource`** | [Looks a text up later](https://developer.apple.com/documentation/foundation/localizedstringresource), in the language of whoever shows it. [Still missing outside Apple's systems](https://github.com/swiftlang/swift-foundation/issues/2280) | A letter in a queue needs this. Here one stores the arguments and the tag, and calls the function when sending |
-| **Swift, `FormatStyle`** | [`.formatted(date:time:)`](https://developer.apple.com/documentation/foundation/formatstyle) with lengths and parts. Uses the current locale if none is given | Lengths are right, the default is not. On Linux it [was `en_001`, whatever the user had set](https://github.com/swiftlang/swift-foundation/issues/717). And a fixed `HH:mm:ss` [changed with the user's settings](https://github.com/swiftlang/swift-foundation/issues/1187) |
+| **Swift, `String(localized:)` and `LocalizedStringResource`** | [`comment` tells the translator](https://developer.apple.com/documentation/xcode/preparing-your-apps-text-for-translation) where the text stands, and `defaultValue` lets the key be a name. A resource is [looked up later](https://developer.apple.com/documentation/foundation/localizedstringresource), in the language of whoever shows it. It is [still missing outside Apple's systems](https://github.com/swiftlang/swift-foundation/issues/2280) | Our entries have a name, a sentence and a comment. A letter in a queue stores its arguments and the tag, and calls the function when it is sent |
+| **Swift, `FormatStyle`** | [`.formatted(date:time:)`](https://developer.apple.com/documentation/foundation/formatstyle) with lengths and parts. Uses the current locale if none is given *(from memory)* | Lengths are right, the default is not. On Linux it [was `en_001`, whatever the user had set](https://github.com/swiftlang/swift-foundation/issues/717). And a fixed `HH:mm:ss` [changed with the user's settings](https://github.com/swiftlang/swift-foundation/issues/1187) |
 | **Swift, `inflect: true`** | [Words agree in number and gender](https://developer.apple.com/videos/play/wwdc2023/10153). It began with Spanish and reached German two years later. The words must be marked by hand | Fine for a company with linguists. Out |
 | **FoundationInternationalization** | Split off so that servers need not carry ICU. A package that shrinks the data gives [29.3 MB for all and 1.5 MB for the least](https://github.com/GoodNotes/swift-icudata-slim). Swift now [rewrites formatting without ICU](https://github.com/swiftlang/swift-foundation/pull/2330), so that ["the data can be limited to the locales an app needs"](https://github.com/swiftlang/swift-foundation/pull/2340) | Decide about size at the start |
 | **Rust, ICU4X** | [Data is code](https://github.com/unicode-org/icu4x/blob/main/tutorials/data-management.md), so the compiler drops what is not used. Languages can be chosen when it is built | The reason for this proposal. The choice by language does not reach us, since our runtime is built before the program |
@@ -312,8 +285,7 @@ This was compiled and run. A site in two languages, written by people who know F
 - Every locale that `of` accepts writes a date without `M12` in it. **If ICU4X cannot tell us what it lacks, stage 1 waits.**
 - 100,000 dates from eight tasks give the same text as from one, and take no longer for each task.
 - The whole test suite of Finch passes with the linker flag, on all three platforms. **If it does not, `intl` is not put into the runtime.**
-- Random messages: what `finch texts` writes compiles, or it reports an error. Sentences with `{`, `"` and `\` come out unchanged.
-- PO out and in again changes nothing.
+- Random messages, also with `{`, `"` and `\`: what `finch texts` writes compiles, or it reports an error. PO out and in again changes nothing.
 
 ## Plan
 
@@ -347,8 +319,7 @@ Tables instead of code for large catalogues. A text with links that gives `html.
 ## What was checked
 
 - **Run, macOS arm64, Apple M5 Max:** the program under *Motivation*, line by line. `intl` as a package around ICU4X 2.4.0, with all outputs, errors and refused tags shown. `time`, `dateTime`, `wishes` and `best` were not written. The table for `zh-TW` was tried in Rust alone.
-- **Run, `finch texts`** as a program of 194 lines in Finch: English, German and Russian from files to output, the six messages, and 5,000 sentences. It prints instead of writing a file, takes any locale instead of a region, and reads one `.match` subject. Its reader is not a real parser of MessageFormat 2.
-- **Run:** a hand-written language beside generated ones, and `tasks.Scoped` at module level.
+- **Run, `finch texts`** as a program of 194 lines in Finch: English, German and Russian from files to output, the messages, and 5,000 sentences. It prints instead of writing a file, takes any locale instead of a region, and reads one `.match` subject. Its reader is not a real parser of MessageFormat 2. Also run: a hand-written language beside generated ones, and `tasks.Scoped` at module level.
 - **Measured:** program sizes, one build each. For the last column, a wrapper around `cc` added `-dead_strip`; "hi" and the prototype's programs ran, Finch's own tests were not run. Times are from a busy machine. CLDR 49.1 is from npm, and the sizes by feature are estimates.
 - **Read directly:** the files of Finch, Apple's guidelines and the pages on String Catalogs, `LocalizedStringResource` and `FormatStyle`, the issues of Swift and Go, ICU4X's tutorial, MessageFormat 2, Android's check, and the license.
 - **Read through a tool that summarises:** Apple's forum and the session on inflection, Locize, Kotlin, and the Java bug, which was seen only as a search result. Of gettext, only the beginning of both pages.
