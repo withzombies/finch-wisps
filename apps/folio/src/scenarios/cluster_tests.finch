@@ -1,6 +1,7 @@
 // What two servers make of each other's news, one rule at a time. Everything
 // at once, in random order, is in cluster_simulation_tests.finch.
 
+import wisp.sockets
 import folio.live
 import folio.model
 import folio.past
@@ -250,7 +251,7 @@ func onePageTellingTwoServersDifferentThingsCannotSplitThem() {
     let liar = enter(here, north.store, ada)
     #expect(here.edit([typed(liar, "one")], from: liar).isOk)
     south.clock.advance(by: 100)
-    let again = live.Peer(identity: liar.identity, person: ada, outbox: wisp.Outbox<live.ServerMessage>.new(limit: 100), connection: live.connections.add(1))
+    let again = live.Peer(identity: liar.identity, person: ada, outbox: sockets.Outbox<live.ServerMessage>.new(limit: 100), connection: live.connections.add(1))
     #expect(there.join(again, having: wisp_crdt.Version.empty()))
     let other = typed(liar, "a longer text")
     #expect(there.edit([other, then(other, liar, "more ")], from: again).isOk)

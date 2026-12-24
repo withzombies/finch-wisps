@@ -16,16 +16,16 @@ struct Shop {
 }
 
 // `ended` hears each time what follows the loop of a conversation has run.
-func serving(_ terms: wisp.Terms, stillAllowed: (() -> Result<Void, wisp.Abort>) & Send, _ ended: Tally, _ test: (Shop) -> Void) {
+func serving(_ terms: Terms, stillAllowed: (() -> Result<Void, wisp.Abort>) & Send, _ ended: Tally, _ test: (Shop) -> Void) {
     let (logger, sink) = log.memoryLogger(target: "http")
-    let kernel = kernelOf(wisp.Routes.new().socket("/chat") { req in
-        wisp.converse(req, terms, stillAllowed: stillAllowed) { (talk: wisp.Talk<FromPage, ToPage>) in
+    let kernel = wisp.Kernel.new(wisp.Routes.new().socket("/chat") { req in
+        converse(req, terms, stillAllowed: stillAllowed) { (talk: Talk<FromPage, ToPage>) in
             let result = chat(talk)
             _ = ended.more()
             return result
         }
-    }).use(observe.AccessLog.to(logger)).tracing(tasks.Scoped<trace.SpanContext?>(default: nil))
-    let server = anyPort()
+    }).ok()!.use(observe.AccessLog.to(logger)).tracing(tasks.Scoped<trace.SpanContext?>(default: nil))
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 16).ok()!
     let stop = tasks.Cancellation()
     let port = server.localPort()
     par let served = wisp.Program.new(kernel)
@@ -107,7 +107,7 @@ func stuck(_ shop: Shop) -> websocket.Connection {
 func whoeverSignsOutCannotStayByNotReading() {
     let ended = Tally()
     let isAway = Tally()
-    let wide = wisp.Terms(largest: 1000, behind: 1_000_000, lookEveryMs: 50)
+    let wide = Terms(largest: 1000, behind: 1_000_000, lookEveryMs: 50)
     serving(wide, stillAllowed: { if isAway.read() == 0 { .ok(()) } else { .err(wisp.Abort.unauthorized()) } }, ended) { shop in
         let line = stuck(shop)
         for _ in 0..<20 { say(line, .flood(count: 40_000)) }
@@ -123,7 +123,7 @@ func whoeverSignsOutCannotStayByNotReading() {
 @Test
 func theLastWordsDoNotWaitForEver() {
     let ended = Tally()
-    let wide = wisp.Terms(largest: 1000, behind: 1_000_000, pingEveryMs: 300)
+    let wide = Terms(largest: 1000, behind: 1_000_000, pingEveryMs: 300)
     serving(wide, stillAllowed: { .ok(()) }, ended) { shop in
         let line = stuck(shop)
         for _ in 0..<20 { say(line, .flood(count: 40_000)) }

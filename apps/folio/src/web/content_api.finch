@@ -1,5 +1,6 @@
 // Uploading and showing pictures, and downloading a document as a file.
 
+import wisp.delivery
 import folio.admission
 import folio.exports
 import folio.storage
@@ -57,6 +58,6 @@ pub func contentApi(_ routes: wisp.Routes, _ doors: admission.Doors) -> wisp.Rou
             let title = doc.title()? ?? "Untitled"
             let file = exports.export(exports.Draft(title: title, blocks: blocks, pictures: pictures, remarks: shown.remarks), as: format)
                 .orAbort()?
-            return wisp.asDownload(wisp.bytes(file.data, type: file.contentType), named: file.name)
+            return delivery.asDownload(wisp.bytes(file.data, type: file.contentType), named: file.name)
         })
 }

@@ -2,6 +2,8 @@
 // single writer task takes batches. A reader that falls too far behind is cut
 // off, so it cannot hold memory or delay everyone else.
 
+import wisp
+
 /// A bounded queue between many senders and one writer.
 pub class Outbox<T: Send> {
     let limit: Int
@@ -14,7 +16,7 @@ struct OutboxState<T> {
     let items: [T]
     let signalled: Bool
     let closed: Bool
-    let why: Abort? = nil
+    let why: wisp.Abort? = nil
 }
 
 impl<T: Send> Outbox<T> {
@@ -75,15 +77,15 @@ impl<T: Send> Outbox<T> {
     pub func close() { self.end(nil) }
 
     /// Say why. The first reason counts.
-    pub func close(_ why: Abort) { self.end(.some(why)) }
+    pub func close(_ why: wisp.Abort) { self.end(.some(why)) }
 
-    func end(_ why: Abort?) {
+    func end(_ why: wisp.Abort?) {
         _ = self.state.update { now in if now.closed { now } else { now.copy(closed: true, why: why) } }
         self.signal()
     }
 
     // The writer could not go on, whatever anybody said before.
-    func fail(_ why: Abort) {
+    func fail(_ why: wisp.Abort) {
         _ = self.state.update { now in now.copy(closed: true, why: .some(why)) }
         self.signal()
     }
@@ -91,7 +93,7 @@ impl<T: Send> Outbox<T> {
     pub func isClosed() -> Bool { self.state.read().closed }
 
     /// Why it closed, or nil if nobody said.
-    pub func why() -> Abort? { self.state.read().why }
+    pub func why() -> wisp.Abort? { self.state.read().why }
 
     func signal() {
         let needed = self.state.withLock { now in (now.copy(signalled: true), !now.signalled) }
@@ -99,7 +101,7 @@ impl<T: Send> Outbox<T> {
     }
 }
 
-func fellBehind() -> Abort { Abort.unavailable("this page fell behind") }
+func fellBehind() -> wisp.Abort { wisp.Abort.unavailable("this page fell behind") }
 
 @Test
 func outboxDeliversAcrossTasks() {

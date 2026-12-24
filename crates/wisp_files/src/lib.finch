@@ -12,6 +12,7 @@
 // A store decides two things that must not be left to the sender: the name of a file,
 // which is random, and its type, which comes from its first bytes.
 
+import wisp.delivery
 import bytes
 import http
 import io
@@ -126,7 +127,7 @@ func typeNamed(_ name: String) -> FileType? {
 // What `Content-Disposition` says.
 func disposition(_ type: FileType, _ savedAs: String?) -> String {
     guard let name = savedAs else { return if type.isShown { "inline" } else { "attachment" } }
-    let answer = wisp.asDownload(wisp.noContent(), named: name).ok()
+    let answer = delivery.asDownload(wisp.noContent(), named: name).ok()
     return answer?.headers?.get("Content-Disposition") ?? "attachment"
 }
 

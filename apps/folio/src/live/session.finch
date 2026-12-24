@@ -1,5 +1,6 @@
 // One page's conversation about a document, from its hello until it leaves.
 
+import wisp.sockets
 import folio.model
 import folio.storage
 import wisp
@@ -12,9 +13,9 @@ let greetingMs = 30_000
 
 pub let connections = Atomic(0)
 
-pub typealias Talk = wisp.Talk<ClientMessage, ServerMessage>
+pub typealias Talk = sockets.Talk<ClientMessage, ServerMessage>
 
-pub func terms() -> wisp.Terms { wisp.Terms(largest: maxEditBytes, behind: outboxLimit) }
+pub func terms() -> sockets.Terms { sockets.Terms(largest: maxEditBytes, behind: outboxLimit) }
 
 /// Run a conversation until either side ends it.
 pub func converse(

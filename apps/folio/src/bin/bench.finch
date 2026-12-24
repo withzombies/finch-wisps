@@ -4,12 +4,12 @@
 // Give --database a file to keep the document and open it in a browser as
 // "ada" with the password "correct horse".
 
+import wisp.sockets
 import cli
 import folio.live
 import folio.model
 import folio.past
 import folio.storage
-import wisp
 import wisp_crdt
 
 func main() -> Result<Void, String> {
@@ -64,7 +64,7 @@ func suggested(_ count: Int, in document: live.Document, _ store: storage.Store,
     let lin = store.signUp(name: "lin", display: "Lin", password: "correct horse").mapError { e in f"cannot sign up: {e!r}" }?
     store.share(id, with: lin, as: .some(.commenter)).mapError { e in f"cannot share: {e!r}" }?
     let identity = store.newIdentity(for: lin).mapError { e in f"no identity: {e!r}" }?
-    let peer = live.Peer(identity: identity, person: lin, outbox: wisp.Outbox<live.ServerMessage>.new(limit: 1000), connection: 1)
+    let peer = live.Peer(identity: identity, person: lin, outbox: sockets.Outbox<live.ServerMessage>.new(limit: 1000), connection: 1)
     var seen: [String: Int] = [:]
     for op in log { seen[op.site] = op.seq }
     if !document.join(peer, having: wisp_crdt.Version(seen: seen)) { return .err("cannot join") }

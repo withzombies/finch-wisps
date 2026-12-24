@@ -2,6 +2,7 @@
 // check it, save it, then tell everyone else. Slow readers never hold it up,
 // because sending only drops a message into each peer's outbox.
 
+import wisp.sockets
 import folio.model
 import folio.past
 import folio.storage
@@ -12,7 +13,7 @@ import wisp_crdt
 pub struct Peer {
     pub let identity: model.Identity
     pub let person: model.Person
-    pub let outbox: wisp.Outbox<ServerMessage>
+    pub let outbox: sockets.Outbox<ServerMessage>
     /// Tells two connections from the same tab apart.
     pub let connection: Int = 0
 }

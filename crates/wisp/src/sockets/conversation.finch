@@ -3,10 +3,10 @@
 // what is left and then the closing frame, and the page answers.
 //
 // ```finch,ignore
-// pub typealias Talk = wisp.Talk<FromPage, ToPage>
+// pub typealias Talk = sockets.Talk<FromPage, ToPage>
 //
 // .socket("/chat") { req in
-//     wisp.converse(req, wisp.Terms(largest: 100_000, behind: 500), stillAllowed: { sessions.stillHolds(req) }) { (talk: Talk) in
+//     sockets.converse(req, sockets.Terms(largest: 100_000, behind: 500), stillAllowed: { sessions.stillHolds(req) }) { (talk: Talk) in
 //         guard case let .some(.hello(name)) = talk.first(withinMs: 10_000) else { return .err(wisp.Abort.badRequest("say hello first")) }
 //         let seat = room.enter(talk.outbox)
 //         while case let .some(.say(text)) = talk.next() { room.tell(.said(text: text), except: .some(seat)) }
@@ -17,7 +17,7 @@
 // ```
 //
 // Such a room is an actor with the outboxes of whoever is present, see
-// `scenarios/room_tests.finch`. A message that is sent while a page is away is gone. If that
+// `room_tests.finch`. A message that is sent while a page is away is gone. If that
 // matters, save it first, and let the page say in its greeting what it has.
 //
 // The page must follow one rule. Only an explicit no keeps it away, and 1000 is none:
@@ -33,6 +33,7 @@
 // Set `delay` back after a while of peace, but not when it ended with 1011 or 1013. If the
 // opening request is refused, browsers hide why, so the page has to ask over HTTP.
 
+import wisp
 import http
 import json
 import log
@@ -60,19 +61,9 @@ pub struct Pace {
     pub let aSecond: Int
 }
 
-/// How a conversation ended, for logs.
-pub struct Closing: Equatable, Debug {
-    /// What `closingCode` gives. 1000 also when the page left or its line broke.
-    pub let code: Int
-    /// The whole reason, also what the page does not hear about a fault of the server.
-    pub let reason: String
-    /// How many messages the page sent.
-    pub let heard: Int
-}
-
 /// What a page is told. 4400 to 4499 and 1009 mean that coming back would not help.
 /// After any other code the page should come back.
-pub func closingCode(_ why: Abort?) -> Int {
+pub func closingCode(_ why: wisp.Abort?) -> Int {
     guard let why else { return 1000 }
     return match why.status {
         case 413 => 1009
@@ -85,7 +76,7 @@ pub func closingCode(_ why: Abort?) -> Int {
 // A closing frame has room for so many bytes.
 let LONGEST_REASON = 123
 
-func closingReason(_ why: Abort?) -> String {
+func closingReason(_ why: wisp.Abort?) -> String {
     guard let why else { return "" }
     if why.isServerFault() && why.status != 503 { return "" }
     var text = why.reason.prefix(LONGEST_REASON)
@@ -137,7 +128,7 @@ impl<In: Decode, Out: Encode & Send> Talk<In, Out> {
         let outbox = self.outbox
         let done = tasks.Cancellation()
         return withScope { scope in
-            scope.spawn { if waited(withinMs, unless: done) { outbox.close(Abort.status(408, "this page said nothing")) } }
+            scope.spawn { if waited(withinMs, unless: done) { outbox.close(wisp.Abort.status(408, "this page said nothing")) } }
             let message = self.next()
             done.cancel()
             return message
@@ -156,7 +147,7 @@ impl<In: Decode, Out: Encode & Send> Talk<In, Out> {
             case .binary => { return self.over(unknownMessage()) }
             case let .text(text) => {
                 self.heard += 1
-                if self.isTooFast() { return self.over(Abort.status(429, "this page says too much at once")) }
+                if self.isTooFast() { return self.over(wisp.Abort.status(429, "this page says too much at once")) }
                 if text.utf8.count > self.terms.largest { return self.over(tooLarge()) }
                 let message: Result<In, JsonError> = json.decode(text)
                 guard case let .ok(known) = message else { return self.over(unknownMessage()) }
@@ -165,7 +156,7 @@ impl<In: Decode, Out: Encode & Send> Talk<In, Out> {
         }
     }
 
-    func over(_ why: Abort) -> In? {
+    func over(_ why: wisp.Abort) -> In? {
         self.outbox.close(why)
         return nil
     }
@@ -196,9 +187,9 @@ impl<In: Decode, Out: Encode & Send> Talk<In, Out> {
     }
 }
 
-func unknownMessage() -> Abort { Abort.badRequest("this page is out of date, please load it again") }
+func unknownMessage() -> wisp.Abort { wisp.Abort.badRequest("this page is out of date, please load it again") }
 
-func tooLarge() -> Abort { Abort.status(413, "this page sent a message that is too large") }
+func tooLarge() -> wisp.Abort { wisp.Abort.status(413, "this page sent a message that is too large") }
 
 // What the standard library allows for a message in either direction.
 let USUAL_BYTES = 8_388_608
@@ -209,12 +200,11 @@ let USUAL_BYTES = 8_388_608
 /// refusal ends the conversation. A fault of the server (5xx) ends it only at the beginning,
 /// since a database that is away for a moment says nothing about the caller.
 pub func converse<In: Decode, Out: Encode & Send>(
-    _ req: Request,
+    _ req: wisp.Request,
     _ terms: Terms,
-    stillAllowed: (() -> Result<Void, Abort>) & Send,
-    _ talk: (Talk<In, Out>) -> Result<Void, Abort>
-) -> Result<http.UpgradeReply, Abort> {
-    let trail = req.trail
+    stillAllowed: (() -> Result<Void, wisp.Abort>) & Send,
+    _ talk: (Talk<In, Out>) -> Result<Void, wisp.Abort>
+) -> Result<http.UpgradeReply, wisp.Abort> {
     let pings: time.Duration? = if terms.pingEveryMs > 0 {
         .some(time.Duration.milliseconds(terms.pingEveryMs))
     } else {
@@ -242,15 +232,15 @@ pub func converse<In: Decode, Out: Encode & Send>(
             end: { code, reason in _ = sender.requestClose(code: code, reason: reason) }
         )
         let closing = hold(wire, terms, stillAllowed, talk)
-        if let trail { trail.tell(closing) }
+        req.tellClosed(closing)
         return .ok(())
     })
 }
 
 /// The conversation itself, on any wire. Two tasks help, and both are over when it returns.
 pub func hold<In: Decode, Out: Encode & Send>(
-    _ wire: Wire, _ terms: Terms, _ stillAllowed: (() -> Result<Void, Abort>) & Send, _ body: (Talk<In, Out>) -> Result<Void, Abort>
-) -> Closing {
+    _ wire: Wire, _ terms: Terms, _ stillAllowed: (() -> Result<Void, wisp.Abort>) & Send, _ body: (Talk<In, Out>) -> Result<Void, wisp.Abort>
+) -> wisp.Closing {
     let outbox = Outbox<Out>.new(limit: terms.behind)
     let over = tasks.Cancellation()
     let cut = tasks.Cancellation()
@@ -273,7 +263,7 @@ pub func hold<In: Decode, Out: Encode & Send>(
         over.cancel()
     }
     let why = outbox.why()
-    return Closing(code: closingCode(why), reason: why?.reason ?? "", heard: talk.heard)
+    return wisp.Closing(code: closingCode(why), reason: why?.reason ?? "", heard: talk.heard)
 }
 
 // How long a page may take to answer the closing frame. Browsers do it at once.
@@ -292,7 +282,7 @@ func write<Out: Encode & Send>(
             cut.cancel()
             return
         }
-        outbox.fail(Abort.internal(sent))
+        outbox.fail(wisp.Abort.internal(sent))
         break
     }
     let why = outbox.why()
@@ -319,7 +309,7 @@ func delivered<Out: Encode & Send>(_ batch: [Out], _ say: ((String) -> Said) & S
 }
 
 func look<Out: Send>(
-    _ outbox: Outbox<Out>, _ stillAllowed: (() -> Result<Void, Abort>) & Send, _ everyMs: Int,
+    _ outbox: Outbox<Out>, _ stillAllowed: (() -> Result<Void, wisp.Abort>) & Send, _ everyMs: Int,
     _ over: tasks.Cancellation, _ cut: tasks.Cancellation
 ) {
     while waited(everyMs, unless: over) {

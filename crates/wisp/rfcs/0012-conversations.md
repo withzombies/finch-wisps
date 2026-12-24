@@ -2,6 +2,8 @@
 
 **Status:** Accepted on 24 December 2026 and implemented, see the end. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples ran against a prototype outside this repository. 
 
+**Moved since:** `converse`, `Talk`, `Outbox` and the rest are in the module `wisp.sockets` now, so `wisp.converse` below is `sockets.converse`.
+
 ## Summary
 
 `Routes.socket` hands a program a raw connection. Folio and roost each built the same thing on it, with the same mistakes. This proposes `wisp.converse`: typed messages in both directions, one writer, and one way to end.

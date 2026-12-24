@@ -2,6 +2,8 @@
 
 **Status:** Accepted on 24 December 2026. **Steps 1 to 4 are implemented.** Step 5, large files from the disk, waits for `fs.Root.openFile`, so `StaticFiles` still reads files whole. The gauge of open replies comes with [RFC 0016](0016-watching-a-program.md). *Today* describes `wisp` at `90d5b11` and the Finch installed on 24 December 2026. The design ran as a [prototype](#what-was-checked) in a copy of this repository. Examples marked `ignore` show the proposed syntax.
 
+**Moved since:** `wisp.asDownload` is `delivery.asDownload` now.
+
 ## Summary
 
 A `Reply` holds a whole `http.Response`, and `Kernel` is called when the whole body of a request has arrived. So `wisp` can send no streams, no events and no large files, and it can refuse nobody early. Finch can do all of this since December. This RFC lets it through:

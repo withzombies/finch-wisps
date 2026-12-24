@@ -3,12 +3,12 @@
 import wisp
 
 actor Room<News: Send> {
-    var seats: [Int: wisp.Outbox<News>] = [:]
+    var seats: [Int: Outbox<News>] = [:]
     var count: Int = 0
 }
 
 impl<News: Send> Room<News> {
-    func enter(_ outbox: wisp.Outbox<News>) -> Int {
+    func enter(_ outbox: Outbox<News>) -> Int {
         self.count += 1
         self.seats[self.count] = outbox
         return self.count
@@ -26,7 +26,7 @@ impl<News: Send> Room<News> {
 @Test
 func whoeverIsInTheRoomHearsTheOthers() {
     let room = Room<ToPage>()
-    let visit: ((wisp.Talk<FromPage, ToPage>) -> Result<Void, wisp.Abort>) & Send = { talk in
+    let visit: ((Talk<FromPage, ToPage>) -> Result<Void, wisp.Abort>) & Send = { talk in
         guard case let .some(.hello(name)) = talk.first(withinMs: 5000) else { return .err(wisp.Abort.badRequest("say hello first")) }
         let seat = room.enter(talk.outbox)
         _ = talk.outbox.push(.welcome(name: name))

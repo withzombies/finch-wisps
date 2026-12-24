@@ -132,7 +132,7 @@ Each ends with something that works and is measured.
 
 ## What the experiment taught
 
-- **Waiting with a time limit is easy to get wrong.** My first version put `Outbox.next()` under `tasks.withTimeout`. When the time ran out just as packets had been taken, they were gone: 6 pictures arrived in 6 seconds. The second version could release a semaphore twice, which stops the program. `spike/call/src/inbox.finch` is right, with a test that fails for the second mistake. `wisp.Outbox` should get `next(within:)`, so nobody writes this again.
+- **Waiting with a time limit is easy to get wrong.** My first version put `Outbox.next()` under `tasks.withTimeout`. When the time ran out just as packets had been taken, they were gone: 6 pictures arrived in 6 seconds. The second version could release a semaphore twice, which stops the program. `spike/call/src/inbox.finch` is right, with a test that fails for the second mistake. `sockets.Outbox` should get `next(within:)`, so nobody writes this again.
 - **`str0m` does not say that it may be shared between tasks**, only moved. In Finch the task that uses it has to create it. That suits this design.
 - **A quiet stream teaches nothing about the line.** `str0m` guesses the speed from what is sent, so without pictures the guess only sinks. One small picture is therefore kept as long as possible, and filling is sent when there could be more. On a very bad line that filling takes from the voices, so without any picture it is sent for only 5 of every 20 seconds.
 - **Count places late.** The library reports a connection as ready before it has listed its places.

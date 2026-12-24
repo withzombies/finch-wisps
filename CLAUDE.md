@@ -95,14 +95,15 @@ If the toolchain is missing or stale, install it from `../finch-lang`:
 
 ## Architecture of `wisp`
 
-The core is the module `wisp`, in `crates/wisp/src` itself: errors, requests, replies, routes, the kernel, `Outbox` and the client's address. Optional parts are modules in folders below it, imported by themselves (`import wisp.security`, then `security.Csrf`):
+The core is the module `wisp`, in `crates/wisp/src` itself: errors, requests, replies, routes, the kernel, `Program` and the client's address. Most of these need each other, or add methods to each other's types, so they stay in one module. Optional parts are modules in folders below it, imported by themselves (`import wisp.security`, then `security.Csrf`):
 
 | Module | Holds |
 | --- | --- |
 | `wisp.traffic` | `Allowance` and `RateLimit`, `Places`, load limits, `Idempotency`, `Maintenance` |
 | `wisp.security` | `SecurityHeaders`, content policy, `SameOrigin`, `Cors`, trusted hosts and proxies, `KeyRing`, signed values, cookies and addresses, `Webhooks` |
-| `wisp.delivery` | `Assets`, `StaticFiles`, `CacheControl`, `Compress`, `ETag` |
-| `wisp.observe` | `AccessLog`, `Metrics`, `Health`, `tracedLogger` and `tracedClient` |
+| `wisp.sockets` | `converse`, `Talk`, `Outbox` |
+| `wisp.delivery` | `asDownload`, `Assets`, `StaticFiles`, `CacheControl`, `Compress`, `ETag` |
+| `wisp.observe` | `printable`, `AccessLog`, `Metrics`, `Health`, `tracedLogger` and `tracedClient` |
 | `wisp.auth` | Passwords, tokens, JWT, sessions, policies |
 | `wisp.scenarios` | Only tests, of several parts together |
 
@@ -137,7 +138,7 @@ Requests and responses are immutable values; layers pass on modified copies.
 
 **There is one idea of the client's address**, `req.clientIp()` in `client_address.finch`. It is what `TrustedProxies` accepted, or else the connection's own address, and nil if neither is known. `ByClientAddress` and `AccessLog` use it, so never read `X-Forwarded-For` yourself. Behind a proxy without `TrustedProxies`, everybody has the proxy's address and shares one allowance.
 
-`Routes.socket` registers a WebSocket. The group's middleware runs on the opening request, so a guard covers sockets as well as pages. `runOpening` shows middleware an accepted socket as a 101 response, whose headers it may extend. **Hold a conversation with `wisp.converse`**, not with `websocket.accept`: typed messages, one writer, a limit for each page, and `stillAllowed`, since the guard is asked only when the socket opens. It ends with an `Abort`, whose status becomes the closing code (`closingCode`). After 1009 and 4400 to 4499 a page stays away, and after everything else it comes back. The rule for the page is at the top of `conversation.finch`. What follows the loop over `talk.next()` always runs, so leave the room there. `Outbox` is the bounded queue between many senders and one slow reader, and `close(abort)` ends its conversation with a reason. News that only counts when it is the latest is pushed `over` what it replaces.
+`Routes.socket` registers a WebSocket. The group's middleware runs on the opening request, so a guard covers sockets as well as pages. `runOpening` shows middleware an accepted socket as a 101 response, whose headers it may extend. **Hold a conversation with `sockets.converse`**, not with `websocket.accept`: typed messages, one writer, a limit for each page, and `stillAllowed`, since the guard is asked only when the socket opens. It ends with an `Abort`, whose status becomes the closing code (`closingCode`). After 1009 and 4400 to 4499 a page stays away, and after everything else it comes back. The rule for the page is at the top of `conversation.finch`. What follows the loop over `talk.next()` always runs, so leave the room there. `Outbox` is the bounded queue between many senders and one slow reader, and `close(abort)` ends its conversation with a reason. News that only counts when it is the latest is pushed `over` what it replaces.
 
 ## Architecture of `folio`
 

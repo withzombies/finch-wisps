@@ -1,6 +1,7 @@
 // A document as somebody may use it who has been let in. What is on `Readable`
 // is open to everyone who may see the document, so think before adding to it.
 
+import wisp.sockets
 import folio.exports
 import folio.live
 import folio.mail
@@ -76,7 +77,7 @@ impl Readable {
                 .err(wisp.Abort.unauthorized("you have been signed out"))
             }
         }
-        return wisp.converse(req, live.terms(), stillAllowed: stillAllowed) { (page: live.Talk) in
+        return sockets.converse(req, live.terms(), stillAllowed: stillAllowed) { (page: live.Talk) in
             live.converse(page, on: document, store: store, person: person, stillAllowed: stillAllowed)
         }
     }

@@ -96,7 +96,7 @@ impl Sessions {
         self.live(self.presented(req), postponing: true).map { found in found.andThen { each in each.1 } }
     }
 
-    /// Whether the caller is still signed in, for `wisp.converse` to ask now and then: 401
+    /// Whether the caller is still signed in, for `sockets.converse` to ask now and then: 401
     /// if not. Asking does not postpone the end.
     pub func stillHolds(_ req: wisp.Request) -> Result<Void, wisp.Abort> {
         let found = self.live(self.presented(req), postponing: false)?

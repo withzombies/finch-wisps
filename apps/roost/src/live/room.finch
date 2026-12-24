@@ -1,6 +1,7 @@
 // One room and who is in it. It decides who is seen and heard, and passes news on to
 // the pages. Sound and pictures never come here.
 
+import wisp.sockets
 import datetime
 import roost.model
 import wisp
@@ -64,7 +65,7 @@ struct Guest {
     let login: String
     let page: String
     let visit: Int
-    let news: wisp.Outbox<ToPage>
+    let news: sockets.Outbox<ToPage>
     let line: wisp_rtc.Line? = nil
     /// Their line could carry the sizes of a small call.
     let isRoomy: Bool = false
@@ -87,7 +88,7 @@ impl Room {
     pub static func new() -> Room { Room() }
 
     /// Let a page in, or have it wait for a host. It is told which.
-    func enter(_ caller: Caller, microphone: Bool, camera: Bool, news: wisp.Outbox<ToPage>) -> Result<Ticket, EntryError> {
+    func enter(_ caller: Caller, microphone: Bool, camera: Bool, news: sockets.Outbox<ToPage>) -> Result<Ticket, EntryError> {
         if self.isClosed { return .err(.closed) }
         // The page made up its own name, and only the same account may use it again.
         for (id, old) in self.everybody() { if old.page == caller.page && old.account == caller.account { self.leave(id) } }

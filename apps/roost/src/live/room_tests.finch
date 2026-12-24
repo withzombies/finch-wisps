@@ -1,13 +1,14 @@
 // The rules of a room, without any sound or pictures.
 
+import wisp.sockets
 import roost.model
 import wisp
 
-func news() -> wisp.Outbox<ToPage> { wisp.Outbox<ToPage>.new(limit: 500) }
+func news() -> sockets.Outbox<ToPage> { sockets.Outbox<ToPage>.new(limit: 500) }
 
 func caller(_ name: String, _ standing: model.Standing = .welcome) -> Caller { Caller(account: name, login: name.lowercased(), name: name, page: name, standing: standing) }
 
-func guest(_ room: Room, _ name: String, _ standing: model.Standing = .welcome, news: wisp.Outbox<ToPage>? = nil) -> Result<Int, EntryError> { room.enter(caller(name, standing), microphone: true, camera: true, news: news ?? wisp.Outbox<ToPage>.new(limit: 500)).map { ticket in ticket.id } }
+func guest(_ room: Room, _ name: String, _ standing: model.Standing = .welcome, news: sockets.Outbox<ToPage>? = nil) -> Result<Int, EntryError> { room.enter(caller(name, standing), microphone: true, camera: true, news: news ?? sockets.Outbox<ToPage>.new(limit: 500)).map { ticket in ticket.id } }
 
 @Test
 func aPageThatComesBackReplacesItself() {
@@ -55,7 +56,7 @@ func whoeverIsMutedDoesNotSpeak() {
 @Test
 func aPageThatReadsNothingHoldsUpNobody() {
     let room = Room.new()
-    let stuck = wisp.Outbox<ToPage>.new(limit: 5)
+    let stuck = sockets.Outbox<ToPage>.new(limit: 5)
     let ada = news()
     _ = guest(room, "Stuck", news: .some(stuck))
     _ = guest(room, "Ada", news: .some(ada))

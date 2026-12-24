@@ -1,5 +1,6 @@
 // One page's conversation, from its hello until it leaves.
 
+import wisp.sockets
 import roost.storage
 import wisp
 
@@ -14,9 +15,9 @@ let TO_GREET = 10_000
 let BURST = 40
 let A_SECOND = 10
 
-pub func terms() -> wisp.Terms { wisp.Terms(largest: MOST_BYTES, behind: MOST_NEWS, pace: .some(wisp.Pace(atOnce: BURST, aSecond: A_SECOND))) }
+pub func terms() -> sockets.Terms { sockets.Terms(largest: MOST_BYTES, behind: MOST_NEWS, pace: .some(sockets.Pace(atOnce: BURST, aSecond: A_SECOND))) }
 
-pub typealias Talk = wisp.Talk<FromPage, ToPage>
+pub typealias Talk = sockets.Talk<FromPage, ToPage>
 
 /// Whether the room lets them in is decided here.
 pub func talk(_ page: Talk, _ account: String, in code: String, of hall: Hall) -> Result<Void, wisp.Abort> {
@@ -47,7 +48,7 @@ struct Seated {
 }
 
 /// The number they have in the room, or why they do not get in.
-func enter(_ room: Room, _ who: String, _ code: String, _ hall: Hall, _ news: wisp.Outbox<ToPage>, _ hello: (String, Bool, Bool)) -> Result<Seated, wisp.Abort> {
+func enter(_ room: Room, _ who: String, _ code: String, _ hall: Hall, _ news: sockets.Outbox<ToPage>, _ hello: (String, Bool, Bool)) -> Result<Seated, wisp.Abort> {
     let store = hall.store
     let trouble = wisp.Abort.unavailable("the server has a problem")
     let gone = wisp.Abort.status(410, "the host has closed this room")
@@ -69,7 +70,7 @@ struct Guided {
     let place: storage.Room
     let hall: Hall
     let ticket: Ticket
-    let news: wisp.Outbox<ToPage>
+    let news: sockets.Outbox<ToPage>
 }
 
 impl Guided {

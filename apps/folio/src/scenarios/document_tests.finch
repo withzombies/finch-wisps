@@ -1,3 +1,4 @@
+import wisp.sockets
 import crypto
 import folio.live
 import folio.model
@@ -5,12 +6,11 @@ import folio.past
 import folio.storage
 import fs
 import json
-import wisp
 import wisp_crdt
 
 func enter(_ document: live.Document, _ store: storage.Store, _ who: model.Person) -> live.Peer {
     let identity = store.newIdentity(for: who).unwrapOr(model.Identity(site: "none", key: ""))
-    let outbox = wisp.Outbox<live.ServerMessage>.new(limit: 100)
+    let outbox = sockets.Outbox<live.ServerMessage>.new(limit: 100)
     let peer = live.Peer(identity: identity, person: who, outbox: outbox, connection: live.connections.add(1))
     #expect(document.join(peer, having: wisp_crdt.Version.empty()))
     return peer

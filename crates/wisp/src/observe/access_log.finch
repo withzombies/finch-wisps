@@ -52,18 +52,18 @@ impl<S: log.LogSink> wisp.Middleware for AccessLog<S> {
         let path = if self.patternOnly { facts.route ?? "(unmatched)" } else { loggedPath(req) }
         var attrs = [
             log.Attr.str("method", req.method().asString()),
-            log.Attr.str("path", wisp.printable(path)),
+            log.Attr.str("path", printable(path)),
             log.Attr.int("status", status),
             log.Attr.float("duration_ms", Float64(micros) / 1000.0),
         ]
-        if !facts.id.isEmpty { attrs = attrs.appending(log.Attr.str("trace_id", wisp.printable(facts.id))) }
-        if let address = facts.clientIp { attrs = attrs.appending(log.Attr.str("client", wisp.printable(address))) }
-        if let user = facts.userId { attrs = attrs.appending(log.Attr.str("user_id", wisp.printable(user))) }
+        if !facts.id.isEmpty { attrs = attrs.appending(log.Attr.str("trace_id", printable(facts.id))) }
+        if let address = facts.clientIp { attrs = attrs.appending(log.Attr.str("client", printable(address))) }
+        if let user = facts.userId { attrs = attrs.appending(log.Attr.str("user_id", printable(user))) }
         if case let .err(abort) = reply, abort.isServerFault() {
-            attrs = attrs.appending(log.Attr.str("reason", wisp.printable(abort.reason)))
+            attrs = attrs.appending(log.Attr.str("reason", printable(abort.reason)))
         }
         self.logger.log(if status >= 500 { .error } else { .info }, "request", attrs: attrs)
-        if status == 101 { self.following(req, facts.id, wisp.printable(path)) }
+        if status == 101 { self.following(req, facts.id, printable(path)) }
         return reply.map { answer in self.watching(answer, facts.id) }
     }
 
@@ -92,8 +92,8 @@ impl<S: log.LogSink> AccessLog<S> {
                 log.Attr.int("heard", closing.heard),
                 log.Attr.float("duration_ms", Float64(log.Instant.now().elapsedMicros(since: began)) / 1000.0),
             ]
-            if !id.isEmpty { attrs = attrs.appending(log.Attr.str("trace_id", wisp.printable(id))) }
-            if !closing.reason.isEmpty { attrs = attrs.appending(log.Attr.str("reason", wisp.printable(closing.reason))) }
+            if !id.isEmpty { attrs = attrs.appending(log.Attr.str("trace_id", printable(id))) }
+            if !closing.reason.isEmpty { attrs = attrs.appending(log.Attr.str("reason", printable(closing.reason))) }
             logger.log(if closing.code == 1011 { .error } else { .info }, "socket closed", attrs: attrs)
         }
     }
@@ -106,8 +106,8 @@ impl<S: log.LogSink> AccessLog<S> {
             let sink = Listening(out: out, failed: { isGone = true })
             let made = write(http.BodyWriter.over(sink, flush: { sink.flush() }))
             if case let .err(error) = made {
-                var attrs = [log.Attr.str("reason", wisp.printable(io.errorMessage(error)))]
-                if !id.isEmpty { attrs = attrs.appending(log.Attr.str("trace_id", wisp.printable(id))) }
+                var attrs = [log.Attr.str("reason", printable(io.errorMessage(error)))]
+                if !id.isEmpty { attrs = attrs.appending(log.Attr.str("trace_id", printable(id))) }
                 logger.log(if isGone { .info } else { .error }, if isGone { "client left" } else { "reply broke off" }, attrs: attrs)
             }
             return made

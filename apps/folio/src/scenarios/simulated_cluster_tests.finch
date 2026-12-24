@@ -4,11 +4,11 @@
 // reorders messages, servers crash, and people type, move to another server
 // and gain or lose access. One seed decides everything.
 
+import wisp.sockets
 import folio.live
 import folio.model
 import folio.storage
 import sqlite
-import wisp
 import wisp_cluster
 import wisp_crdt
 
@@ -174,7 +174,7 @@ impl Simulation {
         }
         let left = self.handOver(tab, document)
         self.observe(machine)
-        let peer = live.Peer(identity: identity, person: tab.person, outbox: wisp.Outbox<live.ServerMessage>.new(limit: 10_000), connection: live.connections.add(1))
+        let peer = live.Peer(identity: identity, person: tab.person, outbox: sockets.Outbox<live.ServerMessage>.new(limit: 10_000), connection: live.connections.add(1))
         let text = if tab.identity.isNone {
             wisp_crdt.Text.empty(site: identity.site)
         } else {

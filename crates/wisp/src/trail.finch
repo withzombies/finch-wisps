@@ -19,6 +19,16 @@ pub struct RequestFacts: Equatable, Debug {
     pub let clientIp: String? = nil
 }
 
+/// How a conversation over a socket ended, for logs.
+pub struct Closing: Equatable, Debug {
+    /// What `sockets.closingCode` gives. 1000 also when the page left or its line broke.
+    pub let code: Int
+    /// The whole reason, also what the page does not hear about a fault of the server.
+    pub let reason: String
+    /// How many messages the page sent.
+    pub let heard: Int
+}
+
 struct Span {
     let name: String
     let micros: Int
@@ -59,11 +69,14 @@ impl Request {
         return self.copy(trail: .some(Trail.new(clientIp: self.clientIp())))
     }
 
-    /// Call `body` when the conversation that this request opens is over, see `converse`.
+    /// Call `body` when the conversation that this request opens is over, see `wisp.sockets`.
     /// Nothing happens if it opens none.
     pub func whenClosed(_ body: ((Closing) -> Void) & Send) {
         if let trail = self.trail { _ = trail.listeners.update { now in now.appending(body) } }
     }
+
+    /// Tell those who asked with `whenClosed`. `sockets.converse` does it.
+    pub func tellClosed(_ closing: Closing) { self.trail?.tell(closing) }
 
     func noteRoute(_ pattern: String) {
         self.trail?.note { facts in facts.copy(route: .some(pattern)) }

@@ -1,6 +1,7 @@
 // Roost: calls for a whole team. The rules are in `model`, rooms in `live`, and this
 // is what a browser reaches over HTTP.
 
+import wisp.sockets
 import fs
 import roost.live
 import roost.storage
@@ -39,7 +40,7 @@ pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, at pl
             inner.use(accounts.recognise()).use(auth.RequireUser.new()).socket("/socket") { req in
                 let who = (req.user()?).id
                 let room = rooms.find(req)?
-                return wisp.converse(req, live.terms(), stillAllowed: { accounts.stillSignedIn(req) }) { (page: live.Talk) in
+                return sockets.converse(req, live.terms(), stillAllowed: { accounts.stillSignedIn(req) }) { (page: live.Talk) in
                     live.talk(page, who, in: room.code, of: hall)
                 }
             }

@@ -1,5 +1,6 @@
 // The commands that most programs need.
 
+import wisp.observe
 import cli
 import datetime
 import sql
@@ -229,6 +230,6 @@ func latest(_ states: [(String, wisp_orm.MigrationState)]) -> [String] {
 func failureTable(_ failures: [wisp_queue.Failure]) -> String {
     columns(failures.map { each in
         let at = datetime.Instant.fromEpochMillis(each.at)
-        return [f"{each.id}", f"{at}", f"{each.attempts} attempts", wisp.printable(each.error)]
+        return [f"{each.id}", f"{at}", f"{each.attempts} attempts", observe.printable(each.error)]
     })
 }

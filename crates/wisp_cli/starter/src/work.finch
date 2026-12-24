@@ -65,7 +65,7 @@ impl<DB: sql.SqlExecutor & Send> wisp_queue.Performer for Crew<DB> {
             case let .announce(id) => {
                 let found = Sighting.find(self.db, id).mapError { e in wisp_queue.Setback.again(f"{e}") }?
                 guard let sighting = found else { return .err(.never("it was deleted")) }
-                print(f"Someone saw a {wisp.printable(sighting.bird)}.")
+                print(f"Someone saw a {observe.printable(sighting.bird)}.")
             }
             case .count => {
                 let count = Sighting.query()

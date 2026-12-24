@@ -19,7 +19,7 @@ enum ToPage: Encode, Decode, Equatable, Debug {
     case strange(value: Int??)
 }
 
-func chat(_ talk: wisp.Talk<FromPage, ToPage>) -> Result<Void, wisp.Abort> {
+func chat(_ talk: Talk<FromPage, ToPage>) -> Result<Void, wisp.Abort> {
     guard case let .some(.hello(name)) = talk.first(withinMs: 200) else { return .err(wisp.Abort.badRequest("say hello first")) }
     if name == "mallory" { return .err(wisp.Abort.forbidden("you may not come in")) }
     _ = talk.outbox.push(.welcome(name: name))
@@ -35,7 +35,7 @@ func chat(_ talk: wisp.Talk<FromPage, ToPage>) -> Result<Void, wisp.Abort> {
     return .ok(())
 }
 
-func terms() -> wisp.Terms { wisp.Terms(largest: 1000, behind: 50) }
+func terms() -> Terms { Terms(largest: 1000, behind: 50) }
 
 func played(_ test: (Page<FromPage, ToPage>) -> Void) -> wisp.Closing { rehearse(terms(), stillAllowed: { .ok(()) }, chat, test) }
 
@@ -118,7 +118,7 @@ func whoeverSignsOutLeaves() {
 
 @Test
 func aFloodEndsTheTalk() {
-    let paced = terms().copy(pace: .some(wisp.Pace(atOnce: 10, aSecond: 100)))
+    let paced = terms().copy(pace: .some(Pace(atOnce: 10, aSecond: 100)))
     let closing = rehearse(paced, stillAllowed: { .ok(()) }, chat) { page in
         page.say(.hello(name: "ada"))
         for _ in 0..<59 { page.say(.say(text: "x")) }
@@ -164,7 +164,7 @@ func aLongReasonIsCutBetweenLetters() {
     #expect(closing.reason == long)
 }
 
-func flood(_ outbox: wisp.Outbox<ToPage>, _ message: FromPage) {
+func flood(_ outbox: Outbox<ToPage>, _ message: FromPage) {
     guard case let .flood(count) = message else { return }
     for n in 0..<count { _ = outbox.push(.said(text: f"{n}")) }
 }
@@ -179,7 +179,7 @@ func whatFollowsTheLoopRunsOnce() {
         let after = Tally()
         let kinds = [0, 1, 2].map { _ in rng.int(in: 0..<7).unwrapOr(0) }
         let isAway = Tally()
-        let closing = rehearse(terms().copy(lookEveryMs: 1), stillAllowed: { if isAway.read() == 0 { .ok(()) } else { .err(wisp.Abort.unauthorized()) } }, { (talk: wisp.Talk<FromPage, ToPage>) in
+        let closing = rehearse(terms().copy(lookEveryMs: 1), stillAllowed: { if isAway.read() == 0 { .ok(()) } else { .err(wisp.Abort.unauthorized()) } }, { (talk: Talk<FromPage, ToPage>) in
             var wasAsked = false
             while let message = talk.next() {
                 if message == FromPage.riddle { _ = talk.outbox.push(.strange(value: .some(nil))) }

@@ -1,11 +1,12 @@
 // The header that makes a browser save a reply.
 
+import wisp
 import encoding
 
 /// Make a browser save the reply as `name` instead of showing it. The name may be in
 /// any script. Folders in it, quotes and line breaks are replaced, so it can come from
 /// a user.
-pub func asDownload(_ reply: Reply, named name: String) -> Reply {
+pub func asDownload(_ reply: wisp.Reply, named name: String) -> wisp.Reply {
     reply.map { answer in answer.withHeader("Content-Disposition", attachment(name)) }
 }
 
