@@ -15,7 +15,7 @@ const canFloat = (video) => video.webkitSupportsPresentationMode?.("picture-in-p
 customElements.define("roost-video", class extends HTMLElement {
   static observedAttributes = ["place", "measured"];
   connectedCallback() {
-    this.video ??= Object.assign(document.createElement("video"), { playsInline: true, muted: true, onpause: () => this.resume(), onloadedmetadata: ({ target }) => app.ports.fromCall.send({ canFloat: canFloat(target) }) });
+    this.video ??= Object.assign(document.createElement("video"), { playsInline: true, muted: true, onpause: () => this.resume(), onleavepictureinpicture: () => call.wake(), onloadedmetadata: ({ target }) => app.ports.fromCall.send({ canFloat: canFloat(target) }) });
     if (!this.video.isConnected) this.append(this.video);
     this.show();
   }
@@ -85,8 +85,13 @@ const commands = {
   // The large place in a window of its own, or back.
   float: async () => {
     if (document.pictureInPictureElement) return document.exitPictureInPicture();
-    await document.querySelector(".large video")?.requestPictureInPicture().catch((error) => console.warn("no small window", error));
+    const video = document.querySelector(".large video"); if (!video) return;
+    // On iPhones and iPads (Safari 27.3) the small window is black as long as the page
+    // holds the camera, even one that is turned off. The microphone does no harm.
+    if (navigator.maxTouchPoints > 1 && video.webkitSupportsPresentationMode) call.rest();
+    await video.requestPictureInPicture().catch((error) => { console.warn("no small window", error); return call.wake(); });
   },
   bottom: (id) => requestAnimationFrame(() => { const list = document.getElementById(id); if (list) list.scrollTop = list.scrollHeight; }),
 };
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !document.pictureInPictureElement) call.wake(); });
 app.ports.toCall.subscribe(({ name, value }) => commands[name](value));

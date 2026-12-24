@@ -88,6 +88,7 @@ class Call {
 
   // Take them back in the middle of a call.
   async take() {
+    if (this.resting) return this.wake();
     const age = this.age, old = this.own.getTracks(), wishes = this.wishes(), isOn = (kind) => old.find((track) => track.kind === kind)?.enabled;
     const wish = Object.fromEntries(old.map(({ kind }) => [kind, wishes[kind]]));
     const got = await navigator.mediaDevices.getUserMedia(wish).then((s) => s.getTracks(), () => []);
@@ -102,6 +103,29 @@ class Call {
       else if (!this.screen) peer?.camera.sender.replaceTrack(track).then(() => this.resize(), () => {});
     }
     this.told(null);
+  }
+
+  // Let go of the camera for a while, though not of the microphone.
+  rest() {
+    const [track] = this.own.getVideoTracks(); if (!track) return;
+    this.resting = {}; track.stop(); this.own.removeTrack(track);
+    if (!this.screen) this.link?.peer?.camera.sender.replaceTrack(null).catch(() => {});
+    this.told("resting");
+  }
+
+  // And take it back. An app that is not in front does not get one, so ask again later.
+  async wake() {
+    const resting = this.resting, age = this.age; if (!resting || resting.isWaking) return;
+    resting.isWaking = true;
+    const got = await navigator.mediaDevices.getUserMedia({ video: this.wishes().video }).then((s) => s.getTracks(), () => []);
+    resting.isWaking = false;
+    if (age !== this.age || resting !== this.resting) { for (const track of got) track.stop(); return; }
+    if (!got.length) return this.told("asleep");
+    this.resting = null;
+    // Elm turns it on, unless it was off before.
+    for (const track of got) { track.enabled = false; this.keep(track); }
+    if (!this.screen) this.link?.peer?.camera.sender.replaceTrack(got[0]).then(() => this.resize(), () => {});
+    this.told(null); this.held();
   }
 
   gone(track) { this.own.removeTrack(track); this.told(track.kind + " ended"); }
@@ -282,5 +306,5 @@ class Call {
   }
 
   // Also the camera and its light.
-  release() { this.age++; this.leave(); for (const track of this.own.getTracks()) { track.stop(); this.own.removeTrack(track); } }
+  release() { this.age++; this.resting = null; this.leave(); for (const track of this.own.getTracks()) { track.stop(); this.own.removeTrack(track); } }
 }

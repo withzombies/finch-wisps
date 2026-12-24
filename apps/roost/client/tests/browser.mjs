@@ -408,6 +408,21 @@ const scenarios = {
     await bob.press("Camera"); await until("nothing to keep", () => ada.run(`!document.querySelector(".float")`));
     return [ada, bob];
   },
+  "an iPhone lets go of the camera for the small window": async () => {
+    const [ada, bob] = await meet("Ada", "Bob"), film = `call.own.getVideoTracks()`;
+    await ada.run(`(() => { Object.defineProperty(navigator, "maxTouchPoints", { get: () => 5 }); HTMLVideoElement.prototype.webkitSupportsPresentationMode = () => true; let shown = null; Object.defineProperty(document, "pictureInPictureElement", { get: () => shown, configurable: true });
+      window.old = ${film}[0]; window.peer0 = call.link.peer; HTMLVideoElement.prototype.requestPictureInPicture = async function () { if (window.refuses) throw new Error("no"); window.held = ${film}.length; shown = this; }; document.exitPictureInPicture = async () => { const video = shown; shown = null; video.dispatchEvent(new Event("leavepictureinpicture")); }; })()`);
+    await ada.press("Small window"); same("let go before it opens", await ada.run(`[held, old.readyState]`), [0, "ended"]);
+    await until("Bob sees that", () => bob.run(`!document.querySelector(".large video")`)); same("a word", (await ada.text(".notice")).includes("small window is open"), true); await until("Ada is heard", async () => (await bob.sound()) > 10);
+    await ada.press("Small window"); await bob.see("Ada"); same("the same call", await ada.run("call.link.peer === peer0"), true); same("no more to say", await ada.text(".notice"), "");
+    // One that was off stays off, and a camera that does not come at once is asked for again.
+    await ada.press("Camera"); await ada.press("Small window"); await ada.run(`void (window.ask = navigator.mediaDevices.getUserMedia, navigator.mediaDevices.getUserMedia = async () => { throw new Error("no"); })`);
+    await ada.press("Small window"); await until("a word about it", async () => (await ada.text(".notice")).includes("has not come back")); await ada.run("void (navigator.mediaDevices.getUserMedia = ask)"); await ada.press("Use them here");
+    await until("back, but off", () => ada.run(`${film}.length === 1 && !${film}[0].enabled && call.why === null`)); await ada.press("Camera"); await bob.see("Ada");
+    // A window that does not open costs nothing.
+    await ada.run("void (window.refuses = true)"); await ada.press("Small window"); await until("the camera again", () => ada.run(`${film}.length === 1 && ${film}[0].enabled`)); await bob.see("Ada");
+    return [ada, bob];
+  },
   "a video that the browser pauses goes on": async () => {
     // Safari does this as the small window opens, and again each time it plays.
     const [ada, bob] = await meet("Ada", "Bob");

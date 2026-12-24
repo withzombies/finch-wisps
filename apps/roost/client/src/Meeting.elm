@@ -543,6 +543,12 @@ advice why =
         "taken" ->
             "Your browser has turned off your camera and microphone here, probably because another page uses them."
 
+        "resting" ->
+            "Your camera is off while the small window is open, since this device cannot do both. The others still hear you while you are on this page."
+
+        "asleep" ->
+            "Your camera has not come back."
+
         "audio ended" ->
             "Your microphone is gone. Plug it in, then leave and join again."
 
@@ -627,7 +633,7 @@ viewNotice link model =
                 else if model.remark /= "" then
                     text model.remark
 
-                else if model.trouble == Just "taken" then
+                else if model.trouble == Just "taken" || model.trouble == Just "asleep" then
                     span [] [ text (adviceFor model ++ " "), button [ class "secondary", onClick TakePressed ] [ text "Use them here" ] ]
 
                 else
