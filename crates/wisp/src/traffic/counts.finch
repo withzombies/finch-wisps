@@ -1,0 +1,84 @@
+// How much each key has used, in a table that cannot grow without end.
+
+// What is kept for a key is one number, the time in microseconds at which its allowance
+// will be full again.
+struct Halves {
+    let newer: [String: Int]
+    let older: [String: Int]
+}
+
+// A small table with a lock of its own. When the newer half is full, the older one is
+// dropped, so no use has to search the table for what is old.
+class Part {
+    let half: Int
+    let table: Mutex<Halves>
+}
+
+struct Taken: Equatable, Debug {
+    let fullAt: Int
+    let isAllowed: Bool
+    // For how long to wait if it is not.
+    let waitMicros: Int
+}
+
+impl Halves {
+    func find(_ key: String) -> Int? {
+        if let value = self.newer[key] { return .some(value) }
+        return self.older[key]
+    }
+}
+
+impl Part {
+    // The new table is built in what each closure returns. In a local variable or a
+    // helper it would be copied for each use.
+    func take(_ key: String, _ cost: Int, window: Int, now: Int) -> Taken {
+        let half = self.half
+        return self.table.withLock { table in
+            // The lower bound forgets waits that are over. The upper one keeps a clock that was
+            // set back from locking anybody out.
+            let from = (table.find(key) ?? now).clamped(to: now...(now + window))
+            let next = from + cost
+            let isAllowed = next - now <= window
+            // Written too if refused, so that a caller is not forgotten while it knocks.
+            let fullAt = if isAllowed { next } else { from }
+            let taken = Taken(fullAt: fullAt, isAllowed: isAllowed, waitMicros: (next - now - window).max(0))
+            if table.newer.count >= half && !table.newer.containsKey(key) { return (Halves(newer: [key: fullAt], older: table.newer), taken) }
+            return (table.copy(newer: table.newer.inserting(fullAt, forKey: key)), taken)
+        }
+    }
+
+    func back(_ key: String, _ cost: Int, takenUntil: Int, now: Int) {
+        // What time gave back already is not given twice.
+        let left = cost.min(takenUntil - now)
+        if left <= 0 { return }
+        let half = self.half
+        self.table.withLock { table in
+            guard let stored = table.find(key) else { return (table, ()) }
+            if table.newer.count >= half && !table.newer.containsKey(key) { return (Halves(newer: [key: stored - left], older: table.newer), ()) }
+            return (table.copy(newer: table.newer.inserting(stored - left, forKey: key)), ())
+        }
+    }
+
+    func count() -> Int { self.table.withLock { table in (table, table.newer.count + table.older.count) } }
+}
+
+class Counts {
+    let parts: [Part]
+}
+
+impl Counts {
+    static func new(atMost: Int, parts: Int) -> Counts {
+        var all: [Part] = []
+        for _ in 0..<parts { all = all.appending(Part(half: (atMost / parts / 2).max(1), table: Mutex(Halves(newer: [:], older: [:])))) }
+        return Counts(parts: all)
+    }
+
+    func holding(_ key: String) -> Part {
+        if self.parts.count == 1 { return self.parts[0] }
+        let hasher = Hasher()
+        key.hash(into: hasher)
+        return self.parts[hasher.finish() & (self.parts.count - 1)]
+    }
+
+    func count() -> Int { self.parts.reduce(0) { sum, part in sum + part.count() } }
+}

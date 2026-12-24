@@ -95,7 +95,7 @@ The core is the module `wisp`, in `crates/wisp/src` itself: errors, requests, re
 
 | Module | Holds |
 | --- | --- |
-| `wisp.traffic` | Rate and load limits, `Throttle`, `Idempotency`, `Maintenance` |
+| `wisp.traffic` | `Allowance` and `RateLimit`, `Places`, load limits, `Idempotency`, `Maintenance` |
 | `wisp.security` | `SecurityHeaders`, content policy, `SameOrigin`, `Cors`, trusted hosts and proxies, `KeyRing`, signed cookies and addresses |
 | `wisp.delivery` | `Assets`, `StaticFiles`, `CacheControl`, `Compress`, `ETag` |
 | `wisp.observe` | `RequestId`, `AccessLog`, `Metrics`, `Health` |
@@ -119,6 +119,8 @@ Requests and responses are immutable values; layers pass on modified copies.
 **Order of layers**, outermost first: `RequestId`, `AccessLog`, `TrustedProxies`, `TrustedHosts`, `HttpsRedirect`, `SecurityHeaders`, `Cors`, `SameOrigin`, sign-in (`Authenticate`), `CacheControl`, `Compress`, `ETag`, `StaticFiles`. `Compress` must be outside `ETag`, and `SecurityHeaders` outside both. `MethodOverride` must be global, since it runs before routing.
 
 **Do not protect routes by testing `req.path` in global middleware.** The path is still percent-encoded and the router matches decoded segments, so `/%61dmin` slips past. Put the guard in the route's `group`.
+
+**How often somebody may do something is an `Allowance`**, the same one in a handler (`spend`) and in front of routes (`RateLimit`). `traffic.spend([...])` takes from all or from none. When something did not count after all, such as a right password, call `giveBack()` on what it returned. How many at the same time is `Places`.
 
 **There is one idea of the client's address**, `req.clientIp()` in `client_address.finch`. It is what `TrustedProxies` accepted, or else the connection's own address, and nil if neither is known. `ByClientAddress` and `AccessLog` use it, so never read `X-Forwarded-For` yourself. Behind a proxy without `TrustedProxies`, everybody has the proxy's address and shares one allowance.
 

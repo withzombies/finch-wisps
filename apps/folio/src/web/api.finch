@@ -18,7 +18,7 @@ pub func api(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
     return routes
         .post("/signup") { req in
             let form = req.read(newAccount)?
-            desk.limits.signUps.use(req)?
+            desk.limits.signUps.spend(req).orAbort()?
             let me = doors.signUp(name: form.name, display: form.display, password: form.password)?
             // The account exists by now. Mail that cannot go out can be asked for again.
             if let address = form.email, desk.limits.letter(req, "confirm", by: me.person, to: address).isOk {
@@ -28,9 +28,9 @@ pub func api(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
         }
         .post("/login") { req in
             let form = req.read(login)?
-            desk.limits.signIn(req, form.name)?
+            let guess = desk.limits.signIn(req, form.name)?
             let (person, session) = doors.signIn(name: form.name, password: form.password)?
-            desk.limits.signedIn(req, form.name)
+            guess.giveBack()
             return signIn(person, session, desk.secure)
         }
         .post("/logout") { req in

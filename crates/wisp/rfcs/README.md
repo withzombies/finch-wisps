@@ -27,7 +27,7 @@ The following were written on 24 December 2026, after [the comparison with seven
 | [0016 Watching a program](0016-watching-a-program.md) | Numbers of your own, and one id for a request and all that it caused |
 | [0017 Doors](0017-doors.md) | A test that visits every route as several people |
 | [0018 More ways in](0018-more-ways-in.md) | Codes from an app, passkeys, other services. **Not accepted.** It stays as a test of 0009 |
-| [0019 One allowance](0019-one-allowance.md) | One limit for middleware and handlers, instead of two |
+| [0019 One allowance](0019-one-allowance.md) | One limit for middleware and handlers, instead of two. **Done** |
 | [0020 Localization](0020-localization.md) | Dates, numbers, plurals and checked texts in each language. **For Finch, proposed** |
 
 And those of other packages:

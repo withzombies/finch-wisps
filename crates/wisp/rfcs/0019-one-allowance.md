@@ -1,6 +1,6 @@
 # RFC 0019: One allowance for middleware and handlers
 
-**Status:** Accepted on 24 December 2026, not implemented. *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. It was compiled as a prototype beside `wisp`, see [What was checked](#what-was-checked).
+**Status:** Accepted on 24 December 2026 and **implemented**. *Today* means `90d5b11` (December 2026). Code marked `ignore` shows the proposal. It was compiled as a prototype beside `wisp`, see [What was checked](#what-was-checked).
 
 ## Summary
 

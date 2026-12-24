@@ -2,9 +2,9 @@
 
 import folio.admission
 import folio.exports
-import folio.model
 import folio.storage
 import http
+import time
 import wisp
 import wisp.traffic
 
@@ -25,14 +25,14 @@ func uploaded(_ image: storage.StoredImage) -> wisp.Reply {
 /// requests from other sites.
 pub func contentApi(_ routes: wisp.Routes, _ doors: admission.Doors) -> wisp.Routes {
     // Enough to paste a long illustrated report, and too few to fill a disk.
-    let uploads = traffic.Throttle.new(limit: 200, windowMs: 3_600_000)
+    let uploads = traffic.Allowance.new("uploads", 200, per: time.Duration.hours(1))
     // A document full of pictures takes real work to put together.
-    let exporting = traffic.Throttle.new(limit: 120, windowMs: 3_600_000)
+    let exporting = traffic.Allowance.new("exports", 120, per: time.Duration.hours(1))
     return routes
         .post("/documents/{id}/images", doors.commenter { req, doc in
             // One that belongs here but was lost with another server is welcome back.
             if let image = doc.restore(req.raw.body)? { return uploaded(image) }
-            uploads.use(doc.reading.person.id, now: model.now())?
+            uploads.spend(doc.reading.person.id).orAbort()?
             return uploaded(doc.add(req.raw.body)?)
         })
         .get("/documents/{id}/images/{hash}", doors.reader { req, doc in
@@ -46,7 +46,7 @@ pub func contentApi(_ routes: wisp.Routes, _ doors: admission.Doors) -> wisp.Rou
                     .withHeader("ETag", f"\"{hash}\""))
         })
         .get("/documents/{id}/export/{format}", doors.reader { req, doc in
-            exporting.use(doc.person.id, now: model.now())?
+            exporting.spend(doc.person.id).orAbort()?
             guard let format = exports.ExportFormat.named(req.segment("format")?) else { return .err(wisp.Abort.notFound("format")) }
             // Only a Word document has a place for comments, and not every reader
             // of it should get them.

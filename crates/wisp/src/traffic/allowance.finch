@@ -1,0 +1,165 @@
+// How often something may happen for each key, for handlers and middleware alike.
+//
+// ```finch,ignore
+// let letters = traffic.Allowance.new("letters", 30, per: time.Duration.hours(1))
+//
+// letters.spend(me.id).orAbort()?
+// ```
+
+import datetime
+import hash
+import http
+import time
+import wisp
+
+/// Says how much a key may do in which time. All of it may be used up at once, and it then
+/// refills evenly. So in any time as long as `per`, at most twice as much gets through.
+///
+/// Make it once, when the program starts. All copies share the counts, which are kept in this
+/// process: with several servers each allows the full number. At most 100,000 keys are
+/// remembered, and those not used for the longest time are forgotten first.
+pub struct Allowance {
+    pub let name: String
+    pub let most: Int
+    // Microseconds until one use has refilled.
+    let interval: Int
+    let clock: any datetime.Clock & Send
+    let counts: Counts
+}
+
+/// One use of an allowance by one key, not yet spent.
+pub struct Claim {
+    let allowance: Allowance
+    let key: String
+    let cost: Int
+}
+
+/// The allowance `name` is used up for this key. As an `Abort` it is a 429.
+pub struct Refused: Equatable, Debug {
+    pub let name: String
+    pub let wait: time.Duration
+}
+
+impl wisp.AbortError for Refused {
+    func abort() -> wisp.Abort { wisp.Abort.tooManyRequests(retryAfterSeconds: ceilSeconds(self.wait.asMilliseconds() * 1000)) }
+}
+
+impl Allowance {
+    /// `name` tells allowances apart in headers and refusals.
+    pub static func new(_ name: String, _ most: Int, per: time.Duration) -> Allowance {
+        // The name goes inside a quoted string, and a token needs no escaping.
+        precondition(http.isToken(name))
+        let window = per.asMilliseconds() * 1000
+        precondition(most > 0 && window >= most && window <= 31_536_000_000_000)
+        return Allowance(
+            name: name, most: most, interval: window / most, clock: datetime.SystemClock.system(),
+            counts: Counts.new(atMost: 100_000, parts: 32)
+        )
+    }
+
+    /// Remember at most this many keys. This starts all counts afresh.
+    pub func remembering(atMost: Int) -> Allowance {
+        precondition(atMost > 0)
+        return self.copy(counts: Counts.new(atMost: atMost, parts: if atMost < 3200 {
+            1
+        } else {
+            32
+        }))
+    }
+
+    /// Read the time from `clock`, for tests.
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> Allowance { self.copy(clock: clock) }
+
+    /// A use by `key`, for `spend` with several. A cost above `most` is always refused.
+    pub func of(_ key: String, cost: Int = 1) -> Claim { Claim(allowance: self, key: boundedKey(key), cost: cost.clamped(to: 0...(self.most + 1))) }
+
+    /// Use it once, or be told how long to wait. A refusal costs nothing.
+    pub func spend(_ key: String, cost: Int = 1) -> Result<Spent, Refused> { spend([self.of(key, cost: cost)]) }
+
+    /// Say whose allowance a request uses. See `RateLimit`.
+    pub func by<K: RequestKey>(_ key: K) -> Rule { Rule(allowance: self, key: key, cost: { _ in 1 }) }
+
+    func window() -> Int { self.interval * self.most }
+}
+
+impl Claim {
+    func take() -> Taken {
+        let from = self.allowance
+        return from.counts
+            .holding(self.key)
+            .take(self.key, self.cost * from.interval, window: from.window(), now: microsNow(from.clock))
+    }
+}
+
+struct Paid {
+    let claim: Claim
+    let taken: Taken
+}
+
+impl Paid {
+    func undo() {
+        let from = self.claim.allowance
+        from.counts
+            .holding(self.claim.key)
+            .back(self.claim.key, self.claim.cost * from.interval, takenUntil: self.taken.fullAt, now: microsNow(from.clock))
+    }
+}
+
+/// What was spent.
+pub class Spent {
+    let paid: [Paid]
+    let returned: Atomic<Int> = Atomic(0)
+}
+
+impl Spent {
+    /// It did not count after all, as when a password was right. What has refilled already is
+    /// not given twice, and a second call does nothing.
+    pub func giveBack() {
+        if self.returned.fetchAdd(1) > 0 { return }
+        for each in self.paid { each.undo() }
+    }
+}
+
+/// Spend from all of them, or from none. Put the count by address first: who is refused there
+/// makes no new key in the others.
+///
+/// ```finch,ignore
+/// traffic.spend([letters.of(me.id), lettersTo.of(traffic.keyOf(["invite", address]))]).orAbort()?
+/// ```
+pub func spend(_ claims: [Claim]) -> Result<Spent, Refused> {
+    match pay(claims) {
+        case let .ok(paid) => .ok(Spent(paid: paid))
+        case let .err((claim, taken)) => .err(Refused(name: claim.allowance.name, wait: time.Duration.milliseconds((taken.waitMicros + 999) / 1000)))
+    }
+}
+
+func pay(_ claims: [Claim]) -> Result<[Paid], (Claim, Taken)> {
+    var paid: [Paid] = []
+    for claim in claims {
+        let taken = claim.take()
+        if !taken.isAllowed {
+            // For a moment the others looked emptier than they are. That can refuse somebody
+            // who need not have been, and lets nobody through.
+            for each in paid { each.undo() }
+            return .err((claim, taken))
+        }
+        paid = paid.appending(Paid(claim: claim, taken: taken))
+    }
+    return .ok(paid)
+}
+
+/// One key made of several parts, so that `ab, c` and `a, bc` differ.
+pub func keyOf(_ parts: [String]) -> String { parts.map { part in f"{part.utf8.count}:{part}" }.join("") }
+
+// Keys come from requests and are stored, so their length needs a bound too.
+func boundedKey(_ key: String) -> String {
+    if key.utf8.count <= 64 { return key }
+    return "#" + hash.sha256Hex(key.utf8.toArray())
+}
+
+func microsNow(_ clock: any datetime.Clock & Send) -> Int {
+    let instant = clock.nowInstant()
+    return instant.epochSeconds * 1_000_000 + instant.nanosecond / 1000
+}
+
+func ceilSeconds(_ micros: Int) -> Int { (micros + 999_999) / 1_000_000 }

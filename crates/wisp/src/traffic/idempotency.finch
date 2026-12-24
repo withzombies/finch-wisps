@@ -137,7 +137,7 @@ func replyCost(_ response: http.Response) -> Int {
     return response.body.count + headers + 512
 }
 
-enum Claim {
+enum Standing {
     case run(RunningClaim)
     case replay(http.Response)
     case busy
@@ -171,7 +171,7 @@ impl ReplyMemory {
         ReplyMemory(finished: RecentMap<StoredReply>.new(budget: bytes), running: [:], sweepAt: 256)
     }
 
-    func begin(_ key: String, _ print: String, now: Int) -> Claim {
+    func begin(_ key: String, _ print: String, now: Int) -> Standing {
         if let other = self.running[key], other.ended.read() == 0 {
             return if other.print == print { .busy } else { .mismatch }
         }

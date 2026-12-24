@@ -1,6 +1,7 @@
 // Making an account, signing in and out.
 
 import roost.storage
+import time
 import wisp
 import wisp.auth
 import wisp.traffic
@@ -58,7 +59,7 @@ pub struct Accounts {
 impl Accounts {
     pub static func new(_ store: storage.Store, _ sessions: auth.Sessions) -> Result<Accounts, String> {
         let passwords = auth.PasswordLogin.new { name in store.login(name).orAbort() }.mapError { _ in "no random numbers" }?
-        return .ok(Accounts(store: store, sessions: sessions, passwords: passwords.throttled(by: traffic.Throttle.new(limit: 10, windowMs: 60_000))))
+        return .ok(Accounts(store: store, sessions: sessions, passwords: passwords.throttled(by: traffic.Allowance.new("guesses", 10, per: time.Duration.minutes(1)))))
     }
 
     /// Finds out who asks. An account that is gone ends its sessions.

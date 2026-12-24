@@ -1,142 +1,113 @@
-// Limits how often each caller may use a group of routes. This is a token
-// bucket: a caller may spend the whole allowance at once, and it then refills
-// evenly instead of all at the end of a window.
+// Allowances in front of routes.
 //
 // ```finch,ignore
-// routes.use(traffic.RateLimit.new(limit: 100, perSeconds: 60, by: traffic.ByPrincipal.new()))
+// let visitors = traffic.Allowance.new("visitors", 200, per: time.Duration.minutes(1)).by(traffic.ByClientAddress.new())
+//
+// routes.use(traffic.RateLimit.new([visitors]))
 // ```
 
-import datetime
-import hash
-import http
 import wisp
 
-// How much one caller may do. Times are in microseconds, so that dividing the
-// window by the limit loses nothing worth noticing.
-struct Quota {
-    let limit: Int
-    let interval: Int
-}
-
-impl Quota {
-    static func new(limit: Int, seconds: Int) -> Quota {
-        precondition(limit > 0 && seconds > 0 && seconds <= 31_536_000)
-        precondition(limit <= seconds * 1_000_000)
-        return Quota(limit: limit, interval: seconds * 1_000_000 / limit)
-    }
-
-    func window() -> Int { self.interval * self.limit }
-
-    // A bucket is stored as one number: the time at which it will be full again.
-    // Each use moves that time one interval later, and a use that would move it
-    // more than a window ahead is refused.
-    func spend(_ stored: Int?, now: Int) -> Spending {
-        let window = self.window()
-        // The lower bound forgets finished waits. The upper bound keeps a clock
-        // that was set back from locking callers out.
-        let fullAt = (stored ?? now).clamped(to: now...(now + window))
-        let next = fullAt + self.interval
-        let excess = next - now - window
-        if excess > 0 {
-            return Spending(allowed: false, fullAt: fullAt, remaining: 0, resetMicros: fullAt - now, waitMicros: excess)
-        }
-        return Spending(
-            allowed: true, fullAt: next, remaining: (window - (next - now)) / self.interval,
-            resetMicros: next - now, waitMicros: 0
-        )
-    }
-}
-
-struct Spending: Equatable, Debug {
-    let allowed: Bool
-    let fullAt: Int
-    let remaining: Int
-    let resetMicros: Int
-    let waitMicros: Int
-}
-
-actor Buckets {
-    let recent: RecentMap<Int>
-}
-
-impl Buckets {
-    func spend(_ key: String, _ quota: Quota, now: Int) -> Spending {
-        let result = quota.spend(self.recent.get(key), now: now)
-        if result.allowed { self.recent.touch(key, result.fullAt) }
-        return result
-    }
-
-    func count() -> Int { self.recent.count() }
-}
-
-/// Answers 429 once a caller has used up its allowance. Every reply, including
-/// a failure, says what is left in the `RateLimit` and `RateLimit-Policy`
-/// headers of the IETF draft, and a refusal adds `Retry-After`.
+/// Whose allowance a request uses. Requests that cannot be told apart share one.
 ///
-/// Counts are kept in this process: with several servers each allows the full
-/// limit. At most `maxKeys` callers are remembered, 100,000 by default. Past
-/// that, those idle longest are forgotten and start with a full allowance.
-pub struct RateLimit {
-    let quota: Quota
-    let policy: String
+/// It works in a handler as well, with the same counts:
+/// `traffic.spend([visitors.of(req)]).orAbort()?`.
+pub struct Rule {
+    let allowance: Allowance
     let key: any RequestKey & Send
-    let clock: any datetime.Clock & Send
-    let buckets: Buckets
+    let cost: ((wisp.Request) -> Int) & Send
+}
+
+impl Rule {
+    /// Let some requests cost more than others.
+    pub func costing(_ cost: ((wisp.Request) -> Int) & Send) -> Rule { self.copy(cost: cost) }
+
+    pub func of(_ req: wisp.Request) -> Claim {
+        let cost = self.cost
+        // The prefix keeps a caller from choosing the key that the unknown share.
+        let caller = self.key.key(req).map { found in "=" + found } ?? "unknown"
+        return self.allowance.of(caller, cost: cost(req))
+    }
+}
+
+/// Answers 429 once a caller has used up one of the allowances. Every reply, including a
+/// failure, says what is left in the `RateLimit` and `RateLimit-Policy` headers of the IETF
+/// draft in its version 12, and a refusal adds `Retry-After`.
+pub struct RateLimit {
+    let rules: [Rule]
+    let refunds: ((wisp.Reply) -> Bool) & Send
 }
 
 impl RateLimit {
-    /// Allow `limit` requests in a burst, refilled evenly over `perSeconds`.
-    pub static func new<K: RequestKey>(limit: Int, perSeconds: Int, by key: K) -> RateLimit {
-        RateLimit(
-            quota: Quota.new(limit: limit, seconds: perSeconds),
-            policy: "default",
-            key: key,
-            clock: datetime.SystemClock.system(),
-            buckets: Buckets(recent: RecentMap<Int>.new(budget: 100_000))
-        )
+    /// A request is refused by any of the rules, and then costs nothing in the others.
+    pub static func new(_ rules: [Rule]) -> RateLimit {
+        // Clients tell them apart by name.
+        let names = Set.from(rules.map { rule in rule.allowance.name.lowercased() })
+        precondition(!rules.isEmpty && names.count == rules.count)
+        return RateLimit(rules: rules, refunds: { _ in false })
     }
 
-    /// The name clients see in the headers. Give each limit its own when a
-    /// request passes through more than one.
-    pub func named(_ policy: String) -> RateLimit {
-        // The name goes inside a quoted string, and a token needs no escaping.
-        precondition(http.isToken(policy))
-        return self.copy(policy: policy)
-    }
-
-    /// Remember at most this many callers. This starts all counts afresh.
-    pub func remembering(maxKeys: Int) -> RateLimit {
-        self.copy(buckets: Buckets(recent: RecentMap<Int>.new(budget: maxKeys)))
-    }
-
-    /// Read the time from `clock`, for tests.
-    pub func withClock<C: datetime.Clock>(_ clock: C) -> RateLimit { self.copy(clock: clock) }
+    /// Count only some replies. This counts what was not found:
+    ///
+    /// ```finch,ignore
+    /// RateLimit.new([misses]).givingBack { reply in reply.err()?.status != .some(404) }
+    /// ```
+    pub func givingBack(when refunds: ((wisp.Reply) -> Bool) & Send) -> RateLimit { self.copy(refunds: refunds) }
 }
 
 impl wisp.Middleware for RateLimit {
     func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        // The prefix keeps a caller from choosing the key of the shared bucket.
-        let caller = self.key.key(req).map { found in "=" + boundedKey(found) } ?? "unknown"
-        let spent = self.buckets.spend(caller, self.quota, now: microsNow(self.clock))
-        let state = f"\"{self.policy}\";r={spent.remaining};t={ceilSeconds(spent.resetMicros)}"
-        let policy = f"\"{self.policy}\";q={self.quota.limit};w={ceilSeconds(self.quota.window())}"
-        if !spent.allowed {
-            return .err(wisp.Abort.tooManyRequests(retryAfterSeconds: ceilSeconds(spent.waitMicros))
-                    .withHeader("RateLimit", state)
-                    .withHeader("RateLimit-Policy", policy))
+        let paid = match pay(self.rules.map { rule in rule.of(req) }) {
+            case let .ok(paid) => paid
+            case let .err((claim, taken)) => {
+                return .err(wisp.Abort.tooManyRequests(retryAfterSeconds: ceilSeconds(taken.waitMicros))
+                        .withHeader("RateLimit", stateOf(claim, taken))
+                        .withHeader("RateLimit-Policy", policyOf(claim.allowance)))
+            }
         }
-        // Both headers are lists, so nested limits each add a line.
-        return next.call(req)
-            .map { reply in
-                reply.copy(headers: reply.headers.append("RateLimit", state).append("RateLimit-Policy", policy))
+        let reply = next.call(req)
+        let refunds = self.refunds
+        if refunds(reply) {
+            for each in paid { each.undo() }
+            return reply
+        }
+        match reply {
+            case let .ok(answer) => {
+                // A client could wait before it follows. Nobody follows a 304.
+                if answer.status >= 300 && answer.status < 400 && answer.status != 304 { return reply }
+                // Both headers are lists, so nested limits each add a line.
+                var headers = answer.headers
+                for each in paid {
+                    headers = headers.append("RateLimit", stateOf(each.claim, each.taken))
+                        .append("RateLimit-Policy", policyOf(each.claim.allowance))
+                }
+                return .ok(answer.copy(headers: headers))
             }
-            .mapError { abort in
-                addingToList(addingToList(abort, "RateLimit", state), "RateLimit-Policy", policy)
+            case let .err(abort) => {
+                var abort = abort
+                for each in paid {
+                    abort = addingToList(abort, "RateLimit", stateOf(each.claim, each.taken))
+                    abort = addingToList(abort, "RateLimit-Policy", policyOf(each.claim.allowance))
+                }
+                return .err(abort)
             }
+        }
     }
 
     func name() -> String { "rate-limit" }
 }
+
+// What is left, and the seconds for which it should last. That is never so short that a
+// client would use it up faster than it refills.
+func stateOf(_ claim: Claim, _ taken: Taken) -> String {
+    let from = claim.allowance
+    if !taken.isAllowed { return f"\"{from.name}\";a=0;w={ceilSeconds(taken.waitMicros)}" }
+    let ahead = taken.fullAt - microsNow(from.clock)
+    let left = ((from.window() - ahead) / from.interval).clamped(to: 0...from.most)
+    return f"\"{from.name}\";a={left};w={ceilSeconds(ahead.max(left * from.interval))}"
+}
+
+func policyOf(_ from: Allowance) -> String { f"\"{from.name}\";q={from.most};w={ceilSeconds(from.window())}" }
 
 // Rendering keeps one line per header, so an inner limit's report has to share
 // a line with this one or it would be lost.
@@ -145,16 +116,3 @@ func addingToList(_ abort: wisp.Abort, _ name: String, _ value: String) -> wisp.
     let others = abort.headers.filter { field in field.name != name }
     return abort.copy(headers: others).withHeader(name, earlier.appending(value).join(", "))
 }
-
-// Keys come from requests and are stored, so their length needs a bound too.
-func boundedKey(_ key: String) -> String {
-    if key.utf8.count <= 64 { return key }
-    return "#" + hash.sha256Hex(key.utf8.toArray())
-}
-
-func microsNow(_ clock: any datetime.Clock & Send) -> Int {
-    let instant = clock.nowInstant()
-    return instant.epochSeconds * 1_000_000 + instant.nanosecond / 1000
-}
-
-func ceilSeconds(_ micros: Int) -> Int { (micros + 999_999) / 1_000_000 }

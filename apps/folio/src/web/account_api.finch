@@ -5,6 +5,7 @@ import crypto
 import folio.admission
 import folio.model
 import wisp
+import wisp.traffic
 
 /// What these handlers share.
 pub struct Desk {
@@ -38,7 +39,7 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
         .get("/account", doors.signedIn { _, me in account(me) })
         .put("/account", doors.signedIn { req, me in
             let (name, display) = req.read { f in (f.text("name", admission.accountName(orKeeping: .some(me.person.name))), f.text("display")) }?
-            desk.limits.changes.use(me.person.id, now: model.now())?
+            desk.limits.changes.spend(me.person.id).orAbort()?
             return account(me.rename(name: name, display: display)?)
         })
         .post("/account/password", doors.signedIn { req, me in
@@ -65,35 +66,34 @@ pub func accountApi(_ routes: wisp.Routes, _ desk: Desk) -> wisp.Routes {
         })
         .post("/email/confirm") { req in
             let token = req.read { f in f.text("token") }?
-            desk.limits.links.use(req)?
+            desk.limits.links.spend(req).orAbort()?
             let done = doors.confirm(token)?
             return wisp.json(Named(name: done.person.name, address: done.address))
         }
         .post("/password/forgot") { req in
             let address = req.read { f in address(f, "address") }?
             // Nothing from here on may depend on whether an account has it.
-            desk.limits.letters.use(req)?
-            desk.limits.lettersTo.use("reset " + address.key(), now: model.now())?
+            traffic.spend([desk.limits.letters.of(req), desk.limits.lettersTo.of(traffic.keyOf(["reset", address.key()]))])
+                .orAbort()?
             doors.forgot(address.address())?
             return wisp.noContent()
         }
         .post("/password/reset") { req in
             let form = req.read(passwordReset)?
-            desk.limits.links.use(req)?
+            desk.limits.links.spend(req).orAbort()?
             // Hashing is slow, so look at the link first. It is checked again below.
             doors.checkReset(form.token)?
             let person = doors.reset(form.token, hashed: hashed(form.password)?)?
-            desk.limits.signedIn(req, person.name)
             return wisp.json(Named(name: person.name))
         }
         .post("/invitations/look") { req in
             let token = req.read { f in f.text("token") }?
-            desk.limits.links.use(req)?
+            desk.limits.links.spend(req).orAbort()?
             return wisp.json(doors.offer(token)?)
         }
         .post("/invitations/accept", doors.signedIn { req, me in
             let token = req.read { f in f.text("token") }?
-            desk.limits.links.use(req)?
+            desk.limits.links.spend(req).orAbort()?
             return wisp.json(me.accept(invitation: token)?)
         })
         .get("/documents/{id}/invitations", doors.owner { _, doc in wisp.json(doc.invitations()?) })
@@ -124,13 +124,13 @@ func account(_ me: admission.Myself) -> wisp.Reply {
 // may have found an open browser. Answers with the seal that went with it. `field`
 // is where the page asked for it.
 func prove(_ me: admission.Myself, _ password: String, _ field: String, _ req: wisp.Request, _ limits: Limits) -> Result<String, wisp.Abort> {
-    limits.signIns.use(req)?
+    limits.signIns.spend(req).orAbort()?
     // By account, since a name can be changed. Apart from signing in, which
     // strangers can try as well.
-    limits.proofs.use(me.person.id, now: model.now())?
+    let guess = limits.proofs.spend(me.person.id).orAbort()?
     match me.prove(password) {
         case let .ok(seal) => {
-            limits.proofs.reset(me.person.id)
+            guess.giveBack()
             return .ok(seal)
         }
         // Not a 401, which would tell the page that the session is over.

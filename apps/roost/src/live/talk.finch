@@ -28,9 +28,8 @@ impl Visitor {
 
 /// Whether the room lets them in is decided here.
 pub func talk(_ channel: websocket.Connection, _ who: Visitor, in code: String, of hall: Hall) -> Result<Void, websocket.WebSocketError> {
-    if !hall.visits.begin(who.account) { return refuse(channel, "you have this open in too many places") }
-    let result = greet(channel, who, code, hall)
-    hall.visits.end(who.account)
+    let held = hall.pages.hold(who.account) { greet(channel, who, code, hall) }
+    guard case let .ok(result) = held else { return refuse(channel, "you have this open in too many places") }
     return result
 }
 

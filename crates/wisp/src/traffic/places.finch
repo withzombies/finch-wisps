@@ -1,0 +1,78 @@
+// Places that are held for a while.
+//
+// ```finch,ignore
+// let exports = traffic.Places.new("exports", 2)
+//
+// exports.hold(me.id) { exported(doc) }.orAbort()?
+// ```
+
+import wisp
+
+class Place {
+    let count: Atomic<Int> = Atomic(0)
+}
+
+// `sweepAt` is the number of keys at which those without a holder are dropped.
+struct Holding {
+    let held: [String: Place]
+    let sweepAt: Int
+}
+
+class Holders {
+    let most: Int
+    let table: Mutex<Holding>
+}
+
+impl Holders {
+    func enter(_ key: String) -> Place? {
+        let most = self.most
+        return self.table.withLock { table in
+            if let place = table.held[key] {
+                if place.count.read() >= most { return (table, nil) }
+                // Raised here, so that a sweep never drops a place somebody has.
+                _ = place.count.add(1)
+                return (table, .some(place))
+            }
+            let place = Place()
+            _ = place.count.add(1)
+            if table.held.count >= table.sweepAt {
+                let left = table.held.filter { _, each in each.count.read() > 0 }
+                return (Holding(held: left.inserting(place, forKey: key), sweepAt: (left.count * 2).max(64)), .some(place))
+            }
+            return (table.copy(held: table.held.inserting(place, forKey: key)), .some(place))
+        }
+    }
+    func count() -> Int { self.table.withLock { table in (table, table.held.count) } }
+}
+
+/// All places are taken for this key. As an `Abort` it is a 429.
+pub struct Full: Equatable, Debug {
+    pub let name: String
+}
+
+impl wisp.AbortError for Full {
+    func abort() -> wisp.Abort { wisp.Abort.status(429, "too many at the same time") }
+}
+
+/// How many may do something at the same time, for each key: sockets, exports or anything
+/// else that takes a while. `ConcurrencyLimit` protects the server from everybody, and this
+/// protects everybody from one.
+pub struct Places {
+    let name: String
+    let holders: Holders
+}
+
+impl Places {
+    pub static func new(_ name: String, _ most: Int) -> Places {
+        precondition(most > 0)
+        return Places(name: name, holders: Holders(most: most, table: Mutex(Holding(held: [:], sweepAt: 64))))
+    }
+
+    /// Run `body` with a place of `key`, or refuse if all are taken. The place is free again
+    /// when `body` ends, fails or is cancelled.
+    pub func hold<T>(_ key: String, _ body: () -> T) -> Result<T, Full> {
+        guard let place = self.holders.enter(boundedKey(key)) else { return .err(Full(name: self.name)) }
+        return scoped { .ok(body()) } onExit: { _ = place.count.add(-1) }
+    }
+
+}

@@ -3,6 +3,7 @@
 import fs
 import http
 import tasks
+import time
 import wisp
 import wisp.traffic
 
@@ -16,7 +17,7 @@ func longFile() -> StaticFiles {
 @Test
 func middlewareSurvivesTheWire() {
     let router = wisp.Routes.new()
-        .use(traffic.RateLimit.new(limit: 100, perSeconds: 60, by: traffic.Everyone.new()))
+        .use(traffic.RateLimit.new([traffic.Allowance.new("all", 100, per: time.Duration.minutes(1)).by(traffic.Everyone.new())]))
         .use(traffic.Timeout.seconds(30))
         .use(Compress.new())
         .use(ETag.new())

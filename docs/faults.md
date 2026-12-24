@@ -15,7 +15,6 @@ Found on 24 December 2026 at `90d5b11` with Finch `2704fca6`. Those that were re
 | **Security** | | |
 | Starter: HSTS is never sent | Read | 0008 |
 | `PasswordLogin`: anybody can lock out anybody by guessing. A sign-in that began before a new password outlives it. On MySQL `ádmin` is `admin` | Run | 0009, 0019 |
-| `RateLimit`: a caller who was refused is forgotten when enough new ones come | Run | 0019 |
 | `Policy`: its example tells strangers which things exist | Run | 0017 |
 | `html.RefusedForm`: its debug text shows a typed password | Read | 0006 |
 | Folio: `quotable` lets U+202E through, which turns text around | Run | `wisp_mail` 0001 |
@@ -27,7 +26,6 @@ Found on 24 December 2026 at `90d5b11` with Finch `2704fca6`. Those that were re
 | `/readyz` refuses the connection while a program stops, instead of saying 503. A second Ctrl-C does nothing | Run | 0014 |
 | `html.Form.tick` ticks a box for `"false"`. `RefusedForm.values` keeps only the last of several values | Read | 0006 |
 | The error page for browsers leaves out which fields were wrong, and a strict content policy blocks its `style` | Read | 0006 |
-| The `RateLimit` headers have the names of an older draft | Read | 0019 |
 | `wisp_orm`: `startsWith` reads the whole table on SQLite | Read | |
 
 Faults of Finch are in [finch-issues](../finch-issues/README.md).

@@ -2,6 +2,7 @@
 
 import crypto
 import http
+import time
 import wisp
 import wisp.traffic
 
@@ -155,7 +156,7 @@ func quickestCheck(_ passwords: PasswordLogin, _ name: String) -> Int {
 @Test
 func guessingIsThrottledPerName() {
     let passwords = authPasswords(crypto.Argon2Params.fastForTesting())
-        .throttled(by: traffic.Throttle.new(limit: 2, windowMs: 3_600_000))
+        .throttled(by: traffic.Allowance.new("guesses", 2, per: time.Duration.hours(1)))
     #expect(passwords.check(username: "wren", password: "correct horse").isOk)
     #expect(passwords.check(username: "wren", password: "a") == .ok(nil))
     #expect(passwords.check(username: "WREN ", password: "b") == .ok(nil))

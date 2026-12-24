@@ -1,0 +1,25 @@
+import tasks
+
+@Test
+func placesComeBackOnEveryWayOut() {
+    let pages = Places.new("pages", 2)
+    let within = pages.hold("ada") { pages.hold("ada") { pages.hold("ada") { 1 }.isErr && pages.hold("bob") { 1 }.isOk } }
+    #expect(within == .ok(.ok(true)))
+    let early = { () -> Result<Int, String> in
+        let got: Result<Int, String> = (pages.hold("ada") { () -> Result<Int, String> in .err("left early") }).unwrapOr(.ok(0))
+        return got
+    }
+    for _ in 0..<5 { #expect(early() == .err("left early")) }
+    for _ in 0..<5 {
+        let cut = tasks.withTimeout(milliseconds: 5) { slowly(pages) }
+        #expect(cut.isErr)
+    }
+    #expect(pages.hold("ada") { 1 } == .ok(1))
+    for n in 0..<10_000 { _ = pages.hold(f"k{n}") { 1 } }
+    #expect(pages.holders.count() <= 64)
+}
+
+func slowly(_ pages: Places) -> Result<Int, String> {
+    pages.hold("ada") { tasks.sleep(milliseconds: 60_000) }.mapError { _ in "full" }?
+    return .ok(1)
+}

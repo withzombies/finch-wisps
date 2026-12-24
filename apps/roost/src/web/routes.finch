@@ -1,11 +1,14 @@
+import time
 import wisp
 import wisp.auth
 import wisp.traffic
 
 /// Everything under `/api`. A whole office may share one address and sign in at once.
 pub func attach(_ accounts: Accounts, _ rooms: Rooms, to api: wisp.Routes) -> wisp.Routes {
-    api.group("/") { door in
-        door.use(traffic.RateLimit.new(limit: 200, perSeconds: 60, by: traffic.ByClientAddress.new()))
+    let visitors = traffic.Allowance.new("visitors", 200, per: time.Duration.minutes(1))
+        .by(traffic.ByClientAddress.new())
+    return api.group("/") { door in
+        door.use(traffic.RateLimit.new([visitors]))
             .post("/accounts") { req in accounts.signUp(req) }
             .post("/session") { req in accounts.signIn(req) }
     }

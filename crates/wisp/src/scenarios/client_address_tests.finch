@@ -3,6 +3,7 @@
 import http
 import log
 import tasks
+import time
 import wisp
 import wisp.observe
 import wisp.security
@@ -35,7 +36,7 @@ func anUnknownClientIsNotMistakenForTheProxy() {
         #expect(false)
         return
     }
-    let limited = traffic.RateLimit.new(limit: 1, perSeconds: 60, by: traffic.ByClientAddress.new())
+    let limited = traffic.RateLimit.new([traffic.Allowance.new("visitors", 1, per: time.Duration.minutes(1)).by(traffic.ByClientAddress.new())])
     let router = wisp.Routes.new()
         .use(PeerStub(address: "10.0.0.1"))
         .use(layer)
@@ -90,7 +91,7 @@ func theAccessLogRecordsTheClient() {
 func theServerKnowsWhoConnected(_ proxied: Bool) {
     let (logger, sink) = log.memoryLogger(target: "http")
     let routes = wisp.Routes.new()
-        .use(traffic.RateLimit.new(limit: 2, perSeconds: 60, by: traffic.ByClientAddress.new()))
+        .use(traffic.RateLimit.new([traffic.Allowance.new("visitors", 2, per: time.Duration.minutes(1)).by(traffic.ByClientAddress.new())]))
         .get("/") { req in wisp.text(req.clientIp() ?? "?") }
     var app = wisp.Kernel.new(routes)
         .ok()!

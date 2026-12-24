@@ -60,18 +60,26 @@ impl RequestKey for ByHeader {
 /// that layer is needed, or everybody shares the proxy's address.
 ///
 /// IPv6 clients are grouped by /64, since one customer usually holds a whole
-/// /64 and could take a new address for every request.
-pub struct ByClientAddress {}
+/// /64 and could take a new address for every request. A provider may give a home
+/// a /56 and a business a /48, so count by account as well where it matters.
+pub struct ByClientAddress {
+    let v6: Int
+}
 
 impl ByClientAddress {
-    pub static func new() -> ByClientAddress { ByClientAddress() }
+    /// `v6` is how many bits of an IPv6 address count, for example 48 for a second,
+    /// larger allowance by network.
+    pub static func new(v6: Int = 64) -> ByClientAddress {
+        precondition(v6 > 0 && v6 <= 128)
+        return ByClientAddress(v6: v6)
+    }
 }
 
 impl RequestKey for ByClientAddress {
     func key(_ req: wisp.Request) -> String? {
         guard let text = req.clientIp(), let address = wisp.parseAddress(text) else { return nil }
         if address.family() == .ipv4 { return .some(f"{address}") }
-        return ip.IpPrefix.containing(address, length: 64).ok().map { block in f"{block}" }
+        return ip.IpPrefix.containing(address, length: self.v6).ok().map { block in f"{block}" }
     }
 }
 

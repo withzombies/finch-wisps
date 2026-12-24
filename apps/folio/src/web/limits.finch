@@ -2,6 +2,7 @@
 // Each server counts for itself.
 
 import folio.model
+import time
 import wisp
 import wisp.traffic
 import wisp_mail
@@ -9,89 +10,81 @@ import wisp_mail
 /// Counts by the visitor's address, a whole /64 for IPv6. Visitors whose address
 /// is unknown share one allowance, so it is larger.
 struct PerClient {
-    let known: traffic.Throttle
-    let unknown: traffic.Throttle
+    let known: traffic.Allowance
+    let unknown: traffic.Allowance
 }
 
 impl PerClient {
-    static func new(limit: Int, windowMs: Int) -> PerClient {
-        PerClient(
-            known: traffic.Throttle.new(limit: limit, windowMs: windowMs),
-            unknown: traffic.Throttle.new(limit: limit * 20, windowMs: windowMs)
-        )
+    static func new(_ name: String, _ most: Int, per: time.Duration) -> PerClient { PerClient(known: traffic.Allowance.new(name, most, per: per), unknown: traffic.Allowance.new(name, most * 20, per: per)) }
+
+    func of(_ req: wisp.Request) -> traffic.Claim {
+        guard let client = traffic.ByClientAddress.new()
+            .key(req) else { return self.unknown.of("") }
+        return self.known.of(client)
     }
 
-    func use(_ req: wisp.Request) -> Result<Void, wisp.Abort> {
-        guard let client = traffic.ByClientAddress.new()
-            .key(req) else { return self.unknown.use("", now: model.now()) }
-        return self.known.use(client, now: model.now())
-    }
+    func spend(_ req: wisp.Request) -> Result<traffic.Spent, traffic.Refused> { traffic.spend([self.of(req)]) }
 }
 
 struct Limits {
     /// Passwords tried for one account name, by one visitor and by all of them.
     /// The second is higher than what one visitor may try, or anybody could keep
     /// the owner out by guessing.
-    let passwords: traffic.Throttle
-    let passwordsInAll: traffic.Throttle
+    let passwords: traffic.Allowance
+    let passwordsInAll: traffic.Allowance
     /// Passwords tried by someone who is signed in already, for one account.
-    let proofs: traffic.Throttle
+    let proofs: traffic.Allowance
     let signIns: PerClient
     let signUps: PerClient
     /// Letters asked for by one visitor and by one account.
     let letters: PerClient
-    let lettersBy: traffic.Throttle
+    let lettersBy: traffic.Allowance
     /// Letters to one address, from one account and from all of them. One
     /// account must not be able to use up what others may send there.
-    let lettersTo: traffic.Throttle
-    let lettersToInAll: traffic.Throttle
+    let lettersTo: traffic.Allowance
+    let lettersToInAll: traffic.Allowance
     /// Links opened, and changes to an account.
     let links: PerClient
-    let changes: traffic.Throttle
+    let changes: traffic.Allowance
 }
-
-let minutes = 60_000
-let hours = 3_600_000
 
 impl Limits {
     static func new() -> Limits {
-        Limits(
-            passwords: traffic.Throttle.new(limit: 10, windowMs: 5 * minutes),
-            passwordsInAll: traffic.Throttle.new(limit: 100, windowMs: 5 * minutes),
-            proofs: traffic.Throttle.new(limit: 10, windowMs: 5 * minutes),
-            signIns: PerClient.new(limit: 60, windowMs: 5 * minutes),
-            signUps: PerClient.new(limit: 20, windowMs: hours),
-            letters: PerClient.new(limit: 40, windowMs: hours),
-            lettersBy: traffic.Throttle.new(limit: 30, windowMs: hours),
-            lettersTo: traffic.Throttle.new(limit: 5, windowMs: hours),
-            lettersToInAll: traffic.Throttle.new(limit: 20, windowMs: hours),
-            links: PerClient.new(limit: 60, windowMs: 5 * minutes),
-            changes: traffic.Throttle.new(limit: 30, windowMs: hours)
+        let aWhile = time.Duration.minutes(5)
+        let anHour = time.Duration.hours(1)
+        return Limits(
+            passwords: traffic.Allowance.new("passwords", 10, per: aWhile),
+            passwordsInAll: traffic.Allowance.new("passwords-in-all", 100, per: aWhile),
+            proofs: traffic.Allowance.new("proofs", 10, per: aWhile),
+            signIns: PerClient.new("sign-ins", 60, per: aWhile),
+            signUps: PerClient.new("sign-ups", 20, per: anHour),
+            letters: PerClient.new("letters", 40, per: anHour),
+            lettersBy: traffic.Allowance.new("letters-by", 30, per: anHour),
+            lettersTo: traffic.Allowance.new("letters-to", 5, per: anHour),
+            lettersToInAll: traffic.Allowance.new("letters-to-in-all", 20, per: anHour),
+            links: PerClient.new("links", 60, per: aWhile),
+            changes: traffic.Allowance.new("changes", 30, per: anHour)
         )
     }
 
-    /// Before a password is checked for `name`.
-    func signIn(_ req: wisp.Request, _ name: String) -> Result<Void, wisp.Abort> {
-        self.signIns.use(req)?
-        self.passwords.use(guesser(req, name), now: model.now())?
-        return self.passwordsInAll.use(name, now: model.now())
-    }
-
-    /// The right password was given for `name`, or a new one was set.
-    func signedIn(_ req: wisp.Request, _ name: String) {
-        self.passwords.reset(guesser(req, name))
-        self.passwordsInAll.reset(name)
+    /// Before a password is checked for `name`. Give back what it answers with if the
+    /// password was right.
+    func signIn(_ req: wisp.Request, _ name: String) -> Result<traffic.Spent, wisp.Abort> {
+        // Paid in any case, since each check is work for this server.
+        _ = self.signIns.spend(req).orAbort()?
+        let guesser = traffic.keyOf([traffic.ByClientAddress.new().key(req) ?? "", name])
+        return traffic.spend([self.passwords.of(guesser), self.passwordsInAll.of(name)]).orAbort()
     }
 
     /// Before a letter that a signed-in person asked for. Every kind of letter is
     /// counted apart, so nobody can use up the allowance for password resets.
     func letter(_ req: wisp.Request, _ kind: String, by person: model.Person, to address: wisp_mail.Address) -> Result<Void, wisp.Abort> {
-        self.letters.use(req)?
-        self.lettersBy.use(person.id, now: model.now())?
-        self.lettersTo.use(kind + " " + person.id + " " + address.key(), now: model.now())?
-        return self.lettersToInAll.use(kind + " " + address.key(), now: model.now())
+        _ = traffic.spend([
+            self.letters.of(req),
+            self.lettersBy.of(person.id),
+            self.lettersTo.of(traffic.keyOf([kind, person.id, address.key()])),
+            self.lettersToInAll.of(traffic.keyOf([kind, address.key()]))
+        ]).orAbort()?
+        return .ok(())
     }
 }
-
-// Visitors without a known address count as one.
-func guesser(_ req: wisp.Request, _ name: String) -> String { (traffic.ByClientAddress.new().key(req) ?? "") + " " + name }
