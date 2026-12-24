@@ -1,0 +1,64 @@
+// The body of a request that may not have been read yet.
+
+import bytes
+import http
+
+/// The most bytes that a route takes, if it does not say otherwise.
+let usualBodyBytes = 16_777_216
+
+// Shared by all copies of one request's `Next`. Task-local, like the reader in it.
+class Arrival {
+    let source: http.BodyReader? = nil
+    // What the server lets through, for the message.
+    let limit: Int = usualBodyBytes
+    var bytes: [UInt8]? = nil
+    var failure: Abort? = nil
+}
+
+impl Arrival {
+    // Reads at most once. A second layer gets the same bytes or the same failure.
+    func complete(_ req: Request) -> Result<Request, Abort> {
+        if !req.raw.bodyUnread { return .ok(req) }
+        if let failure = self.failure { return .err(failure) }
+        if let bytes = self.bytes { return .ok(req.withBody(bytes)) }
+        guard let source = self.source else {
+            return .err(Abort.internal("this request came without its body"))
+        }
+        match readAll(source, self.limit) {
+            case let .ok(bytes) => {
+                self.bytes = .some(bytes)
+                return .ok(req.withBody(bytes))
+            }
+            case let .err(abort) => {
+                self.failure = .some(abort)
+                return .err(abort)
+            }
+        }
+    }
+}
+
+func readAll(_ source: http.BodyReader, _ limit: Int) -> Result<[UInt8], Abort> {
+    let whole = bytes.ByteWriter.empty()
+    while true {
+        match source.read(65_536) {
+            case let .ok(piece) => {
+                if piece.isEmpty { return .ok(whole.toBytes()) }
+                _ = whole.writeAll(piece)
+            }
+            case .err(_) => { return .err(whyUnread(source.failure ?? .malformed, limit)) }
+        }
+    }
+}
+
+func whyUnread(_ failure: http.BodyFailure, _ limit: Int) -> Abort {
+    match failure {
+        case .tooLarge => Abort.payloadTooLarge(limit: limit)
+        case .tooSlow => Abort.status(408, "the request body took too long")
+        case .malformed => Abort.badRequest("the request body is not valid")
+        case .clientLeft => Abort.badRequest("the client left before the end of its request body")
+    }
+}
+
+impl Request {
+    func withBody(_ bytes: [UInt8]) -> Request { self.copy(raw: self.raw.copy(body: bytes, bodyUnread: false)) }
+}

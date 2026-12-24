@@ -6,12 +6,12 @@ import http
 import json
 
 /// What a handler or middleware produces: a response to send or a failure to render.
-pub typealias Reply = Result<http.Response, Abort>
+pub typealias Reply = Result<http.Answer, Abort>
 
 /// Encode `payload` as a JSON document.
 pub func json<T: Encode>(_ payload: T, status: Int = 200) -> Reply {
     let body = json.encode(payload).orAbort()?
-    return .ok(http.Response.bytes(status, body.utf8.toArray(), contentType: "application/json"))
+    return .ok(http.Answer.from(http.Response.bytes(status, body.utf8.toArray(), contentType: "application/json")))
 }
 
 /// A 201 with the new resource and where to find it.
@@ -21,18 +21,23 @@ pub func created<T: Encode>(_ payload: T, location: String) -> Reply {
 }
 
 pub func text(_ body: String, status: Int = 200) -> Reply {
-    .ok(http.Response.bytes(status, body.utf8.toArray(), contentType: "text/plain; charset=utf-8"))
+    .ok(http.Answer.from(http.Response.bytes(status, body.utf8.toArray(), contentType: "text/plain; charset=utf-8")))
 }
 
 pub func html(_ body: String, status: Int = 200) -> Reply {
-    .ok(http.Response.bytes(status, body.utf8.toArray(), contentType: "text/html; charset=utf-8"))
+    .ok(http.Answer.from(http.Response.bytes(status, body.utf8.toArray(), contentType: "text/html; charset=utf-8")))
 }
 
-pub func noContent() -> Reply { .ok(http.Response.statusOnly(204)) }
+/// Bytes of any type, such as a picture.
+pub func bytes(_ data: [UInt8], type: String, status: Int = 200) -> Reply {
+    .ok(http.Answer.from(http.Response.bytes(status, data, contentType: type)))
+}
+
+pub func noContent() -> Reply { .ok(http.Answer.from(http.Response.statusOnly(204))) }
 
 /// Send the client elsewhere. A 303 turns a form POST into a GET of the target.
 pub func redirect(to location: String, status: Int = 303) -> Reply {
-    .ok(http.Response.statusOnly(status).withHeader("Location", location))
+    .ok(http.Answer.from(http.Response.statusOnly(status)).withHeader("Location", location))
 }
 
 /// Attributes for a `Set-Cookie` header.
@@ -65,12 +70,7 @@ impl Cookie {
 /// Attach a cookie to a reply that succeeded. A failure passes through.
 pub func withCookie(_ reply: Reply, _ cookie: Cookie) -> Reply {
     reply.map { response in
-        http.Response(
-            status: response.status,
-            version: response.version,
-            headers: response.headers.append("Set-Cookie", cookie.headerValue()),
-            body: response.body
-        )
+        response.copy(headers: response.headers.append("Set-Cookie", cookie.headerValue()))
     }
 }
 
@@ -83,7 +83,7 @@ func jsonRepliesCarryStatusAndType() {
     let reply = json(Greeting(hello: "wren"), status: 202)
     #expect(reply.ok()?.status == .some(202))
     #expect(reply.ok()?.headers?.contentType() == .some("application/json"))
-    #expect(reply.ok()?.text() == .some(.ok("{\"hello\":\"wren\"}")))
+    #expect(reply.ok()?.whole()?.text() == .some(.ok("{\"hello\":\"wren\"}")))
 }
 
 @Test

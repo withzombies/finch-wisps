@@ -1,6 +1,7 @@
 // Gives each request an id that ties together a user's report, the log and
 // calls to other services.
 
+import http
 import uuid
 import wisp
 
@@ -30,6 +31,10 @@ impl wisp.Middleware for RequestId {
             case let .ok(response) => .ok(response.withHeader(requestIdHeader, id))
             case let .err(abort) => .err(abort.withHeader(requestIdHeader, id))
         }
+    }
+
+    func refused(_ abort: wisp.Abort, request: http.Request?) -> wisp.Abort {
+        abort.withHeader(requestIdHeader, newRequestId())
     }
 
     func name() -> String { "request-id" }

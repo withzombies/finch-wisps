@@ -57,8 +57,8 @@ func compressedRepliesUnpackToTheOriginal() {
 }
 
 func untouched(_ reply: wisp.Reply) -> Bool {
-    guard let original = reply.ok() else { return false }
-    return routerWith(Compress.new()) { _ in .ok(original) }.handle(accepting("gzip")) == original
+    guard let original = reply.ok()?.whole() else { return false }
+    return routerWith(Compress.new()) { _ in .ok(http.Answer.from(original)) }.handle(accepting("gzip")) == original
 }
 
 @Test
@@ -82,7 +82,7 @@ func uncompressedKeepsOtherDirectives() {
 @Test
 func headRepliesAgreeWithTheirGet() {
     let router = routerWith(Compress.new()) { _ in
-        .ok(http.Response.bytes(200, [], contentType: "text/css").withHeader("ETag", "\"v1\""))
+        .ok(http.Answer.from(http.Response.bytes(200, [], contentType: "text/css")).withHeader("ETag", "\"v1\""))
     }
     let head = router.handle(http.Request.head("/x").withHeader("Accept-Encoding", "gzip"))
     #expect(head.headers.get("Vary") == .some("Accept-Encoding"))
@@ -103,12 +103,13 @@ func headDescribesTheSameReplyAsGet() {
 // client that asked for another coding.
 @Test
 func partsVaryButStayPlain() {
-    let part = wisp.text(longText()).map { r in
-        r.copy(status: 206)
-            .withHeader("Content-Range", "bytes 0-4199/9000")
-            .withHeader("ETag", "\"v1\"")
-    }
-    let reply = routerWith(Compress.new()) { _ in part }.handle(accepting("gzip"))
+    let reply = routerWith(Compress.new()) { _ in
+        wisp.text(longText()).map { r in
+            r.copy(status: 206)
+                .withHeader("Content-Range", "bytes 0-4199/9000")
+                .withHeader("ETag", "\"v1\"")
+        }
+    }.handle(accepting("gzip"))
     #expect(reply.text() == .ok(longText()) && reply.headers.get("Content-Encoding").isNone)
     #expect(reply.headers.get("Vary") == .some("Accept-Encoding"))
     #expect(reply.headers.get("ETag") == .some("\"v1\""))
@@ -119,7 +120,7 @@ func notModifiedRepeatsTheTagOfTheFullReply() {
     let router = wisp.Routes.new()
         .use(Compress.new())
         .use(ETag.new())
-        .get("/x") { _ in .ok(http.Response.bytes(200, longText().utf8.toArray(), contentType: "image/png")) }
+        .get("/x") { _ in wisp.bytes(longText().utf8.toArray(), type: "image/png") }
         .build().ok()!
     let tag = router.handle(accepting("gzip")).headers.get("ETag") ?? ""
     #expect(tag.hasPrefix("\""))

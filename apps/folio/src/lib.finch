@@ -14,7 +14,6 @@ import wisp
 import wisp.delivery
 import wisp.observe
 import wisp.security
-import wisp.traffic
 import wisp_mail
 
 /// Files built from client/, read once at startup.
@@ -82,7 +81,7 @@ pub func routes(_ library: live.Library, store: storage.Store, assets: Assets, s
         .get("/assets/elm.js") { _ in script(assets.script) }
         .get("/assets/folio.js") { _ in script(assets.editor) }
         .get("/assets/folio.css") { _ in
-            .ok(http.Response.bytes(200, assets.style.utf8.toArray(), contentType: "text/css; charset=utf-8"))
+            wisp.bytes(assets.style.utf8.toArray(), type: "text/css; charset=utf-8")
         }
         .group("/api") { inner in
             let known = inner.use(delivery.CacheControl.noStore())
@@ -91,7 +90,7 @@ pub func routes(_ library: live.Library, store: storage.Store, assets: Assets, s
         }
         .group("/api") { inner in
             let guarded = inner.use(delivery.CacheControl.noStore())
-                .use(traffic.BodyLimit.kilobytes(16))
+                .accepting(bytes: 16_384)
             return web.accountApi(guarded.use(admission.SignedIn.new(store)), desk)
         }
         .group("/d/{id}") { inner in
@@ -103,5 +102,5 @@ pub func routes(_ library: live.Library, store: storage.Store, assets: Assets, s
 }
 
 func script(_ source: String) -> wisp.Reply {
-    .ok(http.Response.bytes(200, source.utf8.toArray(), contentType: "text/javascript; charset=utf-8"))
+    wisp.bytes(source.utf8.toArray(), type: "text/javascript; charset=utf-8")
 }

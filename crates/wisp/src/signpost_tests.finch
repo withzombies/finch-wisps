@@ -33,7 +33,7 @@ func agreesWithTheStandardRouter() {
             let pattern = some(patternParts().slice(0..<(if rng.below(20) == 0 { 11 } else { 7 })), rng)
             let method = methods[rng.below(3)]
             let answer = { (x: String?, y: String?) -> http.Response in http.Response.ok(f"{index} {x!r} {y!r}") }
-            ours = ours.on(method, pattern) { req in .ok(answer(req.param("x"), req.param("y"))) }
+            ours = ours.on(method, pattern) { req in .ok(http.Answer.from(answer(req.param("x"), req.param("y")))) }
             theirs = theirs.route(method, pattern) { req in answer(req.pathParam("x"), req.pathParam("y")) }
         }
         let standard = theirs.build()

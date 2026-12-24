@@ -208,12 +208,7 @@ impl Sessions {
         let kept = response.headers.entries.filter { field in
             field.name.lowercased() != "set-cookie" || !self.setsOurCookie(field.value)
         }
-        return wisp.withCookie(.ok(http.Response(
-            status: response.status,
-            version: response.version,
-            headers: http.Headers(entries: kept),
-            body: response.body
-        )), cookie)
+        return wisp.withCookie(.ok(response.copy(headers: http.Headers(entries: kept))), cookie)
     }
 
     func checkSize(_ data: [String: String]) -> Result<Void, wisp.Abort> {

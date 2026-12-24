@@ -5,7 +5,6 @@
 // Everything in a document was written by someone, perhaps someone hostile. Each
 // format escapes all text for itself, and only web and mail addresses stay links.
 
-import encoding
 import folio.model
 import folio.storage
 
@@ -199,10 +198,4 @@ func trimmingDots(_ name: String) -> String {
     while text.hasPrefix(".") { text = text.dropFirst(1).trimmed() }
     while text.hasSuffix(".") { text = text.dropLast(1).trimmed() }
     return text
-}
-
-/// A download header that keeps names in any script intact.
-pub func attachment(_ name: String) -> String {
-    let plain = String.fromScalars(name.scalars.toArray().filter { scalar in scalar.value() < 127 && scalar.value() >= 32 })
-    return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{encoding.percentEncode(name)}"
 }

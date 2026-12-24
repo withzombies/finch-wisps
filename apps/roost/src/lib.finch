@@ -12,7 +12,6 @@ import wisp.auth
 import wisp.delivery
 import wisp.observe
 import wisp.security
-import wisp.traffic
 import wisp_sessions
 
 /// `folder` holds the page and its files. Say `overHttps` if browsers reach the server
@@ -34,7 +33,7 @@ pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overH
                 .get("/m/{code}") { _ in wisp.html(page) }
         }
         .group("/api") { api in
-            web.attach(accounts, rooms, to: api.use(delivery.CacheControl.noStore()).use(traffic.BodyLimit.kilobytes(16)))
+            web.attach(accounts, rooms, to: api.use(delivery.CacheControl.noStore()).accepting(bytes: 16_384))
         }
         .group("/m/{code}") { inner in
             inner.use(accounts.recognise()).use(auth.RequireUser.new()).socket("/socket") { req in

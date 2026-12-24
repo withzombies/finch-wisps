@@ -22,7 +22,7 @@ func assets() -> StaticFiles {
 func fetch(_ request: http.Request, _ layer: StaticFiles) -> http.Response {
     let last = wisp.Next.reaching { _ in wisp.text("next", status: 299) }
     match layer.handle(wisp.Request.from(request), next: last) {
-        case let .ok(response) => response
+        case let .ok(answer) => answer.whole()!
         case let .err(abort) => wisp.renderAbort(abort, requestId: "", asHtml: false, exposeFaults: false)
     }
 }

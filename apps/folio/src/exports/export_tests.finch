@@ -146,7 +146,7 @@ func wordFilesHaveEveryPart() {
 ])
 func fileNamesAreHarmless(_ title: String, _ name: String) {
     #expect(fileName(title) == name)
-    #expect(!attachment(fileName(title)).contains("\n"))
+    #expect(!fileName(title).contains("\n"))
 }
 
 @Test

@@ -13,6 +13,7 @@
 import encoding
 import http
 import process
+import time
 
 /// A complete application, ready to serve or to call from a test with
 /// `kernel.handle(request)`.
@@ -107,22 +108,44 @@ impl Kernel {
             }
     }
 
-    func dispatch(_ req: Request) -> Reply {
+    func dispatch(_ req: Request, _ arrival: Arrival) -> Reply {
         let (route, req) = self.signpost.find(req)?
         match route.endpoint {
-            case let .page(answer) => { return runPipeline(route.chain, req, answer) }
+            case let .page(answer) => {
+                // The guards of the route have let the request in, so now its body may come.
+                return runPipeline(route.chain, req, arrival) { inner in
+                    let whole = arrival.complete(inner)?
+                    // The server has counted what it read. A body that a test brings along, or one
+                    // that a layer read for another method, is counted here.
+                    if whole.raw.body.count > route.maxBody { return .err(Abort.payloadTooLarge(limit: route.maxBody)) }
+                    return answer(whole)
+                }
+            }
             case let .socket(open) => {
-                if case let .refused(response) = runOpening(route.chain, req, open)? { return .ok(response) }
+                if case let .refused(response) = runOpening(route.chain, req, open)? { return .ok(http.Answer.from(response)) }
                 // This caller has no connection to hand over.
                 return .err(Abort.status(501, "this connection cannot become a WebSocket"))
             }
         }
     }
 
+    func answer(_ request: http.Request, _ arrival: Arrival) -> http.Answer {
+        let req = Request.from(request).tracked()
+        return match runPipeline(self.chain, req, arrival, { inner in self.dispatch(inner, arrival) }) {
+            case let .ok(answer) => self.sound(req, answer)
+            case let .err(abort) => self.sound(req, http.Answer.from(self.render(req, abort)))
+        }
+    }
+
+    func limit(_ request: http.Request) -> Int {
+        guard case let .ok((route, _)) = self.signpost.find(Request.from(request)) else { return usualBodyBytes }
+        return route.maxBody
+    }
+
     func open(_ req: Request) -> Result<http.UpgradeReply, Abort> {
         let (route, inner) = self.signpost.find(req)?
         if case let .socket(open) = route.endpoint, req.method() == .get { return runOpening(route.chain, inner, open) }
-        return self.dispatch(req).map { response in http.UpgradeReply.refused(response) }
+        return self.dispatch(req, Arrival()).map { answer in http.UpgradeReply.refused(collected(answer)) }
     }
 
     func render(_ req: Request, _ abort: Abort) -> http.Response {
@@ -132,36 +155,57 @@ impl Kernel {
     // A line break in a header would let whoever chose its text add headers and a
     // body of their own. The server sends what it is given, so stop it here, after
     // every middleware.
-    func sound(_ req: Request, _ response: http.Response) -> http.Response {
-        if response.headers.validate().isOk { return response }
-        let safe = self.render(req, Abort.internal("a header of the reply is malformed"))
-        return if safe.headers.validate().isOk { safe } else { http.Response.statusOnly(500) }
+    func sound(_ req: Request, _ answer: http.Answer) -> http.Answer {
+        if answer.headers.validate().isOk { return answer }
+        let safe = http.Answer.from(self.render(req, Abort.internal("a header of the reply is malformed")))
+        return if safe.headers.validate().isOk {
+            safe
+        } else {
+            http.Answer.from(http.Response.statusOnly(500))
+        }
     }
 }
 
 impl http.HttpHandler for Kernel {
-    func handle(_ request: http.Request) -> http.Response {
-        let req = Request.from(request).tracked()
-        return match runPipeline(self.chain, req, { inner in self.dispatch(inner) }) {
-            case let .ok(response) => self.sound(req, response)
-            case let .err(abort) => self.sound(req, self.render(req, abort))
+    func handle(_ request: http.Request) -> http.Response { collected(self.answer(request, Arrival())) }
+
+    func begin(_ request: http.Request) -> http.Intake {
+        if !request.bodyUnread { return .answer(self.answer(request, Arrival())) }
+        let limit = self.limit(request)
+        // The server already gives up on a client that sends too little. A hundred years stand
+        // for no other limit, since a long upload over a slow line is nothing wrong.
+        return .receive(atMost: limit, within: time.Duration.hours(876_000)) { body in
+            .ok(self.answer(request, Arrival(source: .some(body), limit: limit)))
+        }
+    }
+
+    func refused(_ refusal: http.Refusal) -> http.Answer {
+        var abort = Abort.status(refusal.status, refusal.text)
+        for layer in self.chain.reversed() { abort = layer.refused(abort, request: refusal.request) }
+        let asHtml = refusal.request.map { raw in Request.from(raw).wantsHtml() } ?? false
+        let page = renderAbort(abort, requestId: "", asHtml: asHtml, exposeFaults: self.exposeFaults)
+        return if page.headers.validate().isOk {
+            http.Answer.from(page)
+        } else {
+            http.Answer.text(refusal.status, refusal.text)
         }
     }
 
     func upgrade(_ request: http.Request) -> http.UpgradeReply? {
         let req = Request.from(request).tracked()
         return match runOpening(self.chain, req, { inner in self.open(inner) }) {
-            case let .ok(.refused(response)) => .some(.refused(self.sound(req, response)))
+            case let .ok(.refused(response)) => .some(.refused(collected(self.sound(req, http.Answer.from(response)))))
             case let .ok(.switching(headers, run)) => {
-                let response = http.Response.statusOnly(101).copy(headers: headers)
+                let response = http.Answer.from(http.Response.statusOnly(101))
+                    .copy(headers: headers)
                 let checked = self.sound(req, response)
                 return .some(if checked.status == 101 {
                     .switching(headers, run)
                 } else {
-                    .refused(checked)
+                    .refused(collected(checked))
                 })
             }
-            case let .err(abort) => .some(.refused(self.sound(req, self.render(req, abort))))
+            case let .err(abort) => .some(.refused(collected(self.sound(req, http.Answer.from(self.render(req, abort))))))
         }
     }
 }

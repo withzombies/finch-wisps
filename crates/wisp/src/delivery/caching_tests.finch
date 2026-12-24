@@ -78,7 +78,10 @@ func tagsWorkThroughCompression() {
 }
 
 func cacheHeader(_ policy: CacheControl, _ request: http.Request, _ reply: wisp.Reply) -> String {
-    routerWith(policy) { _ in reply }.handle(request).headers.get("Cache-Control") ?? ""
+    match policy.handle(wisp.Request.from(request), next: wisp.Next.reaching { _ in reply }) {
+        case let .ok(answer) => answer.headers.get("Cache-Control") ?? ""
+        case let .err(abort) => http.Headers(entries: abort.headers).get("Cache-Control") ?? ""
+    }
 }
 
 @Test

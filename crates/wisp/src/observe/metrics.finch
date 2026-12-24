@@ -3,7 +3,6 @@
 // Series are labelled with the route pattern, never the path. Anyone can
 // invent paths, and each new label value costs memory for good.
 
-import http
 import log
 import sync
 import wisp
@@ -93,7 +92,7 @@ impl Metrics {
 
     /// The current numbers, as a reply for a `/metrics` route.
     pub func page() -> wisp.Reply {
-        .ok(http.Response.bytes(200, self.render().utf8.toArray(), contentType: "text/plain; version=0.0.4; charset=utf-8"))
+        wisp.bytes(self.render().utf8.toArray(), type: "text/plain; version=0.0.4; charset=utf-8")
     }
 
     /// The current numbers in the Prometheus text format.

@@ -107,7 +107,10 @@ impl Request {
         return accept.contains("text/html") && !accept.contains("application/json")
     }
 
-    pub func text() -> Result<String, Abort> { self.raw.bodyText().orAbort() }
+    pub func text() -> Result<String, Abort> {
+        if self.raw.bodyUnread { return .err(Abort.internal("this layer reads the body before it is there, so call next.withBody first")) }
+        return self.raw.bodyText().orAbort()
+    }
 
     /// Decode the JSON body. The first thing wrong with it becomes a 422 that
     /// names the field, such as `address.zip`. `read` finds everything at once.

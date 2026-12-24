@@ -1,0 +1,233 @@
+// Replies in pieces and bodies that wait, over a real connection.
+
+import http
+import io
+import strings
+import tasks
+import wisp
+import wisp.delivery
+import wisp.observe
+import wisp.security
+import wisp.traffic
+
+func pieces(_ text: String) -> wisp.Reply {
+    .ok(http.Answer.stream(contentType: "text/plain") { out in out.writeAll(text.utf8.toArray()) })
+}
+
+// Serves `kernel` on a free port while `visit` runs.
+func site(_ kernel: wisp.Kernel, _ visit: (http.Client<http.GreenHttp1Transport>, String) -> Result<Void, http.HttpError>) -> Bool {
+    guard let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4).ok() else { return false }
+    let stop = tasks.Cancellation()
+    let done = tasks.withTimeout(milliseconds: 20_000) { () -> Result<Void, http.HttpError> in
+        par let serving = server.serve(kernel, until: stop)
+        let seen = visit(http.clientWithTransport(http.GreenHttp1Transport.direct()), f"http://127.0.0.1:{server.localPort()}")
+        stop.cancel()
+        _ = serving
+        return seen
+    }
+    return done.isOk
+}
+
+class Flag {
+    let raised: Atomic<Int> = Atomic(0)
+}
+
+impl Flag {
+    func raise() { _ = self.raised.add(1) }
+
+    func isRaised() -> Bool { self.raised.read() > 0 }
+
+    func wait() { while !self.isRaised() { tasks.sleep(milliseconds: 1) } }
+}
+
+@Test
+func layersLeaveAStreamAlone() {
+    let long = "wren ".repeating(1000)
+    let kernel = wisp.Routes.new()
+        .use(delivery.Compress.new())
+        .use(delivery.ETag.new())
+        .get("/x") { _ in pieces("wren ".repeating(1000)) }.build().ok()!
+    let reply = kernel.handle(http.Request.get("/x").withHeader("Accept-Encoding", "gzip"))
+    #expect(reply.text() == .ok(long) && reply.headers.get("ETag").isNone && reply.headers.get("Content-Encoding").isNone)
+}
+
+@Test
+func aTimeoutEndsWhenTheReplyBegins() {
+    let kernel = wisp.Routes.new().use(traffic.Timeout.milliseconds(50)).get("/x") { _ in
+        .ok(http.Answer.stream(contentType: "text/plain") { out in
+            tasks.sleep(milliseconds: 150)
+            return out.writeAll([65])
+        })
+    }.build().ok()!
+    #expect(site(kernel) { client, root in
+        let reply = client.get(root + "/x")?
+        #expect(reply.status == 200 && reply.text() == .ok("A"))
+        return .ok(())
+    })
+}
+
+@Test
+func aPlaceIsHeldUntilTheLastPiece() {
+    let (hasBegun, mayEnd) = (Flag(), Flag())
+    let kernel = wisp.Routes.new().use(traffic.ConcurrencyLimit.new(1)).get("/slow") { _ in
+        .ok(http.Answer.stream(contentType: "text/plain") { out in
+            hasBegun.raise()
+            mayEnd.wait()
+            return out.writeAll([65])
+        })
+    }.get("/quick") { _ in wisp.text("q") }.build().ok()!
+    #expect(site(kernel) { client, root in
+        par let slow = client.get(root + "/slow")
+        hasBegun.wait()
+        let busy = client.get(root + "/quick")
+        mayEnd.raise()
+        #expect((slow?).text() == .ok("A") && (busy?).status == 503)
+        // The place comes back a moment after the last piece.
+        while (client.get(root + "/quick")?).status != 200 { tasks.sleep(milliseconds: 1) }
+        return .ok(())
+    })
+}
+
+@Test
+func strangersAreRefusedBeforeTheBody() {
+    let asked = Flag()
+    let kernel = wisp.Routes.new()
+        .use("guard") { req, next in
+            #expect(req.raw.bodyUnread)
+            return if req.header("Authorization").isSome {
+                next.call(req)
+            } else {
+                .err(wisp.Abort.unauthorized())
+            }
+        }
+        .accepting(bytes: 10)
+        .post("/x") { req in
+            asked.raise()
+            return wisp.text(req.text()?)
+        }
+        .build().ok()!
+    #expect(site(kernel) { client, root in
+        let large = http.Request.post(root + "/x").withText("a".repeating(11))
+        #expect((client.send(large)?).status == 401)
+        #expect((client.send(large.withHeader("Authorization", "x"))?).status == 413 && !asked.isRaised())
+        let small = http.Request.post(root + "/x")
+            .withText("a".repeating(10))
+            .withHeader("Authorization", "x")
+        #expect((client.send(small)?).status == 200 && asked.isRaised())
+        return .ok(())
+    })
+}
+
+@Test
+func eachRouteHasItsOwnLimit() {
+    let kernel = wisp.Routes.new()
+        .group("/small") { inner in inner.accepting(bytes: 10).post("/x") { req in wisp.text(req.text()?) } }
+        .post("/x") { req in wisp.text(req.text()?) }
+        .build().ok()!
+        .use("seen") { req, next in
+            match next.call(req) {
+                case let .ok(answer) => .ok(answer.withHeader("X-Seen", "yes"))
+                case let .err(abort) => .err(abort.withHeader("X-Seen", "yes"))
+            }
+        }
+    let visit = { (path: String) in http.Request.post(path).withText("a".repeating(11)) }
+    // A test without a server gets the same answer as a visitor.
+    #expect(kernel.handle(visit("/small/x")).status == 413 && kernel.handle(visit("/x")).status == 200)
+    #expect(site(kernel) { client, root in
+        let refused = client.send(visit(root + "/small/x"))?
+        #expect(refused.status == 413 && refused.headers.get("X-Seen") == .some("yes"))
+        #expect((client.send(visit(root + "/x"))?).status == 200)
+        return .ok(())
+    })
+}
+
+@Test
+func whatTheServerRefusesIsDressedToo() {
+    let kernel = wisp.Routes.new().get("/x") { _ in wisp.noContent() }.build().ok()!
+        .use(observe.RequestId.new()).use(security.SecurityHeaders.new())
+    #expect(site(kernel) { client, root in
+        let reply = client.send(http.Request.get(root + "/x").withHeader("X-Long", "a".repeating(100_000)))?
+        #expect(reply.status == 431 && reply.headers.get("X-Content-Type-Options") == .some("nosniff"))
+        #expect(!(reply.headers.get("X-Request-ID") ?? "").isEmpty)
+        return .ok(())
+    })
+}
+
+@Test
+func aLayerAndTheHandlerReadTheSameBody() {
+    let kernel = wisp.Routes.new()
+        .use("early") { req, next in if req.text().isErr { next.call(next.withBody(req)?) } else { wisp.text("already here") } }
+        .post("/x") { req in wisp.text(req.text()?) }.build().ok()!
+        .use(wisp.MethodOverride.new())
+    #expect(site(kernel) { client, root in
+        let form = client.send(http.Request.post(root + "/x").withForm([("a", "b")]))?
+        // `MethodOverride` stands outside and has read the form already.
+        #expect(form.text() == .ok("already here"))
+        #expect((client.send(http.Request.post(root + "/x").withText("t"))?).text() == .ok("t"))
+        return .ok(())
+    })
+}
+
+struct Sighting {
+    let id: Int
+    let text: String
+}
+
+actor Sightings {
+    let kept: [Sighting]
+}
+
+impl Sightings {
+    func after(_ id: Int) -> [Sighting] { self.kept.filter { one in one.id > id } }
+}
+
+// Sends what is new for ever, beginning after `last`.
+func follow(_ sightings: Sightings, after last: Int, _ events: http.EventWriter) -> Result<Void, IOError> {
+    var last = last
+    while true {
+        for sighting in sightings.after(last) {
+            events.send(sighting.text, event: "sighting", id: f"{sighting.id}")?
+            last = sighting.id
+        }
+        tasks.sleep(milliseconds: 10)
+    }
+    return .ok(())
+}
+
+func eventRoutes(_ sightings: Sightings) -> wisp.Routes {
+    wisp.Routes.new().get("/sightings") { req in
+        let last = strings.parseInt(req.header("Last-Event-ID") ?? "").unwrapOr(0)
+        return .ok(http.Answer.events { events in
+            match tasks.withTimeout(milliseconds: 100, { follow(sightings, after: last, events) }) {
+                case let .err(.operation(error)) => .err(error)
+                // The browser connects again, and is asked who it is again.
+                case _ => .ok(())
+            }
+        })
+    }
+}
+
+@Test
+func anEventStreamGoesOnWhereItWas() {
+    let sightings = Sightings(kept: [Sighting(id: 7, text: "wren"), Sighting(id: 8, text: "robin")])
+    let kernel = eventRoutes(sightings).build().ok()!
+    #expect(site(kernel) { client, root in
+        let reply = client.send(http.Request.get(root + "/sightings").withHeader("Last-Event-ID", "7"))?
+        #expect(reply.text() == .ok("event: sighting\nid: 8\ndata: robin\n\n"))
+        return .ok(())
+    })
+}
+
+@Test
+func whatTheHandlerClosedIsClosedForThePieces() {
+    let kernel = wisp.Routes.new().get("/x") { req in
+        let lent: Result<http.Answer, IOError> = io.withFile("/etc/hosts") { file in
+            .ok(http.Answer.file(file, for: req.raw, contentType: "text/plain"))
+        }
+        return lent.mapError { _ in wisp.Abort.internal("no file") }
+    }.build().ok()!
+    #expect(site(kernel) { client, root in
+        #expect((client.get(root + "/x")?).status == 500)
+        return .ok(())
+    })
+}

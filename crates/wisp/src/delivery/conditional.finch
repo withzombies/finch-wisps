@@ -25,10 +25,10 @@ impl wisp.Middleware for ETag {
         if !isRead(req) || response.status != 200 { return .ok(response) }
         if headerTokens(response.headers, "Cache-Control").contains("no-store") { return .ok(response) }
         // An empty reply to HEAD says nothing about the content, so it gets no tag.
-        let tagged = if response.headers.contains("ETag") || response.body.isEmpty {
-            response
+        let tagged = if !response.headers.contains("ETag"), let whole = response.whole(), !whole.body.isEmpty {
+            response.withHeader("ETag", contentTag(whole.body))
         } else {
-            response.withHeader("ETag", contentTag(response.body))
+            response
         }
         return .ok(notModifiedIfHeld(req, tagged))
     }
@@ -45,7 +45,7 @@ func contentTag(_ body: [UInt8]) -> String {
 }
 
 // Turn a 200 into a 304 when the request says the client already holds it.
-func notModifiedIfHeld(_ req: wisp.Request, _ response: http.Response) -> http.Response {
+func notModifiedIfHeld(_ req: wisp.Request, _ response: http.Answer) -> http.Answer {
     if !isRead(req) || response.status != 200 { return response }
     let held = if req.raw.headers.contains("If-None-Match") {
         // With this header present the date must be ignored.
@@ -67,7 +67,7 @@ func notModifiedIfHeld(_ req: wisp.Request, _ response: http.Response) -> http.R
         "Accept-Ranges", "Transfer-Encoding"] {
         headers = headers.removing(name)
     }
-    return response.copy(status: 304, headers: headers, body: [])
+    return response.copy(status: 304, headers: headers, body: .whole([]))
 }
 
 // Whether an `If-None-Match` value names `tag`. The comparison is weak, as the
@@ -90,4 +90,47 @@ func opaqueTag(_ tag: String) -> String {
     let bare = if tag.hasPrefix("W/") { tag.dropFirst(2) } else { tag }
     if bare.utf8.count < 2 || !bare.hasPrefix("\"") || !bare.hasSuffix("\"") { return bare }
     return bare.dropFirst(1).dropLast(1)
+}
+
+/// Answer for something that has a version, such as a revision number or a time of
+/// change. If the client holds this version, a GET gets 304 and `work` does not run. A
+/// write that names another version in `If-Match` gets 412, and `work` does not run
+/// either. The save itself has to compare the version once more, since another request
+/// may come in between.
+pub func versioned(_ req: wisp.Request, _ version: String, _ work: () -> wisp.Reply) -> wisp.Reply {
+    if version.isEmpty || !version.utf8.toArray().allSatisfy({ byte in byte > 32 && byte < 127 && byte != 34 }) {
+        return .err(wisp.Abort.internal("a version may only have visible ASCII characters without quotes"))
+    }
+    let tag = f"\"{version}\""
+    let wanted = req.raw.headers.getAll("If-Match")
+    if !wanted.isEmpty && !listsTag(wanted.join(","), tag) {
+        return .err(wisp.Abort.status(412, "this has changed since you read it"))
+    }
+    if !isRead(req) { return work() }
+    if listsTag(req.raw.headers.getAll("If-None-Match").join(","), tag) {
+        return .ok(http.Answer.from(http.Response.statusOnly(304)).withHeader("ETag", tag))
+    }
+    return work().map { answer in if answer.status == 200 { answer.withHeader("ETag", tag) } else { answer } }
+}
+
+@Test
+func versionsSaveTheWork() {
+    let get = http.Request.get("/x")
+    let put = http.Request.put("/x")
+    for (request, expected, runs) in [
+        (get, 200, 1), (get.withHeader("If-None-Match", "\"v7\""), 304, 0), (get.withHeader("If-None-Match", "W/\"v7\""), 304, 0),
+        (get.withHeader("If-None-Match", "\"v6\""), 200, 1), (put, 200, 1), (put.withHeader("If-Match", "\"v6\""), 412, 0),
+        (put.withHeader("If-Match", "\"v7\""), 200, 1), (put.withHeader("If-Match", "W/\"v7\""), 200, 1), (put.withHeader("If-Match", "*"), 200, 1),
+    ] {
+        var ran = 0
+        let reply = versioned(wisp.Request.from(request), "v7") {
+            ran += 1
+            return wisp.text("x")
+        }
+        let status = match reply {
+            case let .ok(answer) => answer.status
+            case let .err(abort) => abort.status
+        }
+        #expect(status == expected && ran == runs)
+    }
 }

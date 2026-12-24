@@ -51,7 +51,7 @@ func encryptedCookiesHideTheirValue() {
     let raw = req.cookie("draft") ?? ""
     #expect(cookies.read("draft", from: req) == .some("secret"))
     #expect(!raw.contains(encoding.encodeBase64UrlNoPad("secret".utf8.toArray())))
-    #expect(cookies.attach(wisp.Cookie(name: "draft", value: "secret", maxAgeSeconds: .some(60)), to: wisp.noContent()) != reply)
+    #expect(cookies.attach(wisp.Cookie(name: "draft", value: "secret", maxAgeSeconds: .some(60)), to: wisp.noContent()).ok()?.headers != reply.ok()?.headers)
     #expect(cookies.withClock(sessionClock(1060)).read("draft", from: req).isNone)
     #expect(cookies.read("other", from: cookieRequest("other", raw)).isNone)
     let flipped = (if raw.hasPrefix("A") { "B" } else { "A" }) + raw.dropFirst(1)

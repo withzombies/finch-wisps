@@ -35,6 +35,7 @@ pub struct Routes {
     let chain: [any Middleware & Send] = []
     let chainNames: [String] = []
     let table: [Route] = []
+    let maxBody: Int = usualBodyBytes
 }
 
 impl Routes {
@@ -59,6 +60,13 @@ impl Routes {
     /// }
     /// ```
     pub func use(_ name: String, _ layer: Layer) -> Routes { self.use(NamedLayer(label: name, run: layer)) }
+
+    /// The most bytes that a body may have on every route registered after this call,
+    /// within the current group. More is a 413, before the handler runs.
+    pub func accepting(bytes: Int) -> Routes {
+        precondition(bytes >= 0)
+        return self.copy(maxBody: bytes)
+    }
 
     /// Register a handler. Path segments in braces, such as `{id}`, become
     /// `req.param("id")`.
@@ -85,7 +93,7 @@ impl Routes {
 
     func adding(_ method: http.Method, _ kind: String, _ path: String, _ endpoint: Endpoint) -> Routes {
         let info = RouteInfo(method: kind, path: joinPath(self.prefix, path), name: "", middleware: self.chainNames)
-        return self.copy(table: self.table.appending(Route(info: info, method: method, chain: self.chain, endpoint: endpoint)))
+        return self.copy(table: self.table.appending(Route(info: info, method: method, chain: self.chain, endpoint: endpoint, maxBody: self.maxBody)))
     }
 
     /// Name the route registered last, for `Kernel.url(for:)`.

@@ -1,6 +1,8 @@
 // One log entry per request. Clients choose most of what is written, so
 // every value is made harmless first.
 
+import http
+import io
 import log
 import wisp
 
@@ -61,10 +63,56 @@ impl<S: log.LogSink> wisp.Middleware for AccessLog<S> {
             attrs = attrs.appending(log.Attr.str("reason", wisp.printable(abort.reason)))
         }
         self.logger.log(if status >= 500 { .error } else { .info }, "request", attrs: attrs)
-        return reply
+        return reply.map { answer in self.watching(answer, facts.id) }
+    }
+
+    func refused(_ abort: wisp.Abort, request: http.Request?) -> wisp.Abort {
+        // A reply that failed has its lines already.
+        if abort.status < 500 {
+            self.logger.log(.info, "refused", attrs: [log.Attr.int("status", abort.status), log.Attr.str("reason", abort.reason)])
+        }
+        return abort
     }
 
     func name() -> String { "access-log" }
+}
+
+// The line of the request was written when the reply began. Whether its pieces all came
+// out is known only later, so a failure gets a line of its own.
+impl<S: log.LogSink> AccessLog<S> {
+    func watching(_ answer: http.Answer, _ id: String) -> http.Answer {
+        guard case let .pieces(length, write) = answer.body else { return answer }
+        let logger = self.logger
+        return answer.copy(body: .pieces(length: length, { out in
+            var isGone = false
+            let sink = Listening(out: out, failed: { isGone = true })
+            let made = write(http.BodyWriter.over(sink, flush: { sink.flush() }))
+            if case let .err(error) = made {
+                let attrs = [log.Attr.str("request_id", wisp.printable(id)), log.Attr.str("reason", wisp.printable(io.errorMessage(error)))]
+                logger.log(if isGone { .info } else { .error }, if isGone { "client left" } else { "reply broke off" }, attrs: attrs)
+            }
+            return made
+        }))
+    }
+}
+
+class Listening {
+    let out: http.BodyWriter
+    let failed: () -> Void
+}
+
+impl Listening {
+    func flush() -> Result<Void, IOError> { self.noting(self.out.flush()) }
+
+    func noting(_ result: Result<Void, IOError>) -> Result<Void, IOError> {
+        let failed = self.failed
+        if result.isErr { failed() }
+        return result
+    }
+}
+
+impl io.ByteWriter for Listening {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { self.noting(self.out.writeAll(chunk)) }
 }
 
 func replyStatus(_ reply: wisp.Reply) -> Int {

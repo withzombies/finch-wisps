@@ -103,7 +103,7 @@ func nodeKernel(_ cluster: wisp_cluster.Cluster, _ store: storage.Store) -> Resu
         .exposingReasons()
     let routes = health.attached(to: wisp.Routes.new())
         .get("/metrics") { _ in
-            .ok(http.Response.bytes(200, cluster.metrics(prefix: "folio").utf8.toArray(), contentType: "text/plain; version=0.0.4; charset=utf-8"))
+            wisp.bytes(cluster.metrics(prefix: "folio").utf8.toArray(), type: "text/plain; version=0.0.4; charset=utf-8")
         }
         .get("/peers") { _ in wisp.json(cluster.status()) }
         .socket(wisp_cluster.path) { req in .ok(cluster.accept(req.raw)) }

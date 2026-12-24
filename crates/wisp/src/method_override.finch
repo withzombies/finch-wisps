@@ -29,11 +29,15 @@ impl MethodOverride {
     /// Use another field name than `_method`.
     pub func withField(_ field: String) -> MethodOverride { self.copy(field: field) }
 
+    func reads(_ req: Request) -> Bool {
+        let kind = (req.header("Content-Type") ?? "").split(separator: ";").first ?? ""
+        return req.method() == .post && kind.trimmed()
+            .lowercased() == "application/x-www-form-urlencoded"
+    }
+
     /// The request as the router should see it.
     pub func apply(_ req: Request) -> Request {
-        if req.method() != .post { return req }
-        let kind = (req.header("Content-Type") ?? "").split(separator: ";").first ?? ""
-        if kind.trimmed().lowercased() != "application/x-www-form-urlencoded" { return req }
+        if !self.reads(req) { return req }
         let wanted = req.form().ok()?.get(self.field, default: "") ?? ""
         let method: http.Method = match wanted.trimmed().uppercased() {
             case "PUT" => .put
@@ -46,7 +50,7 @@ impl MethodOverride {
 }
 
 impl Middleware for MethodOverride {
-    func handle(_ req: Request, next: Next) -> Reply { next.call(self.apply(req)) }
+    func handle(_ req: Request, next: Next) -> Reply { next.call(self.apply(if self.reads(req) { next.withBody(req)? } else { req })) }
 
     func name() -> String { "method-override" }
 }

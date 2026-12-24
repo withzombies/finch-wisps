@@ -1,5 +1,5 @@
 // Middleware that protects the server from too much work at once: too many
-// requests, requests that take too long and bodies that are too large.
+// requests, and requests that take too long. `Routes.accepting` limits bodies.
 
 import tasks
 import wisp
@@ -9,7 +9,10 @@ import wisp
 /// every client wait, and most give up before their turn.
 ///
 /// A WebSocket counts only while its opening request is checked, not while it
-/// stays connected.
+/// stays connected. A reply in pieces keeps its place until the last one.
+///
+/// A place is also held while the body of a request arrives. So put a guard
+/// before this, or slow strangers can take all places.
 pub struct ConcurrencyLimit {
     let gate: Gate
     let retryAfterSeconds: Int
@@ -18,6 +21,14 @@ pub struct ConcurrencyLimit {
 // A struct cannot hold a semaphore directly, and every copy must share it.
 class Gate {
     let permits: Semaphore
+}
+
+class Held {
+    let gate: Gate
+}
+
+impl Drop for Held {
+    func drop() { self.gate.permits.release() }
 }
 
 impl ConcurrencyLimit {
@@ -35,10 +46,19 @@ impl ConcurrencyLimit {
 
 impl wisp.Middleware for ConcurrencyLimit {
     func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        // The permit goes back on every way out, including cancellation.
-        let admitted = self.gate.permits.tryWithPermit { next.call(req) }
-        return admitted ?? .err(wisp.Abort.unavailable("the server is busy")
-                .withHeader("Retry-After", f"{self.retryAfterSeconds}"))
+        guard case .granted = self.gate.permits.tryAcquire() else {
+            return .err(wisp.Abort.unavailable("the server is busy").withHeader("Retry-After", f"{self.retryAfterSeconds}"))
+        }
+        // The permit goes back when nobody keeps this any more: after the last piece of
+        // a reply in pieces, and otherwise when the reply is made.
+        let held = Held(gate: self.gate)
+        return next.call(req).map { answer in
+            guard case let .pieces(length, write) = answer.body else { return answer }
+            return answer.copy(body: .pieces(length: length, { out in
+                _ = held.gate
+                return write(out)
+            }))
+        }
     }
 
     func name() -> String { "concurrency-limit" }
@@ -51,6 +71,9 @@ impl wisp.Middleware for ConcurrencyLimit {
 /// call into native code delays the reply until it returns. Work already done
 /// is not undone, so put changes that belong together in a transaction.
 /// Handlers can read the time left with `tasks.remainingMilliseconds()`.
+///
+/// The time includes waiting for the body of the request. It ends when the
+/// handler returns, so a reply in pieces may take longer.
 pub struct Timeout {
     let milliseconds: Int
 }
@@ -76,36 +99,4 @@ impl wisp.Middleware for Timeout {
     }
 
     func name() -> String { "timeout" }
-}
-
-/// Refuses request bodies above a size with 413.
-///
-/// The server has read the body by the time middleware runs, so this protects
-/// handlers and not the connection. `http.Server.bind(maxBodyBytes:)` is the
-/// limit on what is read, 16 MiB by default. Set that to the largest body any
-/// route accepts and use this to hold the other routes to less.
-pub struct BodyLimit {
-    let maxBytes: Int
-}
-
-impl BodyLimit {
-    pub static func bytes(_ maxBytes: Int) -> BodyLimit {
-        precondition(maxBytes >= 0)
-        return BodyLimit(maxBytes: maxBytes)
-    }
-
-    pub static func kilobytes(_ count: Int) -> BodyLimit { BodyLimit.bytes(count * 1024) }
-}
-
-impl wisp.Middleware for BodyLimit {
-    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        // A declared length is checked too, for a server that streams bodies.
-        let declared = req.raw.headers.contentLength() ?? 0
-        if req.raw.body.count > self.maxBytes || declared > self.maxBytes {
-            return .err(wisp.Abort.payloadTooLarge(limit: self.maxBytes))
-        }
-        return next.call(req)
-    }
-
-    func name() -> String { "body-limit" }
 }

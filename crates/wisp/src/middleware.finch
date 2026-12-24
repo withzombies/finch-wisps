@@ -2,6 +2,7 @@
 // Implement it on a struct whose fields are safe to share: handlers for
 // different requests run at the same time.
 
+import bytes
 import http
 
 /// One layer around a handler. Call `next.call(req)` to continue inward, or
@@ -11,6 +12,10 @@ pub trait Middleware: Send {
 
     /// Shown by route listings.
     func name() -> String { "middleware" }
+
+    /// Dress a refusal that the server makes before any layer has run, such as 431
+    /// for headers that are too large. `request` is nil if there is none to show.
+    func refused(_ abort: Abort, request: http.Request?) -> Abort { abort }
 }
 
 /// What a middleware does, as a closure. Several tasks call it at the same time.
@@ -35,11 +40,17 @@ pub struct Next {
     let chain: [any Middleware & Send]
     let index: Int
     let endpoint: (Request) -> Reply
+    let arrival: Arrival
 }
 
 impl Next {
     /// A `Next` that goes straight to `handler`, to try out one middleware alone.
-    pub static func reaching(_ handler: (Request) -> Reply) -> Next { Next(chain: [], index: 0, endpoint: handler) }
+    pub static func reaching(_ handler: (Request) -> Reply) -> Next { Next(chain: [], index: 0, endpoint: handler, arrival: Arrival()) }
+
+    /// The request with its whole body, for a layer that has to look at it. Pass the
+    /// result on. A body that is too large, too slow or broken is a failure with
+    /// 413, 408 or 400.
+    pub func withBody(_ req: Request) -> Result<Request, Abort> { self.arrival.complete(req) }
 
     pub func call(_ req: Request) -> Reply {
         if self.index < self.chain.count {
@@ -61,22 +72,39 @@ func runOpening(
     _ open: (Request) -> Result<http.UpgradeReply, Abort>
 ) -> Result<http.UpgradeReply, Abort> {
     var converse: ((http.UpgradedSocket) -> Void)? = nil
-    let reply = runPipeline(chain, req) { inner in
+    let reply = runPipeline(chain, req, Arrival()) { inner in
         match open(inner)? {
-            case let .refused(response) => { return .ok(response) }
+            case let .refused(response) => { return .ok(http.Answer.from(response)) }
             case let .switching(headers, run) => {
                 converse = .some(run)
-                return .ok(http.Response.statusOnly(101).copy(headers: headers))
+                return .ok(http.Answer.from(http.Response.statusOnly(101)).copy(headers: headers))
             }
         }
     }
     let response = reply?
-    guard response.status == 101, let run = converse else { return .ok(.refused(response)) }
+    guard response.status == 101, let run = converse else { return .ok(.refused(collected(response))) }
     // The server rejects a switch that claims to have a body.
     let headers = response.headers.removing("Content-Length").removing("Transfer-Encoding")
     return .ok(.switching(headers, run))
 }
 
-func runPipeline(_ chain: [any Middleware & Send], _ req: Request, _ endpoint: (Request) -> Reply) -> Reply {
-    Next(chain: chain, index: 0, endpoint: endpoint).call(req)
+func runPipeline(
+    _ chain: [any Middleware & Send], _ req: Request, _ arrival: Arrival, _ endpoint: (Request) -> Reply
+) -> Reply {
+    Next(chain: chain, index: 0, endpoint: endpoint, arrival: arrival).call(req)
+}
+
+/// The answer with its body in memory. For tests, and for a caller without a connection.
+/// A block that fails becomes a 500.
+func collected(_ answer: http.Answer) -> http.Response {
+    match answer.body {
+        case let .whole(bytes) => {
+            return http.Response(status: answer.status, version: .http1_1, headers: answer.headers, body: bytes)
+        }
+        case let .pieces(_, write) => {
+            let sink = bytes.ByteWriter.empty()
+            if write(http.BodyWriter.over(sink)).isErr { return http.Response.statusOnly(500) }
+            return http.Response(status: answer.status, version: .http1_1, headers: answer.headers, body: sink.toBytes())
+        }
+    }
 }

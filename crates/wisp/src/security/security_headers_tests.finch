@@ -90,7 +90,7 @@ func anUnchangedPageKeepsItsNonce() {
     let router = SecurityHeaders.new().withPolicy(ContentSecurityPolicy.strict()).ok().andThen { layer in
         wisp.Routes.new()
             .use(layer)
-            .get("/") { _ in .ok(http.Response.statusOnly(304)) }.build().ok()
+            .get("/") { _ in .ok(http.Answer.from(http.Response.statusOnly(304))) }.build().ok()
     }
     let reply = router?.handle(http.Request.get("/"))
     #expect(reply?.status == .some(304))

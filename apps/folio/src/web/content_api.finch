@@ -38,7 +38,7 @@ pub func contentApi(_ routes: wisp.Routes, _ doors: admission.Doors) -> wisp.Rou
         .get("/documents/{id}/images/{hash}", doors.reader { req, doc in
             let hash = req.param("hash") ?? ""
             let (data, shape) = doc.picture(hash)?
-            return .ok(http.Response.bytes(200, data, contentType: shape.format.contentType())
+            return .ok(http.Answer.from(http.Response.bytes(200, data, contentType: shape.format.contentType()))
                     .withHeader("X-Content-Type-Options", "nosniff")
                     .withHeader("Content-Security-Policy", "default-src 'none'; sandbox")
                     .withHeader("Cross-Origin-Resource-Policy", "same-origin")
@@ -57,7 +57,6 @@ pub func contentApi(_ routes: wisp.Routes, _ doors: admission.Doors) -> wisp.Rou
             let title = doc.title()? ?? "Untitled"
             let file = exports.export(exports.Draft(title: title, blocks: blocks, pictures: pictures, remarks: shown.remarks), as: format)
                 .orAbort()?
-            return .ok(http.Response.bytes(200, file.data, contentType: file.contentType)
-                    .withHeader("Content-Disposition", exports.attachment(file.name)))
+            return wisp.asDownload(wisp.bytes(file.data, type: file.contentType), named: file.name)
         })
 }

@@ -1,6 +1,6 @@
 # RFC 0011: Answers in pieces
 
-**Status:** Accepted on 24 December 2026, not implemented. *Today* describes `wisp` at `90d5b11` and the Finch installed on 24 December 2026. The design ran as a [prototype](#what-was-checked) in a copy of this repository. Examples marked `ignore` show the proposed syntax.
+**Status:** Accepted on 24 December 2026. **Steps 1 to 4 are implemented.** Step 5, large files from the disk, waits for `fs.Root.openFile`, so `StaticFiles` still reads files whole. The gauge of open replies comes with [RFC 0016](0016-watching-a-program.md). *Today* describes `wisp` at `90d5b11` and the Finch installed on 24 December 2026. The design ran as a [prototype](#what-was-checked) in a copy of this repository. Examples marked `ignore` show the proposed syntax.
 
 ## Summary
 

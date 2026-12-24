@@ -58,15 +58,3 @@ func timeoutsPassFastRepliesAndFailuresThrough() {
     #expect(router.handle(http.Request.get("/x")).status == 200)
     #expect(router.handle(http.Request.post("/x")).status == 409)
 }
-
-@Test(arguments: [(10, 200), (11, 413)])
-func largeBodiesAreRefused(_ size: Int, _ status: Int) {
-    let router = routerWith(BodyLimit.bytes(10)) { _ in wisp.text("ok") }
-    #expect(router.handle(http.Request.post("/x").withText("a".repeating(size))).status == status)
-}
-
-@Test
-func declaredLengthsCountTowardsTheBodyLimit() {
-    let router = routerWith(BodyLimit.kilobytes(1)) { _ in wisp.text("ok") }
-    #expect(router.handle(http.Request.post("/x").withHeader("Content-Length", "2000")).status == 413)
-}

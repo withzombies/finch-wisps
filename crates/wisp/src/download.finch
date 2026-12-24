@@ -1,0 +1,45 @@
+// The header that makes a browser save a reply.
+
+import encoding
+
+/// Make a browser save the reply as `name` instead of showing it. The name may be in
+/// any script. Folders in it, quotes and line breaks are replaced, so it can come from
+/// a user.
+pub func asDownload(_ reply: Reply, named name: String) -> Reply {
+    reply.map { answer in answer.withHeader("Content-Disposition", attachment(name)) }
+}
+
+func attachment(_ name: String) -> String {
+    var safe: [String] = []
+    var plain: [String] = []
+    for scalar in name.scalars {
+        let code = scalar.value()
+        // Control characters, those that Windows and paths reserve, and the marks that
+        // turn the direction of text, which can make `exe.txt` of `txt.exe`.
+        let isTaken = code < 32 || (code >= 127 && code < 160) || [34, 42, 47, 58, 60, 62, 63, 92, 124].contains(code) ||
+            (code >= 0x202A && code <= 0x202E) || (code >= 0x2066 && code <= 0x2069)
+        safe = safe.appending(if isTaken { "_" } else { String.fromScalars([scalar]) })
+        // Some browsers decode a percent sign in the plain form.
+        plain = plain.appending(if isTaken || code > 126 || code == 37 {
+            "_"
+        } else {
+            String.fromScalars([scalar])
+        })
+    }
+    let (full, short) = (safe.join("").trimmed(), plain.join("").trimmed())
+    if full.isEmpty { return "attachment" }
+    if full == short { return f"attachment; filename=\"{short}\"" }
+    return f"attachment; filename=\"{short}\"; filename*=UTF-8''{encoding.percentEncode(full)}"
+}
+
+@Test(arguments: [
+    ("birds.csv", "attachment; filename=\"birds.csv\""),
+    ("a\"b\\c.txt", "attachment; filename=\"a_b_c.txt\""),
+    ("../../etc/passwd", "attachment; filename=\".._.._etc_passwd\""),
+    ("a\r\nSet-Cookie: x=1", "attachment; filename=\"a__Set-Cookie_ x=1\""),
+    ("Zaunkönig 100%.csv", "attachment; filename=\"Zaunk_nig 100_.csv\"; filename*=UTF-8''Zaunk%C3%B6nig%20100%25.csv"),
+    ("it's (1).csv", "attachment; filename=\"it's (1).csv\""),
+    ("ä'(*).txt", "attachment; filename=\"_'(_).txt\"; filename*=UTF-8''%C3%A4%27%28_%29.txt"),
+    (" ", "attachment"),
+])
+func downloadsHaveASafeName(_ name: String, _ expected: String) { #expect(attachment(name) == expected) }

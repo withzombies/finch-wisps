@@ -80,7 +80,7 @@ impl wisp.Middleware for Maintenance {
         let notice = wisp.Abort.unavailable(self.message)
             .withHeader("Retry-After", f"{self.retryAfterSeconds}")
             .withHeader("Cache-Control", "no-store")
-        return .ok(wisp.renderAbort(notice, requestId: req.id, asHtml: req.wantsHtml(), exposeFaults: true))
+        return .ok(http.Answer.from(wisp.renderAbort(notice, requestId: req.id, asHtml: req.wantsHtml(), exposeFaults: true)))
     }
 
     func name() -> String { "maintenance" }

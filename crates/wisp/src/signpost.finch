@@ -23,6 +23,7 @@ struct Route {
     let endpoint: Endpoint
     // Which segments of the path are parameters, and their names.
     let captures: [(Int, String)] = []
+    let maxBody: Int = usualBodyBytes
 }
 
 // What follows a part of a path.

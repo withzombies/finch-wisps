@@ -147,7 +147,7 @@ impl wisp.Middleware for StaticFiles {
 
 func serveFile(_ req: wisp.Request, _ name: String, _ data: [UInt8]) -> wisp.Reply {
     let tag = contentTag(data)
-    let whole = http.Response.bytes(200, data, contentType: contentType(forFile: name))
+    let whole = http.Answer.from(http.Response.bytes(200, data, contentType: contentType(forFile: name)))
         .withHeader("ETag", tag)
         .withHeader("Accept-Ranges", "bytes")
     // Believe the type above, so an uploaded text file never runs as a script.
@@ -169,7 +169,7 @@ func serveFile(_ req: wisp.Request, _ name: String, _ data: [UInt8]) -> wisp.Rep
         }
         case let .part(first, last) => {
             return .ok(whole.withHeader("Content-Range", f"bytes {first}-{last}/{data.count}")
-                    .copy(status: 206, body: data.slice(first..<(last + 1))))
+                    .copy(status: 206, body: .whole(data.slice(first..<(last + 1)))))
         }
     }
 }

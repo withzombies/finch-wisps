@@ -157,6 +157,15 @@ impl wisp.Middleware for SecurityHeaders {
         return reply
     }
 
+    // Without a nonce, so that the page of an error can run no script.
+    func refused(_ abort: wisp.Abort, request: http.Request?) -> wisp.Abort {
+        var shaped = abort
+        for field in self.headers(nonce: "") {
+            if field.name != "Strict-Transport-Security" { shaped = shaped.withHeader(field.name, field.value) }
+        }
+        return shaped
+    }
+
     func name() -> String { "security-headers" }
 }
 

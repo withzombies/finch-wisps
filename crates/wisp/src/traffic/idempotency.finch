@@ -73,15 +73,16 @@ impl Idempotency {
         scoped {
             let reply = next.call(req)
             var kept: http.Response? = nil
-            if case let .ok(response) = reply, response.status < 500 { kept = .some(self.keepable(response)) }
+            if case let .ok(answer) = reply, answer.status < 500 { kept = .some(self.keepable(answer)) }
             self.memory.finish(key, claim, kept, expires: self.now().saturatingAdd(self.keepSeconds))
             return reply
         } onExit: { _ = claim.ended.add(1) }
     }
 
     // What a repeat will receive.
-    func keepable(_ response: http.Response) -> http.Response {
-        if replyCost(response) > self.maxReplyBytes {
+    func keepable(_ answer: http.Answer) -> http.Response {
+        // A reply in pieces has not been made yet, so it counts as too large.
+        guard let response = answer.whole(), replyCost(response) <= self.maxReplyBytes else {
             return http.Response.text(409, "this request already succeeded, but its reply was too large to keep")
         }
         // The first reply set its cookies. By the time of a repeat they may be old.
@@ -103,12 +104,13 @@ impl wisp.Middleware for Idempotency {
             return .err(wisp.Abort.badRequest("Idempotency-Key must be one value of 1 to 255 bytes"))
         }
         guard let caller = self.caller.key(req) else { return next.call(req) }
+        let req = next.withBody(req)?
         let key = digest([caller, given.trimmed()])
         let print = digest([req.method().asString(), req.raw.url, req.header("Content-Type") ?? "",
             hash.sha256Hex(req.raw.body)])
         match self.memory.begin(key, print, now: self.now()) {
             case let .run(claim) => { return self.run(req, next, key, claim) }
-            case let .replay(response) => { return .ok(response.withHeader("Idempotency-Replayed", "true")) }
+            case let .replay(response) => { return .ok(http.Answer.from(response).withHeader("Idempotency-Replayed", "true")) }
             case .busy => {
                 return .err(wisp.Abort.conflict("a request with this Idempotency-Key is still running")
                         .withHeader("Retry-After", "1"))

@@ -81,7 +81,11 @@ impl Compress {
 impl wisp.Middleware for Compress {
     // A failure passes through: its rendered body is too small to be worth it.
     func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        next.call(req).map { response in self.apply(req, response) }
+        next.call(req).map { answer in
+            // What comes in pieces must leave when it is made, so it is not collected here.
+            guard let response = answer.whole() else { return answer }
+            return http.Answer.from(self.apply(req, response))
+        }
     }
 
     func name() -> String { "compress" }
