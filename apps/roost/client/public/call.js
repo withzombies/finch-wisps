@@ -37,8 +37,7 @@ class Call {
   async preview(wanted) {
     this.release(); const age = this.age;
     Object.assign(this.wanted, wanted);
-    const pick = (kind) => this.wanted[kind] ? { deviceId: { exact: this.wanted[kind] } } : {};
-    const video = { ...pick("video"), width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } }, audio = { ...pick("audio"), echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    const { audio, video } = this.wishes();
     const ask = (wish) => navigator.mediaDevices.getUserMedia(wish).then((s) => s.getTracks(), (error) => error);
     let got = navigator.mediaDevices ? await ask({ audio, video }) : new Error("insecure"), why = null;
     // The one that was picked is no longer there, so take any.
@@ -53,17 +52,53 @@ class Call {
       got = each.filter(Array.isArray).flat();
     }
     if (age !== this.age) { for (const track of got) track.stop(); return; }
-    for (const track of got) {
-      this.own.addTrack(track);
-      // Somebody pulled the plug, or took the permission back.
-      track.addEventListener("ended", () => this.gone(track));
-    }
+    for (const track of got) this.keep(track);
     this.told(why);
     // What there is to choose from comes later, and in some browsers never.
     const all = await navigator.mediaDevices?.enumerateDevices().catch(() => []) ?? [];
     if (age !== this.age) return;
     this.choices = all.filter((one) => one.deviceId && one.label && (one.kind === "audioinput" || one.kind === "videoinput")).map((one) => ({ kind: one.kind === "audioinput" ? "audio" : "video", id: one.deviceId, name: one.label }));
     this.told(this.why);
+  }
+
+  wishes() {
+    const pick = (kind) => this.wanted[kind] ? { deviceId: { exact: this.wanted[kind] } } : {};
+    return { audio: { ...pick("audio"), echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: { ...pick("video"), width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } } };
+  }
+
+  keep(track) {
+    this.own.addTrack(track);
+    // Somebody pulled the plug, or took the permission back.
+    track.addEventListener("ended", () => this.gone(track));
+    // Other browsers also do this for a moment without any reason.
+    track.addEventListener("mute", () => setTimeout(() => this.held(), 1000));
+    track.addEventListener("unmute", () => this.held());
+  }
+
+  // Safari gives the camera and microphone only to the page that asked last. The one
+  // before sends black and silence from then on, also after the other has ended.
+  held() {
+    const isHeld = this.own.getTracks().some((track) => track.muted);
+    if (isHeld && !this.why) this.told("taken");
+    if (!isHeld && this.why === "taken") this.told(null);
+  }
+
+  // Take them back in the middle of a call.
+  async take() {
+    const age = this.age, old = this.own.getTracks(), wishes = this.wishes(), isOn = (kind) => old.find((track) => track.kind === kind)?.enabled;
+    const wish = Object.fromEntries(old.map(({ kind }) => [kind, wishes[kind]]));
+    const got = await navigator.mediaDevices.getUserMedia(wish).then((s) => s.getTracks(), () => []);
+    if (age !== this.age) { for (const track of got) track.stop(); return; }
+    if (!got.length) return;
+    for (const track of old) { this.own.removeTrack(track); track.stop(); }
+    const peer = this.link?.peer;
+    for (const track of got) {
+      // What was off, or was turned off by a host meanwhile, stays off.
+      track.enabled = isOn(track.kind); this.keep(track);
+      if (track.kind === "audio") peer?.microphone.sender.replaceTrack(track).catch(() => {});
+      else if (!this.screen) peer?.camera.sender.replaceTrack(track).then(() => this.resize(), () => {});
+    }
+    this.told(null);
   }
 
   gone(track) { this.own.removeTrack(track); this.told(track.kind + " ended"); }
@@ -158,7 +193,7 @@ class Call {
   async connect(link) {
     this.hangUp(link);
     const peer = link.peer = new RTCPeerConnection(), [sound] = this.own.getAudioTracks(), picture = this.screen ?? this.own.getVideoTracks()[0];
-    peer.addTransceiver(sound ?? "audio", { direction: "sendonly", streams: [this.own] });
+    peer.microphone = peer.addTransceiver(sound ?? "audio", { direction: "sendonly", streams: [this.own] });
     peer.camera = peer.addTransceiver(picture ?? "video", { direction: "sendonly", streams: [this.own], sendEncodings: sizes(picture, link.isHigh, !!this.screen) });
     const places = this.places.map(() => peer.addTransceiver("video", { direction: "recvonly" }));
     for (let n = 0; n < VOICES; n++) peer.addTransceiver("audio", { direction: "recvonly" });

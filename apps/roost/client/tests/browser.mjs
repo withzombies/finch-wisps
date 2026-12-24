@@ -378,6 +378,16 @@ const scenarios = {
     await until("720 lines", async () => (await lines()) <= 720);
     return all;
   },
+  "another page takes the camera": async () => {
+    // As Safari does it. The others never do, so this page pretends.
+    const [ada, bob] = await meet("Ada", "Bob"); await ada.press("Camera"); await sleep(200);
+    await ada.run("(() => { for (const t of call.own.getTracks()) Object.defineProperty(t, 'muted', { get: () => true }); window.lost = call.own.getTracks(); window.peer0 = call.link.peer; call.held(); })()");
+    await until("a word about it", async () => (await ada.text(".notice")).includes("another page uses them")); await ada.press("Use them here");
+    await until("no more to say", async () => (await ada.text(".notice")) === "");
+    same("new ones, in the same call, and the camera still off", await ada.run("[call.own.getTracks().length, call.own.getTracks().some((t) => lost.includes(t)), lost.every((t) => t.readyState === 'ended'), call.link.peer === peer0, call.own.getVideoTracks()[0].enabled, call.own.getAudioTracks()[0].enabled]"), [2, false, true, true, false, true]);
+    await ada.press("Camera"); await bob.see("Ada"); await until("Ada is heard", async () => (await bob.sound()) > 10);
+    return [ada, bob];
+  },
   "a remark does not hide what is wrong": async () => {
     const [ada, bob] = await meet("Ada", "Bob"); await bob.press("Leave the room");
     await ada.run(`navigator.clipboard.writeText = () => Promise.reject(new Error("no"))`); await ada.press("Copy the link");

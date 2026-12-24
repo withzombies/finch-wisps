@@ -34,6 +34,7 @@ function chime() {
 
 const commands = {
   preview: (wanted) => call.preview(wanted),
+  take: () => call.take(),
   join: (value) => call.join(value),
   share: (isOn) => call.share(isOn),
   send: (value) => call.send(value),

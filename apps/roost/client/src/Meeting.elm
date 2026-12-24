@@ -61,6 +61,7 @@ type Msg
     = EnterPressed
     | LookPressed
     | Picked String String
+    | TakePressed
     | MicrophonePressed
     | CameraPressed
     | SharePressed
@@ -135,6 +136,9 @@ update msg model =
 
         LookPressed ->
             ( { model | isAsking = True }, Cmd.batch [ command "preview" Encode.null, focus ] )
+
+        TakePressed ->
+            ( model, command "take" Encode.null )
 
         Picked kind which ->
             ( { model | isAsking = True }, command "preview" (Encode.object [ ( kind, Encode.string which ) ]) )
@@ -521,6 +525,9 @@ advice why =
         "missing" ->
             "A camera or microphone is missing, or another program uses it."
 
+        "taken" ->
+            "Your browser has turned off your camera and microphone here, probably because another page uses them."
+
         "audio ended" ->
             "Your microphone is gone. Plug it in, then leave and join again."
 
@@ -596,6 +603,9 @@ viewNotice link model =
 
                 else if model.remark /= "" then
                     text model.remark
+
+                else if model.trouble == Just "taken" then
+                    span [] [ text (adviceFor model ++ " "), button [ class "secondary", onClick TakePressed ] [ text "Use them here" ] ]
 
                 else
                     text (adviceFor model)
