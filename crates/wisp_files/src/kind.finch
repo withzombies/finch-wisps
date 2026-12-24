@@ -1,0 +1,130 @@
+// What a file is, from its first bytes. What a browser calls it is a claim by a stranger.
+
+import wisp
+
+/// What a store is asked to keep.
+pub enum FileKind: Equatable, Debug {
+    /// PNG, JPEG, GIF, WebP or AVIF. Not SVG, which can run scripts, and not HEIC, which
+    /// most browsers do not show. A small file can still be a picture of a billion pixels, so
+    /// look at its size before you unpack it.
+    case image
+    /// MP3, M4A, Ogg, WAV or FLAC.
+    case audio
+    /// MP4, QuickTime or WebM.
+    case video
+    case pdf
+    case either([FileKind])
+    /// Anything at all. What is none of the kinds above is only ever saved, never shown.
+    case anything
+}
+
+struct FileType: Equatable, Debug {
+    let ending: String
+    let contentType: String
+    let kind: FileKind
+    let isShown: Bool = true
+}
+
+let unknown = FileType(ending: "bin", contentType: "application/octet-stream", kind: .anything, isShown: false)
+
+// The endings are in the names of files that were kept, so never take one away.
+func knownTypes() -> [FileType] {
+    [
+        FileType(ending: "png", contentType: "image/png", kind: .image),
+        FileType(ending: "jpg", contentType: "image/jpeg", kind: .image),
+        FileType(ending: "gif", contentType: "image/gif", kind: .image),
+        FileType(ending: "webp", contentType: "image/webp", kind: .image),
+        FileType(ending: "avif", contentType: "image/avif", kind: .image),
+        FileType(ending: "mp3", contentType: "audio/mpeg", kind: .audio),
+        FileType(ending: "m4a", contentType: "audio/mp4", kind: .audio),
+        FileType(ending: "ogg", contentType: "audio/ogg", kind: .audio),
+        FileType(ending: "wav", contentType: "audio/wav", kind: .audio),
+        FileType(ending: "flac", contentType: "audio/flac", kind: .audio),
+        FileType(ending: "mp4", contentType: "video/mp4", kind: .video),
+        FileType(ending: "mov", contentType: "video/quicktime", kind: .video),
+        FileType(ending: "webm", contentType: "video/webm", kind: .video),
+        FileType(ending: "pdf", contentType: "application/pdf", kind: .pdf),
+        FileType(ending: "bin", contentType: "application/octet-stream", kind: .anything, isShown: false),
+    ]
+}
+
+impl FileKind {
+    func accepts(_ type: FileType) -> Bool {
+        match self {
+            case .anything => true
+            case let .either(kinds) => kinds.contains(where: { kind in kind.accepts(type) })
+            case _ => self == type.kind
+        }
+    }
+
+    func words() -> String {
+        match self {
+            case .image => "a picture (PNG, JPEG, GIF, WebP or AVIF)"
+            case .audio => "a sound file (MP3, M4A, Ogg, WAV or FLAC)"
+            case .video => "a film (MP4, QuickTime or WebM)"
+            case .pdf => "a PDF"
+            case let .either(kinds) => kinds.map { kind in kind.words() }.join(" or ")
+            case .anything => "a file"
+        }
+    }
+
+    // A client that translates needs the kind in the code.
+    func code() -> String {
+        match self {
+            case .image => "image"
+            case .audio => "audio"
+            case .video => "video"
+            case .pdf => "pdf"
+            case let .either(kinds) => kinds.map { kind in kind.code() }.join("-or-")
+            case .anything => "anything"
+        }
+    }
+
+    func problem() -> wisp.Problem { wisp.Problem.of("file." + self.code(), "must be " + self.words()) }
+}
+
+func typeOf(_ head: [UInt8]) -> FileType {
+    let ending = endingOf(head)
+    return knownTypes().first(where: { type in type.ending == ending }) ?? unknown
+}
+
+func endingOf(_ head: [UInt8]) -> String {
+    if head.hasPrefix([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "png" }
+    if head.hasPrefix([0xFF, 0xD8, 0xFF]) { return "jpg" }
+    let start = letters(head, 0)
+    let brand = letters(head, 8)
+    match start {
+        case "GIF8" => { return "gif" }
+        case "%PDF" => { return "pdf" }
+        case "OggS" => { return "ogg" }
+        case "fLaC" => { return "flac" }
+        case "RIFF" => { return if brand == "WEBP" { "webp" } else if brand == "WAVE" { "wav" } else { "bin" } }
+        case _ => {}
+    }
+    if letters(head, 4) == "ftyp" {
+        return match brand {
+            case "avif" | "avis" => "avif"
+            case "M4A " | "M4B " => "m4a"
+            case "qt  " => "mov"
+            case "isom" | "iso2" | "iso4" | "iso5" | "iso6" | "mp41" | "mp42" | "avc1" | "M4V " | "M4VP" | "dash" | "MSNV" => "mp4"
+            case _ => "bin"
+        }
+    }
+    if start.hasPrefix("ID3") { return "mp3" }
+    // A frame of an MP3 without a title before it: eleven bits set, then version and layer 3.
+    if head.count > 1 && head[0] == 0xFF && [0xFB, 0xFA, 0xF3, 0xF2].contains(Int(head[1])) { return "mp3" }
+    if head.hasPrefix([0x1A, 0x45, 0xDF, 0xA3]) && holds(head, "webm") { return "webm" }
+    return "bin"
+}
+
+func letters(_ head: [UInt8], _ from: Int) -> String {
+    if from + 4 > head.count { return "" }
+    return String.fromUtf8(head.slice(from..<from + 4)) ?? ""
+}
+
+func holds(_ head: [UInt8], _ word: String) -> Bool {
+    for at in 0..<head.count {
+        if letters(head, at) == word { return true }
+    }
+    return false
+}

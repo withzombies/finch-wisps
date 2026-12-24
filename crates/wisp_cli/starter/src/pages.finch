@@ -4,44 +4,71 @@ import html
 import sql
 import wisp
 import wisp.auth
+import wisp_files
 import wisp_queue
+
+/// What the pages need.
+struct Pages<DB: sql.SqlExecutor & Send, F: wisp_files.FileStore & Send> {
+    let db: DB
+    let photos: F
+    let sessions: auth.Sessions
+    let jobs: wisp_queue.JobQueue<Work>
+    let css: String
+}
 
 func sightingForm() -> html.Form { html.Form.new("sighting") }
 
-// People often see several birds at one place, so the form remembers it.
-func lastPlace(_ sessions: auth.Sessions, _ req: wisp.Request) -> Result<html.Form, wisp.Abort> {
-    .ok(sightingForm().filling("place", (sessions.current(req)?).map { session in session.data["place"] ?? "" }))
-}
+impl<DB: sql.SqlExecutor & Send, F: wisp_files.FileStore & Send> Pages<DB, F> {
+    // People often see several birds at one place, so the form remembers it.
+    func lastPlace(_ req: wisp.Request) -> Result<html.Form, wisp.Abort> {
+        .ok(sightingForm().filling("place", (self.sessions.current(req)?).map { session in session.data["place"] ?? "" }))
+    }
 
-func list<DB: sql.SqlExecutor>(_ db: DB, _ css: String, _ form: html.Form) -> wisp.Reply {
-    let seen = latest(db).orAbort()?
-    let body = html.main([
-        html.h1("Birds we saw"),
-        form.post("/sightings", [
-            form.field("bird", label: "Bird"),
-            form.field("place", label: "Place"),
-            html.button("Add")
-        ]),
-        if seen.isEmpty { html.p("None yet.") } else { html.ul(seen.map { each in row(each) }) }
-    ])
-    let page = html.page(title: "Birds we saw", language: "en", head: [html.stylesheet(css)], body: body)
-    return wisp.html(page.render(), status: if form.isRefused() { 422 } else { 200 })
+    func list(_ form: html.Form) -> wisp.Reply {
+        let seen = latest(self.db).orAbort()?
+        let body = html.main([
+            html.h1("Birds we saw"),
+            form.post("/sightings", [
+                form.field("bird", label: "Bird"),
+                form.field("place", label: "Place"),
+                form.file("photo", label: "Photo", accept: "image/*", hint: "If you have one, up to 10 MB."),
+                html.button("Add")
+            ]),
+            if seen.isEmpty { html.p("None yet.") } else { html.ul(seen.map { each in row(each) }) }
+        ])
+        let page = html.page(title: "Birds we saw", language: "en", head: [html.stylesheet(self.css)], body: body)
+        return wisp.html(page.render(), status: if form.isRefused() { 422 } else { 200 })
+    }
+
+    func store(_ req: wisp.Request, _ form: wisp.UploadedForm) -> wisp.Reply {
+        let typed = match form.fields.read(entered) {
+            case let .ok(sighting) => sighting
+            case let .err(refused) => { return self.list(sightingForm().refused(values: refused.values, errors: refused.errors())) }
+        }
+        // The photo first and then the row, so that no row ever names a photo that is missing.
+        let kept: String? = match (form.file("photo")?).map({ photo in self.photos.keep(photo, as: .image) }) {
+            case nil => nil
+            case let .some(.ok(kept)) => .some(kept.name)
+            case let .some(.err(.wrongKind(problem))) => {
+                let refused = form.fields.refused("photo", problem)
+                return self.list(sightingForm().refused(values: refused.values, errors: refused.errors()))
+            }
+            case let .some(.err(e)) => { return .err(e.abort()) }
+        }
+        let sighting = typed.copy(photo: kept)
+        // Both are saved, or neither.
+        let saved = sql.withTransaction(self.db) { tx in
+            let saved = sighting.insert(tx)?
+            _ = self.jobs.push(tx, .announce(sighting: saved.id))?
+            return .ok(())
+        }
+        if saved.isErr, let name = kept { _ = self.photos.delete(name) }
+        saved.orAbort()?
+        return self.sessions.put(req, ["place": sighting.place], on: wisp.redirect(to: "/"))
+    }
 }
 
 func row(_ sighting: Sighting) -> html.Html {
-    html.li([html.strong(sighting.bird), html.text(" in "), html.text(sighting.place)])
-}
-
-func store<DB: sql.SqlExecutor>(_ db: DB, _ jobs: wisp_queue.JobQueue<Work>, _ css: String, _ sessions: auth.Sessions, _ req: wisp.Request) -> wisp.Reply {
-    let sighting = match (req.sentForm()?).read(entered) {
-        case let .ok(sighting) => sighting
-        case let .err(refused) => { return list(db, css, sightingForm().refused(values: refused.values, errors: refused.errors())) }
-    }
-    // Both are saved, or neither.
-    sql.withTransaction(db) { tx in
-        let saved = sighting.insert(tx)?
-        _ = jobs.push(tx, .announce(sighting: saved.id))?
-        return .ok(())
-    }.orAbort()?
-    return sessions.put(req, ["place": sighting.place], on: wisp.redirect(to: "/"))
+    let photo = sighting.photo.map { name in html.img("/photos/" + name, alt: "") } ?? html.nothing()
+    return html.li([html.strong(sighting.bird), html.text(" in "), html.text(sighting.place), photo])
 }

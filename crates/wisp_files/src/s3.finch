@@ -1,0 +1,137 @@
+// Files in S3, or in a service that speaks its language, such as MinIO, R2 or Garage.
+
+import datetime
+import hash
+import http
+import io
+import strings
+import wisp
+
+/// Keeps files in one bucket, which should not be public. Visitors are sent to an address
+/// that works for five minutes, so the bytes do not pass through your program.
+///
+/// A page with `Content-Security-Policy` has to allow pictures from the address of the
+/// bucket. S3 takes files of up to 5 GB this way.
+pub struct S3<T: http.StreamingTransport & http.UploadTransport & Send> {
+    // With the bucket, and without a slash at its end.
+    let home: String
+    let region: String
+    let keys: S3Keys
+    let client: http.Client<T>
+    let clock: any datetime.Clock & Send
+}
+
+/// The bucket of this name at Amazon. The program needs the rights `s3:PutObject`,
+/// `s3:GetObject` and `s3:DeleteObject`, and `s3:ListBucket` so that a missing file can be
+/// told from a forbidden one.
+pub func s3(bucket: String, region: String, keys: S3Keys) -> S3<http.GreenHttp1Transport> {
+    // The certificate of Amazon does not cover a name with a dot in it.
+    let home = if bucket.contains(".") {
+        f"https://s3.{region}.amazonaws.com/{bucket}"
+    } else {
+        f"https://{bucket}.s3.{region}.amazonaws.com"
+    }
+    return S3(home: home, region: region, keys: keys, client: http.clientWithTransport(http.GreenHttp1Transport.direct()), clock: wisp.systemClock())
+}
+
+/// The same at another service, such as `http://127.0.0.1:9000`. Browsers have to reach that
+/// address too. Many services ignore the region, or want `auto` or `us-east-1`.
+pub func s3(bucket: String, at endpoint: String, region: String, keys: S3Keys) -> S3<http.GreenHttp1Transport> {
+    let start = if endpoint.hasSuffix("/") { endpoint.dropLast(1) } else { endpoint }
+    return s3(bucket: bucket, region: region, keys: keys).copy(home: start + "/" + bucket)
+}
+
+// Long enough for 5 GB over a slow line. Without an end, a server that falls silent would
+// hold the visitor's request for ever.
+let longestTransfer = 3_600_000
+
+impl<T: http.StreamingTransport & http.UploadTransport & Send> S3<T> {
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> S3<T> { self.copy(clock: clock) }
+
+    /// An address that anyone can open for so many seconds, at most a week. With `savedAs`
+    /// the browser saves the file under that name.
+    pub func address(of name: String, lastingSeconds: Int, savedAs: String? = nil) -> Result<String, FileError> {
+        self.address(name, .get, lastingSeconds, savedAs)
+    }
+
+    func address(_ name: String, _ method: http.Method, _ seconds: Int, _ savedAs: String?) -> Result<String, FileError> {
+        precondition(seconds > 0 && seconds <= 604_800)
+        guard let type = typeNamed(name) else { return .err(.missing) }
+        // Whoever put a file there by other means does not decide how a browser takes it.
+        let asking = [
+            ("response-cache-control", "private, no-cache"), ("response-content-disposition", disposition(type, savedAs)),
+            ("response-content-type", type.contentType)
+        ]
+        return self.signer()
+            .address(self.home + "/" + name, method, lastingSeconds: seconds, asking)
+            .mapError(unreached)
+    }
+
+    func signer() -> Signer { Signer(keys: self.keys, region: self.region, now: self.clock.nowInstant()) }
+}
+
+impl<T: http.StreamingTransport & http.UploadTransport & Send> FileStore for S3<T> {
+    func keep(path: String, as kind: FileKind) -> Result<KeptFile, FileError> {
+        let (name, type) = named(path, kind)?
+        // S3 compares this with what arrives, so a file is never kept half.
+        let digest = hash.Sha256.streaming()
+        let size = io.withReader(path) { reader in io.pumpBytes(from: reader, to: digest) }.mapError { e in FileError.storage(f"{e}") }?
+        let put = http.Request.put(self.home + "/" + name).withTimeoutMs(longestTransfer)
+        let signed = self.signer()
+            .signed(put, payload: digest.finalizeHex(), later: [("content-type", type.contentType)])
+            .mapError(unreached)?
+        let reply = self.client.upload(signed.withFile(path, contentType: type.contentType))
+            .mapError(unreached)?
+        if reply.status != 200 { return .err(told(reply.status, reply.body)) }
+        return .ok(KeptFile(name: name, contentType: type.contentType, size: size))
+    }
+
+    func read(_ name: String, _ each: ([UInt8]) -> Result<Void, FileError>) -> Result<Void, FileError> {
+        if typeNamed(name).isNone { return .err(.missing) }
+        let get = http.Request.get(self.home + "/" + name).withTimeoutMs(longestTransfer)
+        let signed = self.signer()
+            .signed(get, payload: hash.sha256Hex([]))
+            .mapError(unreached)?
+        let done = self.client.withResponseBody(signed) { head, reader in
+            if head.status == 200 { return pieces(reader, each) }
+            return .err(told(head.status, reader.read(4_096).unwrapOr([])))
+        }
+        return done.mapError { e in
+            match e {
+                case let .request(why) => unreached(why)
+                case let .consumer(why) => why
+            }
+        }
+    }
+
+    func answer(_ name: String, for req: wisp.Request, savedAs: String?) -> wisp.Reply {
+        // The address is for one method, and whoever asks with HEAD goes on with HEAD.
+        let method: http.Method = if req.method() == .head { .head } else { .get }
+        let address = self.address(name, method, 300, savedAs).orAbort()?
+        // Nobody may keep the redirect, since its address ends.
+        return wisp.redirect(to: address, status: 302).map { answer in answer.withHeader("Cache-Control", "no-store") }
+    }
+
+    func delete(_ name: String) -> Result<Void, FileError> {
+        if typeNamed(name).isNone { return .ok(()) }
+        let signed = self.signer()
+            .signed(http.Request.delete(self.home + "/" + name), payload: hash.sha256Hex([]))
+            .mapError(unreached)?
+        let reply = self.client.send(signed).mapError(unreached)?
+        return if [200, 204, 404].contains(reply.status) {
+            .ok(())
+        } else {
+            .err(told(reply.status, reply.body))
+        }
+    }
+}
+
+func unreached(_ error: http.HttpError) -> FileError { .storage(f"S3: {error}") }
+
+// S3 explains itself in XML, and `<Code>` is the part that helps.
+func told(_ status: Int, _ body: [UInt8]) -> FileError {
+    if status == 404 { return .missing }
+    let text = String.fromUtf8(body) ?? ""
+    let code = strings.splitOnce(text, separator: "<Code>").andThen { parts in strings.splitOnce(parts.1, separator: "</Code>") }.map { parts in parts.0 }
+    return .storage(f"S3 answered {status} {code ?? ""}")
+}

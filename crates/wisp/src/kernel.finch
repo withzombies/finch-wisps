@@ -91,6 +91,12 @@ impl Kernel {
                     return answer(whole)
                 }
             }
+            case let .upload(limits, answer) => {
+                return runPipeline(route.chain, req, arrival) { inner in
+                    if inner.raw.body.count > limits.allBytes { return .err(Abort.payloadTooLarge(limit: limits.allBytes)) }
+                    return takeUpload(inner, arrival.reader(inner), limits, answer)
+                }
+            }
             case let .socket(open) => {
                 if case let .refused(response) = runOpening(route.chain, req, open)? { return .ok(http.Answer.from(response)) }
                 // This caller has no connection to hand over.
@@ -123,9 +129,11 @@ impl Kernel {
         }
     }
 
-    func limit(_ request: http.Request) -> Int {
-        guard case let .ok((route, _)) = self.signpost.find(Request.from(request)) else { return usualBodyBytes }
-        return route.maxBody
+    // What the route takes at most, and in which time if it takes files.
+    func limits(_ request: http.Request) -> (Int, time.Duration?) {
+        guard case let .ok((route, _)) = self.signpost.find(Request.from(request)) else { return (usualBodyBytes, nil) }
+        guard case let .upload(limits, _) = route.endpoint else { return (route.maxBody, nil) }
+        return (route.maxBody, .some(limits.longest()))
     }
 
     func open(_ req: Request) -> Result<http.UpgradeReply, Abort> {
@@ -164,15 +172,15 @@ impl Kernel {
 }
 
 impl http.HttpHandler for Kernel {
-    func handle(_ request: http.Request) -> http.Response { collected(self.answer(request, Arrival())) }
+    func handle(_ request: http.Request) -> http.Response { collected(self.answer(request, Arrival(isUpload: (self.limits(request)).1.isSome))) }
 
     func begin(_ request: http.Request) -> http.Intake {
         if !request.bodyUnread { return .answer(self.answer(request, Arrival())) }
-        let limit = self.limit(request)
+        let (limit, within) = self.limits(request)
         // The server already gives up on a client that sends too little. A hundred years stand
         // for no other limit, since a long upload over a slow line is nothing wrong.
-        return .receive(atMost: limit, within: time.Duration.hours(876_000)) { body in
-            .ok(self.answer(request, Arrival(source: .some(body), limit: limit)))
+        return .receive(atMost: limit, within: within ?? time.Duration.hours(876_000)) { body in
+            .ok(self.answer(request, Arrival(source: .some(body), limit: limit, isUpload: within.isSome)))
         }
     }
 

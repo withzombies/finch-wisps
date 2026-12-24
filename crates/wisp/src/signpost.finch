@@ -14,6 +14,7 @@ pub typealias Opener = ((Request) -> Result<http.UpgradeReply, Abort>) & Send
 enum Endpoint {
     case page(Handler)
     case socket(Opener)
+    case upload(UploadLimits, UploadHandler)
 }
 
 struct Route {

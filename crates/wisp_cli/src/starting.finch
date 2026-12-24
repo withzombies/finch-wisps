@@ -25,7 +25,7 @@ pub func start(_ name: String, in folder: String, framework: String) -> Result<[
     }
     written = written.appending(write(folder, "finch.toml", manifest(name, root))?)
     // The database, and what SQLite keeps beside it.
-    written = written.appending(write(folder, ".gitignore", "target/\n.finch-cache/\n*.sqlite\n*.sqlite-shm\n*.sqlite-wal\n")?)
+    written = written.appending(write(folder, ".gitignore", "target/\n.finch-cache/\n*.sqlite\n*.sqlite-shm\n*.sqlite-wal\nphotos/\n")?)
     return .ok(written)
 }
 
@@ -37,7 +37,7 @@ func problem(_ what: String, _ error: fs.FsError) -> Failure { .failed(f"{what}:
 
 func manifest(_ name: String, _ root: String) -> String {
     let safe = root.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")
-    let lines = ["html", "wisp", "wisp_cli", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_tickets"].map { each in f"{each} = {{ path = \"{safe}/crates/{each}\" }}" }
+    let lines = ["html", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_tickets"].map { each in f"{each} = {{ path = \"{safe}/crates/{each}\" }}" }
     return f"[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n" + lines.join("\n") + "\n"
 }
 
@@ -50,7 +50,7 @@ func checkName(_ name: String) -> Result<Void, Failure> {
         return .err(.usage("a name starts with a small letter, and has only small letters, digits and _"))
     }
     let taken = [
-        "crypto", "fs", "html", "http", "process", "sql", "sqlite", "wisp", "wisp_cli", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_tickets", "actor", "as", "break",
+        "crypto", "fs", "html", "http", "process", "sql", "sqlite", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_tickets", "actor", "as", "break",
         "case", "class", "continue", "defer", "else", "enum", "false", "for", "func", "guard", "if", "impl", "import", "in", "init", "is", "let", "match",
         "move", "nil", "par", "pub", "return", "scoped", "self", "static", "struct", "trait", "true", "typealias", "unsafe", "var", "weak",
         "where", "while"

@@ -1,0 +1,235 @@
+// Forms with files, by themselves and over a real connection.
+
+import fs
+import hash
+import http
+import io
+import tasks
+import tempfile
+import time
+import wisp
+import wisp_input
+
+// Each part is its headers after `form-data`, and its text.
+func formOf(_ parts: [(String, String)]) -> String {
+    parts.map { part in f"--X\r\nContent-Disposition: form-data; {part.0}\r\n\r\n{part.1}\r\n" }.join("") + "--X--\r\n"
+}
+
+func sent(_ path: String, _ body: String) -> http.Request {
+    http.Request.post(path)
+        .withText(body)
+        .withHeader("Content-Type", "multipart/form-data; boundary=X")
+}
+
+func photo(_ text: String) -> String { formOf([("name=\"caption\"", "A wren"), ("name=\"photo\"; filename=\"../w.png\"", text)]) }
+
+func leftIn(_ folder: String) -> Int { fs.readDir(folder).unwrapOr([]).count }
+
+// Says what came, and that the file is there while the handler runs.
+func telling(_ req: wisp.Request, _ form: wisp.UploadedForm) -> wisp.Reply {
+    let caption = form.fields.read { f in f.text("caption", wisp_input.length(from: 1, to: 10)) }.orAbort()?
+    let photo = form.required("photo")?
+    let whole = String.fromUtf8(photo.bytes(atMost: 100)?) ?? ""
+    return wisp.text(f"{caption}|{photo.givenName}|{photo.size}|{whole}|{(form.files("photo")?).count}|{photo.sha256.dropLast(56)}")
+}
+
+func inFolder(_ check: (String) -> Void) {
+    let done = tempfile.withTempDir { folder in
+        check(folder.path())
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+func site(in folder: String, _ limits: wisp.UploadLimits) -> wisp.Kernel {
+    wisp.Routes.new()
+        .upload("/p", limits: limits.waiting(in: folder), telling(_: _:))
+        .build()
+        .ok()!
+}
+
+@Test
+func aFormWithAFileArrivesWhole() {
+    inFolder { folder in
+        let kernel = site(in: folder, wisp.UploadLimits.new())
+        let reply = kernel.handle(sent("/p", photo("wren")))
+        #expect(reply.text() == .ok("A wren|../w.png|4|wren|1|" + hash.sha256Hex("wren".utf8.toArray()).dropLast(56)))
+        #expect(leftIn(folder) == 0)
+        // Nobody chose a file, and one that is empty.
+        let none = kernel.handle(sent("/p", formOf([("name=\"caption\"", "A"), ("name=\"photo\"; filename=\"\"", "")])))
+        #expect(none.status == 422)
+        #expect(kernel.handle(sent("/p", photo(""))).status == 200)
+        // A field that nobody reads is a mistake, as in every form.
+        #expect(kernel.handle(sent("/p", formOf([("name=\"capton\"", "A")]))).status == 422)
+    }
+}
+
+@Test(arguments: [
+    // One byte too many in a file, in all, in a field, in all fields, and one part too many.
+    ("12345", 5, 1000, 9, 200),
+    ("123456", 5, 1000, 9, 422),
+    ("12345", 5, 100, 9, 413),
+    ("12345", 5, 1000, 1, 400),
+])
+func eachLimitCounts(_ text: String, _ fileBytes: Int, _ allBytes: Int, _ parts: Int, _ status: Int) {
+    inFolder { folder in
+        let kernel = site(in: folder, wisp.UploadLimits.new(fileBytes: fileBytes, allBytes: .some(allBytes), parts: parts))
+        let reply = kernel.handle(sent("/p", photo(text)))
+        #expect(reply.status == status)
+        #expect(leftIn(folder) == 0)
+    }
+}
+
+@Test
+func textIsLimitedToo() {
+    let kernel = wisp.Routes.new()
+        .upload("/p") { _, form in wisp.text(f"{form.fields!r}") }.build().ok()!
+    let field = "a".repeating(65_536)
+    #expect(kernel.handle(sent("/p", formOf([("name=\"a\"", field)]))).status == 200)
+    #expect(kernel.handle(sent("/p", formOf([("name=\"a\"", field + "a")]))).status == 413)
+    let four = [("name=\"a\"", field), ("name=\"b\"", field), ("name=\"c\"", field), ("name=\"d\"", field)]
+    #expect(kernel.handle(sent("/p", formOf(four))).status == 200)
+    #expect(kernel.handle(sent("/p", formOf(four.appending(("name=\"e\"", "a"))))).status == 413)
+}
+
+// A photo that is a little too large must not cost what somebody typed.
+@Test
+func aLargeFileIsAWrongField() {
+    let limits = wisp.UploadLimits.new(fileBytes: 5)
+    let kernel = wisp.Routes.new().upload("/read", limits: limits) { _, form in
+        match form.fields.read({ f in f.text("caption", wisp_input.length(from: 1, to: 3)) }) {
+            case .ok(_) => { return wisp.text("read") }
+            case let .err(refused) => { return wisp.text(f"{refused} {refused.values["caption"]!r}") }
+        }
+    }.upload("/optional", limits: limits) { _, form in
+        // Never as if none had been chosen.
+        wisp.text(f"{(form.file("photo")?).isSome}")
+    }.build().ok()!
+    #expect(kernel.handle(sent("/read", photo("123456"))).text().unwrapOr("") == "caption must have at most 3 characters, photo must have at most 5 bytes some([\"A wren\"])")
+    let reply = kernel.handle(sent("/optional", photo("123456")))
+    #expect(reply.status == 422 && reply.text().unwrapOr("").contains("\"code\":\"file.most\""))
+    #expect(kernel.handle(sent("/optional", photo("12345"))).text() == .ok("true"))
+}
+
+@Test
+func brokenAndOtherFormsAreRefused() {
+    inFolder { folder in
+        let kernel = site(in: folder, wisp.UploadLimits.new())
+        let whole = photo("wren")
+        for cut in 1..<whole.utf8.count - 3 {
+            let reply = kernel.handle(sent("/p", whole.slice(utf8: 0..<cut) ?? ""))
+            #expect(reply.status == 400)
+        }
+        #expect(kernel.handle(http.Request.post("/p").withForm([("caption", "A")])).status == 415)
+        #expect(kernel.handle(http.Request.post("/p")).status == 415)
+        #expect(kernel.handle(http.Request.get("/p")).status == 405)
+        #expect(leftIn(folder) == 0)
+    }
+}
+
+@Test
+func theFolderGoesAlsoWhenTheHandlerFails() {
+    inFolder { folder in
+        let seen = Flag()
+        let kernel = wisp.Routes.new().upload("/p", limits: wisp.UploadLimits.new().waiting(in: folder)) { req, form in
+            if leftIn(folder) == 1 { seen.raise() }
+            #expect(form.required("photo").map { file in fs.exists(file.path) } == .ok(true))
+            // The bytes are in the form, and nowhere else.
+            #expect(req.text().isErr)
+            return .err(wisp.Abort.conflict("no"))
+        }.build().ok()!
+        #expect(kernel.handle(sent("/p", photo("wren"))).status == 409)
+        #expect(seen.isRaised() && leftIn(folder) == 0)
+    }
+}
+
+@Test
+func anUploadStandsAtAPathToo() {
+    let place = wisp.Path<Int>.new("/birds/{id}/photo")
+    let kernel = wisp.Routes.new()
+        .upload(at: place) { _, id, form in wisp.text(f"{id} {(form.files("photo")?).count}") }.build()
+        .ok()!
+    #expect(kernel.handle(sent(place.link(7), photo("wren"))).text() == .ok("7 1"))
+}
+
+@Test
+func aGuardRefusesBeforeAnythingIsStored() {
+    inFolder { folder in
+        let ran = Flag()
+        let kernel = wisp.Routes.new()
+            .use("nobody", guards: true) { _, _ in .err(wisp.Abort.unauthorized()) }
+            .upload("/p", limits: wisp.UploadLimits.new(fileBytes: 1_000_000_000).waiting(in: folder)) { _, _ in
+                ran.raise()
+                return wisp.text("")
+            }.build().ok()!
+        #expect(site(kernel) { client, root in
+            // Three megabytes, more than any buffer on the way.
+            let reply = client.send(sent(root + "/p", photo("w".repeating(3_000_000))))?
+            #expect(reply.status == 401 && !ran.isRaised() && leftIn(folder) == 0)
+            return .ok(())
+        })
+    }
+}
+
+@Test
+func filesArriveOverAConnection() {
+    inFolder { folder in
+        let kernel = wisp.Routes.new().upload("/p", limits: wisp.UploadLimits.new(fileBytes: 5_000_000).waiting(in: folder)) { _, form in
+            wisp.text((form.files("photo")?).map { file in f"{file.size} {file.sha256}" }.join(","))
+        }.build().ok()!
+        #expect(site(kernel) { client, root in
+            let data = "wren ".repeating(400_000).utf8.toArray()
+            let form = http.MultipartForm.empty()
+                .field("caption", "A")
+                .bytes("photo", data, filename: "a")
+                .bytes("photo", [1], filename: "b")
+            let reply = client.upload(http.Request.post(root + "/p").withMultipart(form))?
+            #expect(reply.text().unwrapOr("").hasPrefix("2000000 ") && reply.text().unwrapOr("").contains(",1 "))
+            // Past the limit of the file, and of the whole.
+            let large = http.MultipartForm.empty()
+                .bytes("photo", "wren ".repeating(1_000_001).utf8.toArray(), filename: "a")
+            #expect(client.upload(http.Request.post(root + "/p").withMultipart(large)).map { reply in reply.status } == .ok(422))
+            #expect(leftIn(folder) == 0)
+            return .ok(())
+        })
+    }
+}
+
+@Test
+func aSlowUploadAndOneThatBreaksOffLeaveNothing() {
+    inFolder { folder in
+        let limits = wisp.UploadLimits.new()
+            .within(time.Duration.milliseconds(300))
+            .waiting(in: folder)
+        let kernel = wisp.Routes.new()
+            .upload("/p", limits: limits) { _, _ in wisp.text("") }.build().ok()!
+        #expect(site(kernel) { _, root in
+            let host = root.dropFirst(7)
+            let head = f"POST /p HTTP/1.1\r\nHost: {host}\r\nContent-Type: multipart/form-data; boundary=X\r\nContent-Length: 5000\r\n\r\n"
+            let begun = head + "--X\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"a\"\r\n\r\nwren"
+            let slow = io.withConnection(host) { socket in
+                socket.writeAll(begun)?
+                return socket.readLine()
+            }
+            #expect(slow.unwrapOr("").contains("408"))
+            let left = io.withConnection(host) { socket in
+                socket.writeAll(begun)?
+                while leftIn(folder) == 0 { tasks.sleep(milliseconds: 1) }
+                return .ok(())
+            }
+            #expect(left.isOk)
+            while leftIn(folder) > 0 { tasks.sleep(milliseconds: 1) }
+            return .ok(())
+        })
+    }
+}
+
+@Test
+func aLayerThatWantsTheBodySaysWhyItCannot() {
+    let kernel = wisp.Routes.new().use("signed") { req, next in next.call(next.withBody(req)?) }
+        .upload("/p") { _, _ in wisp.text("") }.build()
+        .ok()!
+        .exposingFaults()
+    let reply = kernel.handle(sent("/p", photo("wren")))
+    #expect(reply.status == 500 && reply.text().unwrapOr("").contains("no layer before it can read the body"))
+}

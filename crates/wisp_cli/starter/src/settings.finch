@@ -7,12 +7,14 @@ pub struct Settings {
     pub let site: wisp_cli.Site
     pub let database: String
     pub let files: String
+    pub let photos: String
 }
 
 pub func settings(_ s: wisp_cli.Settings) -> Settings {
     Settings(
         site: s.site,
         database: s.text("database", .here("starter.sqlite"), help: "the file with the sightings"),
-        files: s.text("files", .always("public"), help: "the folder with the files that anyone may fetch")
+        files: s.text("files", .always("public"), help: "the folder with the files that anyone may fetch"),
+        photos: s.text("photos", .here("photos"), help: "the folder that keeps the photos people send")
     )
 }

@@ -1,6 +1,6 @@
 # RFC 0002: File uploads
 
-**Status:** Accepted on 24 December 2026, not implemented. *Today* describes `wisp` at `4ab1e50` and Finch at `e6ea4945` (December 2026). Examples marked `ignore` show the proposed syntax.
+**Status:** Accepted on 24 December 2026 and implemented on the same day. *What was built* at the end says what came out otherwise. *Today* describes `wisp` at `4ab1e50` and Finch at `e6ea4945` (December 2026). Examples marked `ignore` show the proposed syntax.
 
 ## Summary
 
@@ -217,3 +217,29 @@ pub trait FileStore: Send {
 - **Run:** the wrong answer of `req.form()`. Searching 64 MiB in chunks of 64 KiB for one byte: 159 ms with `firstIndex(of:)`, 632 ms with a loop in Finch (Apple M5 Max, one run). So taking a form apart costs little beside the network, if it searches with `firstIndex`.
 - **Read:** `http/server.finch`, `http1.finch`, `upgrade.finch` and `upload_body.finch`, and the linked pages, some only as search results. The 8 GB and the 25 days are calculated.
 - **Not tested:** how browsers take an early answer, and anything with S3.
+
+## What was built
+
+The library half is `HttpHandler.begin` with `Intake`, and `http.MultipartReader`, as [RFC 0011](0011-answers-in-pieces.md) says. The rest is `Routes.upload` in `upload.finch`, and `wisp_files`. Otherwise than above:
+
+- **There is no token**, and so no rule about what comes first in the form. `Csrf` is gone, and `SameOrigin` decides from the headers.
+- **A file that is too large is a wrong field of the form, not a 413.** The first version answered 413, and a photo of 12 MB cost a visitor everything they had typed. Now the rest of the form is read, up to the limit of the whole, and `form.fields.read` reports the file with the other mistakes. `form.file("photo")?` is a 422 then, so that it is never taken for "no file chosen".
+- **`form.fields` is a `SentForm`**, instead of `form.text(…)`, so a form with files is read and refused like any other. `form.required("photo")?` is there as well.
+- **`html.Form.post` sets `enctype` itself** when a file field stands in the form, so there is no `form.upload`. Forgetting it would send the name of the file without the file.
+- **`wisp_files` depends on `wisp`.** The example above needs `files.keep(…).orAbort()`, and only a package that knows `wisp` can give its errors a status.
+- **A store takes a path and not `Contents`.** `keep(path:as:)` is for files from anywhere else.
+- **`files.answer(name, for: req)` is the whole route for a file**, with every store. S3 answers with a redirect to an address that works for five minutes. `address` is only for S3, since `SignedUrls` does it for a folder.
+- **`read` gives pieces to a closure**, since a reader of a reply may not leave the block that opened it.
+- **The limits** have defaults for everything, `within` for the time and `waiting(in:)` for the folder.
+- **`Folder` opens files by path**, because `fs.Root.openFile` is not there yet. Only names that a store could have made get that far.
+
+### What was checked
+
+- **Memory:** 1 GiB by `curl` took 2.4 s, with the hash. The server had 9.6 MB before and 11.7 MB after. Four uploads of 300 MB at once: 13.0 MB. (Apple M5 Max, release build, other programs running.)
+- **What would have stopped it did not happen.** Chrome and Firefox show the page of the early 401 for a file of 300 MB, after 0.6 and 0.3 seconds. `curl` sent nothing of a file of 1 GiB.
+- **Real forms** of Chrome and Firefox, with several files, an empty one, none chosen and a name with quotes and umlauts.
+- **A form that ends at any byte but the last few** is a 400. Each limit has a test with one more. The temporary folder is empty after a success, a refusal, a failed handler, a client that is too slow and one that leaves.
+- **S3:** the three published examples of Amazon, and all operations against a real server, `versitygw`, which checks signatures. Also addresses that ended or were changed, and a wrong key.
+- **A project fresh from `wisp new`** with a photo for each bird, in both browsers.
+
+**Not tried:** Amazon itself, R2, Safari, a proxy before the server, a full disk, and a file above 5 GB.

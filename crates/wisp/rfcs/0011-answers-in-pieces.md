@@ -171,6 +171,8 @@ A block that writes gets an error at its next write, and `?` ends it. A block of
 
 ### What is left of RFC 0002
 
+All of it is built now, see *What was built* there.
+
 Its library half exists under other names: `HttpHandler.begin` with `Intake` in place of `bodyUse`, and `http.MultipartReader`. Steps 1 and 2 of its plan are therefore done, and its first question is answered.
 
 | Part of 0002 | Now |

@@ -8,6 +8,8 @@ pub struct Sighting: Encode, Decode, Equatable, Debug {
     pub let id: wisp_orm.Uuid = .unset
     pub let bird: String
     pub let place: String
+    /// Its name in the store of photos.
+    pub let photo: String? = nil
 }
 
 impl wisp_orm.Model for Sighting {
@@ -28,6 +30,7 @@ func sightings() -> wisp_orm.Migration {
         .id(.uuid)
         .column("bird", .string(100))
         .column("place", .string(100))
+        .column(wisp_orm.NewColumn.of("photo", .string(50)).optional())
         .index(["bird"])
     return wisp_orm.Migration.new("0001_sightings", [.create(table)], undo: [.drop("sightings")])
 }

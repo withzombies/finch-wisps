@@ -89,9 +89,11 @@ impl Form {
     /// error of a field that `content` does not draw stands there as well.
     pub func post<C: Content>(_ action: String, _ content: C, problems title: String = "There is a problem") -> Html {
         let inside = content.html()
-        return element("form", [self.summary(title, inside), inside])
+        let whole = element("form", [self.summary(title, inside), inside])
             .attr("method", "post")
             .attr("action", action)
+        // Without this a browser sends the name of the file and not the file.
+        return if hasFile(inside) { whole.attr("enctype", "multipart/form-data") } else { whole }
     }
 
     /// Browsers send only GET and POST. This puts the method into a field that
@@ -112,6 +114,17 @@ impl Form {
         let title = label(words).attr("for", id)
         let isBox = kindOf(control) == "checkbox"
         return div([if isBox { group([box, title]) } else { group([title, box]) }, self.below(name, words, hint)]).classes("field")
+    }
+
+    /// A file to choose, for a route of `wisp.Routes.upload`. `accept` is what the browser
+    /// offers, such as `image/*`. It is a help and no rule, so the server has to look at what
+    /// comes. A form that is shown again has lost its files, since a page cannot fill them in.
+    ///
+    /// `post` notices such a field and sends the form in the way that files need. It does not
+    /// see one inside `html.raw`.
+    pub func file(_ name: String, label words: String, accept: String = "", isMultiple: Bool = false, hint: String = "") -> Html {
+        let box = input().kind("file").flag("multiple", isMultiple)
+        return self.field(name, label: words, as: if accept.isEmpty { box } else { box.attr("accept", accept) }, hint: hint)
     }
 
     /// One of several. Nothing is chosen unless the form was filled.
@@ -231,6 +244,14 @@ func listOf(_ field: String) -> String {
     guard let last = parts.last, parts.count > 1, last.utf8.toArray()
         .allSatisfy({ byte in byte >= 48 && byte <= 57 }) else { return field }
     return parts.slice(0..<(parts.count - 1)).join(".")
+}
+
+func hasFile(_ node: Html) -> Bool {
+    match node {
+        case let .group(parts) => parts.contains(where: { part in hasFile(part) })
+        case let .element(name, _, children) => (name == "input" && kindOf(node) == "file") || children.contains(where: { part in hasFile(part) })
+        case _ => false
+    }
 }
 
 // The element with this id.

@@ -161,7 +161,7 @@ impl Routes {
     /// Register a handler that gets the value in the path. The path is whole, so in a group it
     /// begins with the prefix of that group.
     pub func on<T: Encode & Decode>(_ method: http.Method, at path: Path<T>, _ handler: PathHandler<T>) -> Routes {
-        self.at(method, path) { req in handler(req, path.read(req)?) }
+        self.at(method, path, .page({ req in handler(req, path.read(req)?) }))
     }
 
     pub func get<T: Encode & Decode>(at path: Path<T>, _ handler: PathHandler<T>) -> Routes { self.on(.get, at: path, handler) }
@@ -182,7 +182,7 @@ impl Routes {
         }
     }
 
-    func at<T: Encode & Decode>(_ method: http.Method, _ path: Path<T>, _ handler: Handler) -> Routes {
+    func at<T: Encode & Decode>(_ method: http.Method, _ path: Path<T>, _ endpoint: Endpoint) -> Routes {
         let head = joinPath("", self.prefix)
         let isBelow = head == "/" || path.pattern == head || path.pattern.hasPrefix(head + "/")
         let problem = if isBelow {
@@ -191,7 +191,7 @@ impl Routes {
             .some(f"is outside of the group {head}")
         }
         let info = RouteInfo(method: method.asString(), path: path.pattern, name: "", middleware: self.chainNames, isGuarded: hasGuard(self.chain))
-        let added = self.copy(table: self.table.appending(Route(info: info, method: method, chain: self.chain, endpoint: .page(handler), maxBody: self.maxBody)))
+        let added = self.copy(table: self.table.appending(Route(info: info, method: method, chain: self.chain, endpoint: endpoint, maxBody: self.maxBody)))
         guard let problem else { return added }
         return added.copy(mistake: .some(added.mistake ?? RouteError(path: path.pattern, reason: problem)))
     }
@@ -202,6 +202,24 @@ impl Routes {
     /// `Abort`. Middleware sees an accepted socket as a response with status 101
     /// and may add headers to it.
     pub func socket(_ path: String, _ handler: Opener) -> Routes { self.adding(.get, "WS", path, .socket(handler)) }
+
+    /// Register a POST for a form with files, whose handler also gets the form. The layers of
+    /// the route run before anything is read. See upload.finch.
+    ///
+    /// The limit is in `limits`, and `accepting` does not count here. A layer that looks at
+    /// the body, such as `Idempotency`, cannot stand before such a route.
+    pub func upload(_ path: String, limits: UploadLimits = UploadLimits(), _ handler: UploadHandler) -> Routes {
+        self.copy(maxBody: limits.allBytes)
+            .adding(.post, "POST", path, .upload(limits, handler))
+            .copy(maxBody: self.maxBody)
+    }
+
+    /// The same with a `Path`. The path is whole, as for `get(at:)`.
+    pub func upload<T: Encode & Decode>(at path: Path<T>, limits: UploadLimits = UploadLimits(), _ handler: UploadPathHandler<T>) -> Routes {
+        let whole = self.copy(maxBody: limits.allBytes)
+            .at(.post, path, .upload(limits, { req, form in handler(req, path.read(req)?, form) }))
+        return whole.copy(maxBody: self.maxBody)
+    }
 
     func adding(_ method: http.Method, _ kind: String, _ path: String, _ endpoint: Endpoint) -> Routes {
         let info = RouteInfo(method: kind, path: joinPath(self.prefix, path), name: "", middleware: self.chainNames, isGuarded: hasGuard(self.chain))

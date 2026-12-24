@@ -1,0 +1,104 @@
+import datetime
+import fs
+import hash
+import http
+import process
+import wisp
+
+// The examples of Amazon's "Authenticating Requests (AWS Signature Version 4)" for S3.
+func example() -> Signer {
+    let keys = S3Keys.new(id: "AKIAIOSFODNN7EXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+    return Signer(keys: keys, region: "us-east-1", now: datetime.Instant.fromEpochSeconds(1_369_353_600))
+}
+
+func tagOf(_ request: Result<http.Request, http.HttpError>) -> String {
+    let header = request.ok()?.headers?.get("Authorization") ?? ""
+    return header.split(separator: "Signature=").last ?? ""
+}
+
+@Test
+func signaturesAreThoseThatAmazonPublished() {
+    let host = "https://examplebucket.s3.amazonaws.com"
+    let get = http.Request.get(host + "/test.txt").withHeader("Range", "bytes=0-9")
+    #expect(tagOf(example().signed(get, payload: hash.sha256Hex([]))) == "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
+    let put = http.Request.put(host + "/test%24file.text")
+        .withHeader("Date", "Fri, 24 May 2013 00:00:00 GMT")
+        .withHeader("x-amz-storage-class", "REDUCED_REDUNDANCY")
+    #expect(tagOf(example().signed(put, payload: hash.sha256Hex("Welcome to Amazon S3.".utf8.toArray()))) == "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd")
+    let address = example()
+        .address(host + "/test.txt", .get, lastingSeconds: 86_400, [])
+        .unwrapOr("")
+    #expect(address.hasSuffix("X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"))
+}
+
+@Test
+func keysDoNotShowTheirSecret() { #expect(!f"{example().keys!r}".contains("wJalr")) }
+
+@Test
+func visitorsAreSentToAnAddressThatEnds() {
+    let store = s3(bucket: "birds", region: "eu-west-1", keys: example().keys)
+    let name = "0123456789abcdef0123456789abcdef.png"
+    let kernel = wisp.Routes.new()
+        .get("/f/{name}") { req in store.answer(req.segment("name")?, for: req) }.build().ok()!
+    let reply = kernel.handle(http.Request.get("/f/" + name))
+    let place = reply.headers.get("Location") ?? ""
+    #expect(reply.status == 302 && reply.headers.get("Cache-Control") == .some("no-store"))
+    #expect(place.hasPrefix("https://birds.s3.eu-west-1.amazonaws.com/" + name + "?") && place.contains("X-Amz-Expires=300"))
+    #expect(place.contains("response-content-type=image%2Fpng"))
+    #expect(kernel.handle(http.Request.get("/f/..%2Fa")).status == 404)
+    #expect(s3(bucket: "a.b", region: "x", keys: example().keys).home == "https://s3.x.amazonaws.com/a.b")
+    #expect(s3(bucket: "b", at: "http://h:9000/", region: "x", keys: example().keys).home == "http://h:9000/b")
+}
+
+@Test
+func whatS3SaysReachesTheLog() {
+    #expect(told(403, "<Error><Code>AccessDenied</Code><Message>x</Message></Error>".utf8.toArray()) == .storage("S3 answered 403 AccessDenied"))
+    #expect(told(404, []) == .missing)
+}
+
+// Runs with `WISP_S3_PORT`, against a server started like this:
+//
+//     docker run -d --name wisp-s3 -p 127.0.0.1:59000:7070 --tmpfs /data versity/versitygw --access wisp --secret wisp-secret posix /data
+//     WISP_S3_PORT=59000 finch test -p wisp_files
+@Test
+func aRealServerTakesAndGivesFiles() {
+    guard let port = process.envVar("WISP_S3_PORT") else { return }
+    let store = s3(bucket: "birds", at: "http://127.0.0.1:" + port, region: "us-east-1", keys: S3Keys.new(id: "wisp", secret: "wisp-secret"))
+    // It is there already after the first run.
+    let bucket = store.signer().signed(http.Request.put(store.home), payload: hash.sha256Hex([]))
+    #expect(bucket.andThen { request in store.client.send(request) }.isOk)
+    inFolder { folder in
+        #expect(behaves(store, folder) == .ok(()))
+        #expect(fs.writeBytes(folder + "/a", pngBytes()).isOk)
+        let name = store.keep(path: folder + "/a", as: .image).ok()!.name
+        let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+        // What a browser does with the redirect, and with a name that is not plain.
+        browses(client, store, name, .get, pngBytes())
+        browses(client, store, name, .head, [])
+        // An address that ended, one that was changed, and the bucket without any.
+        let past = store.withClock(datetime.FixedClock.utc(datetime.Instant.fromEpochSeconds(1_600_000_000)))
+        #expect(client.get(past.address(of: name, lastingSeconds: 60).unwrapOr("")).ok()?.status == .some(403))
+        #expect(client.get(store.address(of: name, lastingSeconds: 60).unwrapOr("") + "0").ok()?.status == .some(403))
+        #expect(client.get(store.home + "/" + name).ok()?.status == .some(403))
+        // Larger than one piece on the way in and out.
+        let large = "wren ".repeating(1_000_000).utf8.toArray()
+        #expect(fs.writeBytes(folder + "/l", large).isOk)
+        let kept = store.keep(path: folder + "/l", as: .anything).ok()!
+        #expect(store.bytes(of: kept.name, atMost: 5_000_000) == .ok(large))
+        #expect(store.delete(name).isOk && store.delete(kept.name).isOk)
+        let stranger = s3(bucket: "birds", at: f"http://127.0.0.1:{port}", region: "us-east-1", keys: S3Keys.new(id: "wisp", secret: "wrong"))
+        #expect(stranger.keep(path: folder + "/a", as: .image) == .err(.storage("S3 answered 403 SignatureDoesNotMatch")))
+    }
+}
+
+func browses(_ client: http.Client<http.GreenHttp1Transport>, _ store: S3<http.GreenHttp1Transport>, _ name: String, _ method: http.Method, _ body: [UInt8]) {
+    let req = wisp.Request.from(http.Request.new(method, "/x"))
+    let place = store.answer(name, for: req, savedAs: .some("Möwe & \"Co\".png"))
+        .ok()?.headers
+        ?.get("Location") ?? ""
+    let reply = client.send(http.Request.new(method, place))
+    #expect(reply.ok()?.status == .some(200) && reply.ok()?.body == .some(body))
+    #expect(reply.ok()?.headers?.get("Content-Type") == .some("image/png"))
+    let saved = reply.ok()?.headers?.get("Content-Disposition") ?? ""
+    #expect(saved.contains("attachment") && saved.contains("M%C3%B6we"))
+}

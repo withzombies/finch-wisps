@@ -57,6 +57,7 @@ impl RefusedForm {
 /// A form as it was sent, or a query. It can be read, and also refused after that.
 pub struct SentForm: Equatable {
     let values: [String: [String]]
+    let noted: [FieldError] = []
 }
 
 impl Debug for SentForm {
@@ -81,12 +82,17 @@ impl SentForm {
         let fields = Fields(source: .form(self.values), notes: notes)
         let value = build(fields)
         fields.finish()
-        return if notes.errors.isEmpty {
+        let errors = notes.errors.appending(contentsOf: self.noted)
+        return if errors.isEmpty {
             .ok(value)
         } else {
-            .err(RefusedForm(values: self.values, fields: notes.errors))
+            .err(RefusedForm(values: self.values, fields: errors))
         }
     }
+
+    /// The same form with something that was found wrong before it is read. `read` then
+    /// reports it with everything else, and never gives a value.
+    pub func noting(_ field: String, _ problem: Problem) -> SentForm { self.copy(noted: self.noted.appending(problem.at(field))) }
 
     /// Something only the program could find out, such as that a name is taken.
     pub func refused(_ field: String, _ problem: Problem) -> RefusedForm { RefusedForm(values: self.values, fields: [problem.at(field)]) }

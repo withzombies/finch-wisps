@@ -1,0 +1,138 @@
+// Files that people send, kept in a folder or in S3.
+//
+// ```finch,ignore
+// let files = wisp_files.Folder.open("uploads")?
+//
+// routes.upload("/birds/{id}/photo") { req, form in
+//     let kept = files.keep(form.required("photo")?, as: .image).orAbort()?
+//     // Save kept.name in a row of the database.
+// }.get("/photos/{name}") { req in files.answer(req.segment("name")?, for: req) }
+// ```
+//
+// A store decides two things that must not be left to the sender: the name of a file,
+// which is random, and its type, which comes from its first bytes.
+
+import bytes
+import http
+import io
+import uuid
+import wisp
+
+/// Why a file was not kept or found.
+pub enum FileError: Equatable, Debug {
+    /// It is none of the kinds that were asked for. `form.fields.refused("photo", problem)`
+    /// shows the form again and says so beside the field.
+    case wrongKind(wisp.Problem)
+    case missing
+    /// It has more bytes than the program wanted to read.
+    case tooLarge(Int)
+    case storage(String)
+}
+
+impl Display for FileError {
+    func description() -> String {
+        match self {
+            case let .wrongKind(problem) => "the file " + problem.message
+            case .missing => "there is no such file"
+            case let .tooLarge(limit) => f"the file has more than {limit} bytes"
+            case let .storage(why) => "the file store failed: " + why
+        }
+    }
+}
+
+impl wisp.AbortError for FileError {
+    func abort() -> wisp.Abort {
+        match self {
+            case .wrongKind(_) => wisp.Abort.status(422, f"{self}")
+            case .missing => wisp.Abort.notFound("file")
+            case .tooLarge(_) => wisp.Abort.internal(f"{self}")
+            case .storage(_) => wisp.Abort.internal(f"{self}")
+        }
+    }
+}
+
+/// A file that is in the store now. Save its name in your row.
+pub struct KeptFile: Equatable, Debug {
+    /// Random, with an ending that fits the type. Nobody can guess it, but whoever has seen
+    /// it once can pass it on, so a private file needs a guard on its route all the same.
+    pub let name: String
+    pub let contentType: String
+    pub let size: Int
+}
+
+/// Where files are kept. A kept file never changes.
+pub trait FileStore: Send {
+    /// Keep a copy of the file at `path`.
+    func keep(path: String, as kind: FileKind) -> Result<KeptFile, FileError>
+
+    /// Read a file from its start, in pieces of at most 64 KiB. An error of `each` ends it.
+    func read(_ name: String, _ each: ([UInt8]) -> Result<Void, FileError>) -> Result<Void, FileError>
+
+    /// The answer to a visitor who wants the file, or 404. What browsers show safely is shown,
+    /// and anything else is saved. With `savedAs` it is always saved, under that name.
+    ///
+    /// Anyone who reaches the route gets the file. Put a guard before it, or ask your
+    /// database first who may see it.
+    func answer(_ name: String, for req: wisp.Request, savedAs: String?) -> wisp.Reply
+
+    /// Deleting a file that is not there is fine.
+    func delete(_ name: String) -> Result<Void, FileError>
+
+    /// Keep a file of a form.
+    func keep(_ upload: wisp.Upload, as kind: FileKind) -> Result<KeptFile, FileError> { self.keep(path: upload.path, as: kind) }
+
+    func answer(_ name: String, for req: wisp.Request) -> wisp.Reply { self.answer(name, for: req, savedAs: nil) }
+
+    /// All of a file, if it has at most so many bytes.
+    func bytes(of name: String, atMost: Int) -> Result<[UInt8], FileError> {
+        let whole = bytes.ByteWriter.empty()
+        var size = 0
+        self.read(name) { piece in
+            size += piece.count
+            if size > atMost { return .err(.tooLarge(atMost)) }
+            whole.writeBytes(piece)
+            return .ok(())
+        }?
+        return .ok(whole.toBytes())
+    }
+}
+
+func pieces<R: io.ByteReader>(_ reader: R, _ each: ([UInt8]) -> Result<Void, FileError>) -> Result<Void, FileError> {
+    while true {
+        let piece = reader.read(65_536).mapError { e in FileError.storage(f"{e}") }?
+        if piece.isEmpty { return .ok(()) }
+        each(piece)?
+    }
+}
+
+// Looks at the first bytes, and gives the file a name.
+func named(_ path: String, _ kind: FileKind) -> Result<(String, FileType), FileError> {
+    let head = io.withReader(path) { reader in reader.read(64) }.mapError { e in FileError.storage(f"{e}") }?
+    let type = typeOf(head)
+    if !kind.accepts(type) { return .err(.wrongKind(kind.problem())) }
+    let id = uuid.v4().mapError { e in FileError.storage(f"{e!r}") }?
+    return .ok((f"{id}".replacing("-", with: "") + "." + type.ending, type))
+}
+
+// Only a name that a store could have made. This is what keeps `../` out of every path, and
+// what says which type the file has.
+func typeNamed(_ name: String) -> FileType? {
+    let parts = name.split(separator: ".")
+    guard parts.count == 2 && parts[0].utf8.count == 32 else { return nil }
+    let isId = parts[0].utf8.toArray().allSatisfy { byte in (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102) }
+    return if isId { knownTypes().first(where: { type in type.ending == parts[1] }) } else { nil }
+}
+
+// What `Content-Disposition` says.
+func disposition(_ type: FileType, _ savedAs: String?) -> String {
+    guard let name = savedAs else { return if type.isShown { "inline" } else { "attachment" } }
+    let answer = wisp.asDownload(wisp.noContent(), named: name).ok()
+    return answer?.headers?.get("Content-Disposition") ?? "attachment"
+}
+
+// A browser asks again each time, so that whoever lost access does, and gets a 304.
+func dressed(_ answer: http.Answer, _ type: FileType, _ savedAs: String?) -> http.Answer {
+    answer.withHeader("Content-Disposition", disposition(type, savedAs))
+        .withHeader("X-Content-Type-Options", "nosniff")
+        .withHeader("Cache-Control", "private, no-cache")
+}

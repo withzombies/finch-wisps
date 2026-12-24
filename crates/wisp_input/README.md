@@ -57,7 +57,7 @@ It always runs to its end. If a field is wrong or was not sent, that is noted, a
 }
 ```
 
-`again` draws the page with `form.refused(values: refused.values, errors: refused.errors())` of `html.Form` and the status 422. `sent.refused(problem)` without a field is about the whole form, as when a name and a password do not belong together.
+`again` draws the page with `form.refused(values: refused.values, errors: refused.errors())` of `html.Form` and the status 422. `sent.refused(problem)` without a field is about the whole form, as when a name and a password do not belong together. `sent.noting("photo", problem)` adds something that is known to be wrong before the form is read, and `read` then reports it with the rest.
 
 A client gets a code for programs and a message for people. Neither repeats what was sent:
 

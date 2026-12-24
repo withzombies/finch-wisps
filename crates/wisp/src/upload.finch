@@ -1,0 +1,212 @@
+// Forms with files. The files go to a temporary folder while they arrive, so memory
+// stays small whatever their size, and the handler gets a finished form.
+//
+// ```finch,ignore
+// .upload("/birds/{id}/photo", limits: wisp.UploadLimits.new(fileBytes: 5_242_880)) { req, form in
+//     let caption = form.fields.read { f in f.text("caption", wisp_input.length(from: 0, to: 200)) }.orAbort()?
+//     let photo = form.required("photo")?
+//     let kept = files.keep(photo, as: .image).orAbort()?
+//     ...
+// }
+// ```
+//
+// The layers of the route run before the body is read, so a guard refuses a stranger
+// before a byte of the file is stored. The folder is gone when the handler returns.
+
+import fs
+import hash
+import http
+import io
+import tempfile
+import time
+import wisp_input
+
+/// Answers a form with files. Several tasks call it at the same time.
+pub typealias UploadHandler = ((Request, UploadedForm) -> Reply) & Send
+
+/// The same for a route with a `Path`, whose value comes in between.
+pub typealias UploadPathHandler<T> = ((Request, T, UploadedForm) -> Reply) & Send
+
+// Text is kept in memory.
+let fieldBytes = 65_536
+let allFieldBytes = 262_144
+
+/// What an upload may have at most. A file that is too large is a wrong field of the form.
+/// Everything else is a 413, and too slow a 408.
+pub struct UploadLimits {
+    let fileBytes: Int = 10_485_760
+    let allBytes: Int = 52_428_800
+    let parts: Int = 100
+    let time: time.Duration? = nil
+    let folder: String = ""
+}
+
+impl UploadLimits {
+    /// `fileBytes` is for each file and `allBytes` for the whole form, which is 50 MiB or, if
+    /// that is more, one file and 1 MiB. `parts` counts fields and files. All of it has to
+    /// arrive within ten minutes. Text fields have at most 64 KiB each and 256 KiB together.
+    pub static func new(fileBytes: Int = 10_485_760, allBytes: Int? = nil, parts: Int = 100) -> UploadLimits {
+        precondition(fileBytes >= 0 && parts > 0)
+        return UploadLimits(fileBytes: fileBytes, allBytes: allBytes ?? fileBytes.saturatingAdd(1_048_576).max(52_428_800), parts: parts)
+    }
+
+    /// How long the whole form may take to arrive.
+    pub func within(_ time: time.Duration) -> UploadLimits { self.copy(time: .some(time)) }
+
+    /// Where the files wait for the handler, if not in the system's folder for temporary
+    /// files. On some systems that one is in memory. There has to be room for all uploads
+    /// that arrive at the same time.
+    pub func waiting(in folder: String) -> UploadLimits { self.copy(folder: folder) }
+
+    func longest() -> time.Duration { self.time ?? time.Duration.minutes(10) }
+}
+
+/// A form with files, all of which have arrived.
+pub struct UploadedForm {
+    /// Everything but the files. Read it as `req.sentForm()` is read, and refuse it with
+    /// `form.fields.refused("photo", …)`, also because of a file.
+    pub let fields: wisp_input.SentForm
+    let sent: [(String, Upload)]
+    // Files that were too large, which are not here.
+    let left: [FieldError]
+}
+
+impl UploadedForm {
+    /// The first file of this name, or nil if none was chosen. If one was too large, this is
+    /// a 422, and `fields.read` has said so already.
+    pub func file(_ name: String) -> Result<Upload?, Abort> { .ok((self.files(name)?).first) }
+
+    /// The first file of this name. If none was chosen, that is a 422 as well.
+    pub func required(_ name: String) -> Result<Upload, Abort> {
+        guard let file = self.file(name)? else { return .err(Abort.field(name, Problem.required())) }
+        return .ok(file)
+    }
+
+    /// All files of this name, for an `<input type="file" multiple>`.
+    pub func files(_ name: String) -> Result<[Upload], Abort> {
+        let wrong = self.left.filter { each in each.field == name }
+        if !wrong.isEmpty { return .err(Abort.unprocessable(wrong)) }
+        return .ok(self.sent.filter { each in each.0 == name }.map { each in each.1 })
+    }
+}
+
+/// One file of a form. The names begin with *given* because the browser chose them.
+pub struct Upload: Equatable, Debug {
+    pub let size: Int
+    /// In lower-case hexadecimal.
+    pub let sha256: String
+    /// What the sender calls the file. **Never use it as a path.** To show it, escape it like
+    /// any text, and for a download pass it to `asDownload`.
+    pub let givenName: String
+    /// What the browser takes it for. Never believe it.
+    pub let givenType: String?
+    /// Where the file is until the handler returns. Give it to a store to keep it.
+    pub let path: String
+}
+
+impl Upload {
+    /// All of it. More than `atMost` bytes is a 413.
+    pub func bytes(atMost: Int) -> Result<[UInt8], Abort> {
+        if self.size > atMost { return .err(Abort.payloadTooLarge(limit: atMost)) }
+        return fs.readBytes(self.path).mapError { e in Abort.internal(f"an upload cannot be read: {e}") }
+    }
+}
+
+func tooLarge(_ limit: Int) -> Problem {
+    let words = if limit >= 1_048_576 {
+        wholeOrTenth(limit, 1_048_576) + " MB"
+    } else if limit >= 1_024 {
+        wholeOrTenth(limit, 1_024) + " KB"
+    } else {
+        f"{limit} bytes"
+    }
+    return Problem.of("file.most", "must have at most " + words).copy(most: .some(.whole(limit)))
+}
+
+// Rounded down, so that whoever keeps to the message is never refused.
+func wholeOrTenth(_ size: Int, _ unit: Int) -> String {
+    let tenths = size / unit * 10 + size % unit * 10 / unit
+    return if tenths % 10 == 0 { f"{tenths / 10}" } else { f"{tenths / 10}.{tenths % 10}" }
+}
+
+func isMultipart(_ req: Request) -> Bool { (req.header("Content-Type") ?? "").lowercased().hasPrefix("multipart/form-data") }
+
+func notMultipart() -> Abort { Abort.status(415, "expected a form of the type multipart/form-data") }
+
+// Runs after the layers of the route. The folder lasts as long as `answer`.
+func takeUpload(_ req: Request, _ body: http.BodyReader, _ limits: UploadLimits, _ answer: UploadHandler) -> Reply {
+    if !isMultipart(req) { return .err(notMultipart()) }
+    // The library says what is wrong with the header, but nothing in it helps a visitor.
+    let parts = http.MultipartReader.over(body, for: req.raw, maxParts: limits.parts).mapError { _ in whyUnread(.malformed, limits.allBytes) }?
+    let folder = tempfile.TempDir.create(prefix: "wisp-upload-", inDir: limits.folder)
+        .mapError(unsaved)?
+    return folder.use { place in
+        let form = Collecting(parts: parts, body: body, limits: limits, folder: place).collect()?
+        return answer(req.copy(raw: req.raw.copy(body: [], bodyUnread: true)), form)
+    }
+}
+
+func unsaved(_ error: fs.FsError) -> Abort { Abort.internal(f"an upload cannot be saved: {error}") }
+
+struct Collecting {
+    let parts: http.MultipartReader
+    let body: http.BodyReader
+    let limits: UploadLimits
+    let folder: tempfile.TempDir
+}
+
+impl Collecting {
+    func collect() -> Result<UploadedForm, Abort> {
+        var fields: [(String, String)] = []
+        var files: [(String, Upload)] = []
+        var wrong: [String] = []
+        var left = allFieldBytes
+        while let part = self.parts.next().mapError(self.broken)? {
+            if let name = part.givenName {
+                guard let file = self.save(part, name, f"{files.count}")? else {
+                    if !wrong.contains(part.name) { wrong = wrong.appending(part.name) }
+                    continue
+                }
+                // A field where nobody chose a file is sent as well, without a name or bytes.
+                if name.isEmpty && file.size == 0 { continue }
+                files = files.appending((part.name, file))
+            } else {
+                let text = part.text(atMost: fieldBytes.min(left)).mapError(self.broken)?
+                left -= text.utf8.count
+                fields = fields.appending((part.name, text))
+            }
+        }
+        var form = wisp_input.SentForm.new(fields, ignoring: ["_method"])
+        let problem = tooLarge(self.limits.fileBytes)
+        for name in wrong { form = form.noting(name, problem) }
+        return .ok(UploadedForm(fields: form, sent: files, left: wrong.map { name in problem.at(name) }))
+    }
+
+    // Nil if the file is too large. The rest of the form is read all the same.
+    func save(_ part: http.Part, _ given: String, _ name: String) -> Result<Upload?, Abort> {
+        let path = self.folder.childPath(name)
+        let digest = hash.Sha256.streaming()
+        var size = 0
+        // Written over if it did not count.
+        let file = fs.openOutput(path, mode: .truncate).mapError(unsaved)?
+        file.use(mapError: unsaved) { out in
+            while true {
+                let piece = part.read(65_536).mapError(self.broken)?
+                if piece.isEmpty { return .ok(()) }
+                size += piece.count
+                if size > self.limits.fileBytes { return .ok(()) }
+                digest.writeAll(piece).mapError(self.broken)?
+                out.write(piece).mapError(unsaved)?
+            }
+        }?
+        if size > self.limits.fileBytes { return .ok(nil) }
+        return .ok(.some(Upload(size: size, sha256: digest.finalizeHex(), givenName: given, givenType: part.givenType, path: path)))
+    }
+
+    func broken(_ error: io.IOError) -> Abort { whyUnread(self.body.failure ?? .malformed, self.limits.allBytes) }
+}
+
+@Test(arguments: [
+    (10_485_760, "10 MB"), (1_572_864, "1.5 MB"), (1_677_721, "1.5 MB"), (1_048_575, "1023.9 KB"), (2_048, "2 KB"), (5, "5 bytes"),
+])
+func limitsAreToldInWords(_ limit: Int, _ words: String) { #expect(tooLarge(limit).message == "must have at most " + words) }

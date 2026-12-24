@@ -175,3 +175,14 @@ func aPageSaysItsLanguage() {
     #expect(arabic.hasPrefix(#"<!doctype html><html lang="ar" dir="rtl"><head>"#))
     #expect(arabic.contains(#"<link rel="alternate" hreflang="en" href="https://a.example/en?a=1&amp;b=2">"#))
 }
+
+@Test
+func aFormWithAFileIsSentInParts() {
+    let form = Form.new("bird")
+    let page = form.post("/p", [form.field("name", label: "Name"), div(form.file("photo", label: "Photo", accept: "image/*", hint: "A picture"))])
+        .render()
+    #expect(page.contains("enctype=\"multipart/form-data\""))
+    #expect(page.contains("type=\"file\"") && page.contains("accept=\"image/*\"") && page.contains("id=\"bird-photo-hint\""))
+    #expect(!page.contains("multiple") && form.file("photo", label: "Photo", isMultiple: true).render().contains("multiple"))
+    #expect(!form.post("/p", form.field("name", label: "Name")).render().contains("enctype"))
+}

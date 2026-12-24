@@ -1,0 +1,157 @@
+import fs
+import http
+import tempfile
+import wisp
+
+func pngBytes() -> [UInt8] { [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3] }
+
+func binary(_ bytes: [UInt8], _ text: String) -> [UInt8] { bytes.appending(contentsOf: text.utf8.toArray()) }
+
+func ftyp(_ brand: String) -> [UInt8] { binary([0, 0, 0, 24], "ftyp" + brand + "0000") }
+
+@Test
+func theFirstBytesSayWhatAFileIs() {
+    let png = pngBytes()
+    let known: [([UInt8], String)] = [
+        (png, "png"), ([0xFF, 0xD8, 0xFF, 0xE0], "jpg"), ("GIF89a".utf8.toArray(), "gif"), ("RIFF1234WEBPVP8 ".utf8.toArray(), "webp"),
+        ("RIFF1234WAVEfmt ".utf8.toArray(), "wav"), ("RIFF1234AVI ".utf8.toArray(), "bin"), ("%PDF-1.7".utf8.toArray(), "pdf"),
+        ("OggS".utf8.toArray(), "ogg"), ("fLaC".utf8.toArray(), "flac"), ("ID3\u{4}".utf8.toArray(), "mp3"), ([0xFF, 0xFB, 0x90, 0], "mp3"),
+        (ftyp("avif"), "avif"), (ftyp("isom"), "mp4"), (ftyp("qt  "), "mov"), (ftyp("M4A "), "m4a"), (ftyp("heic"), "bin"),
+        (binary([0x1A, 0x45, 0xDF, 0xA3, 1, 0x42, 0x82, 0x84], "webm"), "webm"),
+        ("<svg xmlns=".utf8.toArray(), "bin"), ("<html>".utf8.toArray(), "bin"), ([0xFF, 0xFE, 65, 0], "bin"), ([], "bin"), ([0xFF], "bin")
+    ]
+    for (head, ending) in known {
+        #expect(typeOf(head).ending == ending)
+        // Every ending has a type of its own.
+        #expect(typeNamed("0123456789abcdef0123456789abcdef." + ending).map { type in type.ending } == .some(ending))
+    }
+}
+
+@Test(arguments: [
+    "", ".", "..", "../etc/passwd", "0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef.exe",
+    "0123456789abcdef0123456789abcde/.png", "0123456789ABCDEF0123456789ABCDEF.png", "0123456789abcdef0123456789abcdef.png/..",
+    "0123456789abcdef0123456789abcdef..png", "../0123456789abcdef0123456789abc.png",
+])
+func onlyNamesOfAStoreAreLookedFor(_ name: String) { #expect(typeNamed(name).isNone) }
+
+@Test
+func kindsCanBeCombined() {
+    let png = pngBytes()
+    let either = FileKind.either([.image, .pdf])
+    #expect(either.accepts(typeOf(png)) && either.accepts(typeOf("%PDF-1".utf8.toArray())) && !either.accepts(typeOf("OggS".utf8.toArray())))
+    #expect(FileKind.anything.accepts(unknown) && !FileKind.image.accepts(unknown))
+    #expect(either.problem().code == "file.image-or-pdf")
+}
+
+// What every store has to do. `status` is what a visitor gets for a file that is there.
+func behaves<S: FileStore>(_ store: S, _ folder: String) -> Result<Void, FileError> {
+    let png = pngBytes()
+    let (picture, page) = (folder + "/a", folder + "/b")
+    #expect(fs.writeBytes(picture, png).isOk && fs.writeString(page, "<script>alert(1)</script>").isOk)
+    let req = wisp.Request.from(http.Request.get("/files/x"))
+
+    let kept = store.keep(path: picture, as: .image)?
+    #expect(kept.contentType == "image/png" && kept.size == png.count && kept.name.hasSuffix(".png"))
+    #expect(store.bytes(of: kept.name, atMost: png.count) == .ok(png))
+    #expect(store.bytes(of: kept.name, atMost: png.count - 1) == .err(.tooLarge(png.count - 1)))
+    #expect(store.answer(kept.name, for: req).isOk)
+    // The same file twice is two files, so deleting one leaves the other.
+    let again = store.keep(path: picture, as: .either([.pdf, .image]))?
+    #expect(again.name != kept.name)
+
+    #expect(store.keep(path: page, as: .image) == .err(.wrongKind(FileKind.image.problem())))
+    let other = store.keep(path: page, as: .anything)?
+    #expect(other.contentType == "application/octet-stream")
+
+    store.delete(kept.name)?
+    store.delete(kept.name)?
+    store.delete("../b")?
+    #expect(fs.exists(page))
+    #expect(store.bytes(of: kept.name, atMost: 100) == .err(.missing) && store.bytes(of: "../b", atMost: 100) == .err(.missing))
+    #expect(store.bytes(of: again.name, atMost: 100).isOk)
+    store.delete(again.name)?
+    return store.delete(other.name)
+}
+
+func inFolder(_ check: (String) -> Void) {
+    let done = tempfile.withTempDir { folder in
+        check(folder.path())
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+@Test
+func everyStoreOfThisMachineBehaves() {
+    inFolder { folder in
+        let memory = InMemory.new()
+        #expect(behaves(memory, folder) == .ok(()) && memory.names().isEmpty)
+        let store = Folder.open(folder + "/deep/kept").ok()!
+        #expect(behaves(store, folder) == .ok(()))
+        #expect((fs.readDir(folder + "/deep/kept").unwrapOr([])).isEmpty)
+    }
+}
+
+// A browser shows a picture and saves a page, and neither store lets it guess.
+@Test
+func visitorsGetFilesSafely() {
+    inFolder { folder in
+        let png = pngBytes()
+        #expect(fs.writeBytes(folder + "/a", png).isOk && fs.writeString(folder + "/b", "<script>").isOk)
+        for store in [boxed(InMemory.new()), boxed(Folder.open(folder + "/kept").ok()!)] {
+            let picture = store.keep(path: folder + "/a", as: .image).ok()!.name
+            let page = store.keep(path: folder + "/b", as: .anything).ok()!.name
+            let kernel = wisp.Routes.new()
+                .get("/f/{name}") { req in store.answer(req.segment("name")?, for: req) }
+                .get("/s/{name}") { req in store.answer(req.segment("name")?, for: req, savedAs: .some("Möwe.png")) }
+                .build().ok()!
+            let shown = kernel.handle(http.Request.get("/f/" + picture))
+            #expect(shown.status == 200 && shown.body == png && shown.headers.get("Content-Type") == .some("image/png"))
+            #expect(shown.headers.get("Content-Disposition") == .some("inline") && shown.headers.get("X-Content-Type-Options") == .some("nosniff"))
+            #expect(shown.headers.get("Cache-Control") == .some("private, no-cache"))
+            #expect(kernel.handle(http.Request.get("/f/" + page)).headers.get("Content-Disposition") == .some("attachment"))
+            let saved = kernel.handle(http.Request.get("/s/" + picture)).headers
+                .get("Content-Disposition") ?? ""
+            #expect(saved.contains("attachment") && saved.contains("filename*=UTF-8''M%C3%B6we.png"))
+            #expect(kernel.handle(http.Request.get("/f/..%2Fa")).status == 404)
+            #expect(kernel.handle(http.Request.get("/f/0123456789abcdef0123456789abcdef.png")).status == 404)
+        }
+    }
+}
+
+func boxed<S: FileStore>(_ store: S) -> any FileStore & Send { store }
+
+@Test
+func aFolderAnswersForPartsAndOldCopies() {
+    inFolder { folder in
+        let png = pngBytes()
+        #expect(fs.writeBytes(folder + "/a", png).isOk)
+        let store = Folder.open(folder + "/kept").ok()!
+        let name = store.keep(path: folder + "/a", as: .image).ok()!.name
+        let kernel = wisp.Routes.new()
+            .get("/f/{name}") { req in store.answer(req.segment("name")?, for: req) }.build().ok()!
+        let part = kernel.handle(http.Request.get("/f/" + name).withHeader("Range", "bytes=8-9"))
+        #expect(part.status == 206 && part.body == [1, 2])
+        #expect(kernel.handle(http.Request.get("/f/" + name).withHeader("If-None-Match", f"\"{name}\"")).status == 304)
+    }
+}
+
+@Test
+func aFormKeepsItsFileAndSaysWhatIsWrong() {
+    let store = InMemory.new()
+    let kernel = wisp.Routes.new().upload("/p") { _, form in
+        match store.keep(form.required("photo")?, as: .image) {
+            case let .ok(kept) => { return wisp.text(kept.name) }
+            case let .err(.wrongKind(problem)) => { return .err(form.fields.refused("photo", problem).abort()) }
+            case let .err(e) => { return .err(e.abort()) }
+        }
+    }.build().ok()!
+    let sent = { (text: String) -> http.Response in
+        let body = f"--X\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n{text}\r\n--X--\r\n"
+        return kernel.handle(http.Request.post("/p").withText(body).withHeader("Content-Type", "multipart/form-data; boundary=X"))
+    }
+    let wrong = sent("<script>")
+    #expect(wrong.status == 422 && wrong.text().unwrapOr("").contains("\"code\":\"file.image\"") && store.names().isEmpty)
+    let right = sent("GIF89a")
+    #expect(right.status == 200 && right.text() == .ok(store.names().join("")))
+}

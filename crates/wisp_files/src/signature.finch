@@ -1,0 +1,79 @@
+// How a request to S3 is signed: Amazon's "Signature Version 4".
+
+import datetime
+import encoding
+import hash
+import http
+
+/// What S3 knows your program by.
+pub struct S3Keys {
+    let id: String
+    let secret: String
+    let session: String? = nil
+}
+
+impl S3Keys {
+    /// `session` belongs to keys that Amazon lends for some hours.
+    pub static func new(id: String, secret: String, session: String? = nil) -> S3Keys { S3Keys(id: id, secret: secret, session: session) }
+}
+
+// Without the secret.
+impl Debug for S3Keys {
+    func debugDescription() -> String { f"S3Keys({self.id})" }
+}
+
+struct Signer {
+    let keys: S3Keys
+    let region: String
+    let now: datetime.Instant
+}
+
+impl Signer {
+    // 20130524T000000Z
+    func moment() -> String {
+        let whole = datetime.Instant.fromEpochSeconds(self.now.epochSeconds)
+            .inZone(datetime.TimeZone.utc()).civil
+            .formatIso()
+        return whole.replacing("-", with: "").replacing(":", with: "") + "Z"
+    }
+
+    func scope() -> String { self.moment().dropLast(8) + f"/{self.region}/s3/aws4_request" }
+
+    // The path of `url` must be percent-encoded already, and it must have no query.
+    // `later` has headers that the client adds by itself.
+    func signed(_ request: http.Request, payload: String, later: [(String, String)] = []) -> Result<http.Request, http.HttpError> {
+        let url = http.Url.parse(request.url)?
+        var whole = request.withHeader("x-amz-date", self.moment())
+            .withHeader("x-amz-content-sha256", payload)
+        if let session = self.keys.session { whole = whole.withHeader("x-amz-security-token", session) }
+        let headers = whole.headers.entries.map { each in (each.name.lowercased(), each.value.trimmed()) }
+            .appending(("host", url.hostHeader()))
+            .appending(contentsOf: later)
+            .sorted(by: { a, b in a.0 < b.0 })
+        let names = headers.map { each in each.0 }.join(";")
+        let lines = headers.map { each in each.0 + ":" + each.1 + "\n" }.join("")
+        let tag = self.tag([request.method.asString(), url.path, "", lines, names, payload].join("\n"))
+        return .ok(whole.withHeader("Authorization", f"AWS4-HMAC-SHA256 Credential={self.keys.id}/{self.scope()},SignedHeaders={names},Signature={tag}"))
+    }
+
+    // An address that works by itself for a while.
+    func address(_ text: String, _ method: http.Method, lastingSeconds: Int, _ asking: [(String, String)]) -> Result<String, http.HttpError> {
+        let url = http.Url.parse(text)?
+        var query = asking.appending(contentsOf: [
+            ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"), ("X-Amz-Credential", self.keys.id + "/" + self.scope()), ("X-Amz-Date", self.moment()),
+            ("X-Amz-Expires", f"{lastingSeconds}"), ("X-Amz-SignedHeaders", "host")
+        ])
+        if let session = self.keys.session { query = query.appending(("X-Amz-Security-Token", session)) }
+        let line = query.map { pair in encoding.percentEncode(pair.0) + "=" + encoding.percentEncode(pair.1) }.sorted()
+            .join("&")
+        let tag = self.tag([method.asString(), url.path, line, f"host:{url.hostHeader()}\n", "host", "UNSIGNED-PAYLOAD"].join("\n"))
+        return .ok(f"{text}?{line}&X-Amz-Signature={tag}")
+    }
+
+    func tag(_ canonical: String) -> String {
+        let text = ["AWS4-HMAC-SHA256", self.moment(), self.scope(), hash.sha256Hex(canonical.utf8.toArray())].join("\n")
+        var key = ("AWS4" + self.keys.secret).utf8.toArray()
+        for step in [self.moment().dropLast(8), self.region, "s3", "aws4_request"] { key = hash.hmacSha256(key: key, data: step.utf8.toArray()) }
+        return hash.hmacSha256Hex(key: key, data: text.utf8.toArray())
+    }
+}

@@ -24,6 +24,7 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp_sessions`: sessions of `wisp.auth` kept in the program's database, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_tickets`: links that work once, such as for a new password, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_metrics`: numbers that a program counts, and the page for Prometheus. `wisp`, `wisp_queue` and `wisp_cluster` use it, and it depends on nothing. See its `README.md`.
+- `crates/wisp_files`: files that people send, kept in a folder or in S3, on top of `wisp`. See its `README.md`.
 - `crates/wisp_cli`: the commands of a program (`serve`, `migrate`, `jobs:work`), and `wisp new`, which copies `crates/wisp_cli/starter` under another name. See its `README.md`.
 - `crates/wisp_rtc`: sound and pictures between browsers, passed on by the server. It wraps the Rust library `str0m`. See its `README.md`.
 - `apps/roost`: the second demo, video calls for up to 50 people. Its client is in Elm too. Read `PLAN.md` there first.
@@ -47,7 +48,7 @@ finch fmt --workspace          # add --check to verify only
 finch lint --workspace         # -D warnings to fail on warnings
 ```
 
-`wisp_orm`, `wisp_queue`, `wisp_sessions` and `wisp_tickets` also run on PostgreSQL and MySQL when `WISP_POSTGRES_PORT` and `WISP_MYSQL_PORT` are set. How to start both is at the top of `crates/wisp_orm/tests/databases.finch`.
+`wisp_orm`, `wisp_queue`, `wisp_sessions` and `wisp_tickets` also run on PostgreSQL and MySQL when `WISP_POSTGRES_PORT` and `WISP_MYSQL_PORT` are set. How to start both is at the top of `crates/wisp_orm/tests/databases.finch`. `wisp_files` tests S3 with `WISP_S3_PORT`, see its `s3_tests.finch`.
 
 To run `folio`, build the client first. The server reads it at startup.
 
@@ -110,6 +111,7 @@ Requests and responses are immutable values; layers pass on modified copies.
 
 - **Errors**: handlers and middleware return `Reply`, which is `Result<http.Answer, Abort>`. An `Answer` is whole or comes in pieces (`http.Answer.stream`, `events`, `file`), and a layer that wants the bytes calls `whole()`, which is nil for pieces. A domain error implements `AbortError`, after which `result.orAbort()?` works in any handler. `optional.orNotFound("bird")?` does the same for lookups. `req.read` and `req.sentForm()?.read` report every wrong field at once, and a `SentForm` can still be refused after it was read. **Their closure runs for wrong input too, with stand-ins, so it may only build the value**, never save or send. `renderAbort` turns an `Abort` into JSON or HTML and hides 5xx reasons unless told otherwise.
 - **Pipeline**: `Middleware` is a trait, and `use("name") { req, next in ... }` takes a closure instead. `Next` walks an array of `any Middleware & Send` and then calls the handler. **Layers run before the body is read**, so a guard refuses early. A layer that needs the body calls `next.withBody(req)?` and passes the result on. `routes.accepting(bytes:)` sets how large a body may be.
+- **Forms with files**: `routes.upload(path, limits:) { req, form in ... }`. The files wait in a temporary folder that is gone when the handler returns, so memory stays small. `form.fields` is a `SentForm`. A file that is too large is a wrong field of it, and everything else beyond the limits is a 413. No layer before such a route can call `withBody`. `html.Form.post` sees a file field and sets the encoding itself.
 - **Routing**: `Routes` is an immutable list of routes, each with its middleware and its handler. `Signpost` finds the route of a path, with the rules of the standard router: `signpost_tests.finch` compares the two on random tables. `group` scopes both prefix and middleware. `use` affects only routes registered after it.
 - **Addresses**: `req.segment("id")?` reads a part of the path as text, number or UUID. `Path<T>` is an address as a value, which registers a route (`get(at:)`) and makes the links to it. `{path...}` takes the rest of a path, only where nothing else fits and never below the prefix of a group that it is not in.
 - **Applications inside others**: `routes.mount(forum.routes())` takes in routes that were made with `Routes.new(at: base)`. Such an application makes every address from its `Base`. Test it below a prefix as well as alone. `errorPage` draws the failures below a place.

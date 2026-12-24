@@ -1,0 +1,114 @@
+// Files in a folder of this machine, and in memory for tests.
+
+import bytes
+import fs
+import http
+import io
+import path
+import wisp
+
+/// Keeps files in one folder. Several programs can share it, also over a network, since a
+/// file has its name only once it is whole.
+pub struct Folder {
+    let root: fs.Root
+    // To open a file for many readers, which a root cannot do yet. Every name was checked by
+    // `typeNamed` before it is joined to this.
+    let place: String
+}
+
+impl Folder {
+    /// Creates the folder if it is not there. Do not put it below one that `StaticFiles` or
+    /// `Assets` serves, since everybody could then fetch what is in it.
+    pub static func open(_ directory: String) -> Result<Folder, fs.FsError> {
+        fs.createDirAll(directory)?
+        return .ok(Folder(root: fs.openRoot(directory)?, place: directory))
+    }
+
+    func opened(_ name: String) -> Result<io.SharedFile, FileError> {
+        if typeNamed(name).isNone { return .err(.missing) }
+        return io.SharedFile.open(path.join(self.place, name)).mapError { e in
+            match e {
+                case .notFound => .missing
+                case _ => .storage(f"{e}")
+            }
+        }
+    }
+}
+
+impl FileStore for Folder {
+    func keep(path: String, as kind: FileKind) -> Result<KeptFile, FileError> {
+        let (name, type) = named(path, kind)?
+        let staged = self.root.stageFile(name).mapError(failed)?
+        var size = 0
+        staged.use(mapError: failed) { out in
+            io.withReader(path) { reader in
+                while true {
+                    let piece = reader.read(65_536)?
+                    if piece.isEmpty { return .ok(()) }
+                    size += piece.count
+                    out.write(piece).mapError { e in IOError.other(f"{e}") }?
+                }
+            }.mapError { e in FileError.storage(f"{e}") }
+        }?
+        return .ok(KeptFile(name: name, contentType: type.contentType, size: size))
+    }
+
+    func read(_ name: String, _ each: ([UInt8]) -> Result<Void, FileError>) -> Result<Void, FileError> {
+        let reader = (self.opened(name)?).reader(at: 0).mapError { e in FileError.storage(f"{e}") }?
+        return pieces(reader, each)
+    }
+
+    func answer(_ name: String, for req: wisp.Request, savedAs: String?) -> wisp.Reply {
+        let file = self.opened(name).orAbort()?
+        let type = typeNamed(name) ?? unknown
+        // The contents never change, so the name says which they are.
+        return .ok(dressed(http.Answer.file(file, for: req.raw, contentType: type.contentType, etag: name), type, savedAs))
+    }
+
+    func delete(_ name: String) -> Result<Void, FileError> {
+        if typeNamed(name).isNone { return .ok(()) }
+        return match self.root.removeFile(name) {
+            case .err(.notFound(_)) => .ok(())
+            case let .err(e) => .err(failed(e))
+            case .ok(_) => .ok(())
+        }
+    }
+}
+
+func failed(_ error: fs.FsError) -> FileError { .storage(f"{error}") }
+
+/// Keeps files as long as the value lasts, for tests.
+pub class InMemory {
+    let files: Mutex<[String: [UInt8]]> = Mutex([:])
+}
+
+impl InMemory {
+    pub static func new() -> InMemory { InMemory() }
+
+    /// The names of all files that are kept.
+    pub func names() -> [String] { self.files.read().keys().sorted() }
+}
+
+impl FileStore for InMemory {
+    func keep(path: String, as kind: FileKind) -> Result<KeptFile, FileError> {
+        let (name, type) = named(path, kind)?
+        let data = fs.readBytes(path).mapError(failed)?
+        self.files.withLock { files in (files.inserting(data, forKey: name), ()) }
+        return .ok(KeptFile(name: name, contentType: type.contentType, size: data.count))
+    }
+
+    func read(_ name: String, _ each: ([UInt8]) -> Result<Void, FileError>) -> Result<Void, FileError> {
+        guard let data = self.files.read()[name] else { return .err(.missing) }
+        return pieces(bytes.ByteReader.fromBytes(data), each)
+    }
+
+    func answer(_ name: String, for req: wisp.Request, savedAs: String?) -> wisp.Reply {
+        guard let data = self.files.read()[name], let type = typeNamed(name) else { return .err(FileError.missing.abort()) }
+        return wisp.bytes(data, type: type.contentType).map { answer in dressed(answer, type, savedAs) }
+    }
+
+    func delete(_ name: String) -> Result<Void, FileError> {
+        self.files.withLock { files in (files.removing(name), ()) }
+        return .ok(())
+    }
+}

@@ -5,7 +5,7 @@ Proposals for what `wisp` lacks next to Rails, Django, Laravel and Vapor. The fo
 | RFC | State | Where it belongs |
 | --- | --- | --- |
 | [0001 Sessions in a database](0001-sessions-in-a-database.md) | Implemented | `wisp`: a small change to a trait, and a new crate `wisp_sessions` |
-| [0002 File uploads](0002-uploads.md) | Accepted, partly out of date | Finch now reads bodies and multipart in pieces. [0011](0011-answers-in-pieces.md) says what is left: the route, and a crate `wisp_files` for keeping files |
+| [0002 File uploads](0002-uploads.md) | Implemented | Finch reads bodies and multipart in pieces. `wisp` has the route, and a new crate `wisp_files` keeps the files |
 | [0003 Reading and checking input](0003-validation.md) | Implemented | A new crate `wisp_input`. Paths in JSON errors are in Finch now, as `JsonError.path()`, and `wisp` does not use them yet |
 | [0004 A cache](0004-cache.md) | Accepted, done in Finch | `sync.Cache` is there. `wisp` needs nothing |
 
