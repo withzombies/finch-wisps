@@ -1,6 +1,7 @@
 // Does the chores: sends letters, and once a day clears up letters in a folder,
 // chores that were given up, and pictures that no document needs.
 
+import datetime
 import folio.storage
 import log
 import tasks
@@ -28,7 +29,7 @@ impl Caretaker {
             .workers(2)
             .polling(everyMs: pollMs)
             .grace(ms: 5000)
-        let daily = wisp_queue.Timetable<storage.Chore>.new(self.store.chores())
+        let daily = wisp_queue.Timetable<storage.Chore>.new(self.store.chores(), in: datetime.TimeZone.utc())
             .add("tidy", .daily(hour: 3, minute: 30), .tidy)
         withScope { scope in
             scope.spawn { daily.run(self.store.turns(), shift, until: stop) }

@@ -1,10 +1,7 @@
 // The commands that most programs need.
 
-import wisp.observe
 import cli
-import datetime
 import sql
-import strings
 import wisp
 import wisp_orm
 import wisp_queue
@@ -102,46 +99,9 @@ impl<S> Console<S> {
                     case let .err(why) => [Finding.stop("migrations", why.description())]
                 }
             }
-        // A server goes on without these, since neither is without doubt.
-            .looking { reading in open(reading.value).ok().map { db in tableFindings(db, migrator, models) }.unwrapOr([]) }
-    }
-
-    /// Add `jobs`, `jobs:retry` and `jobs:forget` for one queue.
-    pub func jobs<J: Encode & Decode, DB: sql.SqlExecutor, E: Display>(
-        _ queue: wisp_queue.JobQueue<J>, _ open: (S) -> Result<DB, E>
-    ) -> Console<S> {
-        self
-            .adding("jobs", about: "Count the jobs, and list those given up") { reading, _ in
-                let db = open(reading.value).orClosed()?
-                let tally = queue.tally(db).orFail()?
-                print(f"{tally.waiting} waiting, {tally.failed} given up")
-                let failures = queue.failures(db, limit: 20).orFail()?
-                if !failures.isEmpty { print(failureTable(failures)) }
-                return .ok(())
-            }
-            .adding(
-                "jobs:retry", about: "Try jobs again that were given up",
-                options: { spec in spec.arg(cli.Arg.required("id", help: "Numbers from the list of `jobs`")).allowRest() }
-            ) { reading, given in
-                var ids: [Int] = []
-                for text in [given.arg("id")].appending(contentsOf: given.rest) {
-                    guard let id = strings.parseInt(text)
-                        .ok() else { return .err(.usage(f"'{text}' is not the number of a job")) }
-                    ids = ids.appending(id)
-                }
-                print(f"{queue.revive(open(reading.value).orClosed()?, ids).orFail()?} queued again")
-                return .ok(())
-            }
-            .adding(
-                "jobs:forget", about: "Delete jobs that were given up long ago",
-                options: { spec in spec.option(cli.Opt.int("days", default: 30, nonNegative: true, help: "Keep those of the last N days")) }
-            ) { reading, given in
-                let days = given.int("days").min(36_500)
-                let before = datetime.Instant.now()
-                    .toEpochMillis()
-                    .unwrapOr(0) - days * 86_400_000
-                print(f"{queue.forget(open(reading.value).orClosed()?, failedBefore: before).orFail()?} deleted")
-                return .ok(())
+            .looking { reading in
+                // A server goes on without these, since neither is without doubt.
+                open(reading.value).ok().map { db in tableFindings(db, migrator, models) }.unwrapOr([])
             }
     }
 
@@ -251,11 +211,4 @@ func latest(_ states: [(String, wisp_orm.MigrationState)]) -> [String] {
     } else {
         runs.filter { each in each.1 == last }.map { each in each.0 }
     }
-}
-
-func failureTable(_ failures: [wisp_queue.Failure]) -> String {
-    columns(failures.map { each in
-        let at = datetime.Instant.fromEpochMillis(each.at)
-        return [f"{each.id}", f"{at}", f"{each.attempts} attempts", observe.printable(each.error)]
-    })
 }

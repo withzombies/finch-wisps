@@ -74,7 +74,8 @@ func main() -> Result<Void, wisp_cli.Failure> {
 | always | `settings`, `check`, `keys:new` |
 | `site` | `serve`, `routes` |
 | `database` | `migrate`, `migrate:status`, `migrate:sql`, `migrate:undo` |
-| `jobs` | `jobs`, `jobs:retry`, `jobs:forget` |
+| `jobs` | `jobs`, `jobs:retry`, `jobs:cancel`, `jobs:forget` |
+| `timetable` | `timetable`, when each entry was queued last and will be next |
 | `worker` | `jobs:work` |
 | `routes` | `routes`, for a program that adds its own `serve` |
 | `command` | one of your own |
@@ -83,7 +84,8 @@ func main() -> Result<Void, wisp_cli.Failure> {
 - `migrate:sql` prints what `migrate` would send now, with a remark above each step that people would notice. [Migrations while people work](../wisp_orm/README.md#while-people-work) says what to do about it.
 - `migrate:undo` deletes tables with their data, so it only says what it would do until you add `--yes`.
 - `serve` does not migrate, and refuses to start while a migration waits. So does `jobs:work`, and a command of your own with `starting: true`.
-- `jobs` and `worker` can be used once in a program, for one queue. The server can do the jobs itself, as in the starter, or another process with `worker`: `.worker(queue(), timetable(), wisp_queue.Shift.new(), performer: crew, open: open)`. The second is for jobs that need much memory or could trap, since a trap ends the whole process.
+- `jobs:retry` and `jobs:cancel` take the numbers of jobs, `--kind welcome` or `--all`. Call `jobs` once for each queue. With several, these commands want `--queue`.
+- `worker` can be used once in a program. The server can do the jobs itself, as in the starter, or another process with `worker`: `.worker(queue(), timetable(), wisp_queue.Shift.new(), performer: crew, open: open)`. The second is for jobs that need much memory or could trap, since a trap ends the whole process.
 - A `Failure` that `main` returns goes to standard error, and the program ends with status 1. In a test, call `console.run(["greet", "Ada"], environment: [:])`.
 
 ## Before a release

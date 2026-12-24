@@ -3,36 +3,34 @@
 import sql
 import wisp_metrics
 
-enum State: Hashable, Equatable { case waiting; case failed }
+enum State: Hashable, Equatable { case waiting; case running; case unreadable; case failed }
 
 impl wisp_metrics.Label for State {
     static func names() -> [String] { ["state"] }
-    func values() -> [String] { [match self { case .waiting => "waiting" case .failed => "failed" }] }
+    func values() -> [String] { [match self { case .waiting => "waiting" case .running => "running" case .unreadable => "unreadable" case .failed => "failed" }] }
 }
 
 impl<J: Encode & Decode> JobQueue<J> {
-    /// How many jobs wait and were given up, and how long the next one has been due. Raise
-    /// an alarm about the last: it grows when nobody does the jobs, or too few. The names
+    /// How many jobs there are in each state, how long the one that is due longest has waited, and
+    /// how long the longest attempt has taken so far. Raise an alarm about the second: it grows
+    /// when nobody does the jobs, or too few, or when they hang. Do not use it for `/readyz`: all
+    /// servers share the queue, so all would be taken out of service together. The names
     /// begin with `prefix`, since a program can have several queues. The database is asked
     /// each time the page is, and is the same for all servers of a queue.
     pub func families<DB: sql.SqlExecutor & Send>(_ db: DB, prefix: String) -> [wisp_metrics.Family] {
         [
-            wisp_metrics.gauges(prefix + "_jobs", "Jobs that wait to be done, and that were given up.") {
-                self.tally(db).map { found in [(State.waiting, Float64(found.waiting)), (.failed, Float64(found.failed))] }.unwrapOr([])
+            wisp_metrics.gauges(prefix + "_jobs", "Jobs that wait, are being done, cannot be read, or were given up.") {
+                self.tally(db).map { found in [
+                    (State.waiting, Float64(found.waiting - found.running - found.unreadable)), (.running, Float64(found.running)),
+                    (.unreadable, Float64(found.unreadable)), (.failed, Float64(found.failed))
+                ] }.unwrapOr([])
             },
             wisp_metrics.gauge(prefix + "_jobs_behind_seconds", "How long the job that is due longest has waited.") {
-                self.behindMs(db).ok().map { ms in Float64(ms) / 1000.0 }
+                self.tally(db).ok().map { found in Float64(found.behindMs) / 1000.0 }
+            },
+            wisp_metrics.gauge(prefix + "_jobs_longest_seconds", "How long the longest attempt has taken so far.") {
+                self.tally(db).ok().map { found in Float64(found.longestMs) / 1000.0 }
             }
         ]
-    }
-
-    // 0 if none is due. A job that is being done does not count.
-    func behindMs<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, sql.SqlError> {
-        let at = self.now()
-        let next = self.waiting()
-            .filter(Entry.leasedUntil.atMost(at))
-            .sorted(by: Entry.dueAt.ascending())
-            .first(db)?
-        return .ok(next.map { entry in (at - entry.dueAt).max(0) } ?? 0)
     }
 }

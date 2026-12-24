@@ -38,7 +38,7 @@ And those of other packages:
 | [`wisp_orm` 0003 Checking models](../../wisp_orm/rfcs/0003-checking-models.md) | Every difference between the models and the tables, in one test. **Done** |
 | [`wisp_orm` 0004 Transactions and errors](../../wisp_orm/rfcs/0004-transactions-and-errors.md) | Transactions inside transactions, and errors that name the field. **Mostly for Finch** |
 | [`wisp_orm` 0005 Migrations at work](../../wisp_orm/rfcs/0005-migrations-at-work.md) | Changing tables while people use them. **Done** |
-| [`wisp_queue` 0001 Jobs that hang](../../wisp_queue/rfcs/0001-jobs-that-hang.md) | Limits, cancelling, and a timetable with time zones. **Limits are done**, the rest is accepted |
+| [`wisp_queue` 0001 Jobs that hang](../../wisp_queue/rfcs/0001-jobs-that-hang.md) | Limits, cancelling, and a timetable with time zones. **Done** |
 | [`wisp_mail` 0001 Letters](../../wisp_mail/rfcs/0001-letters.md) | A letter written once, as text and HTML |
 | [`wisp_cli` 0001 Packages and shipping](../../wisp_cli/rfcs/0001-packages-and-shipping.md) | Packages from git, and a program in one file. **For Finch** |
 

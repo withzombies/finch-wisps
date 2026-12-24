@@ -1,12 +1,15 @@
 # RFC 0001: Jobs that hang, wait or cannot be read
 
-**Status:** Partly implemented. Point 1, the limits, was accepted and built on 24 December 2026. Points 2 to 6 were accepted on the same day and are not implemented yet: an unreadable job waits for ever and is counted, and an entry of a timetable has to name its time zone.
+**Status:** Implemented on 24 December 2026, with the recommended answers. How to use it is in the [README](../README.md). *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Code marked `ignore` shows the proposal, or is part of a longer program. The need comes from [the comparison](../../../docs/comparison/work.md).
 
-**Built differently:** the limit is a `time.Duration`, `.within(time.Duration.minutes(3))`, and so is `Stuck.after`. `Stuck` has the attempt, and no `kind`, since that belongs to point 4.
+**Built differently:**
 
- *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Code marked `ignore` shows the proposal, or is part of a longer program. The need comes from [the comparison](../../../docs/comparison/work.md).
-
-**Repaired already, on 24 December 2026:** a beat is saved as its moment, impossible times are refused, and a job that cannot be read is tried again as often as any other. It does not wait for ever, which is question 2. All the rest is only proposed.
+- Limits and `Stuck.after` are a `time.Duration`.
+- An unreadable job is logged once, by whoever finds it first, and not each minute.
+- `Metrics.reading` was not needed, since `families` of RFC 0016 does the same. It shows the states of jobs so that their sum is right, while `Tally.waiting` includes those being done.
+- Of several ways to name jobs, `jobs:cancel` and `jobs:retry` take exactly one, so that a slip cannot cancel everything. With several queues they refuse to guess.
+- `timetable` is a method of its own, since a server can keep the timetable without the command `jobs:work`.
+- `kind` is only in the column for jobs that were queued since. Cutting it from the JSON of older rows would need other SQL for each database.
 
 ## Summary
 

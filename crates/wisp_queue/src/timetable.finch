@@ -2,49 +2,82 @@
 // Only the first to notice that a moment has come queues the job.
 //
 // ```finch,ignore
-// let timetable = wisp_queue.Timetable<Work>.new(queue)
+// let berlin = datetime.TimeZone.iana("Europe/Berlin")?
+// let timetable = wisp_queue.Timetable<Work>.new(queue, in: berlin)
 //     .add("tidy", .hourly(minute: 10), .tidy)
 //     .add("letters", .daily(hour: 6, minute: 0), .weeklyLetter)
-// timetable.run(db, until: stop)
+// timetable.run(db, shift, until: stop)
 // ```
 
+import datetime
 import sql
 import tasks
 import wisp_orm
 
-/// Times are in UTC.
+/// When something happens again. Days and hours of the day are those of the timetable's zone.
 pub enum Every: Equatable, Debug {
-    /// Each time this many minutes have passed since midnight, 1 January 1970.
+    /// Each time this many minutes have passed since midnight, 1 January 1970, in UTC.
     case minutes(Int)
+    /// By elapsed time, so 23 or 25 times on a day when the clocks change. The minute is that of
+    /// UTC, which in India is half an hour off the clock on the wall.
     case hourly(minute: Int)
+    /// Once on every date. If the clocks are put forward over it, it is later by as much. If it
+    /// comes twice, the first counts.
     case daily(hour: Int, minute: Int)
     /// Monday is 1.
     case weekly(day: Int, hour: Int, minute: Int)
 }
 
 impl Every {
-    /// The last moment that has come, in milliseconds since 1970. Whatever an entry is
-    /// changed to, a later moment is a greater number.
-    func moment(at ms: Int) -> Int {
-        let (first, length) = match self {
-            case let .minutes(count) => (0, count.max(1))
-            case let .hourly(at) => (at, 60)
-            case let .daily(hour, at) => (hour * 60 + at, 1440)
-            // The first day of 1970 was a Thursday.
-            case let .weekly(day, hour, at) => (((day + 3) % 7) * 1440 + hour * 60 + at, 10_080)
-        }
-        return ((ms / 60_000 - first) / length * length + first) * 60_000
-    }
-
     func isPossible() -> Bool {
         let isTime = { (hour: Int, minute: Int) -> Bool in hour >= 0 && hour < 24 && minute >= 0 && minute < 60 }
         return match self {
-            case .minutes(_) => true
+            case let .minutes(count) => count > 0
             case let .hourly(minute) => isTime(0, minute)
             case let .daily(hour, minute) => isTime(hour, minute)
             case let .weekly(day, hour, minute) => day >= 1 && day <= 7 && isTime(hour, minute)
         }
     }
+
+    // The last moment that has come, in milliseconds since 1970. Whatever an entry is changed
+    // to, a later moment is a greater number.
+    func latest(_ ms: Int, _ zone: datetime.TimeZone) -> Int {
+        match self {
+            case let .minutes(count) => ms - ms % (count * 60_000)
+            case let .hourly(minute) => ms - (ms - minute * 60_000) % 3_600_000
+            case let .daily(hour, minute) => around(ms, zone, hour, minute, nil, isNext: false)
+            case let .weekly(day, hour, minute) => around(ms, zone, hour, minute, .some(day), isNext: false)
+        }
+    }
+
+    // The first one after that.
+    func next(_ ms: Int, _ zone: datetime.TimeZone) -> Int {
+        match self {
+            case let .minutes(count) => self.latest(ms, zone) + count * 60_000
+            case .hourly(_) => self.latest(ms, zone) + 3_600_000
+            case let .daily(hour, minute) => around(ms, zone, hour, minute, nil, isNext: true)
+            case let .weekly(day, hour, minute) => around(ms, zone, hour, minute, .some(day), isNext: true)
+        }
+    }
+}
+
+// Looks at the days around this one, nearest first, and asks the calendar which moment each
+// has. No offset is carried from one day to another.
+func around(_ ms: Int, _ zone: datetime.TimeZone, _ hour: Int, _ minute: Int, _ weekday: Int?, isNext: Bool) -> Int {
+    let today = datetime.Instant.fromEpochMillis(ms).inZone(zone).civil.date
+    let step = if isNext { 1 } else { -1 }
+    // From the other side of today, since a time moved on can fall on the next day.
+    for n in -1...9 {
+        let found = today.addingDays(n * step).andThen { (date) -> Result<Int?, datetime.DateTimeError> in
+            if let weekday, date.weekday().isoNumber() != weekday { return .ok(nil) }
+            let (at, _) = zone.resolveLocal(date.atHour(hour, minute: minute, second: 0)?)?
+            return at.toEpochMillis().map { each in .some(each) }
+        }
+        guard case let .ok(.some(at)) = found else { continue }
+        if isNext && at > ms || !isNext && at <= ms { return at }
+    }
+    // Only at the ends of the calendar.
+    return if isNext { Int.max } else { 0 }
 }
 
 struct Moment<J: Encode & Decode> {
@@ -55,18 +88,34 @@ struct Moment<J: Encode & Decode> {
 
 pub struct Timetable<J: Encode & Decode> {
     let queue: JobQueue<J>
+    /// Whose days and hours it means.
+    pub let zone: datetime.TimeZone
     let moments: [Moment<J>]
 }
 
+/// When an entry was queued last, and when it will be next.
+pub struct Scheduled: Equatable, Debug {
+    pub let name: String
+    /// Nil if it is new and no server has seen it.
+    pub let last: datetime.Instant?
+    pub let next: datetime.Instant
+}
+
 impl<J: Encode & Decode> Timetable<J> {
-    pub static func new(_ queue: JobQueue<J>) -> Timetable<J> { Timetable(queue: queue, moments: []) }
+    /// `zone` says whose three o'clock an entry means: `datetime.TimeZone.iana("Europe/Berlin")?`,
+    /// or `datetime.TimeZone.utc()`. A small container may have no zones but the second.
+    pub static func new(_ queue: JobQueue<J>, in zone: datetime.TimeZone) -> Timetable<J> { Timetable(queue: queue, zone: zone, moments: []) }
 
     /// `name` must stay the same, and says which jobs of several servers are one. A time that
-    /// does not exist, such as hour 25, stops the program here.
+    /// does not exist, such as hour 25, or a name that is there already stops the program here.
     pub func add(_ name: String, _ every: Every, _ job: J) -> Timetable<J> {
         if !every.isPossible() { print(f"the timetable has no such time: {name}, {every!r}") }
         precondition(every.isPossible())
-        return self.copy(moments: self.moments.appending(Moment(name: self.queue.name + "/" + name, every: every, job: job)))
+        let full = self.queue.name + "/" + name
+        let isNew = !self.moments.contains(where: { each in each.name == full })
+        if !isNew { print(f"the timetable has two entries called {name}") }
+        precondition(isNew)
+        return self.copy(moments: self.moments.appending(Moment(name: full, every: every, job: job)))
     }
 
     /// Queue what is due, and answer with the names. A moment that passed while
@@ -77,7 +126,7 @@ impl<J: Encode & Decode> Timetable<J> {
     func tick<DB: sql.SqlExecutor>(_ db: DB, at ms: Int) -> Result<[String], sql.SqlError> {
         var queued: [String] = []
         for moment in self.moments {
-            let latest = moment.every.moment(at: ms)
+            let latest = moment.every.latest(ms, self.zone)
             let beat = Beat.query().keyed(moment.name)
             guard let last = beat.first(db)? else {
                 _ = Beat(name: moment.name, queuedFor: latest).insertUnlessTaken(db, conflict: Beat.key())?
@@ -91,6 +140,20 @@ impl<J: Encode & Decode> Timetable<J> {
             if isMine { queued = queued.appending(moment.name) }
         }
         return .ok(queued)
+    }
+
+    /// Every entry with its times, for looking after a change whether it means what you meant.
+    pub func plan<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Scheduled], sql.SqlError> {
+        let now = self.queue.now()
+        var all: [Scheduled] = []
+        for moment in self.moments {
+            let last = Beat.query().keyed(moment.name).first(db)?
+            all = all.appending(Scheduled(
+                name: moment.name.dropFirst(self.queue.name.count + 1), last: last.map { beat in datetime.Instant.fromEpochMillis(beat.queuedFor) },
+                next: datetime.Instant.fromEpochMillis(moment.every.next(now, self.zone))
+            ))
+        }
+        return .ok(all)
     }
 
     /// Look at the clock every few seconds until `stop` is cancelled.

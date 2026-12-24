@@ -74,7 +74,7 @@ func aCallThatCannotBeStoppedIsNamed() {
         #expect((long().drain(db, hands(), Shift.new(log: JobLines.to(logger)))?) == 1)
         #expect((long().tally(db)?) == Tally(waiting: 0, failed: 0))
         let lines = sink.formatAll(using: log.TextFormatter.compact())
-        #expect(lines.count == 2 && lines[0].contains("does not stop at its limit queue=long number=1 attempt=1 after=") && lines[1].contains("done"))
+        #expect(lines.count == 2 && lines[0].contains("does not stop at its limit queue=long number=1 kind=native attempt=1 after=") && lines[1].contains("done"))
         return .ok(())
     }
 }

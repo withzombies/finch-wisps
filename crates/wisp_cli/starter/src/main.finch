@@ -9,5 +9,6 @@ func main() -> Result<Void, wisp_cli.Failure> {
         .site(starter.program)
         .database(starter.migrator(), expecting: starter.tables(), starter.open)
         .jobs(starter.queue(), starter.open)
+        .timetable(starter.timetable(), starter.open)
         .run()
 }

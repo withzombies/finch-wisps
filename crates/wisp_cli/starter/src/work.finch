@@ -1,5 +1,6 @@
 // What is done after the reply was sent.
 
+import datetime
 import log
 import sql
 import tasks
@@ -19,8 +20,9 @@ pub enum Work: Encode, Decode, Equatable, Debug {
 
 pub func queue() -> wisp_queue.JobQueue<Work> { wisp_queue.JobQueue<Work>.new("default") }
 
+/// `datetime.TimeZone.iana("Europe/Berlin")` gives the hours of a place instead.
 pub func timetable() -> wisp_queue.Timetable<Work> {
-    wisp_queue.Timetable<Work>.new(queue())
+    wisp_queue.Timetable<Work>.new(queue(), in: datetime.TimeZone.utc())
         .add("count", .daily(hour: 6, minute: 0), .count)
         .add("sessions", .hourly(minute: 20), .sweepSessions)
 }

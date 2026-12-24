@@ -37,15 +37,53 @@ In a server, `run` is work beside it: `wisp.Program.new(kernel).beside("jobs", o
 - **A job can be part of a transaction.** Push it with the transaction, and it exists only if the rest was saved.
 - **Any number of servers can work on one queue.** Each job goes to one of them. If that server dies, another takes over after a minute, or whatever `takingOver` says.
 - **Failures are tried again** after 15 seconds, 45 seconds and so on, five times in all. Then the job is kept with its error. See `failures`, `revive` and `forget`.
-- **Every kind of work says how long an attempt may take**, or that it is `.unlimited`. There is no default, since no number is right for all. An attempt that takes longer has failed and is tried again. It stops at its next wait or turn of a loop. In one long call into native code it goes on until that returns: the log then says `does not stop at its limit`, no other server begins the job, and if it ends well it counts as done. `.unlimited` work that hangs keeps its worker, and nothing says so.
+- **Every kind of work says how long an attempt may take**, or that it is `.unlimited`. There is no default, since no number is right for all. An attempt that takes longer has failed and is tried again. It stops at its next wait or turn of a loop. In one long call into native code it goes on until that returns: the log then says `does not stop at its limit`, no other server begins the job, and if it ends well it counts as done. `.unlimited` work that hangs keeps its worker, and only `longestMs` of the tally shows it.
+- **A job can be taken back**, see [Taking jobs back](#taking-jobs-back).
 - **Stopping loses nothing.** Jobs in progress get `grace` to finish, and the rest go back into the queue.
 
 Add all of `wisp_queue.migrations()` to the migrations of the program.
 
+## Taking jobs back
+
+```finch,ignore
+_ = queue.push(tx, .remind(visit: id), Terms.after(milliseconds: ms).once(f"reminder-{id}"))?
+let gone = queue.cancel(tx, once: f"reminder-{id}")?      // the visit was called off
+if gone.running > 0 { … }                                 // it may have been sent
+```
+
+In a transaction, the job is only taken back if the rest is saved. A program names with `once` what it may want to take back. By hand it is easier by number or kind: `queue.cancel(db, .ids([12]))`, `.kind("remind")` or `.all`. `revive` takes the same. The kind is the name of the case. Jobs that were queued before 24 December 2026 have none.
+
+A job that is being done is stopped within 15 seconds, a quarter of what `takingOver` says, in the same way as at its limit. What it did before stays done.
+
+## Changing a kind of job
+
+During a release, old and new servers work on one queue. An old one puts back what it cannot read for a minute, or for what `takingOver` says. That is no attempt, so the job waits for a server that knows it, however long.
+
+- **To add a case**, just add it.
+- **To change what a case holds**, add a new case, and keep the old one until none of them waits. The same goes for removing one.
+
+A job that no program can read any more is counted as `unreadable`. Take it back by its kind. If it was queued with `once`, its key stays taken until then.
+
+## Set times
+
+```finch,ignore
+let berlin = datetime.TimeZone.iana("Europe/Berlin")?
+let timetable = wisp_queue.Timetable<Work>.new(queue, in: berlin)
+    .add("tidy", .daily(hour: 2, minute: 30), .tidy)
+timetable.run(db, shift, until: stop)      // on every server
+```
+
+- **The zone has to be named**, also when it is `datetime.TimeZone.utc()`. A small container may have no others.
+- **A daily entry runs once on every date.** On the day when 2:30 is left out it runs at 3:30, and on the day when 2:30 comes twice, at the first. `.minutes` and `.hourly` go by elapsed time in UTC.
+- An entry can get another time under the same name. A new one waits for its first moment. If no server runs when a moment comes, its job is queued once at the next start.
+- A time that does not exist, such as hour 25, and a name that is used twice stop the program when it starts.
+- `timetable.plan(db)` says when each was queued last and will be next.
+
 ## Watching it
 
 - **`queue.tracing(current)`** keeps the trace of the request with each job, so all lines of a job have the id of the request that queued it. Pass the key that the kernel has, and a logger with it: `Shift.new(log: JobLines.to(observe.tracedLogger(logger, by: current)))`. All parts of a program that queue or do jobs need it. Without it the id is lost, and nothing says so.
-- **`queue.families(db, prefix: "mail")`** gives the numbers for a page of `wisp_metrics`: how many jobs wait and were given up, and `mail_jobs_behind_seconds`, which grows when nobody does the jobs.
+- **`queue.families(db, prefix: "mail")`** gives the numbers for a page of `wisp_metrics`: how many jobs there are in each state, `mail_jobs_behind_seconds` and `mail_jobs_longest_seconds`. **Set an alarm on the first of these two.** It grows when nobody does the jobs, when there are too few workers and when they hang. A job for next week does not raise it. Every server says the same, so take the greatest and not the sum. Do not use it for `/readyz`, or all servers would be taken out of service together.
+- **`queue.tally(db)`** has the same numbers, and `JobEvent`, `Stuck` and `Failure` name the kind of a job, but nothing that is in it.
 
 ## Things to know
 
@@ -57,10 +95,5 @@ Add all of `wisp_queue.migrations()` to the migrations of the program.
 | Have only one waiting | `queue.push(db, job, Terms.now().once("rebuild-search"))` |
 | Do what is due and stop | `queue.drain(db, crew, shift)`, for tests |
 | Move the time in a test | `queue.withClock(clock)`, with the `MovingClock` of `wisp_testing` |
-| Queue a job at set times | `Timetable.new(queue).add("tidy", .hourly(minute: 10), .tidy)`, then `run` it on every server |
-
-Times of day are in UTC, and one that does not exist, such as hour 25, stops the program when it is added. An entry can get another time under the same name. If no server runs when a moment comes, its job is queued once at the next start.
-
-A case that is renamed or removed leaves jobs that nobody can read. Such a job is tried again like any other that failed, since a newer server may know it, and is then kept, so an older program can `revive` it. If servers are replaced over more than ten minutes, let the new ones learn a case before anybody queues it.
 
 The clocks of the servers must agree much better than the takeover time. The tests have run on SQLite, PostgreSQL 17 and MySQL 8.4.

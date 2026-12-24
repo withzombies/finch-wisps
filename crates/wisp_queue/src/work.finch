@@ -53,12 +53,19 @@ pub enum Outcome: Equatable, Debug {
     case interrupted
     /// It took so long to say it is still at work that another server took over.
     case lost
+    /// It was taken back with `cancel`, and stopped.
+    case cancelled
+    /// This program cannot read it. It waits for one that can, however long, and is asked again
+    /// after the time that `takingOver` says. A `JobLog` is only told the first time.
+    case unreadable
 }
 
 pub struct JobEvent: Equatable, Debug {
     pub let queue: String
     /// 0 when it is about no job in particular.
     pub let id: Int
+    /// The case of the enum, or empty.
+    pub let kind: String
     pub let attempt: Int
     pub let outcome: Outcome
 }
@@ -67,12 +74,13 @@ pub struct JobEvent: Equatable, Debug {
 pub struct Stuck: Equatable, Debug {
     pub let queue: String
     pub let id: Int
+    pub let kind: String
     pub let attempt: Int
     /// How long it has taken so far.
     pub let after: time.Duration
 }
 
-/// Told what becomes of each attempt. Never about what is in a job.
+/// Told what becomes of each attempt, and never what is in a job beside its kind.
 pub trait JobLog: Send {
     func note(_ event: JobEvent)
     /// Told once of an attempt that cannot be stopped yet. Its worker does nothing else until
@@ -97,7 +105,7 @@ impl<S: log.LogSink> JobLines<S> {
 
 impl<S: log.LogSink> JobLog for JobLines<S> {
     func note(_ event: JobEvent) {
-        let about = [log.Attr.str("queue", event.queue), log.Attr.int("number", event.id), log.Attr.int("attempt", event.attempt)]
+        let about = [log.Attr.str("queue", event.queue), log.Attr.int("number", event.id), log.Attr.str("kind", event.kind), log.Attr.int("attempt", event.attempt)]
         match event.outcome {
             case .done => self.logger.info("done", attrs: about)
             case let .willRetry(reason, afterMs) => self.logger.warn(
@@ -107,12 +115,14 @@ impl<S: log.LogSink> JobLog for JobLines<S> {
             case let .failed(reason) => self.logger.error("not done, giving up", attrs: about.appending(log.Attr.str("reason", reason)))
             case .interrupted => self.logger.info("put back, the program is stopping", attrs: about)
             case .lost => self.logger.warn("took too long, and will be done again", attrs: about)
+            case .cancelled => self.logger.info("stopped, since it was taken back", attrs: about)
+            case .unreadable => self.logger.warn("this program cannot read it, so it waits for one that can", attrs: about)
         }
     }
 
     func stuck(_ event: Stuck) {
         self.logger.error("does not stop at its limit", attrs: [
-            log.Attr.str("queue", event.queue), log.Attr.int("number", event.id), log.Attr.int("attempt", event.attempt), log.Attr.str("after", f"{event.after}")
+            log.Attr.str("queue", event.queue), log.Attr.int("number", event.id), log.Attr.str("kind", event.kind), log.Attr.int("attempt", event.attempt), log.Attr.str("after", f"{event.after}")
         ])
     }
 
@@ -212,7 +222,9 @@ impl<J: Encode & Decode> JobQueue<J> {
         _ db: DB, _ performer: P, _ shift: Shift, _ entry: Entry, _ force: tasks.Cancellation
     ) where P.Job == J {
         let outcome = self.outcome(db, performer, shift, entry, force)
-        shift.log.note(JobEvent(queue: self.name, id: entry.id, attempt: entry.attempts, outcome: outcome))
+        if outcome != .unreadable || entry.unreadableAt.isNone {
+            shift.log.note(JobEvent(queue: self.name, id: entry.id, kind: kindOf(entry.body), attempt: entry.attempts, outcome: outcome))
+        }
         // The job is done or not, so do not give up on writing that down at once.
         for pause in [100, 1000, 0] {
             match self.settle(db, entry, outcome) {
@@ -233,23 +245,25 @@ impl<J: Encode & Decode> JobQueue<J> {
         // Whoever began it last never said how it went.
         if entry.attempts > self.attempts { return .failed("the server stopped during every attempt") }
         let read: Result<J, JsonError> = json.decode(entry.body)
-        guard let job = read.ok() else { return self.again(entry, "this program cannot read the job", self.pause(entry)) }
+        guard let job = read.ok() else { return .unreadable }
         let turn = Turn(id: entry.id, attempt: entry.attempts, isLast: entry.attempts >= self.attempts)
         let limit = performer.limit(job)
-        let ended = tasks.Cancellation()
-        let lost = tasks.Cancellation()
+        let ends = Ends(ended: tasks.Cancellation(), lost: tasks.Cancellation(), cancelled: tasks.Cancellation())
         var result: Result<Result<Void, Setback>, Bool> = .err(false)
         withScope { scope in
-            scope.spawn { self.keep(db, shift, entry, limit, ended, lost) }
-            result = unless(force) { unless(lost) { .ok(within(limit) { performer.perform(job, turn) }) } }
-            ended.cancel()
+            scope.spawn { self.keep(db, shift, entry, limit, ends) }
+            result = unless(force) { unless(ends.lost) { .ok(within(limit) { performer.perform(job, turn) }) } }
+            ends.ended.cancel()
         }
         match result {
             case .ok(.ok(_)) => { return .done }
             case let .ok(.err(.never(why))) => { return .failed(why) }
             case let .ok(.err(.again(why))) => { return self.again(entry, why, self.pause(entry)) }
             case let .ok(.err(.after(pause, why))) => { return self.again(entry, why, pause.max(0)) }
-            case .err(_) => { return if lost.isCancelled() { .lost } else { .interrupted } }
+            case .err(_) => {
+                if !ends.lost.isCancelled() { return .interrupted }
+                return if ends.cancelled.isCancelled() { .cancelled } else { .lost }
+            }
         }
     }
 
@@ -263,30 +277,43 @@ impl<J: Encode & Decode> JobQueue<J> {
 
     // Goes on saying that the job is being done.
     func keep<DB: sql.SqlExecutor & Send>(
-        _ db: DB, _ shift: Shift, _ entry: Entry, _ limit: Limit, _ ended: tasks.Cancellation, _ lost: tasks.Cancellation
+        _ db: DB, _ shift: Shift, _ entry: Entry, _ limit: Limit, _ ends: Ends
     ) {
         let began = log.Instant.now()
         var isTold = false
         var until = entry.leasedUntil
-        while !ended.isCancelled() {
-            rest(self.leaseMs / 4, unless: ended)
-            if ended.isCancelled() { return }
+        while !ends.ended.isCancelled() {
+            rest(self.leaseMs / 4, unless: ends.ended)
+            if ends.ended.isCancelled() { return }
             let taken = time.Duration.milliseconds(log.Instant.now().elapsedMicros(since: began) / 1000)
             if case let .within(most) = limit, taken > most, !isTold {
-                shift.log.stuck(Stuck(queue: self.name, id: entry.id, attempt: entry.attempts, after: taken))
+                shift.log.stuck(Stuck(queue: self.name, id: entry.id, kind: kindOf(entry.body), attempt: entry.attempts, after: taken))
                 isTold = true
             }
             match self.renew(db, entry) {
                 case .ok(true) => { until = self.now() + self.leaseMs }
                 case .ok(false) => {
-                    lost.cancel()
+                    // Nobody else could have finished it before this one noticed.
+                    if Entry.query()
+                        .keyed(entry.id)
+                        .exists(db) == .ok(false) { ends.cancelled.cancel() }
+                    ends.lost.cancel()
                     return
                 }
                 // Stop in time, before another server may begin.
-                case .err(_) => { if self.now() + self.leaseMs / 4 >= until { lost.cancel() } }
+                case .err(_) => { if self.now() + self.leaseMs / 4 >= until { ends.lost.cancel() } }
             }
         }
     }
+}
+
+// How an attempt and the task that keeps its lease tell each other that it is over.
+struct Ends {
+    let ended: tasks.Cancellation
+    // The row belongs to nobody here any more.
+    let lost: tasks.Cancellation
+    // And it is gone altogether.
+    let cancelled: tasks.Cancellation
 }
 
 // Runs `body` for as long as it may take. If it ended after all, its own answer counts, or

@@ -7,6 +7,8 @@ struct Entry: Encode, Decode, Equatable, Debug {
     let id: Int = 0
     let queue: String
     let body: String
+    // The case of the enum, see `kindOf`.
+    let kind: String = ""
     // How often it was begun.
     let attempts: Int = 0
     // Not before this.
@@ -22,6 +24,10 @@ struct Entry: Encode, Decode, Equatable, Debug {
     let onlyOne: String? = nil
     // The `traceparent` that was current when it was queued.
     let trace: String? = nil
+    // When the attempt began that is going on, or the last one.
+    let begunAt: Int? = nil
+    // Since when no program that tried could read it.
+    let unreadableAt: Int? = nil
 }
 
 /// A job that was given up.
@@ -29,6 +35,8 @@ pub struct Failure: Encode, Equatable, Debug {
     pub let id: Int
     /// The job as JSON.
     pub let body: String
+    /// The case of the enum, or empty if a job is something else.
+    pub let kind: String
     pub let attempts: Int
     /// Milliseconds since 1970.
     pub let at: Int
@@ -43,6 +51,7 @@ impl wisp_orm.Model for Entry {
 impl Entry {
     static let id = wisp_orm.Column<Entry, Int>(name: "id")
     static let queue = wisp_orm.Column<Entry, String>(name: "queue")
+    static let kind = wisp_orm.Column<Entry, String>(name: "kind")
     static let attempts = wisp_orm.Column<Entry, Int>(name: "attempts")
     static let dueAt = wisp_orm.Column<Entry, Int>(name: "due_at")
     static let token = wisp_orm.Column<Entry, String>(name: "token")
@@ -50,10 +59,12 @@ impl Entry {
     static let failedAt = wisp_orm.OptionalColumn<Entry, Int>(name: "failed_at")
     static let error = wisp_orm.OptionalColumn<Entry, String>(name: "error")
     static let onlyOne = wisp_orm.OptionalColumn<Entry, String>(name: "only_one")
+    static let begunAt = wisp_orm.OptionalColumn<Entry, Int>(name: "begun_at")
+    static let unreadableAt = wisp_orm.OptionalColumn<Entry, Int>(name: "unreadable_at")
     static func byOnlyOne() -> wisp_orm.Key<Entry, String> { wisp_orm.Key.of(Entry.onlyOne) }
 
     func given() -> Failure {
-        Failure(id: self.id, body: self.body, attempts: self.attempts, at: self.failedAt ?? 0, error: self.error ?? "")
+        Failure(id: self.id, body: self.body, kind: kindOf(self.body), attempts: self.attempts, at: self.failedAt ?? 0, error: self.error ?? "")
     }
 }
 
@@ -83,7 +94,7 @@ pub func install<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 /// ```finch,ignore
 /// wisp_orm.Migrator.new([birds()].appending(contentsOf: wisp_queue.migrations()))
 /// ```
-pub func migrations() -> [wisp_orm.Migration] { [beginnings(), traces(), moments()] }
+pub func migrations() -> [wisp_orm.Migration] { [beginnings(), traces(), moments(), kinds()] }
 
 /// What this package expects of its tables, for a test of all tables of a program.
 ///
@@ -91,6 +102,15 @@ pub func migrations() -> [wisp_orm.Migration] { [beginnings(), traces(), moments
 /// wisp_orm.differences(db, birds().appending(contentsOf: wisp_queue.tables()))
 /// ```
 pub func tables() -> [any wisp_orm.Expecting] { [Entry.expected().unique(Entry.byOnlyOne()), Beat.expected()] }
+
+// Jobs from before have no kind in their column, so nobody finds them by it.
+func kinds() -> wisp_orm.Migration {
+    let time = { (name: String) -> wisp_orm.NewColumn in wisp_orm.NewColumn.of(name, .integer).optional() }
+    return wisp_orm.Migration.new("wisp_queue_4", [
+        .addColumn("wisp_jobs", wisp_orm.NewColumn.of("kind", .string(190)).defaults(to: "")),
+        .addColumn("wisp_jobs", time("begun_at")), .addColumn("wisp_jobs", time("unreadable_at"))
+    ], undo: [.dropColumn("wisp_jobs", "unreadable_at"), .dropColumn("wisp_jobs", "begun_at"), .dropColumn("wisp_jobs", "kind")])
+}
 
 // Before this, a beat was a count of hours, days or weeks. Nobody can tell which, so each
 // entry waits for its next moment, as a new one does.
@@ -124,4 +144,13 @@ func beginnings() -> wisp_orm.Migration {
         .column(column("slot", .integer))
         .key(["name"])
     return wisp_orm.Migration.new("wisp_queue_1", [.create(jobs), .create(beats)], undo: [.drop("wisp_beats"), .drop("wisp_jobs")])
+}
+
+// The name of the case, since an enum is written as {"case":"name",…}. A struct cannot have a
+// field of that name, so anything else has no kind.
+func kindOf(_ body: String) -> String {
+    let start = "{\"case\":\""
+    if !body.hasPrefix(start) { return "" }
+    let name = body.dropFirst(start.count).split(separator: "\"").first ?? ""
+    return if name.count > 190 { "" } else { name }
 }

@@ -1,6 +1,7 @@
 // Several servers at one queue, on every database. How to start PostgreSQL and
 // MySQL is written in crates/wisp_orm/tests/databases.finch.
 
+import datetime
 import fs
 import mysql
 import postgres
@@ -73,7 +74,57 @@ func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError
         stop.cancel()
     }
     #expect(crew.begun.read() == 301 && crew.sum.read() == 45_150 && notes.troubles.read() == 0)
-    #expect((queue.tally(db)?) == wisp_queue.Tally(waiting: 0, failed: 0))
+    #expect((queue.tally(db)?) == wisp_queue.Tally())
+    kinds(db)?
+    return times(db)
+}
+
+// What was added later, on rows with and without a lease.
+func kinds<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let queue = wisp_queue.JobQueue<Work>.new("kinds").takingOver(afterMs: 200)
+    let newer = wisp_queue.JobQueue<Later>.new("kinds").takingOver(afterMs: 200)
+    let crew = Crew(sum: Atomic(0), begun: Atomic(0))
+    let shift = wisp_queue.Shift.new(log: Notes(troubles: Atomic(0)))
+    _ = newer.push(db, .wait)?
+    _ = queue.push(db, .add(1), wisp_queue.Terms.after(milliseconds: 60_000))?
+    #expect((queue.drain(db, crew, shift)?) == 1 && (queue.tally(db)?) == wisp_queue.Tally(waiting: 2, unreadable: 1))
+    tasks.sleep(time.Duration.milliseconds(250))
+    let begun = Atomic(0)
+    withScope { scope in
+        scope.spawn { _ = newer.drain(db, Waiter(begun: Atomic(0)), shift) }
+        while queue.tally(db)
+            .map({ each in each.running }) == .ok(0) { tasks.sleep(time.Duration.milliseconds(5)) }
+        #expect(queue.cancel(db, .kind("wait")) == .ok(wisp_queue.Cancelled(waiting: 0, running: 1)))
+        _ = begun.add(1)
+    }
+    #expect((queue.cancel(db, .all)?) == wisp_queue.Cancelled(waiting: 1, running: 0) && (queue.tally(db)?) == wisp_queue.Tally())
+    return .ok(())
+}
+
+enum Later: Encode, Decode { case wait }
+
+class Waiter {
+    let begun: Atomic<Int>
+}
+
+impl wisp_queue.Performer for Waiter {
+    func limit(_ work: Later) -> wisp_queue.Limit { .within(time.Duration.minutes(1)) }
+
+    func perform(_ work: Later, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
+        tasks.sleep(time.Duration.seconds(50))
+        return .ok(())
+    }
+}
+
+// Several servers see the same moment, and one queues it.
+func times<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let table = wisp_queue.Timetable<Work>.new(wisp_queue.JobQueue<Work>.new("times"), in: datetime.TimeZone.utc())
+        .add("tidy", .minutes(1), .tidy)
+    withScope { scope in for _ in 0..<4 { scope.spawn { #expect(table.tick(db) == .ok([])) } } }
+    _ = db.execute("UPDATE wisp_beats SET queued_for = queued_for - 600000", params: [])?
+    let count = Atomic(0)
+    withScope { scope in for _ in 0..<4 { scope.spawn { _ = count.add(table.tick(db).unwrapOr(["", ""]).count) } } }
+    #expect(count.read() == 1)
     return .ok(())
 }
 

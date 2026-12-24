@@ -40,12 +40,13 @@ pub struct Console<S> {
     let usual: String
     let orders: [Order<S>]
     let looks: [Look<S>]
+    let desks: [Desk<S>]
 }
 
 impl<S> Console<S> {
     /// `name` is also the prefix of the variables: `birds` reads `BIRDS_DATABASE`.
     pub static func new(_ name: String, about: String = "", _ build: (Settings) -> S) -> Console<S> {
-        Console(name: name, about: about, build: build, usual: "", orders: [], looks: [])
+        Console(name: name, about: about, build: build, usual: "", orders: [], looks: [], desks: [])
     }
 
     /// The command to do if none is named, such as `serve`.
@@ -83,12 +84,14 @@ impl<S> Console<S> {
         return self.copy(orders: self.orders.appending(Order(name: name, about: about, spec: spec, starts: starting, action: { read, given in action(read()?, given) })))
     }
 
+    func allOrders() -> [Order<S>] { self.orders.appending(contentsOf: self.deskOrders()).appending(contentsOf: self.ownOrders()) }
+
     /// Do what the arguments and the variables of this process say.
     pub func run() -> Result<Void, Failure> { self.run(process.args().dropFirst(1), environment: process.envMap()) }
 
     /// Do what `args` say, which do not include the name of the program.
     pub func run(_ args: [String], environment: [String: String] = [:]) -> Result<Void, Failure> {
-        let orders = self.orders.appending(contentsOf: self.ownOrders())
+        let orders = self.allOrders()
         for (at, order) in orders.enumerated() {
             if orders.dropFirst(at + 1).contains(where: { other in other.name == order.name }) {
                 return .err(.failed(f"two commands are called {order.name}"))
@@ -135,7 +138,7 @@ impl<S> Console<S> {
     /// Every command with what it does.
     pub func help() -> String {
         let title = if self.about.isEmpty { self.name } else { self.name + ": " + self.about }
-        let rows = self.orders.appending(contentsOf: self.ownOrders()).map { order in
+        let rows = self.allOrders().map { order in
             ["  " + order.name, order.about + if order.name == self.usual { ". The usual one" } else { "" }]
         }
         return title + "\n\nCommands:\n" + columns(rows) + "\n\nAdd --help to a command to see what it takes."

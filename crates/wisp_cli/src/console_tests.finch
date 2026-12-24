@@ -101,11 +101,13 @@ impl wisp_queue.Performer for Crew {
 func jobsAreDoneAndRevived() {
     let db = office().ok()!
     #expect(wisp_orm.Migrator.new(wisp_queue.migrations()).run(db).isOk)
-    #expect(wisp_orm.Migrator.new(wisp_queue.migrations()).rollBack(db) == .ok(["wisp_queue_3", "wisp_queue_2", "wisp_queue_1"]))
+    #expect(wisp_orm.Migrator.new(wisp_queue.migrations()).rollBack(db) == .ok(["wisp_queue_4", "wisp_queue_3", "wisp_queue_2", "wisp_queue_1"]))
     #expect(wisp_orm.Migrator.new(wisp_queue.migrations()).run(db).isOk)
     let queue = wisp_queue.JobQueue<Work>.new("t")
-    let console = plain().jobs(queue, { _ in lent(db) }).worker(
-        queue, wisp_queue.Timetable<Work>.new(queue), wisp_queue.Shift.new(), performer: { _ in crew() }, open: { _ in lent(db) }
+    let table = wisp_queue.Timetable<Work>.new(queue, in: datetime.TimeZone.utc())
+        .add("tidy", .daily(hour: 3, minute: 0), .fail)
+    let console = plain().jobs(queue, { _ in lent(db) }).timetable(table, { _ in lent(db) }).worker(
+        queue, table, wisp_queue.Shift.new(), performer: { _ in crew() }, open: { _ in lent(db) }
     )
     #expect(queue.push(db, .fail) == .ok(true) && console.run(["jobs:work", "--once"]).isOk)
     let failures = queue.failures(db).unwrapOr([])
@@ -113,6 +115,13 @@ func jobsAreDoneAndRevived() {
     #expect(isUsage(console.run(["jobs:retry", "x"])) && console.run(["jobs:retry", f"{failures[0].id}"]).isOk)
     #expect(queue.tally(db).map { each in each.waiting } == .ok(1))
     #expect(console.run(["jobs:work", "--once"]).isOk && console.run(["jobs:forget"]).isOk && queue.tally(db).map { each in each.failed } == .ok(1))
+    for wrong in [["jobs:retry"], ["jobs:retry", "1", "--all"], ["jobs:cancel", "--kind", "fail", "--all"], ["jobs:cancel", "--all", "--queue", "x"]] { #expect(isUsage(console.run(wrong))) }
+    #expect(console.run(["jobs:retry", "--kind", "fail"]).isOk && console.run(["jobs:cancel", "--all", "--queue", "t"]).isOk && queue.tally(db) == .ok(wisp_queue.Tally()))
+    #expect(console.run(["timetable"]).isOk && planTable(table.plan(db).unwrapOr([]), table.zone).contains("tidy"))
+    // With a second queue, a command that changes something needs its name.
+    let two = console.jobs(wisp_queue.JobQueue<Work>.new("u"), { _ in lent(db) })
+    #expect(two.run(["jobs"]).isOk && isUsage(two.run(["jobs:cancel", "--all"])) && two.run(["jobs:cancel", "--all", "--queue", "u"]).isOk)
+    #expect(tallyLine(wisp_queue.Tally(waiting: 12, running: 4, unreadable: 1, failed: 3, behindMs: 150_000, longestMs: 10_900_000)) == "7 waiting, 4 being done (the longest for 3 h), 1 unreadable, 3 given up. 2 min behind")
 }
 
 @Test

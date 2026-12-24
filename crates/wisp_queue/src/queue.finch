@@ -40,12 +40,37 @@ impl Terms {
     pub func once(_ key: String) -> Terms { self.copy(onlyOne: .some(key)) }
 }
 
-/// How many jobs a queue has.
+/// What a queue has, and how it gets on.
 pub struct Tally: Equatable, Debug, Encode {
-    /// Not done yet, whether due, being done, or to be tried again.
-    pub let waiting: Int
+    /// Not done yet, whether due, being done, unreadable, or to be tried again.
+    pub let waiting: Int = 0
+    /// Of those, how many somebody is doing.
+    pub let running: Int = 0
+    /// Of the others, how many no program that tried could read.
+    pub let unreadable: Int = 0
     /// Given up.
-    pub let failed: Int
+    pub let failed: Int = 0
+    /// How long the job has waited that is due longest and that nobody does. Unreadable ones do
+    /// not count.
+    pub let behindMs: Int = 0
+    /// How long the longest attempt that goes on has taken so far.
+    pub let longestMs: Int = 0
+}
+
+/// Some jobs of a queue.
+pub enum Which: Equatable, Debug {
+    case all
+    /// Those of one case of the enum, by its name: `.kind("welcome")`.
+    case kind(String)
+    case ids([Int])
+}
+
+/// How many jobs were taken back.
+pub struct Cancelled: Equatable, Debug, Encode {
+    /// Nobody had begun them, or they waited for another attempt.
+    pub let waiting: Int
+    /// Somebody was doing them, and is told to stop. They may be done all the same.
+    pub let running: Int
 }
 
 impl<J: Encode & Decode> JobQueue<J> {
@@ -77,7 +102,7 @@ impl<J: Encode & Decode> JobQueue<J> {
     /// else in the transaction does. False when `once` found another.
     pub func push<DB: sql.SqlExecutor>(_ db: DB, _ job: J, _ terms: Terms) -> Result<Bool, sql.SqlError> {
         let body = json.encode(job).mapError { e in sql.SqlError.decode(f"cannot write the job: {e}") }?
-        let entry = Entry(queue: self.name, body: body, dueAt: self.now() + terms.afterMs, trace: self.current.map { key in (key.value() ?? freshSpan()).toTraceparent() })
+        let entry = Entry(queue: self.name, body: body, kind: kindOf(body), dueAt: self.now() + terms.afterMs, trace: self.current.map { key in (key.value() ?? freshSpan()).toTraceparent() })
         guard let key = terms.onlyOne else { return entry.insert(db).map { _ in true } }
         return entry.copy(onlyOne: .some(self.name + "/" + key))
             .insertUnlessTaken(db, conflict: Entry.byOnlyOne())
@@ -86,7 +111,17 @@ impl<J: Encode & Decode> JobQueue<J> {
     pub func push<DB: sql.SqlExecutor>(_ db: DB, _ job: J) -> Result<Bool, sql.SqlError> { self.push(db, job, Terms.now()) }
 
     pub func tally<DB: sql.SqlExecutor>(_ db: DB) -> Result<Tally, sql.SqlError> {
-        .ok(Tally(waiting: self.waiting().count(db)?, failed: self.given().count(db)?))
+        let at = self.now()
+        let running = self.waiting().filter(Entry.leasedUntil.above(at))
+        let free = self.waiting().filter(Entry.leasedUntil.atMost(at))
+        return .ok(Tally(
+            waiting: self.waiting().count(db)?,
+            running: running.count(db)?,
+            unreadable: free.filter(Entry.unreadableAt.isPresent()).count(db)?,
+            failed: self.given().count(db)?,
+            behindMs: (at - (free.filter(Entry.unreadableAt.isMissing()).least(db, Entry.dueAt)? ?? at)).max(0),
+            longestMs: (at - (running.least(db, Entry.begunAt)? ?? at)).max(0)
+        ))
     }
 
     /// Jobs that were given up, the latest first.
@@ -100,13 +135,28 @@ impl<J: Encode & Decode> JobQueue<J> {
     }
 
     /// Try jobs again that were given up. Answers with how many.
-    pub func revive<DB: sql.SqlExecutor>(_ db: DB, _ ids: [Int]) -> Result<Int, sql.SqlError> {
-        self.given().filter(Entry.id.among(ids)).update(db, [
+    pub func revive<DB: sql.SqlExecutor>(_ db: DB, _ which: Which) -> Result<Int, sql.SqlError> {
+        these(self.given(), which).update(db, [
             Entry.failedAt.to(nil),
             Entry.attempts.to(0),
             Entry.dueAt.to(self.now()),
             Entry.leasedUntil.to(0)
         ])
+    }
+
+    /// Take back jobs that are not done yet. Those that somebody is doing are stopped at the next
+    /// look, after at most a quarter of the time that `takingOver` says, in the way of a `Limit`. Pass
+    /// a transaction, and they are only taken back if the rest is saved.
+    pub func cancel<DB: sql.SqlExecutor>(_ db: DB, _ which: Which) -> Result<Cancelled, sql.SqlError> { withdrawn(db, these(self.waiting(), which), self.now()) }
+
+    /// The same for the job that was queued with `Terms.once(key)`.
+    ///
+    /// ```finch,ignore
+    /// _ = queue.push(tx, .remind(visit: id), Terms.after(milliseconds: ms).once(f"reminder-{id}"))?
+    /// _ = queue.cancel(tx, once: f"reminder-{id}")?
+    /// ```
+    pub func cancel<DB: sql.SqlExecutor>(_ db: DB, once key: String) -> Result<Cancelled, sql.SqlError> {
+        withdrawn(db, self.waiting().filter(Entry.onlyOne.equals(self.name + "/" + key)), self.now())
     }
 
     /// Delete jobs that were given up before this moment.
@@ -138,9 +188,10 @@ impl<J: Encode & Decode> JobQueue<J> {
             let mine = self.held(entry).update(db, [
                 Entry.token.to(token),
                 Entry.leasedUntil.to(at + self.leaseMs),
-                Entry.attempts.plus(1)
+                Entry.attempts.plus(1),
+                Entry.begunAt.to(.some(at))
             ])?
-            if mine == 1 { return .ok(.some(entry.copy(attempts: entry.attempts + 1, token: token, leasedUntil: at + self.leaseMs))) }
+            if mine == 1 { return .ok(.some(entry.copy(attempts: entry.attempts + 1, token: token, leasedUntil: at + self.leaseMs, begunAt: .some(at)))) }
         }
         return .ok(nil)
     }
@@ -165,12 +216,14 @@ impl<J: Encode & Decode> JobQueue<J> {
             case .done => self.held(entry).delete(db)?
             case let .willRetry(why, pause) => self.held(entry).update(db, [
                 free,
+                Entry.unreadableAt.to(nil),
                 Entry.dueAt.to(self.now() + pause),
                 Entry.error.to(.some(why))
             ])?
             // Its key is free again, or the same job could never be queued.
             case let .failed(why) => self.held(entry).update(db, [
                 free,
+                Entry.unreadableAt.to(nil),
                 Entry.failedAt.to(.some(self.now())),
                 Entry.error.to(.some(why)),
                 Entry.onlyOne.to(nil)
@@ -178,7 +231,14 @@ impl<J: Encode & Decode> JobQueue<J> {
             // As if it had not been begun.
             case .interrupted => self.held(entry)
                 .update(db, [free, Entry.attempts.plus(-1)])?
-            case .lost => 1
+            // Perhaps another program can. It was no attempt.
+            case .unreadable => self.held(entry).update(db, [
+                free,
+                Entry.attempts.plus(-1),
+                Entry.dueAt.to(self.now() + self.leaseMs),
+                Entry.unreadableAt.to(.some(entry.unreadableAt ?? self.now()))
+            ])?
+            case .lost | .cancelled => 1
         }
         return if count > 0 { .ok(()) } else { .err(.unexpectedRowCount(0)) }
     }
@@ -190,6 +250,20 @@ impl<J: Encode & Decode> JobQueue<J> {
         for _ in 1..<entry.attempts.max(1) { pause = (pause * 3).min(6 * 3_600_000) }
         return pause + pause / 20 * (entry.id % 5)
     }
+}
+
+func these(_ query: wisp_orm.Query<Entry>, _ which: Which) -> wisp_orm.Query<Entry> {
+    match which {
+        case .all => query
+        case let .kind(kind) => query.filter(Entry.kind.equals(kind))
+        case let .ids(ids) => query.filter(Entry.id.among(ids))
+    }
+}
+
+// Nothing more is needed to stop a job: whoever does it finds no row when it renews its lease.
+func withdrawn<DB: sql.SqlExecutor>(_ db: DB, _ query: wisp_orm.Query<Entry>, _ now: Int) -> Result<Cancelled, sql.SqlError> {
+    let waiting = query.filter(Entry.leasedUntil.atMost(now)).delete(db)?
+    return .ok(Cancelled(waiting: waiting, running: query.delete(db)?))
 }
 
 func freshSpan() -> trace.SpanContext {

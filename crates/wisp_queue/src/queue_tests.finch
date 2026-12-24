@@ -65,12 +65,12 @@ func jobsAreDoneOnceOrGivenUp() {
     office { db in
         let crew = crew()
         for job in [Work.add(2), .flaky(until: 3), .flaky(until: 9), .hopeless] { _ = jobs().push(db, job)? }
-        #expect((jobs().tally(db)?) == Tally(waiting: 4, failed: 0))
+        #expect((jobs().tally(db)?).waiting == 4)
         #expect((jobs().drain(db, crew, quiet())?) == 8)
         #expect(crew.sum.read() == 2 && (jobs().tally(db)?) == Tally(waiting: 0, failed: 2))
         let failures = jobs().failures(db)?
         #expect(failures.map { each in each.error }.sorted() == ["no", "not yet, last: true"])
-        #expect((jobs().revive(db, failures.map { each in each.id })?) == 2 && (jobs().drain(db, crew, quiet())?) == 4)
+        #expect((jobs().revive(db, .ids(failures.map { each in each.id }))?) == 2 && (jobs().drain(db, crew, quiet())?) == 4)
         #expect((jobs().forget(db, failedBefore: jobs().now() + 1000)?) == 2 && (jobs().tally(db)?).failed == 0)
         return .ok(())
     }
@@ -166,7 +166,8 @@ func aTestCanMoveTheTime() {
         // The next attempt is due after the pause.
         _ = watch.millis.add(20_000)
         #expect((jobs.drain(db, crew(), quiet())?) == 1)
-        let table = Timetable.new(jobs).add("tidy", .hourly(minute: 0), .add(1))
+        let table = Timetable.new(jobs, in: datetime.TimeZone.utc())
+            .add("tidy", .hourly(minute: 0), .add(1))
         #expect((table.tick(db)?).isEmpty)
         _ = watch.millis.add(3_600_000)
         #expect((table.tick(db)?).count == 1)
@@ -194,22 +195,78 @@ func stoppingFinishesWhatItCan() {
     }
 }
 
+// While a new version is rolled out, an older server may find the job first.
 @Test
-func anUnreadableJobIsTriedAgain() {
+func anUnreadableJobWaitsForAProgramThatKnowsIt() {
     office { db in
-        let newer = JobQueue<Int>.new("test")
-        _ = newer.push(db, 7)?
-        // While a new version is rolled out, an older server may find the job first.
-        guard let entry = jobs().take(db)? else { return .err(.closed) }
-        let outcome = jobs().outcome(db, crew(), quiet(), entry, tasks.Cancellation())
-        #expect(outcome == .willRetry("this program cannot read the job", afterMs: 0))
-        jobs().settle(db, entry, outcome)?
-        #expect((newer.take(db)?)?.body == .some("7"))
-        _ = Entry.query().everyRow().delete(db)?
-        // Nobody can read this one.
-        _ = newer.push(db, 7)?
-        #expect((jobs().drain(db, crew(), quiet())?) == 3)
-        #expect((jobs().failures(db)?).map { each in each.error } == ["this program cannot read the job"])
+        let watch = Watch(millis: Atomic(1_800_000_000_000))
+        let (logger, sink) = log.memoryLogger(target: "jobs")
+        let shift = Shift.new(log: JobLines.to(logger))
+        let old = JobQueue<Work>.new("test").withClock(watch)
+        let newer = JobQueue<Later>.new("test").withClock(watch)
+        _ = newer.push(db, .greet, Terms.now().once("greet"))?
+        // However often it is asked, it is no attempt.
+        for _ in 0..<20 {
+            #expect((old.drain(db, crew(), shift)?) == 1)
+            _ = watch.millis.add(60_000)
+        }
+        #expect((old.tally(db)?) == Tally(waiting: 1, unreadable: 1) && sink.formatAll(using: log.TextFormatter.compact()).count == 1)
+        guard let entry = newer.take(db)? else { return .err(.closed) }
+        #expect(entry.attempts == 1 && entry.kind == "greet" && (newer.tally(db)?) == Tally(waiting: 1, running: 1))
+        newer.settle(db, entry, .willRetry("later", afterMs: 0))?
+        #expect((newer.tally(db)?).unreadable == 0)
+        // Nobody will ever know it.
+        #expect((old.drain(db, crew(), shift)?) == 1 && (old.cancel(db, .kind("greet"))?) == Cancelled(waiting: 1, running: 0) && (old.tally(db)?) == Tally())
+        return .ok(())
+    }
+}
+
+enum Later: Encode, Decode { case greet }
+
+@Test
+func kindsAreTheNamesOfTheCases() {
+    office { db in
+        #expect(kindOf("7") == "" && kindOf("{\"a\":\"b\"}") == "" && kindOf("{\"case\":\"") == "")
+        for job in [Work.hopeless, .hopeless, .failing, .add(1)] { _ = jobs().push(db, job)? }
+        _ = jobs().drain(db, crew(), quiet())?
+        #expect((jobs().failures(db)?).map { each in each.kind }.sorted() == ["failing", "hopeless", "hopeless"])
+        #expect((jobs().revive(db, .kind("hopeless"))?) == 2 && (jobs().tally(db)?).waiting == 2 && (jobs().tally(db)?).failed == 1)
+        #expect((jobs().revive(db, .ids([]))?) == 0 && (jobs().revive(db, .all)?) == 1)
+        return .ok(())
+    }
+}
+
+@Test
+func jobsAreTakenBack() {
+    office { db in
+        let queue = jobs().takingOver(afterMs: 200)
+        let reminder = Terms.after(milliseconds: 60_000).once("reminder-7")
+        _ = queue.push(db, .add(1), reminder)?
+        _ = JobQueue<Work>.new("other").push(db, .add(1), reminder)?
+        let undone: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+            #expect(queue.cancel(tx, once: "reminder-7") == .ok(Cancelled(waiting: 1, running: 0)))
+            return .err(.closed)
+        }
+        #expect(undone.isErr && (queue.tally(db)?).waiting == 1)
+        #expect(queue.cancel(db, once: "reminder-7") == .ok(Cancelled(waiting: 1, running: 0)) && queue.cancel(db, once: "reminder-7") == .ok(Cancelled(waiting: 0, running: 0)))
+        // What was given up is forgotten, and not cancelled.
+        _ = queue.push(db, .hopeless)?
+        _ = queue.drain(db, crew(), quiet())?
+        #expect((queue.cancel(db, .all)?).waiting == 0 && (queue.tally(db)?).failed == 1)
+        // One that is being done stops.
+        let crew = crew()
+        let (logger, sink) = log.memoryLogger(target: "jobs")
+        _ = queue.push(db, .slow(ms: 60_000))?
+        let began = jobs().now()
+        withScope { scope in
+            scope.spawn { _ = queue.drain(db, crew, Shift.new(log: JobLines.to(logger))) }
+            while crew.begun.read() == 0 { tasks.sleep(time.Duration.milliseconds(5)) }
+            #expect((queue.tally(db).map { found in found.running }) == .ok(1))
+            #expect(queue.cancel(db, .kind("slow")) == .ok(Cancelled(waiting: 0, running: 1)))
+        }
+        #expect(jobs().now() - began < 5000 && crew.sum.read() == 0)
+        let lines = sink.formatAll(using: log.TextFormatter.compact())
+        #expect(lines.count == 1 && lines[0].contains("stopped, since it was taken back") && lines[0].contains("kind=slow"))
         return .ok(())
     }
 }
@@ -227,15 +284,16 @@ func momentsCome() {
     // Monday 21 December 2026, 10:07.
     let monday = 1_797_847_620_000
     let hour = 3_600_000
+    let utc = datetime.TimeZone.utc()
     let lengths = { (every: Every) -> Int in match every {
         case let .minutes(count) => count * 60_000
         case .hourly(_) => 3_600_000
         case .daily(_, _) => 24 * 3_600_000
         case .weekly(_, _, _) => 168 * 3_600_000
     } }
-    let changes = { (every: Every, from: Int, to: Int) -> Int in (every.moment(at: to) - every.moment(at: from)) / lengths(every) }
-    #expect(Every.daily(hour: 10, minute: 7).moment(at: monday + 5 * hour) == monday && Every.weekly(day: 1, hour: 10, minute: 7).moment(at: monday + 9 * hour) == monday)
-    #expect(Every.hourly(minute: 0).moment(at: monday) == monday - 7 * 60_000 && Every.minutes(10).moment(at: monday) == monday - 7 * 60_000)
+    let changes = { (every: Every, from: Int, to: Int) -> Int in (every.latest(to, utc) - every.latest(from, utc)) / lengths(every) }
+    #expect(Every.daily(hour: 10, minute: 7).latest(monday + 5 * hour, utc) == monday && Every.weekly(day: 1, hour: 10, minute: 7).latest(monday + 9 * hour, utc) == monday)
+    #expect(Every.hourly(minute: 0).latest(monday, utc) == monday - 7 * 60_000 && Every.minutes(10).latest(monday, utc) == monday - 7 * 60_000)
     #expect(changes(.minutes(10), monday, monday + 3 * 60_000) == 1 && changes(.minutes(10), monday, monday + 2 * 60_000) == 0)
     #expect(changes(.hourly(minute: 7), monday - 60_000, monday) == 1 && changes(.hourly(minute: 7), monday, monday + hour - 1) == 0)
     #expect(changes(.daily(hour: 10, minute: 7), monday - 1, monday) == 1 && changes(.daily(hour: 10, minute: 7), monday, monday + 24 * hour) == 1)
@@ -246,7 +304,8 @@ func momentsCome() {
 @Test
 func oneServerQueuesEachMoment() {
     office { db in
-        let timetable = Timetable<Work>.new(jobs()).add("tidy", .minutes(1), .add(1))
+        let timetable = Timetable<Work>.new(jobs(), in: datetime.TimeZone.utc())
+            .add("tidy", .minutes(1), .add(1))
         let start = 1_797_847_620_000
         #expect((timetable.tick(db, at: start)?) == [])
         let queued = Atomic(0)
@@ -316,9 +375,9 @@ func aJobHasTheTraceOfItsRequest() {
 func jobLinesCannotBeForged() {
     let (logger, sink) = log.memoryLogger(target: "jobs")
     JobLines.to(logger)
-        .note(JobEvent(queue: "q", id: 7, attempt: 2, outcome: .failed("x\nINFO [jobs] done \u{1b}[2J")))
+        .note(JobEvent(queue: "q", id: 7, kind: "add", attempt: 2, outcome: .failed("x\nINFO [jobs] done \u{1b}[2J")))
     #expect(sink.formatAll(using: log.TextFormatter.compact()) == [
-        #"ERROR [jobs] not done, giving up queue=q number=7 attempt=2 reason="x\nINFO [jobs] done \u001b[2J""#
+        #"ERROR [jobs] not done, giving up queue=q number=7 kind=add attempt=2 reason="x\nINFO [jobs] done \u001b[2J""#
     ])
 }
 
@@ -326,22 +385,26 @@ func jobLinesCannotBeForged() {
 func aQueueShowsHowFarItIsBehind() {
     office { db in
         let page = wisp_metrics.Page.new(jobs().families(db, prefix: "test")).ok()!
-        #expect(page.render().contains("test_jobs{state=\"waiting\"} 0\ntest_jobs{state=\"failed\"} 0\n") && page.render().contains("test_jobs_behind_seconds 0\n"))
+        #expect(page.render().contains("test_jobs{state=\"waiting\"} 0\ntest_jobs{state=\"running\"} 0\ntest_jobs{state=\"unreadable\"} 0\ntest_jobs{state=\"failed\"} 0\n") && page.render().contains("test_jobs_behind_seconds 0\n"))
         _ = jobs().push(db, .hopeless)?
         _ = jobs().drain(db, crew(), quiet())?
         // Due in a minute, so nobody is behind yet.
         _ = jobs().push(db, .add(1), Terms.after(milliseconds: 60_000))?
-        #expect((jobs().behindMs(db)?) == 0)
+        #expect((jobs().tally(db)?).behindMs == 0)
         _ = jobs().push(db, .add(1))?
         _ = Entry.query()
             .filter(Entry.dueAt.atMost(jobs().now()))
             .filter(Entry.failedAt.isMissing())
             .update(db, [Entry.dueAt.to(jobs().now() - 90_000)])?
-        let behind = jobs().behindMs(db)?
+        let behind = (jobs().tally(db)?).behindMs
         #expect(behind >= 90_000 && behind < 100_000)
-        #expect(page.render().contains("test_jobs{state=\"waiting\"} 2\ntest_jobs{state=\"failed\"} 1\n"))
+        #expect(page.render().contains("test_jobs{state=\"waiting\"} 2\ntest_jobs{state=\"running\"} 0\ntest_jobs{state=\"unreadable\"} 0\ntest_jobs{state=\"failed\"} 1\n"))
         _ = jobs().take(db)?
-        #expect((jobs().behindMs(db)?) == 0)
+        #expect((jobs().tally(db)?).behindMs == 0)
+        _ = Entry.query()
+            .filter(Entry.leasedUntil.above(0))
+            .update(db, [Entry.begunAt.to(.some(jobs().now() - 7000))])?
+        #expect((jobs().tally(db)?).longestMs >= 7000 && page.render().contains("test_jobs_longest_seconds 7"))
         _ = sql.exec(db, "DROP TABLE wisp_jobs")?
         #expect(page.render() == "")
         return .ok(())
@@ -354,7 +417,7 @@ func anEntryCanBeChanged() {
     office { db in
         let start = 1_797_847_620_000
         let day = 86_400_000
-        let table = { (every: Every) in Timetable<Work>.new(jobs()).add("tidy", every, .add(1)) }
+        let table = { (every: Every) in Timetable<Work>.new(jobs(), in: datetime.TimeZone.utc()).add("tidy", every, .add(1)) }
         let orders: [[Every]] = [[.hourly(minute: 10), .daily(hour: 3, minute: 0)], [.daily(hour: 3, minute: 0), .weekly(day: 1, hour: 3, minute: 0)], [.weekly(day: 2, hour: 0, minute: 0), .minutes(5)]]
         for (round, order) in orders.enumerated() {
             let from = start + round * 100 * day
@@ -370,8 +433,63 @@ func anEntryCanBeChanged() {
 
 @Test
 func impossibleTimesAreKnown() {
-    let wrong: [Every] = [.hourly(minute: 60), .hourly(minute: -1), .daily(hour: 25, minute: 0), .daily(hour: 24, minute: 0), .weekly(day: 9, hour: 1, minute: 0), .weekly(day: 0, hour: 1, minute: 0)]
+    let wrong: [Every] = [.minutes(0), .hourly(minute: 60), .hourly(minute: -1), .daily(hour: 25, minute: 0), .daily(hour: 24, minute: 0), .weekly(day: 9, hour: 1, minute: 0), .weekly(day: 0, hour: 1, minute: 0)]
     #expect(wrong.allSatisfy { every in !every.isPossible() })
     let right: [Every] = [.minutes(5), .hourly(minute: 59), .daily(hour: 0, minute: 0), .daily(hour: 23, minute: 59), .weekly(day: 7, hour: 23, minute: 59)]
     #expect(right.allSatisfy { every in every.isPossible() })
+}
+
+func berlin() -> datetime.TimeZone { datetime.TimeZone.iana("Europe/Berlin").ok()! }
+
+func at(_ text: String) -> Int { datetime.Instant.parseRfc3339(text).ok()!.toEpochMillis().ok()! }
+
+// 2:30 does not exist on 29 March 2026, and comes twice on 25 October.
+@Test
+func aDayWithoutThatTimeHasItLater() {
+    let half = Every.daily(hour: 2, minute: 30)
+    #expect(half.latest(at("2026-03-29T12:00:00Z"), berlin()) == at("2026-03-29T01:30:00Z"))
+    #expect(half.next(at("2026-03-28T12:00:00Z"), berlin()) == at("2026-03-29T01:30:00Z"))
+    #expect(half.latest(at("2026-10-25T12:00:00Z"), berlin()) == at("2026-10-25T00:30:00Z"))
+    #expect(half.latest(at("2026-10-25T01:00:00Z"), berlin()) == at("2026-10-25T00:30:00Z"))
+    // A Sunday, by the week.
+    #expect(Every.weekly(day: 7, hour: 2, minute: 30).next(at("2026-03-23T00:00:00Z"), berlin()) == at("2026-03-29T01:30:00Z"))
+    #expect(Every.weekly(day: 1, hour: 0, minute: 0).latest(at("2026-03-29T21:59:00Z"), berlin()) == at("2026-03-22T23:00:00Z"))
+}
+
+// Lord Howe moves by half an hour, and Santiago at midnight.
+@Test(arguments: ["UTC", "Europe/Berlin", "America/New_York", "Australia/Lord_Howe", "America/Santiago", "Pacific/Apia"])
+func everyDateHasEachTimeOnce(_ name: String) {
+    guard let zone = datetime.TimeZone.iana(name).ok() else { return #expect(false) }
+    let start = at("2026-01-01T00:00:00Z")
+    for every in [Every.daily(hour: 0, minute: 0), .daily(hour: 2, minute: 30), .daily(hour: 23, minute: 59)] {
+        var moment = every.latest(start, zone)
+        for _ in 0..<365 {
+            let next = every.next(moment, zone)
+            #expect(next - moment > 22 * 3_600_000 && next - moment < 26 * 3_600_000)
+            #expect(every.latest(next, zone) == next && every.latest(next - 1, zone) == moment && every.next(next - 1, zone) == next)
+            moment = next
+        }
+        let days = datetime.Instant.fromEpochMillis(moment)
+            .inZone(zone).civil.date
+            .daysSinceEpoch() - datetime.Instant.fromEpochMillis(every.latest(start, zone))
+            .inZone(zone).civil.date
+            .daysSinceEpoch()
+        #expect(days == 365)
+    }
+}
+
+@Test
+func aPlanSaysWhatComes() {
+    office { db in
+        let watch = Watch(millis: Atomic(at("2026-03-28T12:00:00Z")))
+        let table = Timetable<Work>.new(jobs().withClock(watch), in: berlin())
+            .add("tidy", .daily(hour: 2, minute: 30), .add(1))
+        #expect((table.plan(db)?).map { each in each.last } == [nil])
+        _ = table.tick(db)?
+        _ = watch.millis.add(86_400_000)
+        #expect((table.tick(db)?) == ["test/tidy"])
+        let plan = table.plan(db)?
+        #expect(plan == [Scheduled(name: "tidy", last: datetime.Instant.parseRfc3339("2026-03-29T01:30:00Z").ok(), next: datetime.Instant.parseRfc3339("2026-03-30T00:30:00Z").ok()!)])
+        return .ok(())
+    }
 }

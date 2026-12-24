@@ -1,0 +1,149 @@
+// The commands that look after queues and timetables.
+
+import wisp.observe
+import cli
+import datetime
+import sql
+import strings
+import wisp_queue
+
+// One queue, whatever its jobs are.
+struct Desk<S> {
+    let name: String
+    let report: (S) -> Result<String, Failure>
+    let retry: (S, wisp_queue.Which) -> Result<Int, Failure>
+    let cancel: (S, wisp_queue.Which) -> Result<wisp_queue.Cancelled, Failure>
+    let forget: (S, Int) -> Result<Int, Failure>
+}
+
+impl<S> Console<S> {
+    /// Add `jobs`, `jobs:retry`, `jobs:cancel` and `jobs:forget`. Call it once for each queue.
+    /// With several, `--queue` says which is meant.
+    pub func jobs<J: Encode & Decode, DB: sql.SqlExecutor, E: Display>(
+        _ queue: wisp_queue.JobQueue<J>, _ open: (S) -> Result<DB, E>
+    ) -> Console<S> {
+        let desk = Desk<S>(
+            name: queue.name,
+            report: { settings in
+                let db = open(settings).orClosed()?
+                let failures = queue.failures(db, limit: 20).orFail()?
+                return .ok(tallyLine(queue.tally(db).orFail()?) + if failures.isEmpty { "" } else { "\n" + failureTable(failures) })
+            },
+            retry: { settings, which in queue.revive(open(settings).orClosed()?, which).orFail() },
+            cancel: { settings, which in queue.cancel(open(settings).orClosed()?, which).orFail() },
+            forget: { settings, days in
+                let before = datetime.Instant.now()
+                    .toEpochMillis()
+                    .unwrapOr(0) - days * 86_400_000
+                return queue.forget(open(settings).orClosed()?, failedBefore: before).orFail()
+            }
+        )
+        return self.copy(desks: self.desks.appending(desk))
+    }
+
+    /// Add `timetable`, which lists when each entry was queued last and will be next.
+    pub func timetable<J: Encode & Decode, DB: sql.SqlExecutor, E: Display>(
+        _ timetable: wisp_queue.Timetable<J>, _ open: (S) -> Result<DB, E>
+    ) -> Console<S> {
+        self.adding("timetable", about: "List what is done at set times, and when next") { reading, _ in
+            let all = timetable.plan(open(reading.value).orClosed()?).orFail()?
+            print(if all.isEmpty { "nothing" } else { planTable(all, timetable.zone) })
+            return .ok(())
+        }
+    }
+
+    func deskOrders() -> [Order<S>] {
+        if self.desks.isEmpty { return [] }
+        let naming = { (spec: cli.Command) -> cli.Command in spec.option(cli.Opt.string("queue", help: "Which queue: " + self.desks.map { desk in desk.name }.join(", "))) }
+        let choosing = { (spec: cli.Command) -> cli.Command in
+            naming(spec)
+                .option(cli.Opt.string("kind", help: "All of one kind, such as welcome"))
+                .flag(cli.Flag.bool("all", help: "All of the queue"))
+                .arg(cli.Arg.optional("id", help: "Numbers of jobs"))
+                .allowRest()
+        }
+        return self.copy(orders: [])
+            .adding("jobs", about: "Count the jobs, and list those given up", options: naming) { reading, given in
+                let desks = if given.string("queue").isEmpty {
+                    self.desks
+                } else {
+                    [self.desk(given)?]
+                }
+                for desk in desks { print((if desks.count > 1 { desk.name + ": " } else { "" }) + (desk.report(reading.value)?)) }
+                return .ok(())
+            }
+            .adding("jobs:retry", about: "Try jobs again that were given up", options: choosing) { reading, given in
+                let desk = self.desk(given)?
+                print(f"{desk.retry(reading.value, chosen(given)?)?} queued again")
+                return .ok(())
+            }
+            .adding("jobs:cancel", about: "Take back jobs that are not done yet", options: choosing) { reading, given in
+                let desk = self.desk(given)?
+                let gone = desk.cancel(reading.value, chosen(given)?)?
+                print(f"{gone.waiting} taken back, {gone.running} being done and told to stop")
+                return .ok(())
+            }
+            .adding(
+                "jobs:forget", about: "Delete jobs that were given up long ago",
+                options: { spec in naming(spec).option(cli.Opt.int("days", default: 30, nonNegative: true, help: "Keep those of the last N days")) }
+            ) { reading, given in
+                let desk = self.desk(given)?
+                print(f"{desk.forget(reading.value, given.int("days").min(36_500))?} deleted")
+                return .ok(())
+            }.orders
+    }
+
+    // What changes something needs to know where.
+    func desk(_ given: cli.Matches) -> Result<Desk<S>, Failure> {
+        let name = given.string("queue")
+        let names = self.desks.map { desk in desk.name }.join(", ")
+        if name.isEmpty {
+            if let only = self.desks.first, self.desks.count == 1 { return .ok(only) }
+            return .err(.usage("say which queue, with --queue: " + names))
+        }
+        guard let found = self.desks.first(where: { desk in desk.name == name }) else { return .err(.usage(f"there is no queue '{name}', only {names}")) }
+        return .ok(found)
+    }
+}
+
+// Exactly one way of saying it, since a slip here could cancel everything.
+func chosen(_ given: cli.Matches) -> Result<wisp_queue.Which, Failure> {
+    let texts = [given.arg("id")].appending(contentsOf: given.rest).filter { text in !text.isEmpty }
+    let kind = given.string("kind")
+    let ways = [!texts.isEmpty, !kind.isEmpty, given.bool("all")].filter { isUsed in isUsed }.count
+    if ways != 1 { return .err(.usage("name jobs by their numbers, or by --kind, or say --all")) }
+    if !kind.isEmpty { return .ok(.kind(kind)) }
+    if given.bool("all") { return .ok(.all) }
+    var ids: [Int] = []
+    for text in texts {
+        guard let id = strings.parseInt(text)
+            .ok() else { return .err(.usage(f"'{text}' is not the number of a job")) }
+        ids = ids.appending(id)
+    }
+    return .ok(.ids(ids))
+}
+
+func tallyLine(_ tally: wisp_queue.Tally) -> String {
+    let running = f"{tally.running} being done" + if tally.running == 0 { "" } else { f" (the longest for {roughly(tally.longestMs)})" }
+    let behind = if tally.behindMs < 1000 { "" } else { f". {roughly(tally.behindMs)} behind" }
+    return f"{tally.waiting - tally.running - tally.unreadable} waiting, {running}, {tally.unreadable} unreadable, {tally.failed} given up{behind}"
+}
+
+func roughly(_ ms: Int) -> String {
+    let seconds = ms / 1000
+    if seconds < 120 { return f"{seconds} s" }
+    if seconds < 7200 { return f"{seconds / 60} min" }
+    return if seconds < 172_800 { f"{seconds / 3600} h" } else { f"{seconds / 86_400} days" }
+}
+
+func planTable(_ all: [wisp_queue.Scheduled], _ zone: datetime.TimeZone) -> String {
+    let shown = { (at: datetime.Instant) -> String in f"{at.inZone(zone)}" }
+    return columns([["", "last", "next"]].appending(contentsOf: all.map { each in [each.name, each.last.map(shown) ?? "never", shown(each.next)] }))
+}
+
+func failureTable(_ failures: [wisp_queue.Failure]) -> String {
+    columns(failures.map { each in
+        let at = datetime.Instant.fromEpochMillis(each.at)
+        return [f"{each.id}", observe.printable(each.kind), f"{at}", f"{each.attempts} attempts", observe.printable(each.error)]
+    })
+}

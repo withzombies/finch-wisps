@@ -8,7 +8,7 @@ import sqlite
 import wisp
 import wisp_cli
 
-/// Everything but `serve`: `routes`, `jobs`, `jobs:retry` and `jobs:forget`, which may be
+/// Everything but `serve`: `routes`, `jobs`, `jobs:retry`, `jobs:cancel` and `jobs:forget`, which may be
 /// used while the server runs, and `settings` and `check`.
 pub func console() -> wisp_cli.Console<Settings> {
     wisp_cli.Console.new("folio", about: "A shared word processor", settings)
