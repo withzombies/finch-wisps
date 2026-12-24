@@ -11,3 +11,6 @@ wisp_input = { workspace = true }
 wisp_orm = { workspace = true }
 wisp_queue = { workspace = true }
 wisp_sessions = { workspace = true }
+
+[dev-dependencies]
+wisp_testing = { workspace = true }

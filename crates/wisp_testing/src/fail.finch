@@ -1,0 +1,7 @@
+// Ends the test. A trap has no message, so it is printed first, and the runner shows what a
+// failed test printed.
+func fail(_ why: String) -> Never {
+    print("wisp_testing: " + why)
+    precondition(false)
+    while true {}
+}

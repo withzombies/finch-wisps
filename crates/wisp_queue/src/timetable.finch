@@ -58,7 +58,7 @@ impl<J: Encode & Decode> Timetable<J> {
     /// Queue what is due, and answer with the names. A moment that passed while
     /// no server ran is made up for once, however many there were. One that was
     /// just added waits for its first moment.
-    pub func tick<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> { self.tick(db, at: now()) }
+    pub func tick<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> { self.tick(db, at: self.queue.now()) }
 
     func tick<DB: sql.SqlExecutor>(_ db: DB, at ms: Int) -> Result<[String], sql.SqlError> {
         var queued: [String] = []

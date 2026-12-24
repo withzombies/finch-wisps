@@ -1,0 +1,152 @@
+// Visits a program as a browser would, without a network.
+//
+// ```finch,ignore
+// let page = wisp_testing.Browser.new(kernel).get("/").submit(["bird": "Wren", "place": " "])
+// #expect(page.status() == 422 && page.shows("is required"))
+// #expect(page.submit(["place": "Bath"]).follow().shows("Wren in Bath"))
+// ```
+//
+// Nothing of the program is replaced: its layers, sessions and database are its own. A step
+// that cannot go on, such as a form that is not there, says why and ends the test.
+
+import datetime
+import http
+import ip
+import uri
+import wisp
+import wisp.auth
+
+/// A browser: its cookies, where it is and where it comes from.
+///
+/// It is a value. Each request answers with a `Page`, and `page.browser` is the browser
+/// after it. An older value has not heard the news, like a thief with a copied cookie.
+/// Several tasks can use one, and their cookies are not merged.
+pub struct Browser {
+    let kernel: wisp.Kernel
+    let site: uri.Uri
+    let jar: Jar
+    let peer: ip.IpAddress
+    let extra: [(String, String)] = []
+    let clock: any datetime.Clock & Send
+}
+
+impl Browser {
+    /// `address` is where the program believes to be. A program that is told its own address
+    /// has to get the same one.
+    pub static func new(_ kernel: wisp.Kernel, at address: String = "https://site.test") -> Browser {
+        guard let site = uri.parse(address)
+            .ok(), site.isHttp() else { return fail(f"'{address}' is no address of a site") }
+        // Every address that `parse` gets here is one.
+        let peer = ip.IpAddress.parse("192.0.2.1").ok()!
+        return Browser(kernel: kernel, site: site, jar: Jar(), peer: peer, clock: wisp.systemClock())
+    }
+
+    /// Cookies end by this clock.
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> Browser { self.copy(clock: clock) }
+
+    /// Connect from this address. For a proxy, name its own here and set `X-Forwarded-For`
+    /// with `withHeader`, so that `TrustedProxies` really runs.
+    pub func from(_ address: String) -> Browser {
+        guard let known = ip.IpAddress.parse(address)
+            .ok() else { return fail(f"'{address}' is no IP address") }
+        return self.copy(peer: known)
+    }
+
+    /// The same browser at another program, or at the same one after a restart.
+    pub func visiting(_ kernel: wisp.Kernel) -> Browser { self.copy(kernel: kernel) }
+
+    /// Send this header with every request, such as `Authorization`. An empty value leaves
+    /// out one that the browser would add.
+    pub func withHeader(_ name: String, _ value: String) -> Browser {
+        self.copy(extra: self.extra.filter { each in each.0.lowercased() != name.lowercased() }.appending((name, value)))
+    }
+
+    /// The value of a cookie that has not ended.
+    pub func cookie(_ name: String) -> String? { self.jar.value(name, now: wisp.epochSeconds(self.clock)) }
+
+    /// Open a page.
+    pub func get(_ path: String) -> Page { self.send(http.Request.get(path).withHeader("Accept", "text/html")) }
+
+    /// Ask as a script on the page would.
+    pub func fetch(_ method: http.Method, _ path: String) -> Page { self.send(http.Request.new(method, path).withHeader("Accept", "application/json")) }
+
+    /// The same with a value as JSON.
+    pub func fetch<T: Encode>(_ method: http.Method, _ path: String, _ value: T) -> Page {
+        guard let request = http.Request.new(method, path)
+            .withJson(value)
+            .ok() else { return fail("the value cannot be written as JSON") }
+        return self.send(request.withHeader("Accept", "application/json"))
+    }
+
+    /// Send any request, also one that no page would. The browser adds its cookies, `Host` and
+    /// `Origin`, unless the request has its own.
+    pub func send(_ request: http.Request) -> Page {
+        let at = self.resolved(request.url)
+        let here = self.copy(site: at.copy(path: "/", query: nil, fragment: nil))
+        let dressed = here.dressed(request, at)
+        let response = self.kernel.handle(dressed)
+        // `finch test` shows this only if a test failed.
+        print(f"{request.method.asString()} {at.toString()} -> {response.status}")
+        let page = Page(browser: here.keeping(response, from: at), address: at, request: dressed, response: response)
+        if response.status >= 400 { print(page.text()) }
+        return page
+    }
+
+    /// Keep the cookies of a reply, wherever it came from.
+    pub func keeping(_ response: http.Response) -> Browser { self.keeping(response, from: self.site) }
+
+    /// Signed in without the password: a session begins as at a real sign-in. `login` has to be
+    /// the account as `sessions` finds it, since each request compares the two.
+    pub func signedIn(_ sessions: auth.Sessions, as login: auth.StoredLogin) -> Browser {
+        let request = wisp.Request.from(self.dressed(http.Request.get("/"), self.site))
+        match sessions.signIn(request, login, on: wisp.noContent()) {
+            case let .ok(answer) => {
+                let next = self.keeping(answer.whole() ?? http.Response.statusOnly(204))
+                if next.cookie(sessions.cookieName()).isNone { return fail("the browser refused the cookie of the session") }
+                return next
+            }
+            case let .err(abort) => { return fail(f"signing in failed: {abort.reason}") }
+        }
+    }
+
+    // Takes no address of another site for one of the program.
+    func resolved(_ address: String) -> uri.Uri {
+        guard let at = self.site.resolveHttp(address) else { return fail(f"'{address}' is no address") }
+        if at.host != self.site.host { return fail(f"{at.toString()} is outside of {self.site.origin()}") }
+        return at
+    }
+
+    func dressed(_ request: http.Request, _ at: uri.Uri) -> http.Request {
+        // Browsers name the page that opens a socket, though the request is a GET.
+        let isPlain = (request.method == .get || request.method == .head) && !request.headers.contains("Upgrade")
+        var out = request.copy(url: if let query = at.query {
+            at.path + "?" + query
+        } else {
+            at.path
+        })
+        let port = if let port = at.port { f":{port}" } else { "" }
+        let usual = [
+            ("Host", at.host + port), ("Origin", if isPlain { "" } else { at.origin() }), ("Cookie", self.jar.sent(to: at, now: wisp.epochSeconds(self.clock)))
+        ]
+        let own = self.extra.map { each in each.0.lowercased() }
+        for (name, value) in self.extra.appending(contentsOf: usual.filter { each in !own.contains(each.0.lowercased()) }) {
+            if !value.isEmpty && !out.headers.contains(name) { out = out.withHeader(name, value) }
+        }
+        return if out.peer.isSome {
+            out
+        } else {
+            out.withPeer(ip.SocketAddress.of(self.peer, port: 50_000).ok()!)
+        }
+    }
+
+    func keeping(_ response: http.Response, from at: uri.Uri) -> Browser {
+        var jar = self.jar
+        for line in response.headers.getAll("Set-Cookie") {
+            match jar.taking(line, from: at, now: wisp.epochSeconds(self.clock)) {
+                case let .ok(next) => { jar = next }
+                case let .err(why) => { print(f"  refused the cookie {line.split(separator: "=")[0]}: {why}") }
+            }
+        }
+        return self.copy(jar: jar)
+    }
+}

@@ -14,7 +14,7 @@ finch run -- migrate
 finch run -- serve          # http://127.0.0.1:8080/
 ```
 
-The project has a page with a form, a table, a migration, a job that runs after each entry, one that runs every morning, and tests. It uses SQLite. Its `finch.toml` names the checkout by its full path, so change that if you move it.
+The project has a page with a form, a table, a migration, a job that runs after each entry, one that runs every morning, and tests. The tests visit it as a browser would, with [`wisp_testing`](../wisp_testing/README.md). It uses SQLite. Its `finch.toml` names the checkout by its full path, so change that if you move it.
 
 It is a copy of [`starter`](starter/src/lib.finch), which is tested here with everything else.
 

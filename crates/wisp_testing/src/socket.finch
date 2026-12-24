@@ -1,0 +1,61 @@
+// A conversation needs a real connection, so this one goes over the loopback.
+
+import tasks
+import websocket
+
+// Between the connection and the program. It gives the opening request what the
+// browser would have sent to the real address.
+struct Relay {
+    let browser: Browser
+    let at: uri.Uri
+}
+
+impl http.HttpHandler for Relay {
+    func handle(_ request: http.Request) -> http.Response { self.browser.kernel.handle(self.dressed(request)) }
+    func upgrade(_ request: http.Request) -> http.UpgradeReply? { self.browser.kernel.upgrade(self.dressed(request)) }
+}
+
+impl Relay {
+    func dressed(_ request: http.Request) -> http.Request {
+        let peer = ip.SocketAddress.of(self.browser.peer, port: 50_000).ok()!
+        let plain = request.copy(headers: request.headers.removing("Host").removing("Origin"))
+            .withPeer(peer)
+        return self.browser.dressed(plain, self.at)
+    }
+}
+
+impl Browser {
+    /// Talk to the socket at `path`. The connection ends with `body`.
+    pub func talk<T>(_ path: String, _ body: (websocket.Connection) -> T) -> T {
+        guard let at = self.site.resolveHttp(path), at.host == self.site.host else { return fail(f"'{path}' is no address here") }
+        guard let server = http.Server.bind("127.0.0.1:0", maxInFlight: 16)
+            .ok() else { return fail("no port is free") }
+        let stop = tasks.Cancellation()
+        let relay = Relay(browser: self, at: at)
+        par let running = server.serve(relay, until: stop)
+        let opened = websocket.connect(f"ws://127.0.0.1:{server.localPort()}/")
+        guard let line = opened.ok() else {
+            stop.cancel()
+            _ = running
+            return fail(f"no socket at {path}: {opened.err().map { e in e.debugDescription() } ?? ""}")
+        }
+        let result = line.use(body)
+        stop.cancel()
+        _ = running
+        return result
+    }
+
+    /// What the program answers instead of opening the socket at `path`, or nil if it opens.
+    pub func refusal(ofSocket path: String) -> Page? {
+        guard let at = self.site.resolveHttp(path) else { return fail(f"'{path}' is no address") }
+        let request = self.dressed(http.Request.get(path)
+                .withHeader("Connection", "Upgrade")
+                .withHeader("Upgrade", "websocket")
+                .withHeader("Sec-WebSocket-Version", "13").withHeader("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="), at)
+        match self.kernel.upgrade(request) {
+            case .some(.switching(_, _)) => { return nil }
+            case let .some(.refused(response)) => { return .some(Page(browser: self.keeping(response, from: at), address: at, request: request, response: response)) }
+            case nil => { return fail(f"{at.path} is no socket") }
+        }
+    }
+}

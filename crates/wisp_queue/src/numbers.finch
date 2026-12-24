@@ -28,7 +28,7 @@ impl<J: Encode & Decode> JobQueue<J> {
 
     // 0 if none is due. A job that is being done does not count.
     func behindMs<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, sql.SqlError> {
-        let at = now()
+        let at = self.now()
         let next = self.waiting()
             .filter(Entry.leasedUntil.atMost(at))
             .sorted(by: Entry.dueAt.ascending())

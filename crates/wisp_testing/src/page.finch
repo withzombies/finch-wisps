@@ -1,0 +1,124 @@
+// What a browser shows, and what a person can do with it.
+
+import encoding
+import http
+import json
+import uri
+
+/// The answer to one request.
+pub struct Page {
+    /// The browser after the request, with its new cookies.
+    pub let browser: Browser
+    pub let address: uri.Uri
+    pub let request: http.Request
+    pub let response: http.Response
+}
+
+impl Page {
+    pub func status() -> Int { self.response.status }
+
+    pub func header(_ name: String) -> String? { self.response.headers.get(name) }
+
+    /// What was sent, with all markup.
+    pub func body() -> String { self.response.text().unwrapOr("") }
+
+    /// What a person reads, with single spaces. The body, if it is no HTML.
+    pub func text() -> String { if (self.header("Content-Type") ?? "").contains("html") { visible(pieces(self.body())) } else { self.body() } }
+
+    /// Whether a person can read these words. If not, a failed test shows what was there.
+    pub func shows(_ words: String) -> Bool {
+        let text = self.text()
+        if text.contains(words) { return true }
+        print(f"  no '{words}' in: {text}")
+        return false
+    }
+
+    /// The answer as a value: `let room: Room = page.json()`. What is sent beside the fields of
+    /// `T` does not matter.
+    pub func json<T: Decode>() -> T {
+        let read: Result<T, JsonError> = json.decode(self.body(), ignoringUnknownKeys: true)
+        match read {
+            case let .ok(value) => { return value }
+            case let .err(e) => { return fail(f"{self.address.path} answered {self.status()} with something else: {e}\n{self.body()}") }
+        }
+    }
+
+    /// Go where the answer points. This is one step, so nothing runs in a circle, and each
+    /// answer on the way can be looked at.
+    pub func follow() -> Page {
+        guard self.response.isRedirect(), let target = self.header("Location"), let next = self.address.resolveHttp(target) else {
+            return fail(f"{self.address.path} answered {self.status()}, which leads nowhere\n{self.text()}")
+        }
+        if self.status() == 307 || self.status() == 308 {
+            let headers = self.request.headers.removing("Cookie")
+                .removing("Host")
+                .removing("Origin")
+            return self.browser.send(http.Request.new(self.request.method, next.toString()).copy(headers: headers, body: self.request.body))
+        }
+        return self.browser.get(next.toString())
+    }
+
+    /// Follow the link with these words.
+    pub func click(_ words: String) -> Page {
+        let found = pieces(self.body())
+        var targets: [String] = []
+        for (index, piece) in found.enumerated() {
+            guard case let .open(tag) = piece, tag.name == "a", let href = tag.get("href") else { continue }
+            if inside(found, from: index, "a", readable: true) == words && !targets.contains(href) { targets = targets.appending(href) }
+        }
+        if targets.count != 1 { return fail(f"{targets.count} links say '{words}' on {self.address.path}\n{self.text()}") }
+        guard let next = self.address.resolveHttp(targets[0]) else { return fail(f"'{targets[0]}' leads nowhere") }
+        return self.browser.get(next.toString())
+    }
+
+    /// Fill in the form of this page and send it, with its hidden fields and with what it held
+    /// already. If the page has several forms, name the address of one or the button to press.
+    ///
+    /// Fields go by their `name`. A box is ticked with its value, usually `"on"`, and cleared
+    /// with `""`. `choosing` is for names with several values, and `files` for files.
+    ///
+    /// Only what a person could do is done: a hidden field, an option that is not offered and
+    /// a name that is not there end the test. `required` and `maxlength` do not count, since
+    /// the server must check them itself. To send anything else, use `browser.send`.
+    pub func submit(
+        _ values: [String: String], choosing: [String: [String]] = [:], files: [String: [ChosenFile]] = [:], to action: String = "", pressing words: String = ""
+    ) -> Page {
+        let form = self.form(action, words)
+        var given = choosing
+        for (name, value) in values { given[name] = [value] }
+        let filled = match form.filled(given, files) {
+            case let .ok(filled) => filled
+            case let .err(why) => { return fail(why) }
+        }
+        // Enter presses the first button.
+        let button = if words.isEmpty {
+            form.buttons.first
+        } else {
+            form.buttons.first(where: { each in each.words == words })
+        }
+        var sent = filled
+        if let button, !button.name.isEmpty { sent = sent.appending(.text(button.name, button.value)) }
+        let place = (button.map { each in each.action } ?? "").isEmpty
+        let address = if place { form.action } else { button.map { each in each.action } ?? "" }
+        // An empty address is the page itself, with its query.
+        let resolved: uri.Uri? = if address.isEmpty {
+            .some(self.address)
+        } else {
+            self.address.resolveHttp(address)
+        }
+        guard let target = resolved else { return fail(f"'{address}' is no address") }
+        if form.method != "post" { return self.browser.get(target.copy(query: .some(encoding.encodeFormQuery(plainly(sent)))).toString()) }
+        let request = http.Request.post(target.toString()).withHeader("Accept", "text/html")
+        if form.encoding == "multipart/form-data" { return self.browser.send(inParts(request, sent)) }
+        if !files.isEmpty { return fail("this form would send the names of its files only, since it has no enctype=\"multipart/form-data\"") }
+        return self.browser.send(request.withForm(plainly(sent)))
+    }
+
+    func form(_ action: String, _ words: String) -> Form {
+        let all = forms(pieces(self.body()))
+        let fitting = all.filter { form in (action.isEmpty || form.action == action) && (words.isEmpty || form.buttons.contains(where: { each in each.words == words })) }
+        if fitting.count == 1 { return fitting[0] }
+        let list = all.map { form in f"  {form.action}: {form.names()} [{form.buttons.map { each in each.words }.join(", ")}]" }.join("\n")
+        return fail(f"{fitting.count} forms fit on {self.address.path}, which answered {self.status()} and has {all.count}\n{list}\n{self.text()}")
+    }
+}

@@ -1,0 +1,245 @@
+// The forms of a page, and what a browser would send for one.
+
+import http
+
+/// A file that somebody chooses in a form.
+pub struct ChosenFile {
+    let name: String
+    let data: [UInt8]
+    let type: String
+}
+
+impl ChosenFile {
+    /// `type` is what the browser says it is, which the program should not believe.
+    pub static func new(_ name: String, _ data: [UInt8], type: String = "application/octet-stream") -> ChosenFile { ChosenFile(name: name, data: data, type: type) }
+}
+
+struct Field {
+    let name: String
+    let kind: String
+    // What is sent if nobody touches it. Boxes with one name are one field.
+    let values: [String]
+    // What can be chosen, for boxes and lists.
+    let options: [String] = []
+    let isMany: Bool = false
+}
+
+struct Button {
+    let words: String
+    let name: String
+    let value: String
+    let action: String
+}
+
+struct Form {
+    let id: String
+    let action: String
+    let method: String
+    let encoding: String
+    let fields: [Field] = []
+    let buttons: [Button] = []
+}
+
+enum Sent {
+    case text(String, String)
+    case file(String, ChosenFile?)
+}
+
+func forms(_ found: [Piece]) -> [Form] {
+    var all: [Form] = []
+    for piece in found {
+        guard case let .open(tag) = piece, tag.name == "form" else { continue }
+        all = all.appending(Form(
+            id: tag.get("id") ?? "", action: tag.get("action") ?? "", method: (tag.get("method") ?? "get").lowercased(), encoding: (tag.get("enctype") ?? "").lowercased()
+        ))
+    }
+    var number = -1
+    var isInside = false
+    for (index, piece) in found.enumerated() {
+        if case .close("form") = piece { isInside = false }
+        guard case let .open(tag) = piece else { continue }
+        if tag.name == "form" {
+            number += 1
+            isInside = true
+        }
+        // A control can name its form, and then stands anywhere.
+        let named = tag.get("form")
+        let owner: Int? = if let id = named {
+            all.firstIndex(where: { form in form.id == id })
+        } else if isInside {
+            .some(number)
+        } else {
+            nil
+        }
+        guard let owner else { continue }
+        if !tag.has("disabled") { all = all.replacing(at: owner, with: all[owner].holding(tag, found, index)) }
+    }
+    return all
+}
+
+impl Form {
+    func holding(_ tag: Tag, _ found: [Piece], _ index: Int) -> Form {
+        let name = tag.get("name") ?? ""
+        let value = tag.get("value") ?? ""
+        let action = tag.get("formaction") ?? ""
+        match tag.name {
+            case "input" => {
+                let kind = (tag.get("type") ?? "text").lowercased()
+                return match kind {
+                    case "submit" | "image" => self.pressable(Button(words: value, name: name, value: value, action: action))
+                    case "button" | "reset" => self
+                    case "checkbox" | "radio" => self.offering(name, kind, tag.get("value") ?? "on", tag.has("checked"))
+                    case "file" => self.with(Field(name: name, kind: kind, values: [], isMany: tag.has("multiple")))
+                    case _ => self.with(Field(name: name, kind: kind, values: [value]))
+                }
+            }
+            case "textarea" => {
+                let text = inside(found, from: index, "textarea", readable: false)
+                // The first line break after the tag does not count.
+                return self.with(Field(name: name, kind: "textarea", values: [if text.hasPrefix("\n") {
+                    text.dropFirst(1)
+                } else {
+                    text
+                }]))
+            }
+            case "select" => { return self.with(list(found, from: index, name, isMany: tag.has("multiple"))) }
+            case "button" => {
+                if (tag.get("type") ?? "submit") != "submit" { return self }
+                return self.pressable(Button(words: inside(found, from: index, "button", readable: true), name: name, value: value, action: action))
+            }
+            case _ => { return self }
+        }
+    }
+
+    func with(_ field: Field) -> Form { if field.name.isEmpty { self } else { self.copy(fields: self.fields.appending(field)) } }
+
+    func pressable(_ button: Button) -> Form { self.copy(buttons: self.buttons.appending(button)) }
+
+    func offering(_ name: String, _ kind: String, _ value: String, _ isOn: Bool) -> Form {
+        guard let at = self.fields.firstIndex(where: { each in each.name == name && each.kind == kind }) else {
+            return self.with(Field(name: name, kind: kind, values: if isOn { [value] } else { [] }, options: [value], isMany: kind == "checkbox"))
+        }
+        let old = self.fields[at]
+        let values = if !isOn {
+            old.values
+        } else if kind == "radio" {
+            [value]
+        } else {
+            old.values.appending(value)
+        }
+        return self.copy(fields: self.fields.replacing(at: at, with: old.copy(values: values, options: old.options.appending(value))))
+    }
+
+    // What a person sees of it.
+    func names() -> String { Set.from(self.fields.filter { each in each.kind != "hidden" }.map { each in each.name }).toArray().sorted().join(", ") }
+
+    func filled(_ given: [String: [String]], _ files: [String: [ChosenFile]]) -> Result<[Sent], String> {
+        for (name, values) in given { self.check(name, values)? }
+        for (name, chosen) in files {
+            guard let field = self.fields.first(where: { each in each.name == name && each.kind == "file" }) else { return .err(f"the form takes no file '{name}', only {self.names()}") }
+            if chosen.count > 1 && !field.isMany { return .err(f"'{name}' takes one file") }
+        }
+        var sent: [Sent] = []
+        for field in self.fields {
+            if field.kind == "file" {
+                let chosen = files[field.name] ?? []
+                // A browser sends the field also if nobody chose a file.
+                sent = sent.appending(contentsOf: if chosen.isEmpty {
+                    [.file(field.name, nil)]
+                } else {
+                    chosen.map { file in Sent.file(field.name, .some(file)) }
+                })
+                continue
+            }
+            let values = if field.kind == "hidden" {
+                field.values
+            } else {
+                given[field.name] ?? field.values
+            }
+            // An empty text clears boxes, and a text field sends it.
+            let kept = if field.options.isEmpty {
+                values
+            } else {
+                values.filter { each in !each.isEmpty || field.options.contains(each) }
+            }
+            sent = sent.appending(contentsOf: kept.map { value in Sent.text(field.name, value) })
+        }
+        return .ok(sent)
+    }
+
+    func check(_ name: String, _ values: [String]) -> Result<Void, String> {
+        let same = self.fields.filter { each in each.name == name }
+        if same.isEmpty { return .err(f"the form has no field '{name}', only {self.names()}") }
+        let open = same.filter { each in each.kind != "hidden" }
+        guard let field = open.first else { return .err(f"'{name}' is hidden, so nobody can fill it in. To send another value, use `browser.send`") }
+        if open.count > 1 { return .err(f"{open.count} fields are called '{name}'") }
+        if field.kind == "file" { return .err(f"'{name}' is a file, so name it in `files`") }
+        if values.count > 1 && !field.isMany { return .err(f"'{name}' takes one value") }
+        if field.kind == "text" || field.options.isEmpty { return if field.kind == "select" { .err(f"'{name}' offers nothing") } else { .ok(()) } }
+        let isClearing = values == [""] && field.kind != "select"
+        guard !isClearing, let strange = values.first(where: { each in !field.options.contains(each) }) else { return .ok(()) }
+        return .err(f"'{name}' offers no '{strange}', only {field.options.join(", ")}")
+    }
+}
+
+func inside(_ found: [Piece], from start: Int, _ name: String, readable: Bool) -> String {
+    var end = start + 1
+    while end < found.count {
+        if case let .close(closed) = found[end], closed == name || closed == "select" { break }
+        // The end tag of an option may be left out.
+        if case let .open(tag) = found[end], name == "option", tag.name == name || tag.name == "optgroup" { break }
+        end += 1
+    }
+    let part = found.slice((start + 1).min(end)..<end)
+    if readable { return visible(part) }
+    return part.map { piece in if case let .text(text) = piece { text } else { "" } }.join("")
+}
+
+func list(_ found: [Piece], from start: Int, _ name: String, isMany: Bool) -> Field {
+    var options: [String] = []
+    var chosen: [String] = []
+    var index = start + 1
+    while index < found.count {
+        if case .close("select") = found[index] { break }
+        if case let .open(tag) = found[index], tag.name == "option", !tag.has("disabled") {
+            let value = tag.get("value") ?? inside(found, from: index, "option", readable: true)
+            options = options.appending(value)
+            if tag.has("selected") { chosen = if isMany { chosen.appending(value) } else { [value] } }
+        }
+        index += 1
+    }
+    // A browser chooses the first one if the page does not.
+    if chosen.isEmpty && !isMany { chosen = options.prefix(1) }
+    return Field(name: name, kind: "select", values: chosen, options: options, isMany: isMany)
+}
+
+// A form without files sends their names.
+func plainly(_ sent: [Sent]) -> [(String, String)] {
+    sent.map { each in
+        match each {
+            case let .text(name, value) => (name, value)
+            case let .file(name, file) => (name, file.map { each in each.name } ?? "")
+        }
+    }
+}
+
+func inParts(_ request: http.Request, _ sent: [Sent]) -> http.Request {
+    // As browsers write a name with a quote or a line break in it.
+    let quoted = { (text: String) in text.replacing("\"", with: "%22").replacing("\r", with: "%0D").replacing("\n", with: "%0A") }
+    let mark = "----wisp-testing-7d1c5b0e9a"
+    var body: [UInt8] = []
+    for each in sent {
+        let (head, data) = match each {
+            case let .text(name, value) => (f"name=\"{quoted(name)}\"", value.utf8.toArray())
+            case let .file(name, file) => {
+                let file = file ?? ChosenFile.new("", [])
+                (f"name=\"{quoted(name)}\"; filename=\"{quoted(file.name)}\"\r\nContent-Type: {file.type}", file.data)
+            }
+        }
+        body = body.appending(contentsOf: f"--{mark}\r\nContent-Disposition: form-data; {head}\r\n\r\n".utf8.toArray())
+            .appending(contentsOf: data)
+            .appending(contentsOf: "\r\n".utf8.toArray())
+    }
+    return request.withBytes(body.appending(contentsOf: f"--{mark}--\r\n".utf8.toArray()))
+        .withHeader("Content-Type", "multipart/form-data; boundary=" + mark)
+}

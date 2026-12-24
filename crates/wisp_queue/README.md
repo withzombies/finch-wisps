@@ -48,6 +48,7 @@ Add all of `wisp_queue.migrations()` to the migrations of the program.
 | Wait first | `queue.push(db, job, Terms.after(milliseconds: 60_000))` |
 | Have only one waiting | `queue.push(db, job, Terms.now().once("rebuild-search"))` |
 | Do what is due and stop | `queue.drain(db, crew, shift)`, for tests |
+| Move the time in a test | `queue.withClock(clock)`, with the `MovingClock` of `wisp_testing` |
 | Queue a job at set times | `Timetable.new(queue).add("tidy", .hourly(minute: 10), .tidy)`, then `run` it on every server |
 
 Times of day are in UTC. If no server runs when a moment comes, its job is queued once at the next start.

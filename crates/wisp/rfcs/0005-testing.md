@@ -1,6 +1,6 @@
 # RFC 0005: Testing a program as a browser would
 
-**Status:** Accepted on 24 December 2026, not implemented. To be built after the others. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples ran against a prototype outside this repository. They are marked `ignore` because the package does not exist here yet.
+**Status:** Accepted on 24 December 2026 and implemented on the same day. *What was built* at the end says what came out otherwise. *Today* means `90d5b11` with the Finch installed on 24 December 2026. The examples ran against a prototype outside this repository. They show the proposed form.
 
 ## Summary
 
@@ -251,3 +251,18 @@ Only the first three are worth asking for now. The jar here can move there if so
 - **Measured:** hashing a password takes about 12 ms (ten in a row, one run, on this Mac). So `signedIn` saves steps more than time.
 - **Read:** the linked pages, mostly as extracts. The defaults of Laravel and Rails were read in the sources of their documentation.
 - **Not tried:** the refusals of `multiple`, `formaction` and fields outside of a form, `HttpsRedirect` behind a proxy, random input for the reader, `JobQueue.withClock`, and folio or roost with the new crate.
+
+## What was built
+
+`Browser`, `Page`, `ChosenFile` and `MovingClock`, in `wisp_testing` with its README, and `JobQueue.withClock`. The starter's tests are in `tests/site.finch`, which `wisp new` copies, and roost's in `apps/roost/tests/site.finch`. Otherwise than above:
+
+- **There is no token to forge.** `Csrf` is gone, so a test of a forged form sets another `Origin` with `withHeader`. A socket gets the page's `Origin` as well. The first version put its own in place of the one that the test had set, and a test in roost noticed.
+- **Forms with files are sent**, as `multipart/form-data`: `submit(…, files: ["photo": [file]])`. So are `multiple` (`choosing:`), `formaction` and a field outside of its form, which were left out above.
+- **`signedIn` takes a `StoredLogin`**, as `Sessions.signIn` does by now.
+- **`json()` ignores fields that the type of the test does not have.** A test names what it looks at, and roost's list of rooms has one field more.
+- **`refusal(ofSocket:)` is nil only if the socket opens.** An address without a socket gives the 404.
+- **Folio keeps its own `Browser`.** Its scenarios stand in `src` and share helpers, and a helper there cannot name a development dependency. Each file in `tests/` is a program of its own, so moving them would copy the helpers. That is a wish for Finch: code in `*_tests.finch` should count as test code.
+- **The reader of HTML got random input**, 3,000 pages of loose marks, and everything that `html.Form` writes comes back, also when it looks like markup. A table of odd pages found two mistakes: `</textareas>` ended a `<textarea>`, and an `<option>` without an end tag took the words of the next.
+- A test that returns `.err` fails by now, and `precondition` still takes no message.
+
+The four questions were built as recommended.

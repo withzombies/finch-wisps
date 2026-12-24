@@ -1,0 +1,50 @@
+// What a person cannot do in a form, and pages that browsers read all the same.
+
+func only(_ markup: String) -> Form { forms(pieces(markup))[0] }
+
+func why(_ given: [String: [String]], _ files: [String: [ChosenFile]] = [:]) -> String {
+    let form = only(
+        "<form><input type=hidden name=token value=t><input name=bird><input type=file name=photo><input type=checkbox name=box value=a>" +
+            "<input type=checkbox name=box value=b><input type=radio name=sex value=m><select name=size><option>S<option disabled>L</select>" +
+            "<input name=twice><input name=twice></form>"
+    )
+    guard case let .err(why) = form.filled(given, files) else { return "" }
+    return why
+}
+
+@Test
+func whatNobodyCanFillInIsRefused() {
+    #expect(why(["brid": ["x"]]) == "the form has no field 'brid', only bird, box, photo, sex, size, twice")
+    #expect(why(["token": ["x"]]).contains("is hidden") && why(["photo": ["x"]]).contains("name it in `files`"))
+    #expect(why(["box": ["a", "c"]]) == "'box' offers no 'c', only a, b" && why(["sex": ["f"]]).contains("offers no 'f'"))
+    #expect(why(["size": ["L"]]) == "'size' offers no 'L', only S" && why(["size": [""]]).contains("offers no ''"))
+    #expect(why(["bird": ["a", "b"]]) == "'bird' takes one value" && why(["sex": ["m", "m"]]) == "'sex' takes one value")
+    #expect(why(["twice": ["a"]]) == "2 fields are called 'twice'")
+    let file = ChosenFile.new("a", [1])
+    #expect(why([:], ["bird": [file]]).contains("takes no file") && why([:], ["photo": [file, file]]) == "'photo' takes one file")
+    #expect(why(["bird": [""], "box": [""], "sex": [""]], ["photo": [file]]) == "")
+}
+
+@Test(arguments: [
+    ("a<br>b", "a b"), ("a<b>b</b>c", "abc"), ("&lt;&#233;&#xE9;&nope;&amp", "<éé&nope;&amp"), ("<style>x</style>a<title>t</title>", "a"),
+    ("1 < 2 <3", "1 < 2 <3"), ("<p title='>'>x", "x"), ("a<!-- <b> -->b", "ab"), ("<a", ""), ("<!--", ""), ("<script>", ""), ("<", "<"), ("&nbsp;a\n\n b", "a b"),
+    ("<TEXTAREA>a</textarea>", "a"), ("</p>x", "x"), ("<p =x>y", "y"), ("<textarea></textareas>b", "</textareas>b"), ("<textarea>a</b></TextArea >b", "a</b> b"),
+])
+func pagesAreReadAsAPersonReadsThem(_ markup: String, _ text: String) { #expect(visible(pieces(markup)) == text) }
+
+// Whatever comes, the reader gets to the end.
+@Test
+func noPageStopsTheReader() {
+    let marks = ["<", ">", "/", "!", "-", "=", "\"", "'", "&", ";", "#", "a", " ", "form", "<form ", "<textarea>", "</textarea", "<!--", "option", "\n", "ä"]
+    var seed = 7
+    for _ in 0..<3_000 {
+        var page = ""
+        for _ in 0..<20 {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+            page += marks[seed / 65_536 % marks.count]
+        }
+        let found = pieces(page)
+        _ = visible(found)
+        _ = forms(found)
+    }
+}

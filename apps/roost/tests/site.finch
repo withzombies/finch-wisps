@@ -1,0 +1,140 @@
+// The server as a browser sees it, without a network and without media.
+
+import http
+import roost
+import roost.live
+import roost.storage
+import roost.web
+import wisp
+import wisp_cli
+import wisp_testing
+
+struct Site {
+    let kernel: wisp.Kernel
+    let store: storage.Store
+    let address: String
+}
+
+func site(at address: String = "http://roost.example") -> Site {
+    let store = storage.Store.open(":memory:").ok()!
+    let hall = live.Hall.open("127.0.0.1:0", keeping: store).ok()!
+    return Site(kernel: roost.kernel(store, hall, folder: "apps/roost/client/public", at: wisp_cli.Site.at(address)).ok()!, store: store, address: address)
+}
+
+impl Site {
+    func visitor() -> wisp_testing.Browser { wisp_testing.Browser.new(self.kernel, at: self.address) }
+
+    // A new account, whose browser is signed in.
+    func somebody(_ name: String) -> wisp_testing.Browser {
+        let page = self.visitor()
+            .fetch(.post, "/api/accounts", ["name": name, "shown": name.uppercased(), "password": "correct horse battery"])
+        #expect(page.status() == 201)
+        return page.browser
+    }
+}
+
+struct Me: Encode, Decode, Equatable, Debug {
+    let name: String
+    let shown: String
+}
+
+struct Listed: Decode {
+    let code: String
+    let title: String
+    let isOpen: Bool
+    let isMine: Bool
+}
+
+@Test
+func anAccountIsMadeAndSignsInAgain() {
+    let site = site()
+    let ada = site.somebody("ada")
+    let me: Me = ada.fetch(.get, "/api/me").json()
+    #expect(me == Me(name: "ada", shown: "ADA"))
+    let left = ada.fetch(.delete, "/api/session")
+    // The cookie is gone from the browser, and one that was copied is worth nothing.
+    #expect(left.status() == 204 && left.browser.fetch(.get, "/api/me").status() == 401 && ada.fetch(.get, "/api/me").status() == 401)
+    for name in ["ada", "eve"] {
+        let wrong = site.visitor()
+            .fetch(.post, "/api/session", ["name": name, "password": "wrong horse"])
+        #expect(wrong.status() == 422 && wrong.shows("do not belong together"))
+    }
+    let back = left.browser.fetch(.post, "/api/session", ["name": " Ada ", "password": "correct horse battery"])
+    #expect(back.status() == 200 && back.browser.fetch(.get, "/api/me").status() == 200)
+}
+
+@Test
+func everyMistakeInAFormIsNamed() {
+    let site = site()
+    _ = site.somebody("ada")
+    let wrong = site.visitor()
+        .fetch(.post, "/api/accounts", ["name": "A b", "shown": " ", "password": "short"])
+    #expect(wrong.status() == 422 && !wrong.body().contains("short"))
+    for field in ["name", "shown", "password"] { #expect(wrong.shows(f"\"field\":\"{field}\"")) }
+    #expect(site.visitor().fetch(.post, "/api/accounts", ["name": "Ada", "shown": "Other", "password": "correct horse battery"]).shows("is taken"))
+}
+
+@Test
+func onlyItsOwnerClosesARoom() {
+    let site = site()
+    let (ada, bob) = (site.somebody("ada"), site.somebody("bob"))
+    #expect(ada.send(http.Request.post("/api/rooms").withText("{\"title\":\"Standup\",\"isOpen\":false}").withHeader("Content-Type", "application/json")).status() == 201)
+    let mine: [Listed] = ada.fetch(.get, "/api/rooms").json()
+    let theirs: [Listed] = bob.fetch(.get, "/api/rooms").json()
+    #expect(mine.map { each in each.title } == ["Standup"] && mine[0].isMine && !mine[0].isOpen && theirs.isEmpty)
+    let path = "/api/rooms/" + mine[0].code
+    let seen: Listed = bob.fetch(.get, path).json()
+    #expect(!seen.isMine)
+    #expect(bob.fetch(.delete, path).status() == 404 && ada.fetch(.get, path).status() == 200)
+    #expect(ada.fetch(.delete, path).status() == 204 && ada.fetch(.get, path).status() == 404)
+}
+
+@Test
+func aRoomRemembersWhatItsHostSaid() {
+    let site = site()
+    let store = site.store
+    let ada = store.signUp(name: "ada", shown: "Ada", password: "correct horse battery").ok()!
+    let bob = f"{store.signUp(name: "bob", shown: "Bob", password: "correct horse battery").ok()!.id}"
+    let shut = store.openRoom(for: f"{ada.id}", title: "Board", isOpen: false).ok()!
+    let open = store.openRoom(for: f"{ada.id}", title: "Coffee", isOpen: true).ok()!
+    #expect(store.standing(shut, f"{ada.id}") == .ok(.host))
+    #expect(store.standing(shut, bob) == .ok(.stranger) && store.standing(open, bob) == .ok(.welcome))
+    _ = store.answer(shut, bob, isWelcome: true)
+    _ = store.answer(open, bob, isWelcome: false)
+    #expect(store.standing(shut, bob) == .ok(.welcome) && store.standing(open, bob) == .ok(.stranger))
+    // Its answers go with the room.
+    #expect(store.closeRoom(shut.code, of: f"{ada.id}") == .ok(true))
+    #expect(store.standing(shut, bob) == .ok(.stranger))
+}
+
+@Test
+func nobodyGetsInWithoutAnAccountOrFromAnotherSite() {
+    let site = site()
+    let nobody = site.visitor()
+    for path in ["/api/me", "/api/rooms", "/api/rooms/abc-defg-hij"] { #expect(nobody.fetch(.get, path).status() == 401) }
+    #expect(nobody.refusal(ofSocket: "/m/abc-defg-hij/socket").map { page in page.status() } == .some(401))
+    let foreign = site.somebody("ada").withHeader("Origin", "http://evil.example")
+    #expect(foreign.fetch(.post, "/api/rooms", ["title": "Standup"]).status() == 403)
+    #expect(foreign.refusal(ofSocket: "/m/abc-defg-hij/socket").map { page in page.status() } == .some(403))
+}
+
+@Test
+func overHttpsTheCookieNeverTravelsWithoutIt() {
+    for address in ["https://roost.example", "http://roost.example"] {
+        let isSecure = address.hasPrefix("https")
+        let page = site(at: address)
+            .visitor()
+            .fetch(.post, "/api/accounts", ["name": "ada", "shown": "Ada", "password": "correct horse battery"])
+        let cookie = page.header("Set-Cookie") ?? ""
+        #expect(page.status() == 201 && cookie.contains("HttpOnly") && cookie.contains("Secure") == isSecure)
+        #expect(page.header("Strict-Transport-Security").isSome == isSecure)
+    }
+}
+
+@Test
+func passwordsCannotBeTriedForEver() {
+    let nobody = site().visitor()
+    let nothing: [String: String] = [:]
+    for _ in 0..<200 { #expect(nobody.fetch(.post, "/api/session", nothing).status() == 422) }
+    #expect(nobody.fetch(.post, "/api/session", nothing).status() == 429)
+}

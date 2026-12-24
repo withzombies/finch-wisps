@@ -12,6 +12,7 @@ members = [
     "crates/wisp_tickets",
     "crates/wisp_rtc",
     "crates/wisp_metrics",
+    "crates/wisp_testing",
     "crates/wisp_files",
     "crates/wisp_cli",
     "crates/wisp_cli/starter",
@@ -31,6 +32,7 @@ wisp_queue = { path = "crates/wisp_queue" }
 wisp_sessions = { path = "crates/wisp_sessions" }
 wisp_tickets = { path = "crates/wisp_tickets" }
 wisp_files = { path = "crates/wisp_files" }
+wisp_testing = { path = "crates/wisp_testing" }
 wisp_metrics = { path = "crates/wisp_metrics" }
 wisp_rtc = { path = "crates/wisp_rtc" }
 wisp_cli = { path = "crates/wisp_cli" }

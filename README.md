@@ -28,6 +28,7 @@ finch run -p wisp_cli --bin wisp -- new ../birds
 | [`html`](crates/html/README.md) | Pages as typed values |
 | [`wisp_orm`](crates/wisp_orm/README.md) | Structs as rows, queries, relations, migrations |
 | [`wisp_files`](crates/wisp_files/README.md) | Files that people send, in a folder or in S3 |
+| [`wisp_testing`](crates/wisp_testing/README.md) | A browser for tests, without a network |
 | [`wisp_metrics`](crates/wisp_metrics/README.md) | Counters, times and the page for Prometheus |
 | [`wisp_queue`](crates/wisp_queue/README.md) | Jobs that are done later and tried again |
 | [`wisp_cli`](crates/wisp_cli/README.md) | Commands for a program, and new projects |

@@ -22,6 +22,7 @@ pub struct JobQueue<J: Encode & Decode> {
     let firstPauseMs: Int = 15_000
     let leaseMs: Int = 60_000
     let current: tasks.Scoped<trace.SpanContext?>? = nil
+    let clock: (any datetime.Clock & Send)? = nil
 }
 
 /// When and how to queue a job.
@@ -66,11 +67,17 @@ impl<J: Encode & Decode> JobQueue<J> {
     /// id of its own.
     pub func tracing(_ current: tasks.Scoped<trace.SpanContext?>) -> JobQueue<J> { self.copy(current: .some(current)) }
 
+    /// Ask this clock which jobs are due, so that a test can move the time. All servers of a
+    /// queue need the same time, so a program leaves this out.
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> JobQueue<J> { self.copy(clock: .some(clock)) }
+
+    func now() -> Int { (self.clock.map { clock in clock.nowInstant() } ?? datetime.Instant.now()).toEpochMillis().unwrapOr(0) }
+
     /// Queue a job. Pass a transaction, and the job exists only if everything
     /// else in the transaction does. False when `once` found another.
     pub func push<DB: sql.SqlExecutor>(_ db: DB, _ job: J, _ terms: Terms) -> Result<Bool, sql.SqlError> {
         let body = json.encode(job).mapError { e in sql.SqlError.decode(f"cannot write the job: {e}") }?
-        let entry = Entry(queue: self.name, body: body, dueAt: now() + terms.afterMs, trace: self.current.map { key in (key.value() ?? freshSpan()).toTraceparent() })
+        let entry = Entry(queue: self.name, body: body, dueAt: self.now() + terms.afterMs, trace: self.current.map { key in (key.value() ?? freshSpan()).toTraceparent() })
         guard let key = terms.onlyOne else { return entry.insert(db).map { _ in true } }
         return entry.copy(onlyOne: .some(self.name + "/" + key))
             .insertUnlessTaken(db, conflict: Entry.byOnlyOne())
@@ -97,7 +104,7 @@ impl<J: Encode & Decode> JobQueue<J> {
         self.given().filter(Entry.id.among(ids)).update(db, [
             Entry.failedAt.to(nil),
             Entry.attempts.to(0),
-            Entry.dueAt.to(now()),
+            Entry.dueAt.to(self.now()),
             Entry.leasedUntil.to(0)
         ])
     }
@@ -115,7 +122,7 @@ impl<J: Encode & Decode> JobQueue<J> {
 
     // The job that is due longest, if any, now belonging to the caller.
     func take<DB: sql.SqlExecutor>(_ db: DB) -> Result<Entry?, sql.SqlError> {
-        let at = now()
+        let at = self.now()
         // More than one, because others may take the first ones meanwhile.
         let due = self.waiting()
             .filter(Entry.dueAt.atMost(at))
@@ -149,7 +156,7 @@ impl<J: Encode & Decode> JobQueue<J> {
     // False when somebody else has it by now.
     func renew<DB: sql.SqlExecutor>(_ db: DB, _ entry: Entry) -> Result<Bool, sql.SqlError> {
         self.held(entry)
-            .update(db, [Entry.leasedUntil.to(now() + self.leaseMs)]).map { count in count > 0 }
+            .update(db, [Entry.leasedUntil.to(self.now() + self.leaseMs)]).map { count in count > 0 }
     }
 
     func settle<DB: sql.SqlExecutor>(_ db: DB, _ entry: Entry, _ outcome: Outcome) -> Result<Void, sql.SqlError> {
@@ -158,13 +165,13 @@ impl<J: Encode & Decode> JobQueue<J> {
             case .done => self.held(entry).delete(db)?
             case let .willRetry(why, pause) => self.held(entry).update(db, [
                 free,
-                Entry.dueAt.to(now() + pause),
+                Entry.dueAt.to(self.now() + pause),
                 Entry.error.to(.some(why))
             ])?
             // Its key is free again, or the same job could never be queued.
             case let .failed(why) => self.held(entry).update(db, [
                 free,
-                Entry.failedAt.to(.some(now())),
+                Entry.failedAt.to(.some(self.now())),
                 Entry.error.to(.some(why)),
                 Entry.onlyOne.to(nil)
             ])?
@@ -189,5 +196,3 @@ func freshSpan() -> trace.SpanContext {
     let part = { () -> UInt64 in random.nextU64().unwrapOr(1).max(1) }
     return trace.SpanContext(traceId: trace.TraceId(high: part(), low: part()), spanId: trace.SpanId(value: part()), sampled: true)
 }
-
-func now() -> Int { datetime.Instant.now().toEpochMillis().unwrapOr(0) }

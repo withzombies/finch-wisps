@@ -234,13 +234,13 @@ impl<J: Encode & Decode> JobQueue<J> {
             rest(self.leaseMs / 4, unless: ended)
             if ended.isCancelled() { return }
             match self.renew(db, entry) {
-                case .ok(true) => { until = now() + self.leaseMs }
+                case .ok(true) => { until = self.now() + self.leaseMs }
                 case .ok(false) => {
                     lost.cancel()
                     return
                 }
                 // Stop in time, before another server may begin.
-                case .err(_) => { if now() + self.leaseMs / 4 >= until { lost.cancel() } }
+                case .err(_) => { if self.now() + self.leaseMs / 4 >= until { lost.cancel() } }
             }
         }
     }

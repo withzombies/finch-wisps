@@ -8,6 +8,7 @@ enum Work: Encode, Decode, Equatable {
     case add(Int)
     case flaky(until: Int)
     case hopeless
+    case failing
     case slow(ms: Int)
 }
 
@@ -23,6 +24,7 @@ impl Performer for Crew {
             case let .add(n) => { _ = self.sum.add(n) }
             case let .flaky(until) => { if turn.attempt < until { return .err(.after(milliseconds: 0, f"not yet, last: {turn.isLast}")) } }
             case .hopeless => { return .err(.never("no")) }
+            case .failing => { return .err(.again("no")) }
             case let .slow(ms) => {
                 tasks.sleep(milliseconds: ms)
                 _ = self.sum.add(1)
@@ -66,7 +68,7 @@ func jobsAreDoneOnceOrGivenUp() {
         let failures = jobs().failures(db)?
         #expect(failures.map { each in each.error }.sorted() == ["no", "not yet, last: true"])
         #expect((jobs().revive(db, failures.map { each in each.id })?) == 2 && (jobs().drain(db, crew, quiet())?) == 4)
-        #expect((jobs().forget(db, failedBefore: now() + 1000)?) == 2 && (jobs().tally(db)?).failed == 0)
+        #expect((jobs().forget(db, failedBefore: jobs().now() + 1000)?) == 2 && (jobs().tally(db)?).failed == 0)
         return .ok(())
     }
 }
@@ -139,6 +141,36 @@ func aLongJobKeepsItsPlace() {
     }
 }
 
+class Watch {
+    let millis: Atomic<Int>
+}
+
+impl datetime.Clock for Watch {
+    func nowInstant() -> datetime.Instant { datetime.Instant.fromEpochMillis(self.millis.read()) }
+    func timeZone() -> datetime.TimeZone { datetime.TimeZone.utc() }
+}
+
+// Nothing waits for a real minute.
+@Test
+func aTestCanMoveTheTime() {
+    office { db in
+        let watch = Watch(millis: Atomic(1_800_000_000_000))
+        let jobs = JobQueue<Work>.new("test").withClock(watch)
+        _ = jobs.push(db, .failing, Terms.after(milliseconds: 60_000))?
+        #expect((jobs.drain(db, crew(), quiet())?) == 0)
+        _ = watch.millis.add(60_000)
+        #expect((jobs.drain(db, crew(), quiet())?) == 1 && (jobs.drain(db, crew(), quiet())?) == 0)
+        // The next attempt is due after the pause.
+        _ = watch.millis.add(20_000)
+        #expect((jobs.drain(db, crew(), quiet())?) == 1)
+        let table = Timetable.new(jobs).add("tidy", .hourly(minute: 0), .add(1))
+        #expect((table.tick(db)?).isEmpty)
+        _ = watch.millis.add(3_600_000)
+        #expect((table.tick(db)?).count == 1)
+        return .ok(())
+    }
+}
+
 @Test
 func stoppingFinishesWhatItCan() {
     office { db in
@@ -146,13 +178,13 @@ func stoppingFinishesWhatItCan() {
         let stop = tasks.Cancellation()
         _ = jobs().push(db, .slow(ms: 300))?
         _ = jobs().push(db, .slow(ms: 60_000))?
-        let began = now()
+        let began = jobs().now()
         withScope { scope in
             scope.spawn { jobs().run(db, crew, quiet().workers(2).grace(ms: 1000), until: stop) }
             while crew.begun.read() < 2 { tasks.sleep(milliseconds: 5) }
             stop.cancel()
         }
-        #expect(now() - began < 5000 && crew.sum.read() == 1)
+        #expect(jobs().now() - began < 5000 && crew.sum.read() == 1)
         // The other is as it was before, and can be taken at once.
         #expect((jobs().take(db)?)?.attempts == .some(1))
         return .ok(())
@@ -278,9 +310,9 @@ func aQueueShowsHowFarItIsBehind() {
         #expect((jobs().behindMs(db)?) == 0)
         _ = jobs().push(db, .add(1))?
         _ = Entry.query()
-            .filter(Entry.dueAt.atMost(now()))
+            .filter(Entry.dueAt.atMost(jobs().now()))
             .filter(Entry.failedAt.isMissing())
-            .update(db, [Entry.dueAt.to(now() - 90_000)])?
+            .update(db, [Entry.dueAt.to(jobs().now() - 90_000)])?
         let behind = jobs().behindMs(db)?
         #expect(behind >= 90_000 && behind < 100_000)
         #expect(page.render().contains("test_jobs{state=\"waiting\"} 2\ntest_jobs{state=\"failed\"} 1\n"))

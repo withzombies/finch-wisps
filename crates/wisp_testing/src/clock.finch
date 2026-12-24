@@ -1,0 +1,21 @@
+// A clock that a test moves.
+
+import datetime
+
+/// Stands still until the test moves it. All who hold it see that, so give the same one to
+/// the browser and to what the program builds, with `withClock`.
+pub class MovingClock {
+    let millis: Atomic<Int>
+}
+
+impl MovingClock {
+    pub static func new(at start: datetime.Instant) -> MovingClock { MovingClock(millis: Atomic(start.toEpochMillis().unwrapOr(0))) }
+
+    pub func advance(seconds: Int) { _ = self.millis.add(seconds * 1000) }
+}
+
+impl datetime.Clock for MovingClock {
+    func nowInstant() -> datetime.Instant { datetime.Instant.fromEpochMillis(self.millis.read()) }
+
+    func timeZone() -> datetime.TimeZone { datetime.TimeZone.utc() }
+}

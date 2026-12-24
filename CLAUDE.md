@@ -24,6 +24,7 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp_sessions`: sessions of `wisp.auth` kept in the program's database, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_tickets`: links that work once, such as for a new password, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_metrics`: numbers that a program counts, and the page for Prometheus. `wisp`, `wisp_queue` and `wisp_cluster` use it, and it depends on nothing. See its `README.md`.
+- `crates/wisp_testing`: a browser for the tests of a program, without a network. For `[dev-dependencies]`, and used by tests in `tests/`, since helpers in `src` cannot name it. `wisp` itself cannot use it. See its `README.md`.
 - `crates/wisp_files`: files that people send, kept in a folder or in S3, on top of `wisp`. See its `README.md`.
 - `crates/wisp_cli`: the commands of a program (`serve`, `migrate`, `jobs:work`), and `wisp new`, which copies `crates/wisp_cli/starter` under another name. See its `README.md`.
 - `crates/wisp_rtc`: sound and pictures between browsers, passed on by the server. It wraps the Rust library `str0m`. See its `README.md`.

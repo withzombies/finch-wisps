@@ -1,0 +1,10 @@
+[package]
+name = "wisp_testing"
+version = "0.1.0"
+
+[dependencies]
+wisp = { path = "../wisp" }
+
+[dev-dependencies]
+html = { path = "../html" }
+wisp_input = { path = "../wisp_input" }

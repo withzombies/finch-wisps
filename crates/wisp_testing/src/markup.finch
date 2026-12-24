@@ -1,0 +1,199 @@
+// Takes a page apart into tags and text. No tree: forms and links do not nest.
+
+import strings
+
+struct Tag {
+    let name: String
+    let attributes: [(String, String)]
+}
+
+enum Piece {
+    case open(Tag)
+    case close(String)
+    case text(String)
+}
+
+impl Tag {
+    func get(_ name: String) -> String? { self.attributes.first(where: { each in each.0 == name }).map { each in each.1 } }
+    func has(_ name: String) -> Bool { self.get(name).isSome }
+}
+
+func isSpace(_ byte: UInt8) -> Bool { byte == 32 || (byte >= 9 && byte <= 13) }
+func isLetter(_ byte: UInt8) -> Bool { (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) }
+
+class Reader {
+    let page: String
+    let bytes: [UInt8]
+    var at: Int = 0
+}
+
+impl Reader {
+    func cut(_ from: Int, _ to: Int) -> String { self.page.slice(utf8: from..<to) ?? "" }
+    func byte(_ at: Int) -> UInt8 { if at < self.bytes.count { self.bytes[at] } else { 0 } }
+    func more() -> Bool { self.at < self.bytes.count }
+
+    func until(_ stop: (UInt8) -> Bool) -> String {
+        let from = self.at
+        while self.more() && !stop(self.byte(self.at)) { self.at += 1 }
+        return self.cut(from, self.at)
+    }
+
+    func past(_ end: String) {
+        let rest = self.page.byteOffset(of: end, in: self.at.min(self.bytes.count)..<self.bytes.count)
+        self.at = if let found = rest { found + end.utf8.count } else { self.bytes.count }
+    }
+
+    // Where the end tag begins of an element whose content is no markup.
+    func end(of name: String) -> Int {
+        var from = self.at
+        while let found = self.page.byteOffset(of: "</", in: from..<self.bytes.count) {
+            let after = found + 2 + name.utf8.count
+            let next = self.byte(after)
+            if self.cut(found + 2, after.min(self.bytes.count))
+                .lowercased() == name && (isSpace(next) || next == 47 || next == 62) { return found }
+            from = found + 2
+        }
+        return self.bytes.count
+    }
+
+    func tag(_ name: String) -> Tag {
+        var attributes: [(String, String)] = []
+        while self.more() {
+            _ = self.until { b in !isSpace(b) && b != 47 }
+            if !self.more() || self.byte(self.at) == 62 { break }
+            let from = self.at
+            self.at += 1
+            _ = self.until { b in isSpace(b) || b == 61 || b == 62 || b == 47 }
+            let key = self.cut(from, self.at).lowercased()
+            _ = self.until { b in !isSpace(b) }
+            var value = ""
+            if self.byte(self.at) == 61 {
+                self.at += 1
+                _ = self.until { b in !isSpace(b) }
+                let quote = self.byte(self.at)
+                if quote == 34 || quote == 39 {
+                    self.at += 1
+                    value = self.until { b in b == quote }
+                    self.at += 1
+                } else {
+                    value = self.until { b in isSpace(b) || b == 62 }
+                }
+            }
+            attributes = attributes.appending((key, plain(value)))
+        }
+        self.at += 1
+        return Tag(name: name, attributes: attributes)
+    }
+}
+
+func pieces(_ page: String) -> [Piece] {
+    let r = Reader(page: page, bytes: page.utf8.toArray())
+    var found: [Piece] = []
+    while r.more() {
+        if r.byte(r.at) != 60 {
+            found = found.appending(.text(plain(r.until { b in b == 60 })))
+            continue
+        }
+        if r.page.slice(utf8: r.at..<(r.at + 4).min(r.bytes.count)) == .some("<!--") {
+            r.past("-->")
+            continue
+        }
+        let next = r.byte(r.at + 1)
+        if next == 33 || next == 63 {
+            r.past(">")
+            continue
+        }
+        if next == 47 {
+            r.at += 2
+            let name = r.until { b in b == 62 || isSpace(b) }.lowercased()
+            r.past(">")
+            found = found.appending(.close(name))
+            continue
+        }
+        if !isLetter(next) {
+            r.at += 1
+            found = found.appending(.text("<"))
+            continue
+        }
+        r.at += 1
+        let tag = r.tag(r.until { b in isSpace(b) || b == 62 || b == 47 }.lowercased())
+        found = found.appending(.open(tag))
+        match tag.name {
+            case "script" | "style" | "textarea" | "title" => {
+                let from = r.at
+                let end = r.end(of: tag.name)
+                let inside = r.cut(from, end)
+                r.at = end
+                let readable = tag.name == "textarea" || tag.name == "title"
+                found = found.appending(.text(if readable { plain(inside) } else { inside }))
+                r.past(">")
+                found = found.appending(.close(tag.name))
+            }
+            case _ => {}
+        }
+    }
+    return found
+}
+
+// Names of characters that people write by hand. Any other stays as it is.
+func named(_ name: String) -> String? {
+    match name {
+        case "amp" => .some("&")
+        case "lt" => .some("<")
+        case "gt" => .some(">")
+        case "quot" => .some("\"")
+        case "apos" => .some("'")
+        case "nbsp" => .some("\u{A0}")
+        case _ => nil
+    }
+}
+
+func plain(_ text: String) -> String {
+    let parts = text.split(separator: "&")
+    if parts.count == 1 { return text }
+    var out = [parts[0]]
+    for part in parts.dropFirst(1) {
+        guard case let .some((name, rest)) = strings.splitOnce(part, separator: ";") else {
+            out = out.appending("&" + part)
+            continue
+        }
+        let digits = if name.hasPrefix("#x") || name.hasPrefix("#X") {
+            strings.parseInt(name.dropFirst(2), radix: 16).ok()
+        } else if name.hasPrefix("#") {
+            strings.parseInt(name.dropFirst(1)).ok()
+        } else {
+            nil
+        }
+        let known = if let digits { strings.chr(digits) } else { named(name) }
+        if let known {
+            out = out.appending(known + rest)
+        } else {
+            out = out.appending("&" + part)
+        }
+    }
+    return out.join("")
+}
+
+func squeezed(_ text: String) -> String { text.replacing("\u{A0}", with: " ").replacing("\n", with: " ").replacing("\t", with: " ").replacing("\r", with: " ").split(separator: " ").filter { word in !word.isEmpty }.join(" ") }
+
+func isInline(_ name: String) -> Bool { ["a", "abbr", "b", "code", "em", "i", "mark", "q", "small", "span", "strong", "sub", "sup"].contains(name) }
+
+// What a person reads.
+func visible(_ found: [Piece]) -> String {
+    var out: [String] = []
+    var hidden = ""
+    for piece in found {
+        match piece {
+            case let .open(tag) => {
+                if ["script", "style", "title", "template"].contains(tag.name) { hidden = tag.name }
+                if !isInline(tag.name) { out = out.appending(" ") }
+            }
+            case let .close(name) => {
+                if name == hidden { hidden = "" }
+                if !isInline(name) { out = out.appending(" ") }
+            }
+            case let .text(text) => { if hidden.isEmpty { out = out.appending(text) } }
+        }
+    }
+    return squeezed(out.join(""))
+}

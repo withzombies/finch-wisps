@@ -9,3 +9,6 @@ wisp_cli = { workspace = true }
 wisp_input = { workspace = true }
 wisp_orm = { workspace = true }
 wisp_sessions = { workspace = true }
+
+[dev-dependencies]
+wisp_testing = { workspace = true }

@@ -1,0 +1,188 @@
+// A small site, visited as a program's own tests would.
+
+import datetime
+import html
+import http
+import strings
+import websocket
+import wisp
+import wisp.auth
+import wisp.security
+import wisp_input
+import wisp_testing
+
+struct Person: Decode, Encode, Equatable, Debug {
+    let name: String
+}
+
+func login(_ id: String) -> auth.StoredLogin { auth.StoredLogin.withoutPassword(wisp.Principal(id: id, name: id)) }
+
+func memory() -> auth.Sessions { auth.Sessions.new(auth.MemorySessionStore.new()) { id in .ok(.some(login(id))) } }
+
+func markup() -> String {
+    "<!doctype html><title>x &amp; y</title><!-- <form> --><h1>Birds &amp; <b>be</b>es</h1><p>A<p>B<a href='/me?x=1&amp;y=2'>Who <i>am</i> I</a>" +
+        "<form method=post action=/save><input type=hidden name=token value=t><input name=bird value='W &quot;x&quot;'>" +
+        "<input type=checkbox name=rare><input type=checkbox name=big checked value=yes><input type=radio name=sex value=m checked>" +
+        "<input type=radio name=sex value=f><select name=size><option value=s>Small<option value=l selected>Large</select>" +
+        "<textarea name=notes>\n1 < 2 &lt;b></textarea><input disabled name=gone value=1><button name=go value=1>Save</button>" +
+        "<button name=go value=2 formaction=/publish>Publish</button></form><form id=find action=/search><input name=q></form><input form=find name=far value=1>" +
+        "<script>if (1<2) '<form>'</script>"
+}
+
+func site(_ sessions: auth.Sessions) -> wisp.Kernel {
+    wisp.Routes.new()
+        .use(auth.Authenticate.using(sessions))
+        .use(security.SameOrigin.new())
+        .get("/me") { req in wisp.json(Person(name: req.principal.map { p in p.id } ?? "nobody")) }
+        .get("/ip") { req in wisp.text(req.clientIp() ?? "none") }
+        .get("/old") { _ in wisp.redirect(to: "/form", status: 308) }
+        .get("/away") { _ in wisp.redirect(to: "https://elsewhere.test/") }
+        .get("/broken") { _ in .err(wisp.Abort.internal("the nest fell down")) }
+        .get("/form") { _ in wisp.html(markup()) }
+        .get("/search") { req in wisp.text(req.raw.url) }
+        .post("/save") { req in wisp.text(req.raw.bodyText().unwrapOr("")) }
+        .post("/publish") { req in wisp.text("published " + req.raw.bodyText().unwrapOr("")) }
+        .socket("/echo") { req in
+            if req.principal.isNone { return .err(wisp.Abort.unauthorized()) }
+            let name = req.principal.map { p in p.id } ?? ""
+            return .ok(websocket.accept(req.raw) { line in
+                line.send(name)?
+                return .ok(())
+            })
+        }
+        .build().ok()!
+}
+
+@Test
+func aFormIsSentWithWhatItHeld() {
+    let page = wisp_testing.Browser.new(site(memory())).get("/form")
+    #expect(page.text() == "Birds & bees A BWho am I Small Large 1 < 2 <b> Save Publish")
+    let sent = page.submit(["bird": "Wren & co", "rare": "on", "sex": "f"], to: "/save")
+    #expect(sent.body() == "token=t&bird=Wren+%26+co&rare=on&big=yes&sex=f&size=l&notes=1+%3C+2+%3Cb%3E&go=1")
+    #expect(page.submit(["big": "", "size": "s"], to: "/save").body() == "token=t&bird=W+%22x%22&sex=m&size=s&notes=1+%3C+2+%3Cb%3E&go=1")
+    let published = page.submit([:], pressing: "Publish").body()
+    #expect(published.hasPrefix("published token=t") && published.hasSuffix("go=2"))
+    #expect(page.submit(["q": "a b"], to: "/search").body() == "/search?q=a+b&far=1")
+    #expect(page.click("Who am I").address.query == .some("x=1&y=2"))
+}
+
+@Test
+func anotherSiteCannotSendIt() {
+    let page = wisp_testing.Browser.new(site(memory())).get("/form")
+    let foreign = page.browser.withHeader("Origin", "https://evil.test")
+        .withHeader("Sec-Fetch-Site", "cross-site")
+    #expect(foreign.get("/form").submit([:], to: "/save").status() == 403)
+}
+
+@Test
+func sessionsEndWithTheClock() {
+    let clock = wisp_testing.MovingClock.new(at: datetime.Instant.fromEpochSeconds(1_800_000_000))
+    let sessions = memory().withClock(clock)
+    let nobody = wisp_testing.Browser.new(site(sessions)).withClock(clock)
+    let ada = nobody.signedIn(sessions, as: login("ada"))
+    let who = { (browser: wisp_testing.Browser) -> String in
+        let person: Person = browser.fetch(.get, "/me").json()
+        return person.name
+    }
+    #expect(who(ada) == "ada" && who(nobody) == "nobody")
+    clock.advance(seconds: 30 * 86_400)
+    #expect(who(ada) == "nobody")
+    clock.advance(seconds: 365 * 86_400)
+    #expect(ada.cookie(sessions.cookieName()).isNone)
+}
+
+@Test
+func socketsKnowWhoCalls() {
+    let sessions = memory()
+    let nobody = wisp_testing.Browser.new(site(sessions))
+    #expect(nobody.refusal(ofSocket: "/echo").map { page in page.status() } == .some(401))
+    let ada = nobody.signedIn(sessions, as: login("ada"))
+    #expect(ada.refusal(ofSocket: "/echo").isNone && ada.refusal(ofSocket: "/ech").map { page in page.status() } == .some(404))
+    #expect(ada.talk("/echo") { line in line.receive() } == .ok(.text("ada")))
+    #expect(ada.withHeader("Origin", "https://evil.test").refusal(ofSocket: "/echo").map { page in page.status() } == .some(403))
+}
+
+@Test
+func redirectsAreStepsAndAddressesAreKnown() {
+    let browser = wisp_testing.Browser.new(site(memory()))
+    let first = browser.get("/old")
+    #expect(first.status() == 308 && first.follow().address.path == "/form")
+    #expect(browser.from("203.0.113.9").get("/ip").body() == "203.0.113.9")
+    par let one = browser.get("/ip")
+    par let two = browser.from("203.0.113.9").get("/ip")
+    #expect(one.body() == "192.0.2.1" && two.body() == "203.0.113.9")
+}
+
+func cookies(_ at: String, _ line: String) -> wisp_testing.Browser {
+    let routes = wisp.Routes.new()
+        .get("/a/b") { req in wisp.text("").map { reply in reply.withHeader("Set-Cookie", line) } }
+        .get("/a/c") { req in wisp.text(req.header("Cookie") ?? "") }
+        .get("/z") { req in wisp.text(req.header("Cookie") ?? "") }
+    return wisp_testing.Browser.new(routes.build().ok()!, at: at).get("/a/b").browser
+}
+
+@Test(arguments: [
+    ("https://site.test", "s=1; Path=/; Secure", "s=1", "s=1"),
+    ("http://site.test", "s=1; Path=/; Secure", "", ""),
+    ("https://site.test", "s=1", "s=1", ""),
+    ("https://site.test", "s=1; Path=/a/c", "s=1", ""),
+    ("https://site.test", "s=1; Path=/; Max-Age=0", "", ""),
+    ("https://site.test", "s=1; Path=/; Expires=Wed, 21 Oct 2015 07:28:00 GMT", "", ""),
+    ("https://site.test", "s=1; Path=/; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Max-Age=60", "s=1", "s=1"),
+    ("https://site.test", "__Host-s=1; Path=/a; Secure", "", ""),
+    ("https://a.site.test", "s=1; Path=/; Domain=site.test", "s=1", "s=1"),
+    ("https://a.site.test", "s=1; Path=/; Domain=b.site.test", "", ""),
+])
+func cookiesGoWhereTheyBelong(_ at: String, _ line: String, _ near: String, _ far: String) {
+    let browser = cookies(at, line)
+    #expect(browser.get("/a/c").body() == near && browser.get("/z").body() == far)
+}
+
+// Everything that `html.Form` writes is read back, also what looks like markup.
+@Test(arguments: ["plain", "a \"b\" 'c' <d> &amp; e", "<script>x</script>", "ä 🐦 &#38;", "one\ntwo", " around "])
+func whatTheFormWritesIsReadBack(_ words: String) {
+    let kernel = wisp.Routes.new()
+        .get("/") { _ in
+            let form = html.Form.new("f")
+                .filling("name", words)
+                .filling("notes", words)
+                .filling("tags", [words, "b"])
+                .filling("one", words)
+            let options = [("a", "A"), (words, "It"), ("b", "B")]
+            return wisp.html(html.page(title: words, language: "en", body: form.post("/", [
+                form.field("name", label: "Name"), form.field("notes", label: "Notes", as: html.textarea("")),
+                form.boxes("tags", label: "Tags", options), form.radios("one", label: "One", options),
+                form.field("list", label: "List", as: html.select(html.options(options, prompt: "None"))), html.button("Send")
+            ])).render())
+        }
+        .post("/") { req in
+            let sent = (req.sentForm()?).read { f in
+                [f.text("name"), f.text("notes"), f.list("tags", atMost: 9) { each in each.text() }.join("+"), f.text("one"), f.text("list")].join("|")
+            }
+            return wisp.text(sent.orAbort()?)
+        }.build().ok()!
+    let page = wisp_testing.Browser.new(kernel).get("/")
+    // Browsers join the lines of a plain field.
+    let line = words.replacing("\n", with: "")
+    let seen = page.submit([:]).body()
+    #expect(seen == f"{words}|{words}|{words}+b|{words}|" || seen == f"{line}|{words}|{words}+b|{words}|")
+    let changed = page.submit(["name": "n", "notes": "", "one": "b", "list": words], choosing: ["tags": ["a", "b"]])
+    #expect(changed.body() == f"n||a+b|b|{words}")
+}
+
+@Test
+func filesAreSentAsABrowserSendsThem() {
+    let kernel = wisp.Routes.new()
+        .get("/") { _ in
+            let form = html.Form.new("f")
+            return wisp.html(html.page(title: "t", language: "en", body: form.post("/", [form.field("bird", label: "Bird"), form.file("photo", label: "Photo", isMultiple: true)])).render())
+        }
+        .upload("/") { _, form in
+            let bird = form.fields.read { f in f.text("bird") }.orAbort()?
+            return wisp.text(bird + (form.files("photo")?).map { file in f" {file.givenName}:{file.size}:{file.givenType ?? ""}" }.join(""))
+        }.build().ok()!
+    let page = wisp_testing.Browser.new(kernel).get("/")
+    #expect(page.submit(["bird": "Wren"]).body() == "Wren")
+    let photos = [wisp_testing.ChosenFile.new("a \"b\".png", [0, 13, 10, 45, 45], type: "image/png"), wisp_testing.ChosenFile.new("ä", [])]
+    #expect(page.submit(["bird": "Wren"], files: ["photo": photos]).body() == "Wren a %22b%22.png:5:image/png ä:0:application/octet-stream")
+}

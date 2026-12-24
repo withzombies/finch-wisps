@@ -15,7 +15,7 @@ pub func start(_ name: String, in folder: String, framework: String) -> Result<[
     if fs.exists(folder) { return .err(.failed(f"'{folder}' exists already")) }
     fs.createDirAll(folder).mapError { e in problem(folder, e) }?
     var written: [String] = []
-    for part in ["src", "public"] {
+    for part in ["src", "public", "tests"] {
         fs.createDir(folder + "/" + part).mapError { e in problem(folder, e) }?
         let entries = fs.readDir(source + "/" + part).mapError { e in problem(source, e) }?
         for file in entries.map({ entry in entry.name }).sorted() {
@@ -37,8 +37,9 @@ func problem(_ what: String, _ error: fs.FsError) -> Failure { .failed(f"{what}:
 
 func manifest(_ name: String, _ root: String) -> String {
     let safe = root.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")
-    let lines = ["html", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_tickets"].map { each in f"{each} = {{ path = \"{safe}/crates/{each}\" }}" }
-    return f"[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n" + lines.join("\n") + "\n"
+    let line = { (each: String) in f"{each} = {{ path = \"{safe}/crates/{each}\" }}" }
+    let lines = ["html", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_tickets"].map(line)
+    return f"[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n" + lines.join("\n") + "\n\n[dev-dependencies]\n" + line("wisp_testing") + "\n"
 }
 
 // The name becomes that of a module, so it must not be a word of the language or
@@ -50,7 +51,7 @@ func checkName(_ name: String) -> Result<Void, Failure> {
         return .err(.usage("a name starts with a small letter, and has only small letters, digits and _"))
     }
     let taken = [
-        "crypto", "fs", "html", "http", "process", "sql", "sqlite", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_tickets", "actor", "as", "break",
+        "crypto", "fs", "html", "http", "process", "sql", "sqlite", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_testing", "wisp_tickets", "actor", "as", "break",
         "case", "class", "continue", "defer", "else", "enum", "false", "for", "func", "guard", "if", "impl", "import", "in", "init", "is", "let", "match",
         "move", "nil", "par", "pub", "return", "scoped", "self", "static", "struct", "trait", "true", "typealias", "unsafe", "var", "weak",
         "where", "while"

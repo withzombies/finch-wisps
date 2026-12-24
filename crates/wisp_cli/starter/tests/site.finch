@@ -1,0 +1,118 @@
+// The site as a browser sees it, without a network.
+
+import fs
+import http
+import sqlite
+import starter
+import tasks
+import trace
+import wisp
+import wisp.delivery
+import wisp_cli
+import wisp_files
+import wisp_queue
+import wisp_testing
+
+struct Office {
+    let db: sqlite.SqlitePool
+    let photos: wisp_files.InMemory
+}
+
+func office() -> Office {
+    let db = sqlite.openPool(":memory:", maxConnections: 1).ok()!
+    _ = starter.migrator().run(db)
+    return Office(db: db, photos: wisp_files.InMemory.new())
+}
+
+impl Office {
+    func kernel(at site: wisp_cli.Site) -> wisp.Kernel {
+        let files = fs.MemFs.withFiles([("/public/app.css", "body {}")]).andThen { made in made.openRoot("/public") }.ok()!
+        let assets = delivery.Assets.from(files, at: wisp.Base.at("/public")).ok()!
+        return starter.kernel(self.db, files: assets, photos: self.photos, at: site, following: tasks.Scoped<trace.SpanContext?>(default: nil))
+            .ok()!
+    }
+
+    // Somebody new, at a server that has just started.
+    func visitor() -> wisp_testing.Browser { wisp_testing.Browser.new(self.kernel(at: wisp_cli.Site.here()), at: "http://localhost:8080") }
+
+    // How many jobs were done. None may fail.
+    func work() -> Int {
+        let done = starter.queue()
+            .drain(self.db, starter.crew(self.db), wisp_queue.Shift.new())
+            .ok()!
+        #expect(starter.queue().tally(self.db).map { each in each.failed } == .ok(0))
+        return done
+    }
+}
+
+@Test
+func aSightingIsSavedShownAndAnnounced() {
+    let office = office()
+    let sent = office.visitor()
+        .get("/")
+        .submit(["bird": "Wren <3", "place": "Bath"])
+    #expect(sent.status() == 303 && sent.follow().shows("Wren <3 in Bath"))
+    let all: [starter.Sighting] = sent.browser.fetch(.get, "/api/sightings").json()
+    #expect(all.map { each in each.bird } == ["Wren <3"] && office.work() == 1)
+}
+
+@Test
+func thePlaceIsRememberedAcrossARestart() {
+    let office = office()
+    let ada = office.visitor()
+        .get("/")
+        .submit(["bird": "Wren", "place": "Bath"]).browser
+    let restarted = office.kernel(at: wisp_cli.Site.here())
+    #expect(ada.visiting(restarted).get("/").submit(["bird": "Robin"]).follow().shows("Robin in Bath"))
+    #expect(office.visitor().get("/").submit(["bird": "Robin"]).status() == 422)
+    #expect(starter.queue().push(office.db, .sweepSessions).isOk && office.work() == 3)
+}
+
+@Test
+func aWrongFormComesBack() {
+    let page = office()
+        .visitor()
+        .get("/")
+        .submit(["bird": "Wren", "place": " "])
+    #expect(page.status() == 422 && page.shows("is required") && page.shows("None yet."))
+    // "Wren" is still in the form, so only the place is missing.
+    #expect(page.submit(["place": "Bath"]).follow().shows("Wren in Bath"))
+}
+
+@Test
+func aFormFromAnotherSiteIsRefused() {
+    let page = office()
+        .visitor()
+        .withHeader("Origin", "https://elsewhere.example")
+        .get("/")
+    #expect(page.submit(["bird": "Wren", "place": "Bath"]).status() == 403)
+}
+
+@Test
+func aRealServerKeepsItsCookiesOffPlainHttp() {
+    let kernel = office().kernel(at: wisp_cli.Site.at("https://birds.example"))
+    let sent = wisp_testing.Browser.new(kernel, at: "https://birds.example")
+        .get("/")
+        .submit(["bird": "Wren", "place": "Bath"])
+    #expect(sent.status() == 303 && (sent.header("Set-Cookie") ?? "").contains("Secure") && sent.header("Strict-Transport-Security").isSome)
+    // One on this machine answers to no other name.
+    let near = office().kernel(at: wisp_cli.Site.here())
+    #expect(wisp_testing.Browser.new(near, at: "http://birds.example").get("/").status() == 400)
+    #expect(wisp_testing.Browser.new(near, at: "http://localhost:8080").get("/").header("Strict-Transport-Security").isNone)
+}
+
+@Test
+func aPhotoIsKeptAndShown() {
+    let office = office()
+    let photo = { (data: String) in ["photo": [wisp_testing.ChosenFile.new("a.gif", data.utf8.toArray(), type: "image/gif")]] }
+    let sent = office.visitor()
+        .get("/")
+        .submit(["bird": "Wren", "place": "Bath"], files: photo("GIF89a"))
+    let address = "/photos/" + (office.photos.names().first ?? "")
+    #expect(sent.follow().body().contains(f"<img src=\"{address}\""))
+    #expect(sent.browser.get(address).header("Content-Type") == .some("image/gif"))
+
+    let page = sent.browser.get("/").submit(["bird": "Robin"], files: photo("<script>"))
+    #expect(page.status() == 422 && page.shows("Photo must be a picture") && office.photos.names().count == 1)
+    #expect(page.submit([:]).follow().shows("Robin in Bath"))
+}

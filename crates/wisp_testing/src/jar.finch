@@ -1,0 +1,77 @@
+import datetime
+import strings
+import uri
+
+struct Held {
+    let name: String
+    let value: String
+    let host: String
+    let wide: Bool
+    let path: String
+    let secure: Bool
+    let endsAt: Int?
+}
+
+struct Jar { let held: [Held] = [] }
+
+impl Jar {
+    func sent(to at: uri.Uri, now: Int) -> String {
+        self.held.filter { each in
+            let host = at.host == each.host || (each.wide && at.host.hasSuffix("." + each.host))
+            let path = at.path == each.path || at.path.hasPrefix(if each.path.hasSuffix("/") {
+                each.path
+            } else {
+                each.path + "/"
+            })
+            return host && path && (!each.secure || at.scheme == "https") && (each.endsAt ?? now + 1) > now
+        }
+            .sorted { a, b in a.path.utf8.count > b.path.utf8.count }
+            .map { each in each.name + "=" + each.value }
+            .join("; ")
+    }
+
+    func value(_ name: String, now: Int) -> String? {
+        self.held.first(where: { each in each.name == name && (each.endsAt ?? now + 1) > now })?.value
+    }
+
+    // Answers with why a browser would refuse the cookie.
+    func taking(_ line: String, from at: uri.Uri, now: Int) -> Result<Jar, String> {
+        let parts = line.split(separator: ";")
+        guard let (left, value) = strings.splitOnce(parts[0], separator: "=") else { return .err("it has no name") }
+        let name = left.trimmed()
+        var domain = ""
+        var path = at.path.slice(utf8: 0..<(at.path.lastByteOffset(of: "/") ?? 0)) ?? ""
+        if path.isEmpty { path = "/" }
+        var secure = false
+        var ends: Int? = nil
+        var hasAge = false
+        for part in parts.dropFirst(1) {
+            let (key, setting) = strings.splitOnce(part, separator: "=") ?? (part, "")
+            match key.trimmed().lowercased() {
+                case "path" => { if setting.hasPrefix("/") { path = setting.trimmed() } }
+                case "domain" => { domain = setting.trimmed().lowercased() }
+                case "secure" => { secure = true }
+                case "max-age" => {
+                    if let age = strings.parseInt(setting.trimmed()).ok() {
+                        ends = .some(now.saturatingAdd(age))
+                        hasAge = true
+                    }
+                }
+                case "expires" => {
+                    if !hasAge, let at = datetime.Instant.parseHttpDate(setting.trimmed())
+                        .ok() { ends = .some(at.toEpochSeconds()) }
+                }
+                case _ => {}
+            }
+        }
+        if domain.hasPrefix(".") { domain = domain.dropFirst(1) }
+        if secure && at.scheme != "https" { return .err("it is Secure, and the page came over http") }
+        if name.hasPrefix("__Secure-") && !secure { return .err("its name asks for Secure") }
+        if name.hasPrefix("__Host-") && (!secure || path != "/" || !domain.isEmpty) { return .err("its name asks for Secure, Path=/ and no Domain") }
+        if !domain.isEmpty && at.host != domain && !at.host.hasSuffix("." + domain) { return .err("its Domain is another site") }
+        let host = if domain.isEmpty { at.host } else { domain }
+        let others = self.held.filter { each in each.name != name || each.host != host || each.path != path }
+        if let ends, ends <= now { return .ok(Jar(held: others)) }
+        return .ok(Jar(held: others.appending(Held(name: name, value: value.trimmed(), host: host, wide: !domain.isEmpty, path: path, secure: secure, endsAt: ends))))
+    }
+}
