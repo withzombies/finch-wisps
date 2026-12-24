@@ -43,6 +43,9 @@ impl wisp.Middleware for HttpsRedirect {
     func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
         if req.isSecure() || self.skips(req.path) { return next.call(req) }
         let target = originForm(req.raw.url)
+        // The address goes into a header, where such characters could end it.
+        if target.utf8.toArray()
+            .contains(where: { byte in byte < 32 || byte == 127 }) { return .err(wisp.Abort.badRequest("malformed address")) }
         if !self.host.isEmpty { return wisp.redirect(to: "https://" + self.host + target, status: self.status) }
         // The port that served plain HTTP is not the one that serves HTTPS.
         guard let host = HostPort.parse(req.header("Host") ?? "") else {

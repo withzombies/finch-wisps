@@ -128,22 +128,40 @@ impl Kernel {
     func render(_ req: Request, _ abort: Abort) -> http.Response {
         renderAbort(abort, requestId: req.facts().id, asHtml: req.wantsHtml(), exposeFaults: self.exposeFaults)
     }
+
+    // A line break in a header would let whoever chose its text add headers and a
+    // body of their own. The server sends what it is given, so stop it here, after
+    // every middleware.
+    func sound(_ req: Request, _ response: http.Response) -> http.Response {
+        if response.headers.validate().isOk { return response }
+        let safe = self.render(req, Abort.internal("a header of the reply is malformed"))
+        return if safe.headers.validate().isOk { safe } else { http.Response.statusOnly(500) }
+    }
 }
 
 impl http.HttpHandler for Kernel {
     func handle(_ request: http.Request) -> http.Response {
         let req = Request.from(request).tracked()
         return match runPipeline(self.chain, req, { inner in self.dispatch(inner) }) {
-            case let .ok(response) => response
-            case let .err(abort) => self.render(req, abort)
+            case let .ok(response) => self.sound(req, response)
+            case let .err(abort) => self.sound(req, self.render(req, abort))
         }
     }
 
     func upgrade(_ request: http.Request) -> http.UpgradeReply? {
         let req = Request.from(request).tracked()
         return match runOpening(self.chain, req, { inner in self.open(inner) }) {
-            case let .ok(reply) => .some(reply)
-            case let .err(abort) => .some(.refused(self.render(req, abort)))
+            case let .ok(.refused(response)) => .some(.refused(self.sound(req, response)))
+            case let .ok(.switching(headers, run)) => {
+                let response = http.Response.statusOnly(101).copy(headers: headers)
+                let checked = self.sound(req, response)
+                return .some(if checked.status == 101 {
+                    .switching(headers, run)
+                } else {
+                    .refused(checked)
+                })
+            }
+            case let .err(abort) => .some(.refused(self.sound(req, self.render(req, abort))))
         }
     }
 }

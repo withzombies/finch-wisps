@@ -1,0 +1,71 @@
+// What a stranger chose must not be able to end a header and begin another.
+
+import http
+import wisp
+import wisp.security
+
+func smuggled() -> String { "/next\r\nSet-Cookie: session=evil\r\n\r\n<script>" }
+
+func hopping() -> wisp.Kernel {
+    let routes = wisp.Routes.new()
+        .get("/redirect") { _ in wisp.redirect(to: smuggled()) }
+        .get("/created") { _ in wisp.created("x", location: smuggled()) }
+        .get("/refused") { _ in .err(wisp.Abort.forbidden().withHeader("X-Why", "a\nb")) }
+        .get("/name") { _ in wisp.noContent().map { response in response.withHeader("X-A: b\r\nX-B", "c") } }
+        .get("/fine") { _ in wisp.redirect(to: "/caf\u{e9}?q=1") }
+        .get("/socket") { _ in wisp.noContent() }
+    return wisp.Kernel.new(routes).ok()!
+}
+
+@Test(arguments: ["/redirect", "/created", "/refused", "/name"])
+func aLineBreakInAHeaderIsNotSent(_ path: String) {
+    let plain = hopping().handle(http.Request.get(path))
+    #expect(plain.status == 500)
+    #expect(plain.headers.validate().isOk && plain.headers.get("Location").isNone)
+    // Also if a layer around everything adds one, even to the answer for a failure.
+    let outer = hopping().use("careless") { req, next in
+        match next.call(req) {
+            case let .ok(response) => .ok(response.withHeader("X-Echo", smuggled()))
+            case let .err(abort) => .err(abort.withHeader("X-Echo", smuggled()))
+        }
+    }
+    let reply = outer.handle(http.Request.get("/nowhere"))
+    #expect(reply.status == 500 && reply.headers.validate().isOk)
+    guard case let .some(.refused(refused)) = outer.upgrade(http.Request.get("/socket")) else {
+        #expect(false)
+        return
+    }
+    #expect(refused.status == 500 && refused.headers.validate().isOk)
+}
+
+@Test
+func ordinaryHeadersPass() {
+    let reply = hopping().handle(http.Request.get("/fine"))
+    #expect(reply.status == 303 && reply.headers.get("Location") == .some("/caf\u{e9}?q=1"))
+}
+
+@Test
+func anAddressWithControlCharactersIsNotRedirected() {
+    let kernel = hopping().use(security.HttpsRedirect.new())
+    for address in ["/a\rSet-Cookie: x=y", "/a\nb", "/a?b=\u{0}"] {
+        #expect(kernel.handle(http.Request.get(address).withHeader("Host", "site.test")).status == 400)
+    }
+}
+
+@Test
+func aSocketOpensOnlyWithSoundHeaders() {
+    let routes = wisp.Routes.new()
+        .socket("/live") { _ in .ok(.switching(http.Headers.of([("Upgrade", "websocket")]), { _ in })) }
+    let kernel = wisp.Kernel.new(routes).ok()!
+    guard case let .some(.switching(headers, _)) = kernel.upgrade(http.Request.get("/live")) else {
+        #expect(false)
+        return
+    }
+    #expect(headers.get("Upgrade") == .some("websocket"))
+    let careless = kernel.use("careless") { req, next in next.call(req).map { response in response.withHeader("X-Echo", smuggled()) } }
+    guard case let .some(.refused(refused)) = careless.upgrade(http.Request.get("/live")) else {
+        #expect(false)
+        return
+    }
+    #expect(refused.status == 500 && refused.headers.validate().isOk)
+}
