@@ -1,5 +1,5 @@
 // Two tasks of one transaction, each with a savepoint. The first fails, the second succeeds.
-// Expected: only row 2 is left, or an error. Actual with finch-lang 2704fca6: [err(...), ok(2)], and only row 1 is left.
+// Expected: row 2 is left, or an error. Actual with finch-lang 2704fca6: [err(...), ok(2)], and nothing is left, or only row 1.
 
 import sql
 import sqlite
