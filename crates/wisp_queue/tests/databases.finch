@@ -25,6 +25,8 @@ class Crew {
 }
 
 impl wisp_queue.Performer for Crew {
+    func limit(_ work: Work) -> wisp_queue.Limit { .within(time.Duration.minutes(1)) }
+
     func perform(_ work: Work, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
         // Some of them fail at first.
         if case let .add(n) = work, n % 10 == 0, turn.attempt == 1 { return .err(.after(milliseconds: 1, "later")) }
@@ -40,6 +42,7 @@ class Notes {
 
 impl wisp_queue.JobLog for Notes {
     func note(_ event: wisp_queue.JobEvent) {}
+    func stuck(_ event: wisp_queue.Stuck) { print(f"{event!r}") }
     func trouble(_ queue: String, _ error: sql.SqlError) {
         _ = self.troubles.add(1)
         print(f"{queue}: {error}")
@@ -49,6 +52,7 @@ impl wisp_queue.JobLog for Notes {
 func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
     for table in ["wisp_jobs", "wisp_beats", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
     _ = wisp_orm.Migrator.new(wisp_queue.migrations()).run(db)?
+    #expect(wisp_orm.differences(db, wisp_queue.tables()) == .ok([]))
     let queue = wisp_queue.JobQueue<Work>.new("shared")
     sql.withTransaction(db) { tx in
         for n in 1...300 { _ = queue.push(tx, .add(n))? }

@@ -80,6 +80,16 @@ impl NewColumn {
 pub struct Index: Equatable, Debug {
     pub let columns: [String]
     pub let isUnique: Bool = false
+    /// Whether it is for `startsWith`. See `Index.startsWith`.
+    pub let isForStart: Bool = false
+}
+
+impl Index {
+    /// For `Bird.name.startsWith(text)`, on one column with text. An ordinary index does not
+    /// help with that on SQLite, nor on PostgreSQL with most collations, and the whole table
+    /// would be read. It changes nothing in what is found. Searching for equal text needs an
+    /// ordinary index.
+    pub static func startsWith(_ column: String) -> Index { Index(columns: [column], isForStart: true) }
 }
 
 /// `Table.new("nests").id(.uuid).column(NewColumn.of("bird_id", .uuid).references("birds"))`
@@ -106,6 +116,9 @@ impl Table {
     pub func column(_ name: String, _ kind: Kind) -> Table { self.column(NewColumn.of(name, kind)) }
     pub func key(_ columns: [String]) -> Table { self.copy(keys: columns) }
     pub func index(_ columns: [String]) -> Table { self.copy(indexes: self.indexes.appending(Index(columns: columns))) }
+
+    /// An index for `startsWith`, see `Index.startsWith`.
+    pub func index(startsWith column: String) -> Table { self.copy(indexes: self.indexes.appending(Index.startsWith(column))) }
 
     /// No two rows may have the same values in these columns.
     pub func unique(_ columns: [String]) -> Table {
@@ -167,7 +180,7 @@ impl Step {
                     }
                 }
                 statement.add(")")
-                let begun = [table.keys].appending(contentsOf: table.indexes.map { index in index.columns })
+                let begun = [table.keys].appending(contentsOf: table.indexes.filter { index in !index.isForStart }.map { index in index.columns })
                 let pointing = table.columns.filter { column in
                     !begun.contains(where: { columns in columns.first == .some(column.name) })
                 }
@@ -210,7 +223,12 @@ impl Step {
                     .name(table)
                     .add(" (")
                     .names(index.columns)
-                    .add(")")
+                    .add(match (index.isForStart, dialect) {
+                        // As its LIKE compares, which knows no capitals.
+                        case (true, .sqlite) => " COLLATE NOCASE)"
+                        case (true, .postgres) => " text_pattern_ops)"
+                        case _ => ")"
+                    })
             }
             case let .dropIndex(table, index) => {
                 _ = statement.add("DROP INDEX ").name(indexName(table, index))
@@ -231,6 +249,8 @@ impl Step {
 func indexName(_ table: String, _ index: Index) -> String {
     let name = table + "_" + index.columns.join("_") + (if index.isUnique {
         "_unique"
+    } else if index.isForStart {
+        "_start"
     } else {
         "_index"
     })

@@ -88,6 +88,7 @@ func contract<S: auth.SessionStore>(_ store: S) -> Result<Void, wisp.Abort> {
 func inDatabase<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
     for table in ["wisp_sessions", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
     _ = wisp_orm.Migrator.new(wisp_sessions.migrations()).run(db)?
+    #expect(wisp_orm.differences(db, wisp_sessions.tables()) == .ok([]))
     let store = wisp_sessions.DatabaseSessions.new(db)
     #expect(contract(store) == .ok(()))
 

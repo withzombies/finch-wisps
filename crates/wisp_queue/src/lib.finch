@@ -10,6 +10,13 @@
 // struct Crew { let mailer: Mailer }
 //
 // impl wisp_queue.Performer for Crew {
+//     func limit(_ work: Work) -> wisp_queue.Limit {
+//         match work {
+//             case .welcome(_) => .within(time.Duration.minutes(3))
+//             case .resize(_) => .unlimited
+//         }
+//     }
+//
 //     func perform(_ work: Work, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
 //         match work {
 //             case let .welcome(email) => self.mailer.greet(email).mapError { e in .again(f"{e}") }

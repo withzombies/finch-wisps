@@ -11,6 +11,13 @@ enum Work: Encode, Decode {
 struct Crew { let mailer: Mailer }
 
 impl wisp_queue.Performer for Crew {
+    func limit(_ work: Work) -> wisp_queue.Limit {
+        match work {
+            case .welcome(_) => .within(time.Duration.minutes(3))
+            case .resize(_) => .unlimited
+        }
+    }
+
     func perform(_ work: Work, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
         match work {
             case let .welcome(email) => self.mailer.greet(email).mapError { e in .again(f"{e}") }
@@ -30,6 +37,7 @@ In a server, `run` is work beside it: `wisp.Program.new(kernel).beside("jobs", o
 - **A job can be part of a transaction.** Push it with the transaction, and it exists only if the rest was saved.
 - **Any number of servers can work on one queue.** Each job goes to one of them. If that server dies, another takes over after a minute, or whatever `takingOver` says.
 - **Failures are tried again** after 15 seconds, 45 seconds and so on, five times in all. Then the job is kept with its error. See `failures`, `revive` and `forget`.
+- **Every kind of work says how long an attempt may take**, or that it is `.unlimited`. There is no default, since no number is right for all. An attempt that takes longer has failed and is tried again. It stops at its next wait or turn of a loop. In one long call into native code it goes on until that returns: the log then says `does not stop at its limit`, no other server begins the job, and if it ends well it counts as done. `.unlimited` work that hangs keeps its worker, and nothing says so.
 - **Stopping loses nothing.** Jobs in progress get `grace` to finish, and the rest go back into the queue.
 
 Add all of `wisp_queue.migrations()` to the migrations of the program.

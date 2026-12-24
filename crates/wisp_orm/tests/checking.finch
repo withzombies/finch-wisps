@@ -1,0 +1,291 @@
+// Comparing models with tables, and the index for `startsWith`, on every database. How to
+// start PostgreSQL and MySQL is written in databases.finch.
+
+import fs
+import mysql
+import postgres
+import process
+import sql
+import sqlite
+import strings
+import tempfile
+import wisp_orm
+
+enum Size: Encode, Decode, Equatable, Debug {
+    case small
+    case large
+}
+
+struct Bird: Encode, Decode, Equatable, Debug {
+    let id: wisp_orm.Uuid = .unset
+    let name: String
+    let weight: Float64? = nil
+    let isWild: Bool = true
+    let songs: [String] = []
+    let size: Size = .small
+    let seen: Int = 0
+}
+
+impl wisp_orm.Model for Bird {
+    static func table() -> String { "chk_birds" }
+    static func key() -> wisp_orm.Key<Bird, wisp_orm.Uuid> { wisp_orm.Key.generated(Bird.id) }
+}
+
+impl Bird {
+    static let id = wisp_orm.Column<Bird, wisp_orm.Uuid>(name: "id")
+    static let name = wisp_orm.Column<Bird, String>(name: "name")
+    static let ringHash = wisp_orm.SecretColumn<Bird, String>(name: "ring_hash")
+    static func byName() -> wisp_orm.Key<Bird, String> { wisp_orm.Key.of(Bird.name) }
+}
+
+struct Nest: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let birdId: wisp_orm.Uuid
+    let eggs: Int
+    let place: String?
+}
+
+impl wisp_orm.Model for Nest {
+    static func table() -> String { "chk_nests" }
+    static func key() -> wisp_orm.Key<Nest, Int> { wisp_orm.Key.generated(Nest.id) }
+}
+
+impl Nest {
+    static let id = wisp_orm.Column<Nest, Int>(name: "id")
+    static let birdId = wisp_orm.Column<Nest, wisp_orm.Uuid>(name: "bird_id")
+}
+
+/// A field without a default is an enum, so the columns are listed, and one is forgotten.
+struct Egg: Encode, Decode {
+    let id: Int = 0
+    let color: String
+    let size: Size
+}
+
+impl wisp_orm.Model for Egg {
+    static func table() -> String { "chk_eggs" }
+    static func key() -> wisp_orm.Key<Egg, Int> { wisp_orm.Key.generated(wisp_orm.Column<Egg, Int>(name: "id")) }
+    static func columns() -> Result<[String], sql.SqlError> { .ok(["id", "size"]) }
+}
+
+func nests() -> wisp_orm.HasMany<Bird, Nest> { wisp_orm.HasMany<Bird, Nest>.by(Nest.birdId) }
+func pairs() -> wisp_orm.ManyToMany<Bird, Nest> { wisp_orm.ManyToMany<Bird, Nest>.through("chk_pairs", "bird", "nest") }
+
+func birds() -> wisp_orm.Expected<Bird> { Bird.expected().secret(Bird.ringHash).unique(Bird.byName()) }
+
+func of(_ name: String, _ kind: wisp_orm.Kind) -> wisp_orm.NewColumn { wisp_orm.NewColumn.of(name, kind) }
+
+func fresh<DB: sql.SqlExecutor>(_ db: DB, _ tables: [wisp_orm.Table]) -> Result<Void, sql.SqlError> {
+    for table in ["chk_pairs", "chk_nests", "chk_eggs", "chk_birds", "chk_others", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
+    return wisp_orm.Migrator.new([wisp_orm.Migration.new("1", tables.map { table in wisp_orm.Step.create(table) })])
+        .run(db).map { _ in () }
+}
+
+func aviary() -> wisp_orm.Table {
+    wisp_orm.Table.new("chk_birds")
+        .id(.uuid)
+        .column("name", .string(100))
+        .column(of("weight", .real).optional())
+        .column("is_wild", .boolean)
+        .column("songs", .text)
+        .column("size", .string(20))
+        .column("seen", .integer)
+    // Neither is a difference: the database fills both.
+        .column(of("extra", .text).optional()).column(of("rank", .integer).defaults(to: 1))
+        .column("ring_hash", .string(64)).unique(["name"])
+}
+
+func lines<DB: sql.SqlExecutor>(_ db: DB, _ expected: [any wisp_orm.Expecting]) -> Result<[String], sql.SqlError> {
+    wisp_orm.differences(db, expected).map { all in all.map { each in f"{each}" } }
+}
+
+func right<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    fresh(db, [
+        aviary(),
+        wisp_orm.Table.new("chk_nests")
+            .id(.counted)
+            .column(of("bird_id", .uuid).references("chk_birds"))
+            .column("eggs", .integer)
+            .column(of("place", .text).optional()),
+        wisp_orm.Table.new("chk_pairs")
+            .column(of("bird", .uuid).references("chk_birds"))
+            .column(of("nest", .integer).references("chk_nests"))
+            .key(["bird", "nest"])
+    ])?
+    #expect(wisp_orm.differences(db, [birds(), Nest.expected(), nests(), pairs(), pairs().reversed()]) == .ok([]))
+    // A model that says less than it should is found by the column that nothing fills.
+    #expect((lines(db, [Bird.expected()])?) == ["chk_birds.ring_hash needs a value, and the model has no field for it"])
+    return .ok(())
+}
+
+func wrong<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    fresh(db, [
+        wisp_orm.Table.new("chk_others").id(.uuid),
+        wisp_orm.Table.new("chk_birds")
+            .id(.uuid)
+            .column("name", .string(100))
+            .column("weight", .integer)
+            .column("is_wild", .integer)
+            .column(of("songs", .text).optional())
+            .column("size", .integer)
+            .column("sen", .integer)
+            .column("ring_hsah", .string(64))
+            .index(["name"]),
+        wisp_orm.Table.new("chk_nests")
+            .column("id", .integer)
+            .key(["id"])
+            .column(of("bird_id", .uuid).references("chk_others", indexed: false))
+            .column("eggs", .real)
+            .column("place", .text),
+        wisp_orm.Table.new("chk_eggs")
+            .id(.counted)
+            .column("size", .string(20))
+            .column("color", .string(20)),
+        wisp_orm.Table.new("chk_pairs")
+            .column("bird", .uuid)
+            .column("nest", .integer)
+            .index(["bird", "nest"])
+    ])?
+    let whole = match db.dialect() { case .sqlite => "INTEGER" case _ => "bigint" }
+    let real = match db.dialect() { case .sqlite => "REAL" case .postgres => "double precision" case .mysql => "double" }
+    var bad = [
+        f"chk_birds.weight holds {whole}, but its field is a real number",
+        "chk_birds.weight refuses null, but its field may be nil",
+        "chk_birds.songs may be null, but its field is not optional",
+        f"chk_birds.size holds {whole}, but its field is text",
+        "chk_birds.seen does not exist",
+        "chk_birds.ring_hash does not exist",
+        "chk_birds.sen needs a value, and the model has no field for it",
+        "chk_birds.ring_hsah needs a value, and the model has no field for it",
+        "no unique index of chk_birds is on exactly name"
+    ]
+    // The others have no Booleans of their own.
+    if db.dialect() == .postgres { bad = bad.slice(0..<2).appending("chk_birds.is_wild holds bigint, but its field is a Boolean").appending(contentsOf: bad.slice(2..<9)) }
+    #expect((lines(db, [birds()])?) == bad)
+    #expect((lines(db, [Nest.expected()])?).filter { line in !line.contains("counted up") } == [f"chk_nests.eggs holds {real}, but its field is an integer", "chk_nests.place refuses null, but its field may be nil"])
+    #expect((lines(db, [Nest.expected()])?).contains("chk_nests.id is not counted up by the database") || db.dialect() == .sqlite)
+    // MySQL makes the index of a foreign key by itself.
+    let unindexed: [String] = if db.dialect() == .mysql {
+        []
+    } else {
+        ["no index of chk_nests begins with bird_id"]
+    }
+    #expect((lines(db, [nests()])?) == unindexed.appending("chk_nests.bird_id points at chk_others"))
+    #expect((lines(db, [pairs()])?) == ["no unique index of chk_pairs is on exactly bird, nest"])
+    #expect((lines(db, [Egg.expected()])?).contains("columns() leaves out the field color"))
+    _ = sql.exec(db, "DROP TABLE chk_pairs")?
+    #expect((lines(db, [pairs()])?) == ["there is no table chk_pairs"])
+    // An index that does not cover every row or whole columns cannot stop a second row.
+    let half = match db.dialect() { case .mysql => "chk_birds (name(5))" case _ => "chk_birds (name) WHERE size > 0" }
+    _ = sql.exec(db, "CREATE UNIQUE INDEX half ON " + half)?
+    #expect((lines(db, [birds()])?) == bad)
+    return .ok(())
+}
+
+// What the database would do for this query, with its value as a parameter.
+func plan<DB: sql.SqlExecutor>(_ db: DB, _ query: wisp_orm.Query<Bird>, _ value: String) -> Result<String, sql.SqlError> {
+    let text = query.text(db.dialect())?
+    let asked = if db.dialect() == .sqlite { "EXPLAIN QUERY PLAN " } else { "EXPLAIN " }
+    let result = db.query(asked + text, params: [.text(value)])?
+    return .ok(result.rows.flatMap { row in row.values.map { value in value.description() } }.join(" "))
+}
+
+func starts<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let index = wisp_orm.Index.startsWith("name")
+    fresh(db, [aviary()])?
+    var some: [Bird] = []
+    for n in 0..<3000 { some = some.appending(Bird(name: f"bird {n}")) }
+    for name in ["Wren", "WREN tit", "wren_a", "wrenxa", "100% wild", "Éider", "éider duck"] { some = some.appending(Bird(name: name)) }
+    // Without the hash, so the column has to go.
+    _ = sql.exec(db, "ALTER TABLE chk_birds DROP COLUMN ring_hash")?
+    _ = wisp_orm.insertAll(db, some)?
+    let found = { (text: String) -> Result<[String], sql.SqlError> in
+        Bird.query()
+            .filter(Bird.name.startsWith(text))
+            .fetchAll(db).map { all in all.map { bird in bird.name }.sorted() }
+    }
+    let texts = ["wren", "Wren", "wren_", "100%", "é", "É", "bird 29", ""]
+    var before: [[String]] = []
+    for text in texts { before = before.appending(found(text)?) }
+    let query = Bird.query().filter(Bird.name.startsWith("wren"))
+    let usesIndex = { (plan: String) -> Bool in plan.contains("chk_birds_name_start") }
+    if db.dialect() == .postgres { _ = sql.exec(db, "ANALYZE chk_birds")? }
+    #expect(!usesIndex(plan(db, query, "wren%")?))
+    let add = wisp_orm.Migration.new("start", [.addIndex("chk_birds", index)])
+    let migrator = wisp_orm.Migrator.new([wisp_orm.Migration.new("1", [.create(aviary())]), add])
+    #expect(migrator.run(db) == .ok(["start"]))
+    if db.dialect() == .mysql {
+        // An ordinary index did it already, and may be chosen again.
+        #expect((plan(db, query, "wren%")?).contains("chk_birds_name_"))
+    } else {
+        #expect(usesIndex(plan(db, query, "wren%")?))
+    }
+    // Only the way there has changed.
+    for (n, text) in texts.enumerated() { #expect((found(text)?) == before[n]) }
+    #expect(migrator.rollBack(db) == .ok(["start"]))
+    // The index goes with its column.
+    let gone = wisp_orm.Migration.new("gone", [.addIndex("chk_birds", index), .dropIndex("chk_birds", wisp_orm.Index(columns: ["name"], isUnique: true)), .dropColumn("chk_birds", "name")])
+    #expect(wisp_orm.Migrator.new([wisp_orm.Migration.new("1", [.create(aviary())]), gone]).run(db) == .ok(["gone"]))
+    return .ok(())
+}
+
+func contract<DB: sql.SqlExecutor>(_ db: DB, _ what: String) -> Result<Void, sql.SqlError> {
+    match what {
+        case "right" => right(db)
+        case "wrong" => wrong(db)
+        case _ => starts(db)
+    }
+}
+
+func port(_ name: String) -> Int? {
+    guard let text = process.envVar(name) else { return nil }
+    return strings.parseInt(text).ok()
+}
+
+@Test(arguments: ["right", "wrong", "starts"])
+func onSqlite(_ what: String) {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(sqlite.openPool(folder.path() + "/db.sqlite", maxConnections: 2).andThen { pool in contract(pool, what) } == .ok(()))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+// It compares without capitals, so SQLite cannot use it to find equal text.
+@Test
+func anIndexForStartsWithIsNoneForARelation() {
+    let found = sqlite.open(":memory:").andThen { db in
+        fresh(db, [wisp_orm.Table.new("chk_pairs").column("bird", .uuid).column("nest", .integer).key(["nest", "bird"]).index(startsWith: "bird")])?
+        return lines(db, [pairs()])
+    }
+    #expect(found == .ok(["no index of chk_pairs begins with bird"]))
+}
+
+// Nothing stops a reference to a table that does not exist.
+@Test
+func onlySqliteLetsAReferencePointNowhere() {
+    let lost = sqlite.open(":memory:").andThen { db in
+        fresh(db, [wisp_orm.Table.new("chk_nests").id(.counted).column(of("bird_id", .uuid).references("chk_brids")).column("eggs", .integer).column(of("place", .text).optional())])?
+        return lines(db, [Nest.expected(), nests()])
+    }
+    let line = "chk_nests.bird_id points at chk_brids, which does not exist"
+    #expect(lost == .ok([line]))
+}
+
+@Test(arguments: ["right", "wrong", "starts"])
+func onPostgres(_ what: String) {
+    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
+    let pool = postgres.PostgresPool.create(config, maxConnections: 2)
+    #expect(contract(pool, what) == .ok(()))
+    pool.close()
+}
+
+@Test(arguments: ["right", "wrong", "starts"])
+func onMySql(_ what: String) {
+    guard let port = port("WISP_MYSQL_PORT") else { return }
+    let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
+    let pool = mysql.MySqlPool.create(config, maxConnections: 2)
+    #expect(contract(pool, what) == .ok(()))
+    pool.close()
+}

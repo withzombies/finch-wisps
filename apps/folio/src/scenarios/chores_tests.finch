@@ -30,6 +30,7 @@ struct Quiet {}
 
 impl wisp_queue.JobLog for Quiet {
     func note(_ event: wisp_queue.JobEvent) {}
+    func stuck(_ event: wisp_queue.Stuck) { print(f"{event!r}") }
     func trouble(_ queue: String, _ error: sql.SqlError) { print(f"{error}") }
 }
 

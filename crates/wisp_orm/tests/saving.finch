@@ -269,9 +269,11 @@ func counting<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 
 func indexes<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     // The reference made one, and the key of the pairs begins with one side only.
-    uses().check(db)?
-    pairs().check(db)?
-    #expect(pairs().reversed().check(db) == .err(.syntax("no index of wisp_tag_uses begins with use_id, so finding rows by it reads the whole table")))
+    let lacking = { (relation: any wisp_orm.Expecting) -> Result<[String], sql.SqlError> in
+        wisp_orm.differences(db, [relation]).map { all in all.filter { each in each.what == .noIndex }.map { each in f"{each}" } }
+    }
+    #expect((lacking(uses())?) == [] && (lacking(pairs())?) == [])
+    #expect((lacking(pairs().reversed())?) == ["no index of wisp_tag_uses begins with use_id"])
     // A later step may add its own, and the column can go again.
     let more = [
         wisp_orm.Migration.new("saving", []),
@@ -283,9 +285,9 @@ func indexes<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     ]
     _ = wisp_orm.Migrator.new(more).run(db)?
     let plain = wisp_orm.ManyToMany<Tag, Tag>.through("wisp_more", "plain", "tag_id")
-    #expect(plain.check(db).isOk == (db.dialect() == .mysql) && plain.reversed().check(db).isOk)
-    #expect(wisp_orm.ManyToMany<Tag, Tag>.through("wisp_tags", "next_id", "id").check(db).isOk)
-    #expect(wisp_orm.ManyToMany<Tag, Tag>.through("wisp_tags", "id", "next_id").check(db).isOk)
+    #expect((lacking(plain)?).isEmpty == (db.dialect() == .mysql) && (lacking(plain.reversed())?) == [])
+    #expect((lacking(wisp_orm.ManyToMany<Tag, Tag>.through("wisp_tags", "next_id", "id"))?) == [])
+    #expect((lacking(wisp_orm.ManyToMany<Tag, Tag>.through("wisp_tags", "id", "next_id"))?) == [])
     // Whatever only this column has goes with it: a foreign key to another table or
     // to its own, the index of a reference, and those that a step or a rename left.
     let gone = wisp_orm.Migration.new("gone", [

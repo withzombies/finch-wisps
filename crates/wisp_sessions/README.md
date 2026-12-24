@@ -7,7 +7,7 @@ let store = wisp_sessions.DatabaseSessions.new(db)
 let sessions = auth.Sessions.new(store) { id in people.withId(id) }.lasting(idleSeconds: 7_200, lifetimeSeconds: 604_800)
 ```
 
-Add all of `wisp_sessions.migrations()` to the migrations of the program. Everything else is as with the store in memory.
+Add all of `wisp_sessions.migrations()` to the migrations of the program, and `wisp_sessions.tables()` to the list for `wisp_orm.differences`, if it has one. Everything else is as with the store in memory.
 
 - **Call `store.sweep()` about once an hour**, for example with the timetable of `wisp_queue`. Nobody can use a session that has ended, but its row stays until then.
 - **Do not keep secrets in a session.** Its data is plain text in the table. The secret in the browser's cookie is not there, only a hash of it.

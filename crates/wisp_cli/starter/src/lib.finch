@@ -21,6 +21,14 @@ import wisp_sessions
 /// and never change one that was used.
 pub func migrator() -> wisp_orm.Migrator { wisp_orm.Migrator.new([sightings()].appending(contentsOf: wisp_queue.migrations()).appending(contentsOf: wisp_sessions.migrations())) }
 
+/// What the program expects of its tables. Name every model here, and a test compares them
+/// with what the migrations made.
+pub func tables() -> [any wisp_orm.Expecting] {
+    let own: [any wisp_orm.Expecting] = [Sighting.expected()]
+    return own.appending(contentsOf: wisp_queue.tables())
+        .appending(contentsOf: wisp_sessions.tables())
+}
+
 /// To use another database, return a `postgres.PostgresPool` or a
 /// `mysql.MySqlPool` here. Nothing else has to change.
 pub func open(_ settings: Settings) -> Result<sqlite.SqlitePool, sql.SqlError> { sqlite.openPool(settings.database, maxConnections: 8) }

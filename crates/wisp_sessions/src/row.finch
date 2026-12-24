@@ -56,6 +56,13 @@ func ownerOf(_ userId: String) -> String { hash.sha256Hex(userId.utf8.toArray())
 /// ```
 pub func migrations() -> [wisp_orm.Migration] { [beginnings(), signIns()] }
 
+/// What this package expects of its tables, for a test of all tables of a program.
+///
+/// ```finch,ignore
+/// wisp_orm.differences(db, birds().appending(contentsOf: wisp_sessions.tables()))
+/// ```
+pub func tables() -> [any wisp_orm.Expecting] { [SessionRow.expected().unique(wisp_orm.Key<SessionRow, String>.of(SessionRow.token))] }
+
 // What a list of sessions shows, and which password one was started with. Sessions from
 // before it have no seal, so whoever has a password signs in once more.
 func signIns() -> wisp_orm.Migration {

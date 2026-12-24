@@ -10,6 +10,7 @@ import wisp
 import wisp.delivery
 import wisp_cli
 import wisp_files
+import wisp_orm
 import wisp_queue
 import wisp_testing
 
@@ -116,3 +117,7 @@ func aPhotoIsKeptAndShown() {
     #expect(page.status() == 422 && page.shows("Photo must be a picture") && office.photos.names().count == 1)
     #expect(page.submit([:]).follow().shows("Robin in Bath"))
 }
+
+// A forgotten column, or one of the wrong type, shows here and not when somebody needs it.
+@Test
+func theModelsFitTheTables() { #expect(wisp_orm.differences(office().db, starter.tables()) == .ok([])) }

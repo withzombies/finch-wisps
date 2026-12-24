@@ -1,0 +1,99 @@
+// Reads from the catalog of a database what its tables are like.
+
+import sql
+
+struct Found {
+    let columns: [FoundColumn]
+    let indexes: [FoundIndex]
+    let references: [FoundReference]
+}
+
+struct FoundColumn {
+    let name: String
+    let kind: String
+    let type: String
+    let isOptional: Bool
+    let isFilled: Bool
+    let isCounted: Bool
+}
+
+struct FoundReference {
+    let column: String
+    let table: String
+    // Whether there is no such table.
+    let isNowhere: Bool
+}
+
+struct FoundIndex {
+    let columns: [String]
+    // Of every row, on whole columns.
+    let isUnique: Bool
+}
+
+func found<DB: sql.SqlExecutor>(_ db: DB, _ table: String) -> Result<Found, sql.SqlError> {
+    let dialect = db.dialect()
+    let named = sql.SqlValue.text(if dialect == .postgres {
+        dialect.quoteIdentifier(table)
+    } else {
+        table
+    })
+    let (columns, indexes, references) = match dialect {
+        // An index for `startsWith` knows no capitals, and finds no equal text.
+        case .sqlite => (
+            // name, type, may be null, has a value by itself, counted up
+            "SELECT name, type, \"notnull\" = 0 AND pk = 0, dflt_value IS NOT NULL OR hidden > 1, upper(type) = 'INTEGER' AND pk = 1 AND (SELECT max(pk) FROM pragma_table_info(?1)) = 1 FROM pragma_table_xinfo(?1)",
+            "SELECT l.name, l.\"unique\" AND NOT l.partial, CASE WHEN i.coll = 'NOCASE' AND NOT l.\"unique\" THEN NULL ELSE i.name END FROM pragma_index_list(?1) l, pragma_index_xinfo(l.name) i WHERE i.key UNION ALL SELECT ' key', 1, name FROM pragma_table_info(?1) WHERE pk > 0 AND (SELECT max(pk) FROM pragma_table_info(?1)) = 1",
+            "SELECT \"from\", \"table\", NOT EXISTS (SELECT 1 FROM sqlite_schema s WHERE s.type = 'table' AND lower(s.name) = lower(f.\"table\")) FROM pragma_foreign_key_list(?1) f"
+        )
+        case .postgres => (
+            "SELECT attname::text, format_type(atttypid, NULL), NOT attnotnull, atthasdef OR attidentity <> '', attidentity <> '' OR COALESCE(pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%', false) FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE attrelid = to_regclass(?) AND attnum > 0 AND NOT attisdropped ORDER BY attnum",
+            "SELECT i.indexrelid::bigint::text, i.indisunique AND i.indisvalid AND i.indimmediate AND i.indpred IS NULL, COALESCE(a.attname::text, '') FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, place) LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum WHERE i.indrelid = to_regclass(?) AND k.place <= i.indnkeyatts ORDER BY i.indexrelid, k.place",
+            "SELECT a.attname::text, r.relname::text, false FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] JOIN pg_class r ON r.oid = c.confrelid WHERE c.conrelid = to_regclass(?) AND c.contype = 'f'"
+        )
+        case .mysql => (
+            "SELECT column_name, column_type, is_nullable = 'YES', column_default IS NOT NULL OR extra <> '', extra LIKE '%auto_increment%' FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position",
+            "SELECT index_name, non_unique = 0 AND sub_part IS NULL, COALESCE(column_name, '') FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? ORDER BY index_name, seq_in_index",
+            "SELECT column_name, referenced_table_name, 0 FROM information_schema.key_column_usage WHERE table_schema = DATABASE() AND table_name = ? AND referenced_table_name IS NOT NULL"
+        )
+    }
+    let isTrue = { (value: sql.SqlValue) -> Bool in value == .bool(true) || value == .int(1) }
+    let ask = { (text: String) -> Result<sql.QueryResult, sql.SqlError> in db.query(if dialect == .sqlite { text.replacing("?1", with: "$1") } else { text }, params: [named]) }
+    var foundColumns: [FoundColumn] = []
+    for row in (ask(columns)?).rows {
+        let type = row.textAt(1)?
+        foundColumns = foundColumns.appending(FoundColumn(
+            name: row.textAt(0)?, kind: columnKind(type, dialect), type: type, isOptional: isTrue(row.values[2]),
+            isFilled: isTrue(row.values[3]) || isTrue(row.values[4]), isCounted: isTrue(row.values[4])
+        ))
+    }
+    var foundIndexes: [FoundIndex] = []
+    var last = ""
+    for row in (ask(indexes)?).rows {
+        let name = row.textAt(0)?
+        // Nothing if it is an expression.
+        let column = if row.values[2].isNull() { "" } else { row.textAt(2)? }
+        if name == last, let index = foundIndexes.last {
+            foundIndexes = foundIndexes.slice(0..<(foundIndexes.count - 1))
+                .appending(FoundIndex(columns: index.columns.appending(column), isUnique: index.isUnique && isTrue(row.values[1])))
+        } else {
+            foundIndexes = foundIndexes.appending(FoundIndex(columns: [column], isUnique: isTrue(row.values[1])))
+        }
+        last = name
+    }
+    var pointing: [FoundReference] = []
+    for row in (ask(references)?).rows {
+        pointing = pointing.appending(FoundReference(column: row.textAt(0)?, table: row.textAt(1)?, isNowhere: isTrue(row.values[2])))
+    }
+    return .ok(Found(columns: foundColumns, indexes: foundIndexes, references: pointing))
+}
+
+// In the words of `kindOf`, or "" for a type that nobody here knows.
+func columnKind(_ type: String, _ dialect: sql.SqlDialect) -> String {
+    let type = type.lowercased()
+    if type.hasPrefix("bool") || type == "tinyint(1)" { return "a Boolean" }
+    if type.hasPrefix("double") || type == "real" || type.hasPrefix("float") { return "a real number" }
+    if ["bigint", "int", "integer", "smallint", "mediumint", "tinyint"].contains(type.split(separator: " ").first ?? "") { return "an integer" }
+    if type.contains("char") || type.hasSuffix("text") { return "text" }
+    if type == "blob" || type == "longblob" || type == "bytea" { return "bytes" }
+    return ""
+}

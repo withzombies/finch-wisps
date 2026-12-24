@@ -1,0 +1,5 @@
+@Test
+func theModelsFitTheTables() {
+    let store = Store.open(":memory:").ok()!
+    #expect(wisp_orm.differences(store.db, tables()) == .ok([]))
+}

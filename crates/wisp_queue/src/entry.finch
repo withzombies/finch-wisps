@@ -85,6 +85,13 @@ pub func install<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 /// ```
 pub func migrations() -> [wisp_orm.Migration] { [beginnings(), traces(), moments()] }
 
+/// What this package expects of its tables, for a test of all tables of a program.
+///
+/// ```finch,ignore
+/// wisp_orm.differences(db, birds().appending(contentsOf: wisp_queue.tables()))
+/// ```
+pub func tables() -> [any wisp_orm.Expecting] { [Entry.expected().unique(Entry.byOnlyOne()), Beat.expected()] }
+
 // Before this, a beat was a count of hours, days or weeks. Nobody can tell which, so each
 // entry waits for its next moment, as a new one does.
 func moments() -> wisp_orm.Migration {

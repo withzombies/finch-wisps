@@ -18,6 +18,8 @@ class Crew {
 }
 
 impl Performer for Crew {
+    func limit(_ work: Work) -> Limit { .unlimited }
+
     func perform(_ work: Work, _ turn: Turn) -> Result<Void, Setback> {
         _ = self.begun.add(1)
         match work {
@@ -38,6 +40,7 @@ struct Quiet {}
 
 impl JobLog for Quiet {
     func note(_ event: JobEvent) {}
+    func stuck(_ event: Stuck) {}
     func trouble(_ queue: String, _ error: sql.SqlError) { print(f"trouble in {queue}: {error}") }
 }
 
@@ -198,7 +201,7 @@ func anUnreadableJobIsTriedAgain() {
         _ = newer.push(db, 7)?
         // While a new version is rolled out, an older server may find the job first.
         guard let entry = jobs().take(db)? else { return .err(.closed) }
-        let outcome = jobs().outcome(db, crew(), entry, tasks.Cancellation())
+        let outcome = jobs().outcome(db, crew(), quiet(), entry, tasks.Cancellation())
         #expect(outcome == .willRetry("this program cannot read the job", afterMs: 0))
         jobs().settle(db, entry, outcome)?
         #expect((newer.take(db)?)?.body == .some("7"))
@@ -271,6 +274,8 @@ impl Follower {
 }
 
 impl Performer for Follower {
+    func limit(_ work: Work) -> Limit { .unlimited }
+
     func perform(_ work: Work, _ turn: Turn) -> Result<Void, Setback> {
         self.see("job")
         return if turn.attempt == 1 { .err(.after(milliseconds: 0, "not yet")) } else { .ok(()) }
@@ -279,6 +284,7 @@ impl Performer for Follower {
 
 impl JobLog for Follower {
     func note(_ event: JobEvent) { self.see("log") }
+    func stuck(_ event: Stuck) {}
     func trouble(_ queue: String, _ error: sql.SqlError) {}
 }
 

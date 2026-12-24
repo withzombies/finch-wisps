@@ -3,6 +3,7 @@
 import log
 import sql
 import tasks
+import time
 import trace
 import wisp
 import wisp.observe
@@ -49,6 +50,16 @@ pub struct Crew<DB: sql.SqlExecutor & Send> {
 pub func crew<DB: sql.SqlExecutor & Send>(_ db: DB) -> Crew<DB> { Crew(db: db) }
 
 impl<DB: sql.SqlExecutor & Send> wisp_queue.Performer for Crew<DB> {
+    // An attempt that takes longer has failed, and is tried again. Without a limit, a job
+    // that hangs would keep its worker for ever.
+    func limit(_ work: Work) -> wisp_queue.Limit {
+        match work {
+            case .announce(_) => .within(time.Duration.minutes(1))
+            // These take longer the more there is.
+            case .count | .sweepSessions => .unlimited
+        }
+    }
+
     func perform(_ work: Work, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
         match work {
             case let .announce(id) => {

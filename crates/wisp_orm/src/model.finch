@@ -22,6 +22,9 @@ pub trait Model: Encode & Decode {
     /// and the names have to be listed here.
     static func columns() -> Result<[String], sql.SqlError> { columnsOf<Self>() }
 
+    /// What this model needs of its table, for `differences`.
+    static func expected() -> Expected<Self> { Expected<Self>() }
+
     /// Every row, to be narrowed down.
     static func query() -> Query<Self> { Query<Self>.all() }
 

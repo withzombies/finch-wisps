@@ -10,7 +10,21 @@ import trace
 /// Does the jobs of a queue. It holds what they need, such as a mailer.
 pub trait Performer: Send {
     associatedtype Job: Encode & Decode
+    /// How long one attempt at this job may take. No usual answer would be right for all,
+    /// so each kind has to say.
+    func limit(_ job: Self.Job) -> Limit
     func perform(_ job: Self.Job, _ turn: Turn) -> Result<Void, Setback>
+}
+
+/// How long an attempt may take. One that passes it has failed, and is tried again like any
+/// other.
+///
+/// The attempt is stopped at its next wait or its next turn of a loop. In one long call into
+/// native code it goes on until that returns, and `JobLog.stuck` hears of it.
+pub enum Limit: Equatable, Debug {
+    case within(time.Duration)
+    /// For work whose length nobody can know. If it hangs, it keeps its worker.
+    case unlimited
 }
 
 pub struct Turn: Equatable, Debug {
@@ -49,9 +63,21 @@ pub struct JobEvent: Equatable, Debug {
     pub let outcome: Outcome
 }
 
+/// An attempt that goes on after its limit.
+pub struct Stuck: Equatable, Debug {
+    pub let queue: String
+    pub let id: Int
+    pub let attempt: Int
+    /// How long it has taken so far.
+    pub let after: time.Duration
+}
+
 /// Told what becomes of each attempt. Never about what is in a job.
 pub trait JobLog: Send {
     func note(_ event: JobEvent)
+    /// Told once of an attempt that cannot be stopped yet. Its worker does nothing else until
+    /// it ends, and no other server begins the job meanwhile.
+    func stuck(_ event: Stuck)
     /// The database failed. The queue goes on trying.
     func trouble(_ queue: String, _ error: sql.SqlError)
 }
@@ -82,6 +108,12 @@ impl<S: log.LogSink> JobLog for JobLines<S> {
             case .interrupted => self.logger.info("put back, the program is stopping", attrs: about)
             case .lost => self.logger.warn("took too long, and will be done again", attrs: about)
         }
+    }
+
+    func stuck(_ event: Stuck) {
+        self.logger.error("does not stop at its limit", attrs: [
+            log.Attr.str("queue", event.queue), log.Attr.int("number", event.id), log.Attr.int("attempt", event.attempt), log.Attr.str("after", f"{event.after}")
+        ])
     }
 
     func trouble(_ queue: String, _ error: sql.SqlError) {
@@ -179,7 +211,7 @@ impl<J: Encode & Decode> JobQueue<J> {
     func tried<DB: sql.SqlExecutor & Send, P: Performer>(
         _ db: DB, _ performer: P, _ shift: Shift, _ entry: Entry, _ force: tasks.Cancellation
     ) where P.Job == J {
-        let outcome = self.outcome(db, performer, entry, force)
+        let outcome = self.outcome(db, performer, shift, entry, force)
         shift.log.note(JobEvent(queue: self.name, id: entry.id, attempt: entry.attempts, outcome: outcome))
         // The job is done or not, so do not give up on writing that down at once.
         for pause in [100, 1000, 0] {
@@ -196,19 +228,20 @@ impl<J: Encode & Decode> JobQueue<J> {
     }
 
     func outcome<DB: sql.SqlExecutor & Send, P: Performer>(
-        _ db: DB, _ performer: P, _ entry: Entry, _ force: tasks.Cancellation
+        _ db: DB, _ performer: P, _ shift: Shift, _ entry: Entry, _ force: tasks.Cancellation
     ) -> Outcome where P.Job == J {
         // Whoever began it last never said how it went.
         if entry.attempts > self.attempts { return .failed("the server stopped during every attempt") }
         let read: Result<J, JsonError> = json.decode(entry.body)
         guard let job = read.ok() else { return self.again(entry, "this program cannot read the job", self.pause(entry)) }
         let turn = Turn(id: entry.id, attempt: entry.attempts, isLast: entry.attempts >= self.attempts)
+        let limit = performer.limit(job)
         let ended = tasks.Cancellation()
         let lost = tasks.Cancellation()
         var result: Result<Result<Void, Setback>, Bool> = .err(false)
         withScope { scope in
-            scope.spawn { self.keep(db, entry, ended, lost) }
-            result = unless(force) { unless(lost) { .ok(performer.perform(job, turn)) } }
+            scope.spawn { self.keep(db, shift, entry, limit, ended, lost) }
+            result = unless(force) { unless(lost) { .ok(within(limit) { performer.perform(job, turn) }) } }
             ended.cancel()
         }
         match result {
@@ -229,11 +262,20 @@ impl<J: Encode & Decode> JobQueue<J> {
     }
 
     // Goes on saying that the job is being done.
-    func keep<DB: sql.SqlExecutor & Send>(_ db: DB, _ entry: Entry, _ ended: tasks.Cancellation, _ lost: tasks.Cancellation) {
+    func keep<DB: sql.SqlExecutor & Send>(
+        _ db: DB, _ shift: Shift, _ entry: Entry, _ limit: Limit, _ ended: tasks.Cancellation, _ lost: tasks.Cancellation
+    ) {
+        let began = log.Instant.now()
+        var isTold = false
         var until = entry.leasedUntil
         while !ended.isCancelled() {
             rest(self.leaseMs / 4, unless: ended)
             if ended.isCancelled() { return }
+            let taken = time.Duration.milliseconds(log.Instant.now().elapsedMicros(since: began) / 1000)
+            if case let .within(most) = limit, taken > most, !isTold {
+                shift.log.stuck(Stuck(queue: self.name, id: entry.id, attempt: entry.attempts, after: taken))
+                isTold = true
+            }
             match self.renew(db, entry) {
                 case .ok(true) => { until = self.now() + self.leaseMs }
                 case .ok(false) => {
@@ -245,6 +287,18 @@ impl<J: Encode & Decode> JobQueue<J> {
             }
         }
     }
+}
+
+// Runs `body` for as long as it may take. If it ended after all, its own answer counts, or
+// work that was done would be done again.
+func within(_ limit: Limit, _ body: () -> Result<Void, Setback>) -> Result<Void, Setback> {
+    guard case let .within(most) = limit else { return body() }
+    var own: Result<Void, Setback>? = nil
+    let ended = tasks.withTimeout(most) { () -> Result<Void, Setback> in
+        own = .some(body())
+        return .ok(())
+    }
+    return own ?? ended.mapError { _ in .again(f"took longer than {most}") }
 }
 
 // Runs `body`, or gives up when `stop` is cancelled.

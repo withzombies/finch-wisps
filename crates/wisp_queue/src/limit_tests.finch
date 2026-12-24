@@ -1,0 +1,80 @@
+// Jobs that take too long, in each way that a job can.
+
+import crypto
+import log
+import tasks
+import time
+
+enum Long: Encode, Decode {
+    case hang
+    case spin
+    // One call into native code, which nobody can interrupt.
+    case native
+    case add
+}
+
+class Hands {
+    let sum: Atomic<Int>
+    let cleaned: Atomic<Int>
+}
+
+impl Performer for Hands {
+    func limit(_ work: Long) -> Limit {
+        match work {
+            case .hang | .spin | .native => .within(time.Duration.milliseconds(100))
+            case .add => .unlimited
+        }
+    }
+
+    func perform(_ work: Long, _ turn: Turn) -> Result<Void, Setback> {
+        match work {
+            case .hang => scoped { tasks.sleep(time.Duration.minutes(60)) } onExit: { _ = self.cleaned.add(1) }
+            case .spin => { while true { _ = self.sum.add(0) } }
+            case .native => { #expect(crypto.hashPassword("x", params: crypto.Argon2Params(mCostKib: 400_000, tCost: 4, pCost: 1)).isOk) }
+            case .add => { _ = self.sum.add(1) }
+        }
+        return .ok(())
+    }
+}
+
+func hands() -> Hands { Hands(sum: Atomic(0), cleaned: Atomic(0)) }
+func long() -> JobQueue<Long> { JobQueue<Long>.new("long").trying(times: 2, firstPauseMs: 0).takingOver(afterMs: 200) }
+
+// Without limits the first four would keep all four workers for ever.
+@Test
+func jobsThatHangDoNotStopTheOthers() {
+    office { db in
+        for job in [Long.hang, .hang, .hang, .spin, .add] { _ = long().push(db, job)? }
+        let hands = hands()
+        let stop = tasks.Cancellation()
+        withScope { scope in
+            scope.spawn { long().run(db, hands, quiet().workers(4), until: stop) }
+            for _ in 0..<1000 {
+                if long()
+                    .tally(db)
+                    .map({ each in each.waiting }) == .ok(0) { break }
+                tasks.sleep(time.Duration.milliseconds(20))
+            }
+            stop.cancel()
+        }
+        #expect(hands.sum.read() == 1 && (long().tally(db)?) == Tally(waiting: 0, failed: 4))
+        // Each was tried twice, and could tidy up both times.
+        #expect(hands.cleaned.read() == 6)
+        #expect((long().failures(db)?).allSatisfy { each in each.error == "took longer than 100ms" && each.attempts == 2 })
+        return .ok(())
+    }
+}
+
+// What was done is not done again, however long it took. Meanwhile nobody else may begin it.
+@Test
+func aCallThatCannotBeStoppedIsNamed() {
+    office { db in
+        let (logger, sink) = log.memoryLogger(target: "jobs")
+        _ = long().push(db, .native)?
+        #expect((long().drain(db, hands(), Shift.new(log: JobLines.to(logger)))?) == 1)
+        #expect((long().tally(db)?) == Tally(waiting: 0, failed: 0))
+        let lines = sink.formatAll(using: log.TextFormatter.compact())
+        #expect(lines.count == 2 && lines[0].contains("does not stop at its limit queue=long number=1 attempt=1 after=") && lines[1].contains("done"))
+        return .ok(())
+    }
+}

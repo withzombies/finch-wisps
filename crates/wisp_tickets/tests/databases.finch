@@ -50,6 +50,7 @@ func gone<T>(_ r: Result<T, wisp.Abort>) -> Bool { r.err()?.status == .some(410)
 func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
     for table in ["wisp_tickets", "link_accounts", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
     _ = wisp_orm.Migrator.new(wisp_tickets.migrations()).run(db)?
+    #expect(wisp_orm.differences(db, wisp_tickets.tables()) == .ok([]))
     _ = sql.exec(db, "CREATE TABLE link_accounts (id INTEGER PRIMARY KEY, password VARCHAR(100) NOT NULL, spent INTEGER NOT NULL)")?
     _ = sql.exec(db, "INSERT INTO link_accounts VALUES (1, 'old', 0)")?
     let resets = wisp_tickets.Tickets<Reset>.new()

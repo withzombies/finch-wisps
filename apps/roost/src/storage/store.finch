@@ -24,6 +24,16 @@ impl Store {
 /// Every migration there has ever been, oldest first. Never change one that was used.
 func migrator() -> wisp_orm.Migrator { wisp_orm.Migrator.new(wisp_sessions.migrations().appending(beginnings())) }
 
+/// What the program expects of its tables, for a test.
+pub func tables() -> [any wisp_orm.Expecting] {
+    let own: [any wisp_orm.Expecting] = [
+        Account.expected()
+            .secret(Account.passwordHash)
+            .unique(Account.byName()), Room.expected().unique(Room.byCode()), Answer.expected()
+    ]
+    return own.appending(contentsOf: wisp_sessions.tables())
+}
+
 func beginnings() -> wisp_orm.Migration {
     let accounts = wisp_orm.Table.new("accounts")
         .id(.uuid)

@@ -4,6 +4,7 @@
 import folio.storage
 import log
 import tasks
+import time
 import wisp.observe
 import wisp_mail
 import wisp_queue
@@ -81,6 +82,16 @@ func setback(_ error: wisp_mail.MailError) -> wisp_queue.Setback {
 }
 
 impl wisp_queue.Performer for Caretaker {
+    func limit(_ chore: storage.Chore) -> wisp_queue.Limit {
+        match chore {
+            // Longer than `wisp_mail` allows a mail server, which is two minutes, so that its
+            // own error is the one that is kept.
+            case .confirm(_, _) | .reset(_) | .invite(_, _) | .notice(_, _, _) | .farewell(_, _, _) => .within(time.Duration.minutes(3))
+            // It goes through the whole log.
+            case .tidy => .unlimited
+        }
+    }
+
     func perform(_ chore: storage.Chore, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
         if chore == .tidy { return self.tidy() }
         guard let letter = self.letter(chore)? else { return .ok(()) }

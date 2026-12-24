@@ -1,0 +1,125 @@
+// Compares what a program expects with the tables that a database has. It reads the catalog
+// and no rows, and changes nothing.
+
+import sql
+
+/// One thing that does not fit. Printed, it is a line for people.
+pub struct Difference: Equatable, Debug {
+    pub let table: String
+    /// Several, with commas between them, if an index is about several.
+    pub let column: String
+    pub let what: Mismatch
+}
+
+pub enum Mismatch: Equatable, Debug {
+    case noTable
+    case noColumn
+    /// What the field holds, and the type of the column.
+    case kind(field: String, column: String)
+    case refusesNull
+    case allowsNull
+    /// Every insert will fail.
+    case unfilled
+    case notUnique
+    case notCounted
+    /// Finding rows by it reads the whole table.
+    case noIndex
+    /// Another table than the relation says.
+    case pointsAt(String)
+    /// Only SQLite lets this happen.
+    case pointsNowhere(String)
+    /// `columns()` leaves out a field.
+    case unlisted
+}
+
+impl Display for Difference {
+    func description() -> String {
+        let name = self.table + "." + self.column
+        return match self.what {
+            case .noTable => f"there is no table {self.table}"
+            case .noColumn => f"{name} does not exist"
+            case let .kind(field, column) => f"{name} holds {column}, but its field is {field}"
+            case .refusesNull => f"{name} refuses null, but its field may be nil"
+            case .allowsNull => f"{name} may be null, but its field is not optional"
+            case .unfilled => f"{name} needs a value, and the model has no field for it"
+            case .notUnique => f"no unique index of {self.table} is on exactly {self.column}"
+            case .notCounted => f"{name} is not counted up by the database"
+            case .noIndex => f"no index of {self.table} begins with {self.column}"
+            case let .pointsAt(other) => f"{name} points at {other}"
+            case let .pointsNowhere(other) => f"{name} points at {other}, which does not exist"
+            case .unlisted => f"columns() leaves out the field {self.column}"
+        }
+    }
+}
+
+/// Every difference between the tables and what the program expects, so that one migration
+/// can repair them all. For a test, after the migrations:
+///
+/// ```finch,ignore
+/// #expect(wisp_orm.differences(db, birds.tables()) == .ok([]))
+/// ```
+///
+/// It finds the mistakes of other databases on SQLite too, since it compares what was
+/// declared. A column that the model does not know is none if it may be null or has a default.
+/// Lengths are not compared, nor types that this package does not know.
+pub func differences<DB: sql.SqlExecutor>(_ db: DB, _ expected: [any Expecting]) -> Result<[Difference], sql.SqlError> {
+    var all: [Difference] = []
+    for each in expected {
+        let claim = each.claims()?
+        for difference in compared(claim, found(db, claim.table)?, db.dialect()) {
+            // Two may speak of the same table.
+            if !all.contains(difference) { all = all.appending(difference) }
+        }
+    }
+    return .ok(all)
+}
+
+func compared(_ claim: Claim, _ found: Found, _ dialect: sql.SqlDialect) -> [Difference] {
+    let differs = { (column: String, what: Mismatch) -> Difference in Difference(table: claim.table, column: column, what: what) }
+    if found.columns.isEmpty { return [differs("", .noTable)] }
+    var all: [Difference] = claim.unlisted.map { name in differs(name, .unlisted) }
+    for field in claim.fields {
+        guard let column = found.columns.first(where: { each in each.name == field.name }) else {
+            all = all.appending(differs(field.name, .noColumn))
+            continue
+        }
+        if !fits(field.kind, column.kind, dialect) { all = all.appending(differs(field.name, .kind(field: field.kind, column: column.type))) }
+        if let isOptional = field.isOptional, isOptional != column.isOptional {
+            all = all.appending(differs(field.name, if isOptional {
+                .refusesNull
+            } else {
+                .allowsNull
+            }))
+        }
+    }
+    if claim.isWhole {
+        for column in found.columns {
+            if !column.isOptional && !column.isFilled && !claim.fields.contains(where: { field in field.name == column.name }) {
+                all = all.appending(differs(column.name, .unfilled))
+            }
+        }
+    }
+    for columns in claim.unique {
+        let isThere = found.indexes.contains(where: { index in index.isUnique && index.columns.sorted() == columns.sorted() })
+        if !isThere { all = all.appending(differs(columns.join(", "), .notUnique)) }
+    }
+    for name in claim.leading {
+        if !found.indexes.contains(where: { index in index.columns.first == .some(name) }) { all = all.appending(differs(name, .noIndex)) }
+    }
+    if let name = claim.counted, let column = found.columns.first(where: { each in each.name == name }), !column.isCounted {
+        all = all.appending(differs(name, .notCounted))
+    }
+    for reference in found.references {
+        if reference.isNowhere {
+            all = all.appending(differs(reference.column, .pointsNowhere(reference.table)))
+        } else if claim.pointing.contains(where: { each in each.column == reference.column && each.table != reference.table }) {
+            all = all.appending(differs(reference.column, .pointsAt(reference.table)))
+        }
+    }
+    return all
+}
+
+func fits(_ field: String, _ column: String, _ dialect: sql.SqlDialect) -> Bool {
+    if field.isEmpty || column.isEmpty || field == column { return true }
+    return field == "a Boolean" && column == "an integer" && dialect != .postgres
+}

@@ -1,0 +1,98 @@
+// What a program expects of its tables, as values. `differences` compares them with a
+// database.
+//
+// ```finch,ignore
+// pub func tables() -> [any wisp_orm.Expecting] {
+//     [Bird.expected().secret(Bird.ringHash).unique(Bird.byName()), Nest.expected(), nests(), tags()]
+// }
+// ```
+
+import sql
+
+/// A model, a `HasMany` or a `ManyToMany`. Models of many types fit in one list of these.
+pub trait Expecting {
+    func claims() -> Result<Claim, sql.SqlError>
+}
+
+/// What one of them says of one table.
+pub struct Claim {
+    let table: String
+    let fields: [FieldClaim] = []
+    // Fields that `columns()` leaves out.
+    let unlisted: [String] = []
+    let unique: [[String]] = []
+    // Some index must begin with each of these.
+    let leading: [String] = []
+    let counted: String? = nil
+    let pointing: [Pointing] = []
+    // Whether rows are inserted with these fields and no others.
+    let isWhole: Bool = false
+}
+
+struct FieldClaim {
+    let name: String
+    // As `kindOf` says it, or "".
+    let kind: String
+    // Nil if nobody knows.
+    let isOptional: Bool?
+}
+
+struct Pointing {
+    let column: String
+    let table: String
+}
+
+/// Made by `Model.expected`. The struct tells the columns, what they hold and the key.
+pub struct Expected<M: Model> {
+    let secrets: [FieldClaim] = []
+    let unique: [[String]] = []
+}
+
+impl<M: Model> Expected<M> {
+    /// The table has this column too.
+    pub func secret<V: Encode & Decode>(_ column: SecretColumn<M, V>) -> Expected<M> {
+        self.copy(secrets: self.secrets.appending(FieldClaim(name: column.name, kind: kindOf<V>(), isOptional: nil)))
+    }
+
+    /// `upsert` and `insertUnlessTaken` rely on a unique index of these columns. Without it
+    /// MySQL adds a second row and says nothing.
+    pub func unique<K>(_ key: Key<M, K>) -> Expected<M> { self.copy(unique: self.unique.appending(key.refs.map { ref in ref.name })) }
+}
+
+impl<M: Model> Expecting for Expected<M> {
+    func claims() -> Result<Claim, sql.SqlError> {
+        let names = FieldNames.of<M>(kinds: true)
+        let columns = M.columns()?
+        let key = M.key()
+        let fields = columns.map { name in FieldClaim(name: name, kind: names.kinds[name] ?? "", isOptional: names.optional[name]) }
+        return .ok(Claim(
+            table: M.table(),
+            fields: fields.appending(contentsOf: self.secrets),
+            unlisted: names.columns.filter { name in !columns.contains(name) },
+            unique: [key.refs.map { ref in ref.name }].appending(contentsOf: self.unique),
+            counted: if key.isGenerated && key.refs[0].kind != "text" {
+                .some(key.refs[0].name)
+            } else {
+                nil
+            },
+            isWhole: true
+        ))
+    }
+}
+
+impl<One: Model, Many: Model> Expecting for HasMany<One, Many> {
+    func claims() -> Result<Claim, sql.SqlError> {
+        .ok(Claim(table: Many.table(), leading: [self.foreignKey.name], pointing: [Pointing(column: self.foreignKey.name, table: One.table())]))
+    }
+}
+
+impl<Left: Model, Right: Model> Expecting for ManyToMany<Left, Right> {
+    func claims() -> Result<Claim, sql.SqlError> {
+        .ok(Claim(
+            table: self.table,
+            unique: [[self.left, self.right]],
+            leading: [self.left],
+            pointing: [Pointing(column: self.left, table: Left.table()), Pointing(column: self.right, table: Right.table())]
+        ))
+    }
+}

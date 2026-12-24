@@ -88,10 +88,6 @@ impl<One: Model, Many: Model> HasMany<One, Many> {
         countBy(db, keysOf(ones)?, query.plan, self.foreignKey, Shape.of<Many>()?)
     }
 
-    /// An error if no index begins with the foreign key, since `load`, `count` and
-    /// `having` then read the whole table. Call it in a test, after the migrations.
-    pub func check<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> { checkIndex(db, Many.table(), self.foreignKey.name) }
-
     /// Finds each `One` with at least one of these.
     /// `Bird.query().filter(nests.having(Nest.query().filter(Nest.eggs().above(0))))`
     pub func having(_ query: Query<Many>) -> Filter<One> {
@@ -171,10 +167,6 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
     pub func count<DB: sql.SqlExecutor>(_ db: DB, for lefts: [Left]) -> Result<Counts<Left>, sql.SqlError> {
         countBy(db, keysOf(lefts)?, Plan(table: self.table), Ref(name: self.left), self.shape())
     }
-
-    /// An error if no index begins with the column for `Left`. Check `reversed()`
-    /// too if you use it.
-    pub func check<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> { checkIndex(db, self.table, self.left) }
 
     func shape() -> Shape { Shape(table: self.table, columns: [self.left, self.right]) }
 
@@ -340,29 +332,6 @@ func countBy<One: Model, DB: sql.SqlExecutor>(
 }
 
 func tooMany(_ table: String, _ atMost: Int) -> sql.SqlError { .syntax(f"atMost({atMost}) found more rows of {table} than that") }
-
-// Whether an index, or the key, begins with this column. The catalog says so at
-// once, however long the table is.
-func checkIndex<DB: sql.SqlExecutor>(_ db: DB, _ table: String, _ column: String) -> Result<Void, sql.SqlError> {
-    let (text, params) = match db.dialect() {
-        // A key that is the number of the row has no index of its own.
-        case .sqlite => (
-            "SELECT 1 FROM pragma_index_list(?) AS l, pragma_index_info(l.name) AS i WHERE i.seqno = 0 AND i.name = ? UNION ALL SELECT 1 FROM pragma_table_info(?) WHERE name = ? AND pk = 1",
-            [table, column, table, column]
-        )
-        case .postgres => (
-            "SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] WHERE i.indrelid = to_regclass(?) AND a.attname = ?",
-            [db.dialect().quoteIdentifier(table), column]
-        )
-        case .mysql => (
-            "SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ? AND seq_in_index = 1",
-            [table, column]
-        )
-    }
-    let found = db.query(text, params: params.map { param in sql.SqlValue.text(param) })?
-    if found.rows.isEmpty { return .err(.syntax(f"no index of {table} begins with {column}, so finding rows by it reads the whole table")) }
-    return .ok(())
-}
 
 func soleValue<M: Model>(_ record: M) -> Result<sql.SqlValue, sql.SqlError> { value(of: (soleKey<M>()?).name, in: record) }
 

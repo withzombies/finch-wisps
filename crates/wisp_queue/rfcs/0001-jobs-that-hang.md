@@ -1,6 +1,10 @@
 # RFC 0001: Jobs that hang, wait or cannot be read
 
-**Status:** Proposed, not implemented. *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Code marked `ignore` shows the proposal, or is part of a longer program. The need comes from [the comparison](../../../docs/comparison/work.md).
+**Status:** Partly implemented. Point 1, the limits, was accepted and built on 24 December 2026. Points 2 to 6 are proposed.
+
+**Built differently:** the limit is a `time.Duration`, `.within(time.Duration.minutes(3))`, and so is `Stuck.after`. `Stuck` has the attempt, and no `kind`, since that belongs to point 4.
+
+ *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Code marked `ignore` shows the proposal, or is part of a longer program. The need comes from [the comparison](../../../docs/comparison/work.md).
 
 **Repaired already, on 24 December 2026:** a beat is saved as its moment, impossible times are refused, and a job that cannot be read is tried again as often as any other. It does not wait for ever, which is question 2. All the rest is only proposed.
 

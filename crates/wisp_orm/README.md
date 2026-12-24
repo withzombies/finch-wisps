@@ -320,7 +320,7 @@ let owner = wisp_orm.BelongsTo<Nest, Bird>.by(Nest.birdId)
 let tags = wisp_orm.ManyToMany<Bird, Tag>.through("bird_tags", "bird_id", "tag_id")
 ```
 
-Without an index on the foreign key, all of these read the whole table. `nests.check(db)` is an error then. Call it in a test after the migrations have run. For a `ManyToMany`, check `tags.reversed()` as well if you use it.
+Without an index on the foreign key, all of these read the whole table. `differences` finds that, see [Models and tables](#models-and-tables). For a `ManyToMany`, name `tags.reversed()` there as well if you use it.
 
 ## Finding a query in a loop
 
@@ -341,6 +341,30 @@ The same text sent an eleventh time is an error that names it. Without `repeats`
 ## Migrations
 
 A migration is a list of steps, and steps are values, so most can be taken back without writing how. A step that throws something away needs `undo`. The columns here are `NewColumn`s with plain names, because a migration describes the table as it was that day, and the struct may change later. `references` makes an index too, unless the key or an index of the new table begins with that column, or you say `indexed: false`. `dropColumn` takes the column's foreign key and its own index with it on every database. `run` is safe when several servers start at once. On SQLite and PostgreSQL a migration is made as a whole or not at all. MySQL cannot take back changes to tables. There a migration that fails is not recorded, but the steps before the failure stay and have to be undone by hand.
+
+**An index for `startsWith`** is one of its own, `.index(startsWith: "name")` or the step `.addIndex("birds", wisp_orm.Index.startsWith("name"))`. An ordinary index does not help with that on SQLite, nor on PostgreSQL with most collations. It makes no difference to what is found. `equals` and `sorted` need the ordinary one. MySQL uses either.
+
+## Models and tables
+
+The struct and the migrations are two texts, and nothing else compares them. Name each model once, and one test finds every difference:
+
+```finch,ignore
+pub func tables() -> [any wisp_orm.Expecting] {
+    [Bird.expected().secret(Bird.ringHash).unique(Bird.byName()), Nest.expected(), nests(), tags()]
+}
+
+@Test
+func theModelsFitTheTables() {
+    #expect(migrated().andThen { db in wisp_orm.differences(db, birds.tables()) } == .ok([]))
+}
+```
+
+- `unique` names a key that `upsert` or `insertUnlessTaken` uses. Without a unique index, MySQL adds a second row and says nothing.
+- A `HasMany` or `ManyToMany` in the list is asked for its index and for the table it points at.
+- Each `Difference` prints as a line, such as `birds.weight holds bigint, but its field is a real number`. On PostgreSQL and MySQL that column would save 9.5 as 10, and the test finds it on SQLite too.
+- A column that no field knows is a difference only if every insert would fail for it. A Boolean in a whole-number column is none on SQLite and MySQL.
+- **It does not see** lengths, types that this package never makes, such as `jsonb`, or a `Column` that no list here names. It reads no rows.
+- `wisp_queue.tables()`, `wisp_sessions.tables()` and `wisp_tickets.tables()` are for the same list.
 
 ## In a wisp handler
 
@@ -373,4 +397,4 @@ UPDATE birds SET seen = CONCAT(SUBSTR(seen, 1, 19), '.',
 - SQLite checks references only on connections with `PRAGMA foreign_keys = ON`. `sqlite.openPool` sets that for a file. For `:memory:`, and with `sqlite.open`, you have to.
 - If a field without a default is an enum, or a type that checks what it reads, list the columns in `columns()`. The error says so. If the list forgets one, reading is an error too.
 - A migration on SQLite cannot turn foreign keys off, so `.run("PRAGMA foreign_keys …")` is refused. To change a column, add a new one, copy, drop the old one and rename.
-- On SQLite, `startsWith` reads the whole table, because the index knows capitals and the search does not.
+- `startsWith` reads the whole table on SQLite and PostgreSQL unless it has an index of its own, see [Migrations](#migrations).

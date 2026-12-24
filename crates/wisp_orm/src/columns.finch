@@ -258,6 +258,7 @@ func kindOf<T: Decode>() -> String {
 }
 
 class Asked {
+    var isOptional: Bool = false
     var kind: String = ""
     // The type tried several ways, or something inside it is not clear.
     var isUnsure: Bool = false
@@ -286,5 +287,15 @@ impl Decoder for Asking {
     func boolean() -> Result<Bool, DecodeError> { self.note("a Boolean") }
     func float() -> Result<Float64, DecodeError> { self.note("a real number") }
 
-    func optional<T: Decode>() -> Result<T?, DecodeError> { self.note(kindOf<T>()) }
+    func optional<T: Decode>() -> Result<T?, DecodeError> {
+        self.asked.isOptional = true
+        return self.note(kindOf<T>())
+    }
+}
+
+// Whether nil is a value of it. A type that reads null as one of its own counts too.
+func isOptional<T: Decode>() -> Bool {
+    let asked = Asked()
+    let _: Result<T, DecodeError> = T.decode(from: Asking(asked: asked))
+    return asked.isOptional
 }

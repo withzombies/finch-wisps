@@ -1,6 +1,12 @@
 # RFC 0003: Checking models against the database
 
-**Status:** Proposed, not implemented. *Today* means `90d5b11` (24 December 2026). Code marked `ignore` shows the proposal. It was compiled in a prototype outside the repository, unless the text says otherwise.
+**Status:** Partly implemented. `differences` was accepted and built on 24 December 2026. What it does is in the README under "Models and tables".
+
+**Built differently:** a reference to a table that does not exist is a case of its own, `.pointsNowhere`. Two models that speak of the same mistake report it once.
+
+**Still only proposed:** warnings about waiting migrations beyond what `serve` refuses today, findings in the command `check`, marks for edited migrations, and `meter.scans()`.
+
+*Today* means `90d5b11` (24 December 2026). Code marked `ignore` shows the proposal. It was compiled in a prototype outside the repository, unless the text says otherwise.
 
 ## Summary
 

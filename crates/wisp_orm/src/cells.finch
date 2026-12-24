@@ -316,6 +316,7 @@ class FieldNames {
     var columns: [String] = []
     // What each column is saved as. See `kindOf`.
     var kinds: [String: String] = [:]
+    var optional: [String: Bool] = [:]
     // The last field that could not be made up. Reading goes on after one with a
     // default, so this is the one that stopped it.
     var stuck: String? = nil
@@ -360,7 +361,10 @@ impl RecordDecoder for FieldLister {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
         let column = columnName(name)
         self.names.columns = self.names.columns.appending(column)
-        if self.names.isAskingKinds { self.names.kinds[column] = kindOf<T>() }
+        if self.names.isAskingKinds {
+            self.names.kinds[column] = kindOf<T>()
+            self.names.optional[column] = isOptional<T>()
+        }
         for text in ["", someUuid] {
             let plain: Result<T, DecodeError> = T.decode(from: FieldLister(names: FieldNames(), text: text))
             if let value = plain.ok() { return .ok(.present(value)) }

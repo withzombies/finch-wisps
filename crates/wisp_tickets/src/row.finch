@@ -33,6 +33,13 @@ impl Row {
 /// Makes the table. Take in all of them, since a later version may bring another.
 pub func migrations() -> [wisp_orm.Migration] { [beginnings()] }
 
+/// What this package expects of its tables, for a test of all tables of a program.
+///
+/// ```finch,ignore
+/// wisp_orm.differences(db, birds().appending(contentsOf: wisp_tickets.tables()))
+/// ```
+pub func tables() -> [any wisp_orm.Expecting] { [Row.expected().unique(wisp_orm.Key<Row, String>.of(Row.token))] }
+
 func beginnings() -> wisp_orm.Migration {
     let table = wisp_orm.Table.new("wisp_tickets")
         .id(.uuid)
