@@ -1,0 +1,96 @@
+// Rooms that anybody with the link may see, and only their owner may close.
+
+import http
+import tasks
+import time
+import websocket
+import wisp
+import wisp.auth
+import wisp_testing
+
+struct Rules {
+    let owns: Bool = true
+    let words: String = "room not found"
+    let extra: Bool = false
+}
+
+func login(_ id: String) -> auth.StoredLogin { auth.StoredLogin.withoutPassword(wisp.Principal(id: id, name: id)) }
+
+func missing(_ rules: Rules, _ code: String, _ who: String) -> wisp.Abort? {
+    if code != "abc" { return .some(wisp.Abort.notFound("room")) }
+    return if rules.owns && who != "ada" { .some(wisp.Abort.status(404, rules.words)) } else { nil }
+}
+
+func scene(_ rules: Rules) -> wisp_testing.Scene {
+    let sessions = auth.Sessions.new(auth.MemorySessionStore.new()) { id in .ok(.some(login(id))) }
+    let routes = wisp.Routes.new()
+        .get("/") { _ in wisp.text("welcome") }
+    // Has no end, so whoever waits for it hangs.
+        .get("/news") { _ in .ok(http.Answer.events { _ in while true { tasks.sleep(time.Duration.hours(1)) } }) }
+        .group("/rooms") { rooms in
+            rooms.use(auth.Authenticate.using(sessions)).use(auth.RequireUser.new())
+                .get("/{code}") { req in
+                    let code: String = req.segment("code")?
+                    return if code == "abc" {
+                        wisp.text("a room")
+                    } else {
+                        .err(wisp.Abort.notFound("room"))
+                    }
+                }
+                .delete("/{code}") { req in
+                    if let abort = missing(rules, req.segment("code")?, (req.user()?).id) { return .err(abort) }
+                    return wisp.noContent()
+                }
+                .socket("/{code}/talk") { req in
+                    if let abort = missing(rules, req.segment("code")?, (req.user()?).id) { return .err(abort) }
+                    return .ok(websocket.accept(req.raw) { _ in .ok(()) })
+                }
+        }
+    let all = if rules.extra {
+        routes.get("/people") { _ in wisp.text("everybody") }
+    } else {
+        routes
+    }
+    let nobody = wisp_testing.Browser.new(all.build().ok()!)
+    return wisp_testing.Scene.new([("nobody", nobody), ("bob", nobody.signedIn(sessions, as: login("bob"))), ("ada", nobody.signedIn(sessions, as: login("ada")))])
+        .param("code", "abc", missing: .some("xyz"))
+}
+
+func table() -> [(String, [Int])] {
+    [
+        ("GET /", [200, 200, 200]),
+        ("GET /news", [200, 200, 200]),
+        ("GET /rooms/{code}", [401, 200, 200]),
+        ("DELETE /rooms/{code}", [401, 404, 204]),
+        ("WS /rooms/{code}/talk", [401, 404, 101])
+    ]
+}
+
+func changed(_ name: String, _ row: [Int]) -> [(String, [Int])] { table().map { each in if each.0 == name { (name, row) } else { each } } }
+
+@Test
+func everyRouteAnswersEachCallerAsItShould() { #expect(wisp_testing.walk(table()) { () in scene(Rules()) } == []) }
+
+@Test
+func whatIsWrongIsNamed() {
+    // The check of the owner is gone.
+    #expect(wisp_testing.walk(table()) { () in scene(Rules(owns: false)) } == ["DELETE /rooms/{code}: bob got 204 and not 404", "WS /rooms/{code}/talk: bob got 101 and not 404"])
+    // Other words for "not yours" than for "not there".
+    let told = "bob can tell that it exists, by a 404 that differs from the 404 if it is missing"
+    #expect(wisp_testing.walk(table()) { () in scene(Rules(words: "not yours")) } == ["DELETE /rooms/{code}: " + told, "WS /rooms/{code}/talk: " + told])
+    #expect(wisp_testing.walk(table()) { () in scene(Rules(extra: true)) } == ["no row for GET /people"])
+}
+
+@Test
+func aTableThatShowsNothingIsRefused() {
+    let walk = { (rows: [(String, [Int])]) in wisp_testing.walk(rows) { () in scene(Rules()) } }
+    #expect(walk(table().appending(("PUT /rooms", [401]))) == ["there is no route PUT /rooms"])
+    #expect(walk(table().appending(("GET /", [200, 200, 200]))) == ["2 rows for GET /"])
+    #expect(walk(changed("GET /", [200])) == ["GET /: 1 answers for 3 callers"])
+    #expect(walk(changed("GET /", [404, 404, 404])).contains("GET /: nobody gets in, so this row shows nothing"))
+    // Both parts of an address need a value, also one that takes the rest.
+    let files = { () in wisp_testing.Browser.new(wisp.Routes.new().get("/{x}/{rest...}") { _ in wisp.text("") }.build().ok()!) }
+    let row = [("GET /{x}/{rest...}", [200])]
+    #expect(wisp_testing.walk(row) { () in wisp_testing.Scene.new([("a", files())]).param("rest", "a/b") } == ["GET /{x}/{rest...}: no value for a part of the address"])
+    #expect(wisp_testing.walk(row) { () in wisp_testing.Scene.new([("a", files())]).param("rest", "a/b").param("x", "1") } == [])
+}

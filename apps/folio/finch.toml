@@ -12,3 +12,6 @@ wisp_mail = { workspace = true }
 wisp_queue = { workspace = true }
 wisp_cli = { workspace = true }
 html = { workspace = true }
+
+[dev-dependencies]
+wisp_testing = { workspace = true }

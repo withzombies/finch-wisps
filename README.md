@@ -24,7 +24,7 @@ finch run -p wisp_cli --bin wisp -- new ../birds
 
 | Package | What it does |
 | --- | --- |
-| `wisp` | Requests, routes, middleware, sign-in, sessions, WebSockets, metrics |
+| [`wisp`](crates/wisp/README.md) | Requests, routes, middleware, sign-in, sessions, WebSockets, metrics |
 | [`html`](crates/html/README.md) | Pages as typed values |
 | [`wisp_orm`](crates/wisp_orm/README.md) | Structs as rows, queries, relations, migrations |
 | [`wisp_files`](crates/wisp_files/README.md) | Files that people send, in a folder or in S3 |
@@ -36,6 +36,6 @@ finch run -p wisp_cli --bin wisp -- new ../birds
 | `wisp_crdt` | Text that several people edit at once |
 | [`wisp_cluster`](crates/wisp_cluster/README.md) | Links between servers that exchange what each lacks |
 
-Except for `wisp_queue` and `wisp_cli`, each can be used without the others.
+`wisp_orm`, `wisp_mail`, `wisp_crdt`, `wisp_cluster`, `wisp_metrics` and `html` can be used without `wisp`.
 
 `apps/folio` is the word processor: accounts, sharing, comments, suggested edits, tables, pictures and history, on one server or several. [`CLAUDE.md`](CLAUDE.md) says how to run it and how it works.

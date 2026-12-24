@@ -15,9 +15,19 @@
 //     }
 // }
 //
-// // In a handler:
-// BirdPolicy().authorize(req, .edit, on: bird)?
+// // Who comes first, then what, then whether. Whoever asks for the bird before that tells
+// // strangers which birds there are, by a 403 for one and a 404 for another.
+// func editable(_ req: wisp.Request) -> Result<Bird, wisp.Abort> {
+//     let user = req.user()?
+//     let bird = (Bird.find(db, req.segment("id")?).orAbort()?).orNotFound("bird")?
+//     BirdPolicy().authorize(.some(user), .edit, on: bird)?
+//     return .ok(bird)
+// }
 // ```
+//
+// A handler that gets its bird only from `editable` cannot forget to ask. See "Who may do
+// what" in the README of `wisp`. For somebody who may not even know of the bird, decide
+// `.hide`, which is the same 404 as for one that is missing.
 
 import wisp
 
@@ -72,35 +82,9 @@ pub trait Policy: Send {
         (self.before(user, action) ?? self.decide(user, action, on: resource)).isAllowed()
     }
 
-    /// Stop the request unless its caller may act on `resource`.
-    func authorize(_ req: wisp.Request, _ action: Self.Action, on resource: Self.Resource) -> Result<Void, wisp.Abort> {
-        let decision = self.before(req.principal, action) ?? self.decide(req.principal, action, on: resource)
-        return decision.orAbort(for: req.principal)
+    /// Nothing if `user` may act on `resource`, or else the failure they should see. It takes
+    /// a person and not a request, so jobs and messages in a socket can ask as well.
+    func authorize(_ user: wisp.Principal?, _ action: Self.Action, on resource: Self.Resource) -> Result<Void, wisp.Abort> {
+        (self.before(user, action) ?? self.decide(user, action, on: resource)).orAbort(for: user)
     }
-}
-
-/// Lets a request through only if a rule allows it, to guard a group of routes.
-pub struct RequireAbility {
-    let label: String
-    let rule: ((wisp.Request) -> Result<Decision, wisp.Abort>) & Send
-}
-
-impl RequireAbility {
-    /// `name` is for route listings.
-    pub static func new(_ name: String, _ rule: ((wisp.Request) -> Result<Decision, wisp.Abort>) & Send) -> RequireAbility {
-        RequireAbility(label: name, rule: rule)
-    }
-}
-
-impl wisp.Middleware for RequireAbility {
-    func handle(_ req: wisp.Request, next: wisp.Next) -> wisp.Reply {
-        let rule = self.rule
-        let decision = rule(req)?
-        decision.orAbort(for: req.principal)?
-        return next.call(req)
-    }
-
-    func name() -> String { "require:" + self.label }
-
-    func isGuard() -> Bool { true }
 }

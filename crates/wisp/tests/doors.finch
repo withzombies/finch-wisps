@@ -1,0 +1,87 @@
+// The example of "Who may do what" in the README, as a program. In a real one, the doors are
+// a module of their own, so that the fields below are out of reach for the handlers.
+
+import http
+import wisp
+import wisp.auth
+
+struct Bird: Encode, Equatable, Debug {
+    let id: String
+    let owner: String
+    let name: String
+}
+
+class Birds {
+    let kept: Mutex<[Bird]>
+}
+
+impl Birds {
+    func find(_ id: String) -> Bird? { self.kept.read().first(where: { each in each.id == id }) }
+
+    // The condition stands in the write as well.
+    func remove(_ id: String, of owner: String) -> Bool {
+        self.kept.withLock { all in
+            let left = all.filter { each in each.id != id || each.owner != owner }
+            return (left, left.count < all.count)
+        }
+    }
+}
+
+struct Doors {
+    let birds: Birds
+}
+
+struct Seen {
+    let bird: Bird
+}
+
+struct Owned {
+    let bird: Bird
+    let behind: Doors
+}
+
+impl Doors {
+    func visitor(_ req: wisp.Request) -> Result<Seen, wisp.Abort> {
+        _ = req.user()?
+        return .ok(Seen(bird: self.birds.find(req.segment("id")?).orNotFound("bird")?))
+    }
+
+    func owner(_ req: wisp.Request) -> Result<Owned, wisp.Abort> {
+        let user = req.user()?
+        let bird = (self.visitor(req)?).bird
+        return if bird.owner == user.id {
+            .ok(Owned(bird: bird, behind: self))
+        } else {
+            .err(wisp.Abort.notFound("bird"))
+        }
+    }
+}
+
+impl Owned {
+    func remove() -> Result<Void, wisp.Abort> { if self.behind.birds.remove(self.bird.id, of: self.bird.owner) { .ok(()) } else { .err(wisp.Abort.notFound("bird")) } }
+}
+
+func routes(_ doors: Doors) -> wisp.Routes {
+    wisp.Routes.new()
+        .use(auth.Authenticate.using(auth.BearerAuth.new { token in .ok(.some(wisp.Principal(id: token, name: token))) }))
+        .get("/birds/{id}") { req in wisp.json((doors.visitor(req)?).bird) }
+        .delete("/birds/{id}") { req in
+            (doors.owner(req)?).remove()?
+            return wisp.noContent()
+        }
+}
+
+@Test
+func strangersLearnNothing() {
+    let kernel = routes(Doors(birds: Birds(kept: Mutex([Bird(id: "1", owner: "ada", name: "Wren")]))))
+        .build()
+        .ok()!
+    let ask = { (method: http.Method, path: String, who: String) -> (Int, String) in
+        let plain = http.Request.new(method, path)
+        let reply = kernel.handle(if who.isEmpty { plain } else { plain.withBearerToken(who) })
+        return (reply.status, (reply.text().unwrapOr("")).replacing(reply.headers.get("X-Request-Id") ?? "-", with: ""))
+    }
+    #expect(ask(.delete, "/birds/1", "") == ask(.delete, "/birds/2", "") && ask(.delete, "/birds/1", "").0 == 401)
+    #expect(ask(.delete, "/birds/1", "bob") == ask(.delete, "/birds/2", "bob") && ask(.delete, "/birds/1", "bob").0 == 404)
+    #expect(ask(.get, "/birds/1", "bob").0 == 200 && ask(.delete, "/birds/1", "ada").0 == 204 && ask(.delete, "/birds/1", "ada").0 == 404)
+}

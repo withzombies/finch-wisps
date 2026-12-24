@@ -1,6 +1,6 @@
 # RFC 0017: Doors, or permission checks that cannot be forgotten
 
-**Status:** Accepted on 24 December 2026, not implemented. *Today* means `40c53bb` with the Finch installed on 24 December 2026. The examples are parts of programs that were compiled and run outside this repository. They are marked `ignore` because they do not stand alone.
+**Status:** Accepted on 24 December 2026 and implemented on the same day. *What was built* at the end says what came out otherwise. *Today* means `40c53bb` with the Finch installed on 24 December 2026. The examples are parts of programs that were compiled and run outside this repository. They are marked `ignore` because they do not stand alone.
 
 ## Summary
 
@@ -245,3 +245,18 @@ Asking the door again with the same request is not enough: `req.principal` is fr
 - **Not done in the copy:** `accounts_api.finch` still holds the database, since signing in has no caller yet. Folio keeps such things behind its doors as well.
 - **Read:** the linked pages, mostly as extracts. The sentence about axum and `State` is my conclusion.
 - **Not tried:** `walk` on folio, with `Csrf`, or together with `wisp_testing.Browser`.
+
+## What was built
+
+`walk` and `Scene` in `wisp_testing`, `Policy.authorize` with a person, and the page "Who may do what" in [`crates/wisp/README.md`](../README.md), whose example is a test in `crates/wisp/tests/doors.finch`. `RequireAbility` is gone. Otherwise than above:
+
+- **A caller is a `Browser`** of RFC 0005, and not a function that dresses requests: `Scene.new([("nobody", nobody), ("the owner", ada)])`. The kernel is that of the first one.
+- **What differs in every answer is left out of the comparison**: the id of the request, and the two values of the address, which a page may repeat.
+- **An answer without an end does not hold the walk up**, since only the status of pieces is looked at.
+- **Two rows for one route are wrong**, and so is one for `{path...}` without a value.
+
+**Folio's table has all of its 39 routes and six callers**, where the old test had the 16 that are about a document. It was written down before the first run, and one row was wrong: the empty body takes a link away, and is no mistake. It is in `apps/folio/tests/access.finch` and takes about 7 seconds, since each row makes six accounts with their passwords.
+
+**Changes that take a check away**, each made and undone: the line about the owner in roost's `closeRoom`, and folio's `owner` door letting viewers in, which was reported on all five routes behind it. One was not found: without its line about the owner, the list of rooms shows those of everybody. That is a 200 with too much in it, as said above, and roost has a test of its own for it. A handler of folio with the wrong door did not compile.
+
+The four questions were built as recommended. Roost keeps its handlers as they are, since its table and tests hold them.

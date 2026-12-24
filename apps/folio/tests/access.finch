@@ -1,0 +1,104 @@
+// Who may use which route. The list of routes is the server's own, so one that is added
+// without a row fails here.
+
+import encoding
+import folio
+import folio.live
+import folio.storage
+import folio.web
+import http
+import wisp_cli
+import wisp_testing
+
+// Somebody who is not signed in, a stranger to the document, a viewer, a commenter, an
+// editor and the owner.
+func rows() -> [(String, [Int])] {
+    let everybody = { (status: Int) in [status, status, status, status, status, status] }
+    let whoIsSignedIn = { (status: Int) in [401, status, status, status, status, status] }
+    let readers = { (status: Int) in [401, 404, status, status, status, status] }
+    let commenters = { (status: Int) in [401, 404, 403, status, status, status] }
+    let owner = { (status: Int) in [401, 404, 403, 403, 403, status] }
+    return [
+        ("GET /", everybody(200)),
+        ("GET /{page...}", everybody(200)),
+        ("GET /d/{id}", everybody(200)),
+        ("GET /worker.js", everybody(200)),
+        ("GET /assets/elm.js", everybody(200)),
+        ("GET /assets/folio.js", everybody(200)),
+        ("GET /assets/folio.css", everybody(200)),
+        ("POST /api/signup", everybody(422)),
+        ("POST /api/login", everybody(422)),
+        ("POST /api/logout", everybody(204)),
+        ("POST /api/email/confirm", everybody(422)),
+        ("POST /api/password/forgot", everybody(422)),
+        ("POST /api/password/reset", everybody(422)),
+        ("POST /api/invitations/look", everybody(422)),
+        ("GET /api/me", whoIsSignedIn(200)),
+        ("GET /api/account", whoIsSignedIn(200)),
+        ("PUT /api/account", whoIsSignedIn(422)),
+        ("POST /api/account/password", whoIsSignedIn(422)),
+        ("POST /api/account/sign-out-others", whoIsSignedIn(200)),
+        ("POST /api/account/email", whoIsSignedIn(422)),
+        ("POST /api/invitations/accept", whoIsSignedIn(422)),
+        ("GET /api/documents", whoIsSignedIn(200)),
+        ("POST /api/documents", whoIsSignedIn(422)),
+        ("GET /api/documents/{id}/sharing", readers(200)),
+        ("GET /api/documents/{id}/versions", readers(200)),
+        ("POST /api/documents/{id}/versions/steps", readers(422)),
+        ("POST /api/documents/{id}/versions/view", readers(422)),
+        ("GET /api/documents/{id}/activity", readers(200)),
+        ("POST /api/documents/{id}/identity", readers(200)),
+        ("GET /api/documents/{id}/images/{hash}", readers(200)),
+        ("GET /api/documents/{id}/export/{format}", readers(200)),
+        ("WS /d/{id}/socket", readers(101)),
+        ("POST /api/documents/{id}/unsent", commenters(422)),
+        // Not a picture.
+        ("POST /api/documents/{id}/images", commenters(415)),
+        ("PUT /api/documents/{id}/sharing", owner(422)),
+        // Without a role, there is no link any more.
+        ("PUT /api/documents/{id}/link", owner(200)),
+        ("GET /api/documents/{id}/invitations", owner(200)),
+        ("POST /api/documents/{id}/invitations", owner(422)),
+        ("DELETE /api/documents/{id}/invitations/{invitation}", owner(200))
+    ]
+}
+
+struct NewDocument: Encode { let title: String }
+
+struct Invited: Decode { let id: String }
+
+let dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+func scene() -> wisp_testing.Scene {
+    let store = storage.Store.open(":memory:").ok()!
+    let assets = folio.Assets(page: "page", script: "", editor: "", style: "")
+    let kernel = folio.app(live.Library.over(store), store: store, assets: assets, at: wisp_cli.Site.at("http://folio.test"))
+        .ok()!
+    let nobody = wisp_testing.Browser.new(kernel, at: "http://folio.test")
+    let person = { (name: String) in nobody.fetch(.post, "/api/signup", ["name": name, "display": "", "password": "correct horse"]).browser }
+    let ada = person("ada")
+    let made: web.Created = ada.fetch(.post, "/api/documents", NewDocument(title: "Plan")).json()
+    let place = "/api/documents/" + made.id
+    let readers = ["viewer", "commenter", "editor"].map { role in
+        let reader = person(role)
+        #expect(ada.send(http.Request.new(.put, place + "/sharing").withText("{\"name\":\"ROLE\",\"role\":{\"case\":\"ROLE\"}}".replacing("ROLE", with: role))).status() == 200)
+        return (role, reader)
+    }
+    let picture: web.Uploaded = ada.send(http.Request.post(place + "/images").withBytes(encoding.decodeBase64(dot).ok()!))
+        .json()
+    let invited: [Invited] = ada.send(http.Request.post(place + "/invitations").withText("{\"address\":\"eve@example.com\",\"role\":{\"case\":\"viewer\"}}"))
+        .json()
+    return wisp_testing.Scene.new([("nobody", nobody), ("a stranger", person("lin"))].appending(contentsOf: readers).appending(("the owner", ada)))
+        .param("id", made.id, missing: .some("none"))
+        .param("hash", picture.image.split(separator: "-")[0])
+        .param("invitation", invited[0].id)
+        .param("format", "html")
+        .param("page", "account")
+}
+
+@Test
+func everyRouteAnswersEachCallerAsItShould() {
+    let wrong = wisp_testing.walk(rows(), scene)
+    for each in wrong { print(each) }
+    #expect(wrong.isEmpty)
+}

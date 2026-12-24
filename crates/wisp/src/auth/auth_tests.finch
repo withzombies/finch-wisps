@@ -149,33 +149,16 @@ impl Policy for NestPolicy {
 
 @Test
 func policiesDecidePerResource() {
-    let guest = wisp.Request.from(http.Request.get("/"))
-    let wren = guest.withPrincipal(authWren())
-    let admin = guest.withPrincipal(wisp.Principal(id: "1", name: "Ada", roles: ["admin"]))
+    let wren: wisp.Principal? = .some(authWren())
+    let admin: wisp.Principal? = .some(wisp.Principal(id: "1", name: "Ada", roles: ["admin"]))
     let policy = NestPolicy()
-    #expect(policy.authorize(guest, .look, on: "7").isOk)
-    #expect(policy.authorize(guest, .visit, on: "7").err()?.status == .some(401))
+    #expect(policy.authorize(nil, .look, on: "7").isOk)
+    #expect(policy.authorize(nil, .visit, on: "7").err()?.status == .some(401))
     #expect(policy.authorize(wren, .visit, on: "7").isOk)
     #expect(policy.authorize(wren, .visit, on: "8").err()?.status == .some(403))
+    // Somebody else's nest looks like one that is not there.
     #expect(policy.authorize(wren, .move, on: "8").err()?.status == .some(404))
+    // Settled before the rule is asked.
     #expect(policy.authorize(admin, .move, on: "8").isOk)
-    #expect(policy.allows(wren.principal, .move, on: "7") && !policy.allows(nil, .move, on: "7"))
-}
-
-@Test
-func abilitiesGuardRoutes() {
-    let routes = wisp.Routes.new()
-        .use(Authenticate.using(BearerAuth.new(ownerOf)))
-        .use(RequireAbility.new("own page") { req in
-            let id: String = req.segment("id")?
-            return .ok(if req.principal.isSome && req.principal?.id == .some(id) {
-                .allow
-            } else {
-                .hide
-            })
-        })
-        .get("/{id}", whoami)
-    #expect(authSend(routes, http.Request.get("/7").withBearerToken("wren-token")).status == 200)
-    #expect(authSend(routes, http.Request.get("/8").withBearerToken("wren-token")).status == 404)
-    #expect(authSend(routes, http.Request.get("/7")).status == 404)
+    #expect(policy.allows(wren, .move, on: "7") && !policy.allows(nil, .move, on: "7"))
 }

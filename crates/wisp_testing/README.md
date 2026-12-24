@@ -60,6 +60,45 @@ let changed = ada.fetch(.post, "/api/account/password", wish)
 - `Browser.new(kernel, at: "http://localhost:8080")` says where the program believes to be. Without it, that is `https://site.test`.
 - `browser.refusal(ofSocket: "/room")` is the answer instead of a socket, or nil if it opens. `browser.talk("/room") { line in … }` holds a conversation, over a port of this machine.
 
+## Who may do what
+
+`walk` visits every route of the program as several people, and compares the answers with a table:
+
+```finch,ignore
+// Nobody, somebody else, and the owner.
+func rows() -> [(String, [Int])] {
+    [
+        ("GET /api/rooms/{code}", [401, 200, 200]),
+        ("DELETE /api/rooms/{code}", [401, 404, 204]),
+        ("WS /m/{code}/socket", [401, 101, 101])
+    ]
+}
+
+@Test
+func everyRouteAnswersEachCallerAsItShould() {
+    let wrong = wisp_testing.walk(rows()) { () in
+        // Made anew for each row, since whoever is let in changes things.
+        return wisp_testing.Scene.new([("nobody", nobody), ("bob", bob), ("the owner", ada)])
+            .param("code", room.code, missing: .some("aaa-aaaa-aaa"))
+    }
+    for each in wrong { print(each) }
+    #expect(wrong.isEmpty)
+}
+```
+
+```text
+no row for GET /api/rooms/{code}/people
+DELETE /api/rooms/{code}: bob got 204 and not 404
+DELETE /api/rooms/{code}: bob can tell that it exists, by a 404 that differs from the 404 if it is missing
+```
+
+- **Write down what should be, and not what the program answers.** `routes` of `wisp_cli` lists the routes.
+- Requests have the body `{}`, so a 422 usually means that somebody came in. A program tests its 201 elsewhere.
+- Put the owner last, because the callers come one after the other. Somebody has to get in on each row, so the scene needs a real picture for a route with pictures.
+- It cannot see rights that depend on the body, messages in an open socket, or what somebody reads in a 200, such as a list with the rooms of others.
+
+`folio` has [a table with six callers](../../apps/folio/tests/access.finch).
+
 ## Time, letters and jobs
 
 Give one `MovingClock` to the browser and to what the program builds, with `withClock`. `clock.advance(seconds: 3601)` moves it for all of them. `queue.withClock(clock)` makes jobs due that way, and `queue.drain(…)` does them when the test wants it. `wisp_mail.MemoryMailer` keeps the letters.

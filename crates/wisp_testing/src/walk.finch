@@ -1,0 +1,131 @@
+// Visits every route as several people, and compares the answers with a table. A route that
+// is added without a row fails, so nobody can forget to say who may use it.
+//
+// ```finch,ignore
+// // nobody, somebody else, the owner
+// ("GET /api/rooms/{code}", [401, 200, 200]),
+// ("DELETE /api/rooms/{code}", [401, 404, 204]),
+// ```
+
+import http
+import wisp
+
+/// Who visits, and what is there to be found.
+pub struct Scene {
+    let callers: [(String, Browser)]
+    let there: [(String, String)] = []
+    let missing: [(String, String)] = []
+}
+
+impl Scene {
+    /// The people in the order of the table, all at one program. They come in this order, so
+    /// put whoever may change or delete things last.
+    pub static func new(_ callers: [(String, Browser)]) -> Scene {
+        if callers.isEmpty { return fail("nobody visits") }
+        return Scene(callers: callers)
+    }
+
+    /// What stands for `{name}` in an address: something that is there, and something that is
+    /// not. With `missing`, whoever gets 401 or 404 must get the very same for both, or they
+    /// could find out what exists.
+    pub func param(_ name: String, _ there: String, missing: String? = nil) -> Scene {
+        let known = self.copy(there: self.there.appending((name, there)))
+        return if let missing {
+            known.copy(missing: self.missing.appending((name, missing)))
+        } else {
+            known
+        }
+    }
+}
+
+/// What is wrong, or nothing. A row names a route, as `routes` of `wisp_cli` prints it, and
+/// the status for each caller. For a socket the method is `WS`, and 101 means that it opens.
+///
+/// `scene` is made anew for each row, since whoever is let in changes things. Requests have
+/// the body `{}`, so a 422 usually means that somebody came in.
+///
+/// It cannot see what global middleware answers, rights that depend on the body, messages in
+/// an open socket, or what a caller reads in a 200.
+pub func walk(_ rows: [(String, [Int])], _ scene: () -> Scene) -> [String] {
+    let routes = scene().callers[0].1.kernel.routes()
+    let names = routes.map { each in each.method + " " + each.path }
+    var wrong = rows.filter { row in !names.contains(row.0) }.map { row in "there is no route " + row.0 }
+    for (index, name) in names.enumerated() {
+        let found = rows.filter { row in row.0 == name }
+        // What the route answered is not said, or a hole would be copied into the table.
+        if found.count != 1 {
+            wrong = wrong.appending(if found.isEmpty {
+                "no row for " + name
+            } else {
+                f"{found.count} rows for {name}"
+            })
+            continue
+        }
+        wrong = wrong.appending(contentsOf: scene().tried(routes[index], found[0].1).map { why in name + ": " + why })
+    }
+    return wrong
+}
+
+struct Seen: Equatable {
+    let status: Int
+    let words: String
+}
+
+impl Scene {
+    func tried(_ route: wisp.RouteInfo, _ expected: [Int]) -> [String] {
+        if expected.count != self.callers.count { return [f"{expected.count} answers for {self.callers.count} callers"] }
+        let path = filled(route.path, self.there)
+        if path.contains("{") { return ["no value for a part of the address"] }
+        var wrong = if expected.allSatisfy(isRefusal) {
+            ["nobody gets in, so this row shows nothing"]
+        } else {
+            []
+        }
+        let gone = filled(filled(route.path, self.missing), self.there)
+        for (index, status) in expected.enumerated() {
+            let (name, browser) = self.callers[index]
+            // First what is not there, since asking for the other may change it.
+            let without: Seen? = if gone == path {
+                nil
+            } else {
+                .some(self.seen(browser, route, gone))
+            }
+            let answer = self.seen(browser, route, path)
+            if answer.status != status { wrong = wrong.appending(f"{name} got {answer.status} and not {status}") }
+            if let without, answer.status == 401 || answer.status == 404, without != answer {
+                wrong = wrong.appending(f"{name} can tell that it exists, by a {answer.status} that differs from the {without.status} if it is missing")
+            }
+        }
+        return wrong
+    }
+
+    func seen(_ browser: Browser, _ route: wisp.RouteInfo, _ path: String) -> Seen {
+        if route.method == "WS" {
+            guard let page = browser.refusal(ofSocket: path) else { return Seen(status: 101, words: "") }
+            return self.plain(page.status(), page.header("X-Request-Id"), page.body())
+        }
+        let method = http.Method.parse(route.method).unwrapOr(.get)
+        let bare = http.Request.new(method, path).withHeader("Accept", "application/json")
+        let request = if method == .get {
+            bare
+        } else {
+            bare.withHeader("Content-Type", "application/json").withText("{}")
+        }
+        // Not `handle`, which would wait for the end of an answer that has none.
+        guard case let .answer(answer) = browser.kernel.begin(browser.dressed(request, browser.resolved(path))) else { return fail("the request was not whole") }
+        return self.plain(answer.status, answer.headers.get("X-Request-Id"), answer.whole().map { whole in whole.text().unwrapOr("") } ?? "")
+    }
+
+    // Every request has an id of its own, and a page may repeat the address it was asked for.
+    func plain(_ status: Int, _ id: String?, _ body: String) -> Seen {
+        var words = if let id, !id.isEmpty { body.replacing(id, with: "") } else { body }
+        for (_, value) in self.there.appending(contentsOf: self.missing) { words = words.replacing(value, with: "") }
+        return Seen(status: status, words: words)
+    }
+}
+
+func filled(_ path: String, _ values: [(String, String)]) -> String {
+    values.reduce(path) { path, each in path.replacing("{" + each.0 + "}", with: each.1).replacing("{" + each.0 + "...}", with: each.1) }
+}
+
+func isRefusal(_ status: Int) -> Bool { status == 401 || status == 403 || status == 404 }

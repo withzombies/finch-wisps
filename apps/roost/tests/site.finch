@@ -138,3 +138,38 @@ func passwordsCannotBeTriedForEver() {
     for _ in 0..<200 { #expect(nobody.fetch(.post, "/api/session", nothing).status() == 422) }
     #expect(nobody.fetch(.post, "/api/session", nothing).status() == 429)
 }
+
+// Nobody, somebody with the link, and the owner.
+func rows() -> [(String, [Int])] {
+    [
+        ("GET /", [200, 200, 200]),
+        ("GET /m/{code}", [200, 200, 200]),
+        ("GET /assets/{file...}", [200, 200, 200]),
+        ("POST /api/accounts", [422, 422, 422]),
+        ("POST /api/session", [422, 422, 422]),
+        ("GET /api/me", [401, 200, 200]),
+        ("DELETE /api/session", [401, 204, 204]),
+        ("GET /api/rooms", [401, 200, 200]),
+        ("POST /api/rooms", [401, 422, 422]),
+        ("GET /api/rooms/{code}", [401, 200, 200]),
+        ("DELETE /api/rooms/{code}", [401, 404, 204]),
+        ("WS /m/{code}/socket", [401, 101, 101]),
+        ("GET /livez", [200, 200, 200]),
+        ("GET /readyz", [200, 200, 200])
+    ]
+}
+
+@Test
+func everyRouteAnswersEachCallerAsItShould() {
+    let wrong = wisp_testing.walk(rows()) { () in
+        let site = site()
+        let ada = site.somebody("ada")
+        let room: Listed = ada.send(http.Request.post("/api/rooms").withText("{\"title\":\"Standup\",\"isOpen\":false}").withHeader("Content-Type", "application/json"))
+            .json()
+        return wisp_testing.Scene.new([("nobody", site.visitor()), ("bob", site.somebody("bob")), ("the owner", ada)])
+            .param("code", room.code, missing: .some("aaa-aaaa-aaa"))
+            .param("file", "call.js")
+    }
+    for each in wrong { print(each) }
+    #expect(wrong.isEmpty)
+}

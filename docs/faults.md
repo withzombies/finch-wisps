@@ -13,7 +13,6 @@ Found on 24 December 2026 at `90d5b11` with Finch `2704fca6`. Those that were re
 | `wisp_orm`: SQLite's recipe for rebuilding a table deletes rows that point at it, and says `ok` | Run | `wisp_orm` 0005 |
 | `wisp_queue`: an entry of the timetable that changes from `.hourly` to `.daily` under one name never comes again | Run | `wisp_queue` 0001 |
 | **Security** | | |
-| `Policy`: its example tells strangers which things exist | Run | 0017 |
 | Folio: `quotable` lets U+202E through, which turns text around | Run | `wisp_mail` 0001 |
 | **Wrong behaviour** | | |
 | `wisp_queue`: a job that hangs keeps its worker for ever, and nothing is logged | Run | `wisp_queue` 0001 |
