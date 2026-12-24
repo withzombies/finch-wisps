@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { request } from "node:http";
 
 const at = "127.0.0.1:8194", site = `http://${at}`, only = process.argv[2] ?? "", sleep = (ms) => new Promise((d) => setTimeout(d, ms));
-const server = spawn("target/release/roost", ["--at", at, "--media", "127.0.0.1:7194", "--database", ":memory:"], { stdio: ["ignore", "ignore", "pipe"] });
+const server = spawn("target/release/roost", ["--listen", at, "--media", "127.0.0.1:7194", "--database", ":memory:"], { stdio: ["ignore", "ignore", "pipe"] });
 let log = ""; server.stderr.on("data", (d) => { log = (log + d).slice(-20000); });
 while (!(await fetch(site).then((r) => r.ok, () => false))) await sleep(100);
 const post = (path, body, Cookie = "") => fetch(site + path, { method: "POST", headers: { Origin: site, "Content-Type": "application/json", Cookie }, body: JSON.stringify(body) });
@@ -102,7 +102,7 @@ const scenarios = {
     check("more than that", ada.heard("said").length === 1 && ada.heard("said")[0].text.length === 1000); for (const one of [ada, bob]) one.socket.close();
   },
   "guessing behind a proxy": async () => {
-    const second = spawn("target/release/roost", ["--at", "127.0.0.1:8195", "--media", "127.0.0.1:7195", "--database", ":memory:", "--https", "--trusted-proxies", "127.0.0.1"], { stdio: "ignore" }), there = "http://127.0.0.1:8195";
+    const second = spawn("target/release/roost", ["--listen", "127.0.0.1:8195", "--media", "127.0.0.1:7195", "--database", ":memory:", "--public-address", "https://127.0.0.1:8195", "--trusted-proxies", "127.0.0.1"], { stdio: "ignore" }), there = "http://127.0.0.1:8195";
     try {
       while (!(await fetch(there).then((r) => r.ok, () => false))) await sleep(50);
       const guess = async (from) => (await fetch(`${there}/api/session`, { method: "POST", headers: { Origin: "https://127.0.0.1:8195", "X-Forwarded-For": from, "X-Forwarded-Proto": "https", "Content-Type": "application/json" }, body: "{}" })).status;

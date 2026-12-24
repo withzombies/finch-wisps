@@ -87,6 +87,8 @@ impl wisp.Middleware for RequireSignedUrl {
     }
 
     func name() -> String { "signed-url" }
+
+    func isGuard() -> Bool { true }
 }
 
 func signedMessage(_ method: http.Method, _ url: String) -> String { method.asString() + "\n" + url }

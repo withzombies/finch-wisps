@@ -1,0 +1,267 @@
+// Where settings come from, as values, so that a test can say what a program is told without
+// touching this process.
+
+import cli
+import strings
+import toml
+
+/// The options, the variables and the settings file.
+pub struct Sources {
+    let options: cli.Matches? = nil
+    let environment: [String: String]
+    let file: String = ""
+    let tree: toml.TomlValue? = nil
+}
+
+impl Sources {
+    pub static func environment(_ variables: [String: String]) -> Sources { Sources(environment: variables) }
+
+    /// The same with the text of a settings file. `name` is what mistakes call it.
+    pub func file(_ name: String, holding text: String) -> Result<Sources, Mistake> {
+        let tree = toml.parse(text).mapError { e in
+            // The error quotes the line, which may hold a password.
+            let place = if case let .syntax(line, column, _) = e {
+                f"{name}:{line}:{column}"
+            } else {
+                name
+            }
+            return Mistake(setting: "", place: place, problem: "is not valid TOML")
+        }?
+        return .ok(self.copy(file: name, tree: .some(tree)))
+    }
+
+    /// The same with the options of a command.
+    pub func options(_ given: cli.Matches) -> Sources { self.copy(options: .some(given)) }
+
+    // The last one wins: file, variable, option.
+    func find(_ known: Known, _ prefix: String) -> Found? {
+        if known.kind != .secret, let given = self.options, let found = optionOf(given, known) { return .some(found) }
+        let key = variable(prefix, known.name)
+        if let text = self.environment[key] {
+            let given: Given = if known.kind == .many && !text.isEmpty {
+                .many(parts(text))
+            } else {
+                .text(text)
+            }
+            return .some(Found(given: given, place: key))
+        }
+        var at = self.tree
+        for part in known.name.split(separator: ".") { at = at?.get(part) }
+        guard let at else { return nil }
+        // Whatever it is, a secret there is wrong.
+        return .some(Found(given: if known.kind == .secret { .other } else { given(at) }, place: f"{known.name} in {self.file}"))
+    }
+
+    // Names in the file that are not settings, and groups that are not tables.
+    func strange(_ known: [Known]) -> [Mistake] { strangers(self.tree, known, "", self.file) }
+
+    // Variables with our prefix that nobody reads.
+    func unread(_ known: [Known], _ prefix: String) -> [String] {
+        let names = known.map { each in variable(prefix, each.name) }.appending(variable(prefix, "settings"))
+        return self.environment.keys()
+            .filter { key in key.hasPrefix(variable(prefix, "")) && !names.contains(key) }.sorted()
+    }
+}
+
+/// What is wrong with one setting. It never repeats the value.
+pub struct Mistake: Equatable, Debug {
+    pub let setting: String
+    /// The variable, the option or the line of the file to correct.
+    pub let place: String
+    pub let problem: String
+}
+
+impl Display for Mistake {
+    func description() -> String { f"{self.place}: {self.problem}" }
+}
+
+/// Which value a setting has, and where it came from.
+pub struct Origin: Equatable, Debug {
+    pub let setting: String
+    /// Only `hidden` for a secret.
+    pub let shown: String
+    pub let place: String
+}
+
+struct Known: Equatable, Debug {
+    let name: String
+    let kind: Kind
+    let help: String
+    // What a value must be, for a mistake.
+    let expected: String = "text"
+}
+
+enum Kind: Equatable, Debug {
+    case one
+    case flag
+    case many
+    case secret
+    /// The file with a secret.
+    case place
+}
+
+enum Given {
+    case text(String)
+    case whole(Int)
+    case flag(Bool)
+    case many([String])
+    case other
+}
+
+struct Found {
+    let given: Given
+    let place: String
+}
+
+impl Given {
+    func text() -> String? { if case let .text(text) = self { .some(text) } else { nil } }
+
+    func many() -> [String]? { if case let .many(texts) = self { .some(texts) } else { nil } }
+
+    func whole() -> Int? {
+        match self {
+            case let .whole(number) => .some(number)
+            case let .text(text) => strings.parseInt(text).ok()
+            case _ => nil
+        }
+    }
+
+    func flag() -> Bool? {
+        match self {
+            case let .flag(flag) => .some(flag)
+            case .text("true") => .some(true)
+            case .text("false") => .some(false)
+            case _ => nil
+        }
+    }
+}
+
+// What the closure left behind.
+class Notes {
+    var mistakes: [Mistake] = []
+    var origins: [Origin] = []
+    var known: [Known] = []
+}
+
+impl Notes {
+    func mistake(_ name: String, _ place: String, _ problem: String) {
+        self.mistakes = self.mistakes.appending(Mistake(setting: name, place: place, problem: problem))
+    }
+
+    func origin(_ name: String, _ shown: String, _ place: String) {
+        self.origins = self.origins.appending(Origin(setting: name, shown: shown, place: place))
+    }
+}
+
+/// The settings of a program, and what is worth knowing about them.
+pub struct Reading<S> {
+    pub let value: S
+    pub let site: Site
+    pub let origins: [Origin]
+    /// Variables with the prefix of the program that nobody reads. Others make those too:
+    /// Kubernetes does for a service of the same name.
+    pub let unread: [String]
+}
+
+/// Read the settings of the program called `name`, as `Console` does. For tests.
+pub func read<S>(_ name: String, _ sources: Sources, _ build: (Settings) -> S) -> Result<Reading<S>, [Mistake]> {
+    let known = known(name, build)
+    let notes = Notes()
+    let site = readSite(Settings(site: Site.here(), prefix: name, sources: sources, notes: notes, known: .some(known)))
+    let value = build(Settings(site: site, prefix: name, sources: sources, notes: notes, known: .some(known)))
+    var mistakes = notes.mistakes.appending(contentsOf: sources.strange(known))
+        .appending(contentsOf: clashes(name, known))
+    for each in notes.known {
+        if known.contains(each) { continue }
+        mistakes = mistakes.appending(Mistake(setting: each.name, place: each.name, problem: "is only read sometimes. Read every setting each time"))
+    }
+    if !mistakes.isEmpty { return .err(mistakes) }
+    return .ok(Reading(value: value, site: site, origins: notes.origins, unread: sources.unread(known, name)))
+}
+
+// Every setting there is, from a run in which each group counts as given.
+func known<S>(_ name: String, _ build: (Settings) -> S) -> [Known] {
+    let notes = Notes()
+    let lister = Settings(site: Site.here(), prefix: name, sources: Sources.environment([:]), notes: notes, known: nil)
+    _ = readSite(lister)
+    _ = build(lister)
+    return notes.known
+}
+
+// A mistake in the program: two settings that one variable would set.
+func clashes(_ prefix: String, _ known: [Known]) -> [Mistake] {
+    var seen: [String: String] = [variable(prefix, "settings"): "settings"]
+    var mistakes: [Mistake] = []
+    for each in known {
+        let key = variable(prefix, each.name)
+        if let other = seen[key] {
+            mistakes = mistakes.appending(Mistake(setting: each.name, place: key, problem: f"stands for both {other} and {each.name}. Give one another name"))
+        }
+        seen[key] = each.name
+    }
+    return mistakes
+}
+
+func strangers(_ tree: toml.TomlValue?, _ known: [Known], _ above: String, _ file: String) -> [Mistake] {
+    var mistakes: [Mistake] = []
+    for (key, value) in tree?.asTable() ?? [] {
+        let name = above + key
+        if known.contains(where: { each in each.name == name }) { continue }
+        if !known.contains(where: { each in each.name.hasPrefix(name + ".") }) {
+            mistakes = mistakes.appending(Mistake(setting: name, place: f"{name} in {file}", problem: "is not a setting"))
+        } else if value.asTable().isNone {
+            mistakes = mistakes.appending(Mistake(setting: name, place: f"{name} in {file}", problem: f"must be a table, as in [{name}]"))
+        } else {
+            mistakes = mistakes.appending(contentsOf: strangers(.some(value), known, name + ".", file))
+        }
+    }
+    return mistakes
+}
+
+func given(_ value: toml.TomlValue) -> Given {
+    match value {
+        case let .string(text) => .text(text)
+        case let .integer(number) => .whole(number)
+        case let .boolean(flag) => .flag(flag)
+        case let .array(items) => {
+            let texts = items.compactMap { item in item.asString() }
+            if texts.count == items.count {
+                Given.many(texts)
+            } else {
+                Given.other
+            }
+        }
+        case _ => .other
+    }
+}
+
+func optionOf(_ given: cli.Matches, _ known: Known) -> Found? {
+    let name = option(known.name)
+    if known.kind == .flag {
+        return match (given.bool(name), given.bool("no-" + name)) {
+            case (false, false) => nil
+            case (true, false) => .some(Found(given: .flag(true), place: "--" + name))
+            case (false, true) => .some(Found(given: .flag(false), place: "--no-" + name))
+            case _ => .some(Found(given: .other, place: f"--{name} and --no-{name}"))
+        }
+    }
+    if known.kind == .many {
+        let all = given.strings(name)
+        return if all.isEmpty {
+            nil
+        } else {
+            .some(Found(given: .many(all.flatMap { text in parts(text) }), place: "--" + name))
+        }
+    }
+    return given.optString(name).map { text in Found(given: .text(text), place: "--" + name) }
+}
+
+func parts(_ text: String) -> [String] { text.split(separator: ",").map { each in each.trimmed() } }
+
+func variable(_ prefix: String, _ name: String) -> String {
+    (prefix + "_" + name).replacing(".", with: "_")
+        .replacing("-", with: "_")
+        .uppercased()
+}
+
+func option(_ name: String) -> String { name.replacing(".", with: "-") }

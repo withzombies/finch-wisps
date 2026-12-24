@@ -148,7 +148,7 @@ Each ends with something that works and is measured.
 - **Memory stays level.** Ten calls of 20 people, one after the other: 134, 146, 152, 152, 153, 155, 155, 156 MB, then 185 and 186 after a call in which the machine stalled. The number of objects does not grow from call to call. With Finch `35024243` it was 139, 143, 146 and 147 MB after four such calls.
 
 - **After a change of network the server can go on sending to the old address** for 20 seconds, and the browser finds nothing wrong with that. The page therefore begins the connection anew when nothing has come for four seconds (`watch` in `call.js`). While it sends something itself, the server reports on that every second, so silence means trouble.
-- **The server speaks no HTTPS itself.** Behind a proxy, `--https` marks the cookie and `--trusted-proxies` says whose word about a visitor's address counts. Without the second, everybody shares one allowance of 200 sign-ins a minute.
+- **The server speaks no HTTPS itself.** Behind a proxy, `--public-address https://…` keeps the cookie to HTTPS and `--trusted-proxies` says whose word about a visitor's address counts. Without the second, everybody shares one allowance of 200 sign-ins a minute.
 - **One thread must not carry all connections.** Finch keeps a task on the thread where it began. One thread was 70% busy in a call with 50 people, with the others idle, so the connections are dealt out among all processors (`admitAll` in `calls.finch`). Since 2026-12-24 Finch itself starts a task where there are few. Without `admitAll`, the busiest thread of a Mac mini was then at 40 to 67% instead of 27 to 30%, and the whole server took 1.1 cores instead of 1.5, with equally smooth calls. But with the server on the four slow cores only, two threads were full and half of the pictures came 270 to 510 ms late, instead of 14 to 127 ms, in three runs each. So `admitAll` stays. A later rule of Finch (`35024243`) counts busy tasks more than waiting ones. Without `admitAll` it is as good at normal speed, but on the slow cores half of the pictures were still 54 to 643 ms late in eight calls, with a median of 95, against 13 to 114 with it.
 - **The call that broke down for good was Finch's fault**, in `Mutex` and in sending UDP, and is fixed in the toolchain of 2026-12-24. On a Linux machine with 10 processors, two of five calls with 50 people broke down before and two more were late. Afterwards 13 of 13 were smooth.
 - **Taking many waiting packets at once changed nothing** (`receive(upTo: 64)`), neither the load, nor the delay, nor what was lost while everybody joined.
@@ -183,7 +183,7 @@ Each ends with something that works and is measured.
 
 ```sh
 apps/roost/client/build.sh
-finch run -p roost                       # http://127.0.0.1:8090/
+finch run -p roost                       # http://127.0.0.1:8080/
 finch build -p roost && node apps/roost/client/tests/browser.mjs   # real Chrome tabs, or BROWSER=firefox
 finch build --release -p roost && node apps/roost/client/tests/strangers.mjs   # people who mean harm
 node apps/roost/client/tests/many.mjs    # 50 people. Needs `load`, see below

@@ -1,6 +1,6 @@
 # RFC 0008: Settings, read once and checked
 
-**Status:** Accepted on 24 December 2026, not implemented. *Today* means wisps `4a972b9` with the Finch installed on 24 December 2026. All examples of the new API are marked `ignore`, since it does not exist. *What was checked* says which parts ran in a prototype.
+**Status:** Accepted on 24 December 2026 and **implemented**, see [What was built](#what-was-built). *Today* means wisps `4a972b9` with the Finch installed on 24 December 2026. The examples show what was proposed. *What was checked* says which parts ran in a prototype.
 
 ## Summary
 
@@ -243,6 +243,29 @@ By the [three questions](README.md#what-makes-something-belong-in-the-standard-l
 ## Future possibilities
 
 A command that runs when none is named, and tasks beside the server, so that folio and roost need no `serve` of their own. `birds settings --example`, which writes a TOML file with every name and its help.
+
+## What was built
+
+As proposed, with these differences. All six questions were built as recommended.
+
+| | |
+| --- | --- |
+| `value` | Takes `standIn:` before what holds if unset. Then the compiler knows the type, and `.required` needs no annotation |
+| `optional` | Also for a single setting: `s.optional("announce") { s.text("announce", .required) }`. It looks only at names that are settings. Kubernetes makes `BIRDS_MAIL_SERVICE_HOST` for a service `birds-mail`, and that must not turn mail on |
+| `trusted-proxies` | A list, so an array in the file. An option for a list may have commas too |
+| `check` between settings | Takes a `wisp_input.Problem`, and `with:` as [RFC 0003](0003-validation.md) has it |
+| `Site.layers(on:)` | New. Adds `TrustedProxies`, and without a `public-address` a layer that answers any host but this machine with 400. That also stops pages elsewhere whose name leads here |
+| `Console.usually("serve")` | New, for a program that serves when no command is named. Folio did this by hand |
+| `site` and `routes` | `site` takes a `Program`, since RFC 0014 made that. `routes` takes a `Kernel`, so that `check` sees the global layers |
+| `settings --help` | Lists every setting with its variable, option and help. Other commands name it |
+| `Migrator.ready` | Not added. `status` no longer writes, and `check` words what waits itself. The rest of `wisp_orm` 0003 is still undecided |
+| Two mistakes of a program | A name that is read only sometimes, and two names with one variable, are reported at each start |
+| Starter | HSTS for a day over HTTPS, since browsers remember it |
+| Folio and roost | Both use it. Folio's 117 lines for mail are 55, and it no longer has options of its own but `--renamed`. The file has `public-address` and `[mail]` now. Roost listens on port 8080 unless told otherwise. `check` found its two routes that are open on purpose |
+| Not built | The line of a mistake in the file, which needs `toml` |
+
+- **`check` makes the program** to see its routes, so making it must not take a port or start work. Roost has a `serve` of its own for that reason. SQLite makes an empty file when it is opened.
+- **Tests:** each kind of setting from each source, 3,000 random mixtures in which nothing wrong and no secret gets out, `check` on an empty database that stays empty, and a new project made by `wisp new`.
 
 ## What was checked
 

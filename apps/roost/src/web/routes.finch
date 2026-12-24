@@ -8,7 +8,8 @@ pub func attach(_ accounts: Accounts, _ rooms: Rooms, to api: wisp.Routes) -> wi
     let visitors = traffic.Allowance.new("visitors", 200, per: time.Duration.minutes(1))
         .by(traffic.ByClientAddress.new())
     return api.group("/") { door in
-        door.use(traffic.RateLimit.new([visitors]))
+        door.use(wisp.OpenToAll.new())
+            .use(traffic.RateLimit.new([visitors]))
             .post("/accounts") { req in accounts.signUp(req) }
             .post("/session") { req in accounts.signIn(req) }
     }

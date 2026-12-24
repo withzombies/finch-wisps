@@ -1,0 +1,122 @@
+// What is still wrong before a release. Run `check` on the server, with the new program and
+// the settings it will have, after `migrate` and before the restart. It changes nothing.
+
+import wisp
+
+pub enum Level: Equatable, Debug {
+    /// Not ready for visitors.
+    case stop
+    /// Worth a look, and may be meant so.
+    case warn
+}
+
+/// One thing that `check` found.
+pub struct Finding: Equatable, Debug {
+    pub let level: Level
+    /// A short word for the kind of thing, such as `mail`.
+    pub let name: String
+    pub let message: String
+}
+
+impl Finding {
+    pub static func stop(_ name: String, _ message: String) -> Finding { Finding(level: .stop, name: name, message: message) }
+
+    pub static func warn(_ name: String, _ message: String) -> Finding { Finding(level: .warn, name: name, message: message) }
+}
+
+impl Display for Finding {
+    func description() -> String {
+        let level = match self.level {
+            case .stop => "stop"
+            case .warn => "warn"
+        }
+        return f"{level}  {self.name}: {self.message}"
+    }
+}
+
+struct Look<S> {
+    let atStart: Bool
+    let find: (Reading<S>) -> [Finding]
+}
+
+impl<S> Console<S> {
+    /// Add to what `check` looks at, which must not change anything.
+    ///
+    /// ```finch,ignore
+    /// .check { settings in if settings.mail.isNone { [wisp_cli.Finding.warn("mail", "letters stay in a folder")] } else { [] } }
+    /// ```
+    pub func check(_ find: (S) -> [Finding]) -> Console<S> { self.looking { reading in find(reading.value) } }
+
+    func looking(atStart: Bool = false, _ find: (Reading<S>) -> [Finding]) -> Console<S> {
+        self.copy(looks: self.looks.appending(Look(atStart: atStart, find: find)))
+    }
+
+    // Only what is certainly wrong keeps a program from starting. A server that is restarted
+    // at night has to come back.
+    func checkStart(_ reading: Reading<S>) -> Result<Void, Failure> {
+        let stops = self.looks.filter { look in look.atStart }.flatMap { look in look.find(reading) }.filter { each in each.level == .stop }
+        return if stops.isEmpty {
+            .ok(())
+        } else {
+            .err(.failed(stops.map { each in each.message }.join("\n")))
+        }
+    }
+
+    // The commands that every program has.
+    func ownOrders() -> [Order<S>] {
+        let plain = self.copy(orders: [])
+        return plain
+            .adding("settings", about: "Say which settings hold, and where each came from") { reading, _ in
+                print(reading.origins.map { each in
+                    if each.shown.isEmpty {
+                        f"{each.setting}  ({each.place})"
+                    } else {
+                        f"{each.setting} = {each.shown}  ({each.place})"
+                    }
+                }.join("\n"))
+                return .ok(())
+            }
+            .adding("check", about: "Say what is still wrong before a release") { reading, _ in
+                let findings = siteFindings(reading).appending(contentsOf: self.looks.flatMap { look in look.find(reading) })
+                print(if findings.isEmpty {
+                    "nothing found"
+                } else {
+                    findings.map { each in each.description() }.join("\n")
+                })
+                let stops = findings.filter { each in each.level == .stop }.count
+                return if stops == 0 {
+                    .ok(())
+                } else {
+                    .err(.failed(f"{stops} to settle before a release"))
+                }
+            }.orders
+    }
+}
+
+func siteFindings<S>(_ reading: Reading<S>) -> [Finding] {
+    let unread = reading.unread.map { each in Finding.warn("variables", f"{each} is set, and nobody reads it") }
+    guard let address = reading.site.address else {
+        return [Finding.stop("site", "public-address is not set, so this only works on this machine")].appending(contentsOf: unread)
+    }
+    let first = if !reading.site.overHttps() {
+        [Finding.warn("https", f"{address} is not https, so anybody on the way can read passwords")]
+    } else if reading.site.proxies.isNone {
+        [Finding.warn("proxies", "trusted-proxies is not set. Something before this program speaks HTTPS, and every visitor has its address")]
+    } else {
+        []
+    }
+    return first.appending(contentsOf: unread)
+}
+
+// Routes that change something, and that nothing guards.
+func openRoutes(_ routes: [wisp.RouteInfo], _ layers: [String]) -> [Finding] {
+    let writes = routes.filter { route in !["GET", "HEAD", "OPTIONS", "WS"].contains(route.method) }
+    let open = writes.filter { route in !route.isGuarded }
+        .map { route in Finding.warn("open-write", f"{route.method} {route.path} has no guard") }
+    let isShielded = layers.contains("same-origin") || writes.allSatisfy { route in route.middleware.contains("same-origin") }
+    return if isShielded {
+        open
+    } else {
+        [Finding.warn("same-origin", "other sites can send forms here in the name of a visitor. Use security.SameOrigin")].appending(contentsOf: open)
+    }
+}

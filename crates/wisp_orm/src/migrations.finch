@@ -111,11 +111,10 @@ impl Migrator {
         return .ok(plan)
     }
 
-    /// Every migration in order, then those only the database knows.
+    /// Every migration in order, then those only the database knows. It only reads.
     pub func status<DB: sql.SqlExecutor>(_ db: DB) -> Result<[(String, MigrationState)], sql.SqlError> {
         self.checkNames()?
-        prepare(db)?
-        let states = made(db)?
+        let states = if isPrepared(db)? { made(db)? } else { [:] }
         var result: [(String, MigrationState)] = []
         for migration in self.migrations {
             let state: MigrationState = if let batch = states[migration.name] {
@@ -172,6 +171,16 @@ func prepare<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
         // PostgreSQL can fail here when two servers create it at once.
         case let .err(error) => { return if made(db).isOk { .ok(()) } else { .err(error) } }
     }
+}
+
+func isPrepared<DB: sql.SqlExecutor>(_ db: DB) -> Result<Bool, sql.SqlError> {
+    let start = Statement.over(db.dialect()).add(match db.dialect() {
+        case .sqlite => "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = "
+        case .postgres => "SELECT 1 WHERE to_regclass("
+        case .mysql => "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = "
+    }).value(.text(ledger))
+    let found = (if db.dialect() == .postgres { start.add(") IS NOT NULL") } else { start }).query(db)?
+    return .ok(!found.rows.isEmpty)
 }
 
 // The run in which each migration was made.

@@ -1,6 +1,16 @@
 import sqlite
+import http
+import wisp.auth
+import wisp.security
 
 func office() -> Result<sqlite.SqlitePool, sql.SqlError> { sqlite.openPool(":memory:", maxConnections: 1) }
+
+// A program that is told nothing but where it is.
+func plain() -> Console<Site> { Console.new("t") { s in s.site } }
+
+func lent(_ db: sqlite.SqlitePool) -> Result<sqlite.SqlitePool, sql.SqlError> { .ok(db) }
+
+func crew() -> Result<Crew, String> { .ok(Crew()) }
 
 func isUsage(_ result: Result<Void, Failure>) -> Bool {
     if case .err(.usage(_)) = result {
@@ -15,20 +25,20 @@ class Sum { let n: Atomic<Int> }
 @Test
 func aCommandIsChosenByName() {
     let total = Sum(n: Atomic(0))
-    let console = Console.new("t")
-        .command("add", about: "Add", options: { spec in spec.arg(cli.Arg.required("n")).option(cli.Opt.int("times", default: 1)) }, action: { given in
+    let console = plain()
+        .command("add", about: "Add", options: { spec in spec.arg(cli.Arg.required("n")).option(cli.Opt.int("times", default: 1)) }, action: { _, given in
             guard let n = strings.parseInt(given.arg("n"))
                 .ok() else { return .err(.failed("no number")) }
             _ = total.n.add(n * given.int("times"))
             return .ok(())
         })
-        .command("fail", about: "Fail") { _ in .err(.failed("on purpose")) }
+        .command("fail", about: "Fail") { _, _ in .err(.failed("on purpose")) }
     #expect(console.run(["add", "2", "--times", "3"]) == .ok(()) && total.n.read() == 6)
     #expect(console.run(["add", "x"]) == .err(.failed("no number")) && console.run(["fail"]) == .err(.failed("on purpose")))
     #expect(isUsage(console.run(["add"])) && isUsage(console.run(["add", "1", "--nope"])) && isUsage(console.run(["ad"])))
     #expect(console.run([]).isOk && console.run(["help"]).isOk && console.run(["add", "--help"]).isOk && total.n.read() == 6)
-    #expect(console.help().contains("  add   Add\n  fail  Fail\n"))
-    #expect(console.command("add", about: "Again") { _ in .ok(()) }.run(["add", "1"]) == .err(.failed("two commands are called add")))
+    #expect(console.help().contains("  add       Add\n  fail      Fail\n") && console.usually("fail").run([]).isErr && console.usually("fail").run(["--listen", "127.0.0.1:1"]) == .err(.failed("on purpose")))
+    #expect(console.command("add", about: "Again") { _, _ in .ok(()) }.run(["add", "1"]) == .err(.failed("two commands are called add")))
 }
 
 @Test
@@ -36,7 +46,7 @@ func migrationsAreMadeAndUndone() {
     let db = office().ok()!
     let table = wisp_orm.Table.new("birds").id(.counted)
     let migrator = wisp_orm.Migrator.new([wisp_orm.Migration.new("1_birds", [.create(table)], undo: [.drop("birds")])])
-    let console = Console.new("t").database(migrator) { .ok(db) }
+    let console = plain().database(migrator, { _ in lent(db) })
     #expect(migrationTable(migrator.status(db).unwrapOr([])) == "1_birds  waiting")
     #expect(console.run(["migrate"]).isOk && console.run(["migrate"]).isOk && console.run(["migrate:sql"]).isOk)
     let states = migrator.status(db).unwrapOr([])
@@ -44,8 +54,8 @@ func migrationsAreMadeAndUndone() {
     // It takes a second word to delete anything.
     #expect(console.run(["migrate:undo"]).isOk && migrator.status(db) == .ok(states))
     #expect(console.run(["migrate:undo", "--yes"]).isOk && latest(migrator.status(db).unwrapOr([])) == [])
-    let broken = Console.new("t")
-        .database(migrator) { () -> Result<sqlite.SqlitePool, sql.SqlError> in .err(.closed) }
+    let broken = plain()
+        .database(migrator, { (_) -> Result<sqlite.SqlitePool, sql.SqlError> in .err(.closed) })
     #expect(broken.run(["migrate"]).isErr)
 }
 
@@ -64,8 +74,8 @@ func jobsAreDoneAndRevived() {
     #expect(wisp_orm.Migrator.new([wisp_queue.migration()]).rollBack(db) == .ok(["wisp_queue_1"]))
     #expect(wisp_orm.Migrator.new([wisp_queue.migration()]).run(db).isOk)
     let queue = wisp_queue.JobQueue<Work>.new("t")
-    let console = Console.new("t").jobs(queue) { .ok(db) }.worker(
-        queue, wisp_queue.Timetable<Work>.new(queue), wisp_queue.Shift.new(), performer: { .ok(Crew()) }, open: { .ok(db) }
+    let console = plain().jobs(queue, { _ in lent(db) }).worker(
+        queue, wisp_queue.Timetable<Work>.new(queue), wisp_queue.Shift.new(), performer: { _ in crew() }, open: { _ in lent(db) }
     )
     #expect(queue.push(db, .fail) == .ok(true) && console.run(["jobs:work", "--once"]).isOk)
     let failures = queue.failures(db).unwrapOr([])
@@ -88,4 +98,59 @@ func someNamesAreRefused(_ name: String) { #expect(isUsage(checkName(name))) }
 @Test
 func aManifestQuotesItsPath() {
     #expect(checkName("my_birds2").isOk && manifest("a", "/x\"y").contains("wisp = { path = \"/x\\\"y/crates/wisp\" }"))
+}
+
+func kernel(_ site: Site) -> Result<wisp.Kernel, wisp.RouteError> {
+    let save: wisp.Handler = { _ in wisp.text("saved") }
+    return wisp.Kernel.new(wisp.Routes.new()
+            .get("/") { _ in wisp.text("hello") }
+            .post("/forgotten", save)
+            .group("/") { inner in inner.use(auth.RequireUser.new()).post("/guarded", save) }
+            .group("/") { inner in inner.use(wisp.OpenToAll.new()).post("/open", save) }
+            .group("/") { inner in inner.use("editors only", guards: true) { req, next in next.call(req) }.post("/edited", save) }
+            .group("/") { inner in inner.use("counted") { req, next in next.call(req) }.post("/counted", save) })
+}
+
+@Test
+func routesWithoutAGuardAreNamed() {
+    let bare = kernel(Site.here()).ok()!
+    let open = ["warn  open-write: POST /forgotten has no guard", "warn  open-write: POST /counted has no guard"]
+    let said = { (kernel: wisp.Kernel) in openRoutes(kernel.routes(), kernel.layers()).map { each in each.description() } }
+    #expect(said(bare.use(security.SameOrigin.new())) == open)
+    #expect(said(bare).count == 3 && said(bare)[0].contains("same-origin"))
+    #expect(said(bare.use(security.SameOrigin.new()).use("all", guards: true) { req, next in next.call(req) }).isEmpty)
+}
+
+@Test
+func nothingStartsBeforeItsTablesAreMade() {
+    let db = office().ok()!
+    let migrator = wisp_orm.Migrator.new([wisp_orm.Migration.new("1_birds", [.create(wisp_orm.Table.new("birds").id(.counted))])])
+    let console = plain().database(migrator, { _ in lent(db) })
+        .command("start", about: "Start", starting: true) { _, _ in .ok(()) }
+        .command("look", about: "Look") { _, _ in .ok(()) }
+    #expect(console.run(["look"]).isOk && console.run(["start"]) == .err(.failed("1_birds is not made. Run t migrate")))
+    // Neither did any of this write.
+    #expect(console.run(["check"]).isErr && db.query("SELECT name FROM sqlite_master", params: []).map { found in found.rows.isEmpty } == .ok(true))
+    #expect(console.run(["migrate"]).isOk && console.run(["start"]).isOk)
+}
+
+@Test
+func checkEndsWellOnlyForAServerThatIsReady() {
+    let console = plain().check { site in if site.isHere() { [Finding.stop("mail", "none")] } else { [] } }
+    #expect(console.run(["check"]) == .err(.failed("2 to settle before a release")))
+    #expect(console.run(["check"], environment: ["T_PUBLIC_ADDRESS": "http://t.example"]).isOk)
+    #expect(console.run(["settings", "--public-address", "t.example"]) == .err(.failed("--public-address: must look like https://birds.example")))
+    #expect(console.run(["settings"], environment: ["T_SETTINGS": ""]).isErr && console.run(["settings", "--settings", "no such file"]).isErr)
+    let found = { (variables: [String: String]) in siteFindings(read("t", Sources.environment(variables), { s in s.site }).ok()!).map { each in each.name } }
+    #expect(found([:]) == ["site"] && found(["T_PUBLIC_ADDRESS": "http://t.example", "T_X": "1"]) == ["https", "variables"])
+    #expect(found(["T_PUBLIC_ADDRESS": "https://t.example"]) == ["proxies"] && found(["T_PUBLIC_ADDRESS": "https://t.example", "T_TRUSTED_PROXIES": "::1"]).isEmpty)
+}
+
+@Test(arguments: [
+    ("localhost:8080", 200), ("LOCALHOST", 200), ("birds.localhost:1", 200), ("127.0.0.1:8080", 200), ("127.8.8.8", 200), ("[::1]:8080", 200), ("[::1]", 200),
+    ("birds.example", 400), ("10.0.0.1:8080", 400), ("localhost.example", 400), ("127.0.0.1.example", 400), ("", 400), ("notlocalhost", 400),
+])
+func withoutAPublicAddressOnlyThisMachineIsAnswered(_ host: String, _ status: Int) {
+    let ask = { (site: Site) in site.layers(on: kernel(site).ok()!).handle(http.Request.get("/").withHeader("Host", host)).status }
+    #expect(ask(Site.here()) == status && ask(Site.at("https://birds.example")) == 200)
 }

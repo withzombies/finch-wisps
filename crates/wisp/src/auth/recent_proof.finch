@@ -34,6 +34,8 @@ impl wisp.Middleware for RequireRecentProof {
     }
 
     func name() -> String { "require-recent-proof" }
+
+    func isGuard() -> Bool { true }
 }
 
 // Only a GET can be repeated by going back to it.

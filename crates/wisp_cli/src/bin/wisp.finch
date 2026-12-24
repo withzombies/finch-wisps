@@ -2,24 +2,35 @@
 
 import cli
 import path
+import process
 import wisp_cli
 
+func spec() -> cli.Command {
+    cli.Command.new("wisp new")
+        .about("Make a project with a page, a form, a database and a queue")
+        .arg(cli.Arg.required("folder", help: "Where to make it. Its last part is the name"))
+        .option(cli.Opt.string("name", valueName: "NAME", help: "Another name than that of the folder"))
+        .option(cli.Opt.string("framework", default: ".", valueName: "DIR", help: "The checkout of wisp to use"))
+}
+
 func main() -> Result<Void, wisp_cli.Failure> {
-    wisp_cli.Console.new("wisp", about: "Start a project")
-        .command(
-            "new", about: "Make a project with a page, a form, a database and a queue",
-            options: { spec in
-                spec.arg(cli.Arg.required("folder", help: "Where to make it. Its last part is the name"))
-                    .option(cli.Opt.string("name", valueName: "NAME", help: "Another name than that of the folder"))
-                    .option(cli.Opt.string("framework", default: ".", valueName: "DIR", help: "The checkout of wisp to use"))
-            },
-            action: { given in
-                let folder = given.arg("folder")
-                let name = given.optString("name") ?? path.split(path.normalize(folder)).last ?? ""
-                for file in wisp_cli.start(name, in: folder, framework: given.string("framework"))? { print("  " + file) }
-                print(f"\nNow try:\n  cd {folder}\n  finch test\n  finch run -- migrate\n  finch run -- serve")
-                return .ok(())
-            }
-        )
-        .run()
+    let args = process.args().dropFirst(1)
+    if args.first != .some("new") {
+        print(spec().helpText())
+        return if args.isEmpty || args.first == .some("--help") {
+            .ok(())
+        } else {
+            .err(.usage("the only command is new"))
+        }
+    }
+    let given = spec().parseArgs(args.dropFirst(1)).mapError { e in wisp_cli.Failure.usage(e.message() + "\n\n" + spec().helpText()) }?
+    if given.helpRequested {
+        print(spec().helpText())
+        return .ok(())
+    }
+    let folder = given.arg("folder")
+    let name = given.optString("name") ?? path.split(path.normalize(folder)).last ?? ""
+    for file in wisp_cli.start(name, in: folder, framework: given.string("framework"))? { print("  " + file) }
+    print(f"\nNow try:\n  cd {folder}\n  finch test\n  finch run -- migrate\n  finch run -- serve")
+    return .ok(())
 }

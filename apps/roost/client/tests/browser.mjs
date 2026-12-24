@@ -15,7 +15,7 @@ const isFirefox = process.env.BROWSER === "firefox";
 const outside = isFirefox && Object.values(networkInterfaces()).flat().find((one) => one.family === "IPv4" && !one.internal)?.address;
 let log = "";
 const serve = async (at, media, database, ...more) => {
-  const server = spawn("target/debug/roost", ["--at", at, "--media", `${outside || "127.0.0.1"}:${media}`, "--database", database, ...more], { stdio: ["ignore", "ignore", "pipe"] });
+  const server = spawn("target/debug/roost", ["--listen", at, "--media", `${outside || "127.0.0.1"}:${media}`, "--database", database, ...more], { stdio: ["ignore", "ignore", "pipe"] });
   // Also if a scenario fails before it could stop its own.
   process.on("exit", () => server.kill("SIGKILL"));
   server.stderr.on("data", (d) => { log += d; });

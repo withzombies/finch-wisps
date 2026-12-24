@@ -20,9 +20,9 @@ pub func timetable() -> wisp_queue.Timetable<Work> {
         .add("sessions", .hourly(minute: 20), .sweepSessions)
 }
 
-/// The site and the work that this process does beside it. To do the jobs in a process of
-/// their own instead, take `beside` out here and add `.worker(...)` in main.finch.
-pub func program<DB: sql.SqlExecutor & Send>(_ db: DB, _ kernel: wisp.Kernel) -> wisp.Program {
+/// To do the jobs in a process of their own instead, take `beside` out here and add
+/// `.worker(...)` in main.finch.
+func working<DB: sql.SqlExecutor & Send>(_ kernel: wisp.Kernel, _ db: DB) -> wisp.Program {
     wisp.Program.new(kernel)
         .beside("timetable", onFailure: .stopTheProgram) { stop in
             timetable().run(db, wisp_queue.Shift.new(), until: stop)

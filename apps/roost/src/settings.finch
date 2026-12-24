@@ -1,0 +1,33 @@
+// What the server can be told, as an option, a variable such as ROOST_DATABASE or a line in
+// a file.
+
+import roost.live
+import roost.storage
+import wisp
+import wisp_cli
+
+pub struct Settings {
+    pub let site: wisp_cli.Site
+    pub let database: String
+    /// Where sound and pictures come in, and the address that pages are told instead.
+    pub let media: String
+    pub let announce: String?
+    pub let files: String
+}
+
+pub func settings(_ s: wisp_cli.Settings) -> Settings {
+    Settings(
+        site: s.site,
+        database: s.text("database", .here("roost.sqlite"), help: "where accounts and rooms are kept"),
+        media: s.text("media", .here("127.0.0.1:7000"), help: "where sound and pictures come in, over UDP"),
+        announce: s.optional("announce") { s.text("announce", .required, help: "the address for them that pages are told, if it is another") },
+        files: s.text("files", .always("apps/roost/client/public"), help: "the built client")
+    )
+}
+
+/// The routes, without the database and the port of the server that may be running.
+pub func outline(_ settings: Settings) -> Result<wisp.Kernel, StartError> {
+    let store = storage.Store.open(":memory:").mapError { e in StartError.settings(f"{e}") }?
+    let hall = live.Hall.open("127.0.0.1:0", keeping: store).mapError { e in StartError.settings(f"{e}") }?
+    return kernel(store, hall, folder: settings.files, at: settings.site)
+}

@@ -13,6 +13,7 @@ import wisp
 import wisp.delivery
 import wisp.observe
 import wisp.security
+import wisp_cli
 import wisp_mail
 
 /// Files built from client/, read once at startup.
@@ -38,26 +39,25 @@ impl Assets {
 }
 
 /// The whole application: the routes inside the layers every request needs.
-///
-/// `proxies` says which proxies may name the visitor. Nil when there are none.
+/// Over HTTPS, `site` keeps the cookies off plain HTTP.
 pub func app(
-    _ library: live.Library, store: storage.Store, assets: Assets, secure: Bool, caretaker: mail.Caretaker, proxies: security.TrustedProxies?
+    _ library: live.Library, store: storage.Store, assets: Assets, at site: wisp_cli.Site, caretaker: mail.Caretaker
 ) -> Result<wisp.Kernel, wisp.RouteError> {
-    let kernel = wisp.Kernel.new(routes(library, store: store, assets: assets, secure: secure, caretaker: caretaker))?
+    let kernel = wisp.Kernel.new(routes(library, store: store, assets: assets, secure: site.overHttps(), caretaker: caretaker))?
     let headers = security.SecurityHeaders.new()
     let observed = kernel.use(observe.RequestId.new()).use(observe.AccessLog.new())
-    return .ok((if let proxies { observed.use(proxies) } else { observed })
-            .use(if secure { headers.servedOverHttps() } else { headers })
+    return .ok(site.layers(on: observed)
+            .use(if site.overHttps() { headers.servedOverHttps() } else { headers })
             .use(security.SameOrigin.new())
             .use(delivery.Compress.new())
             .use(delivery.ETag.new()))
 }
 
 /// An application whose mail is never sent, for tests that do not look at it.
-pub func app(_ library: live.Library, store: storage.Store, assets: Assets, secure: Bool) -> Result<wisp.Kernel, wisp.RouteError> {
+pub func app(_ library: live.Library, store: storage.Store, assets: Assets, at site: wisp_cli.Site) -> Result<wisp.Kernel, wisp.RouteError> {
     let from = wisp_mail.Address.new("folio@folio.invalid").mapError { _ in wisp.RouteError(path: "/", reason: "has a bad sender") }?
     let post = mail.Post.new(wisp_mail.MemoryMailer.new(), from: from, origin: "http://localhost")
-    return app(library, store: store, assets: assets, secure: secure, caretaker: mail.Caretaker.new(store, post), proxies: nil)
+    return app(library, store: store, assets: assets, at: site, caretaker: mail.Caretaker.new(store, post))
 }
 
 /// `secure` marks cookies for HTTPS only. Set it whenever a proxy adds TLS.
@@ -80,12 +80,15 @@ pub func routes(_ library: live.Library, store: storage.Store, assets: Assets, s
             wisp.bytes(assets.style.utf8.toArray(), type: "text/css; charset=utf-8")
         }
         .group("/api") { inner in
-            let known = inner.use(delivery.CacheControl.noStore())
+            // Its handlers get at nothing but through `doors`, which ask who is calling.
+            let known = inner.use("doors", guards: true) { req, next in next.call(req) }
+                .use(delivery.CacheControl.noStore())
                 .use(admission.SignedIn.new(store))
             return web.contentApi(web.api(known, desk), doors)
         }
         .group("/api") { inner in
-            let guarded = inner.use(delivery.CacheControl.noStore())
+            let guarded = inner.use("doors", guards: true) { req, next in next.call(req) }
+                .use(delivery.CacheControl.noStore())
                 .accepting(bytes: 16_384)
             return web.accountApi(guarded.use(admission.SignedIn.new(store)), desk)
         }

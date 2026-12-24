@@ -14,8 +14,12 @@ func aProjectIsMadeOnce() {
         let place = folder.path() + "/some where/finches"
         let files = wisp_cli.start("finches", in: place, framework: checkout()).unwrapOr([])
         #expect(files.contains("src/main.finch") && files.contains("public/app.css") && files.contains("finch.toml"))
-        for file in files { #expect(!(fs.readString(place + "/" + file)?).contains("starter")) }
+        for file in files {
+            let text = fs.readString(place + "/" + file)?
+            #expect(!text.contains("starter") && !text.contains("STARTER"))
+        }
         #expect((fs.readString(place + "/src/main.finch")?).contains("import finches\n"))
+        #expect((fs.readString(place + "/src/settings.finch")?).contains("FINCHES_DATABASE"))
         #expect(wisp_cli.start("finches", in: place, framework: checkout()).isErr)
         #expect(wisp_cli.start("finches", in: folder.path() + "/b", framework: folder.path()).isErr && !fs.exists(folder.path() + "/b"))
         return .ok(())

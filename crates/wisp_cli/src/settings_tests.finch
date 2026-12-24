@@ -1,0 +1,186 @@
+import random
+import tempfile
+
+struct Mail: Equatable, Debug {
+    let host: String
+    let port: Int
+    let password: String
+}
+
+struct Birds: Equatable, Debug {
+    let database: String
+    let greets: Bool
+    let peers: [String]
+    let size: Int
+    let key: String
+    let mail: Mail?
+}
+
+func birds(_ s: Settings) -> Birds {
+    Birds(
+        database: s.text("database", .here("birds.sqlite"), wisp_input.length(from: 1, to: 40), help: "where sightings are kept"),
+        greets: s.flag("greets", .always(true)),
+        peers: s.list("peer", wisp_input.length(from: 1, to: 9)),
+        size: s.int("size", .always(5), from: 1, to: 10),
+        key: s.key("key").expose(),
+        mail: s.optional("mail") {
+            Mail(host: s.text("mail.host", .required), port: s.int("mail.port", .always(587), from: 1, to: 65_535), password: s.secret("mail.password").expose())
+        }
+    )
+}
+
+func told(_ variables: [String: String], file: String = "", _ args: [String] = []) -> Result<Reading<Birds>, [Mistake]> {
+    var sources = Sources.environment(variables)
+    if !file.isEmpty { sources = sources.file("birds.toml", holding: file).mapError { e in [e] }? }
+    let spec = taking(cli.Command.new("birds"), known("birds", birds)).ok()!
+    return read("birds", sources.options(spec.parseArgs(args).ok()!), birds)
+}
+
+func said(_ result: Result<Reading<Birds>, [Mistake]>) -> [String] { (result.err() ?? []).map { each in f"{each}" } }
+
+@Test
+func aProgramStartsWithoutAnySettings() {
+    let birds = (told([:]).ok()!).value
+    #expect(birds.copy(key: "") == Birds(database: "birds.sqlite", greets: true, peers: [], size: 5, key: "", mail: nil))
+    // Made up anew each time.
+    #expect(birds.key.utf8.count == 64 && birds.key != (told([:]).ok()!).value.key)
+}
+
+@Test
+func theOptionWinsAndThenTheVariable() {
+    let file = "database = \"file\"\ngreets = true\nsize = 7\npeer = [\"a\", \"b,c\"]\n[mail]\nhost = \"smtp\"\nport = 25\n"
+    let variables = ["BIRDS_DATABASE": "variable", "BIRDS_GREETS": "false", "BIRDS_PEER": "d, e", "BIRDS_SIZE": "8", "BIRDS_MAIL_PASSWORD": "p"]
+    let first = told(["BIRDS_MAIL_PASSWORD": "p"], file: file).ok()!
+    #expect(first.value.database == "file" && first.value.size == 7 && first.value.peers == ["a", "b,c"] && first.value.mail == .some(Mail(host: "smtp", port: 25, password: "p")))
+    let second = (told(variables, file: file).ok()!).value
+    #expect(second.database == "variable" && !second.greets && second.size == 8 && second.peers == ["d", "e"])
+    let third = told(variables, file: file, ["--database", "option", "--greets", "--peer", "f", "--peer", "g,h", "--size", "9", "--mail-port", "26"]).ok()!
+    #expect(third.value.database == "option" && third.value.greets && third.value.size == 9 && third.value.peers == ["f", "g", "h"] && (third.value.mail!).port == 26)
+    let origins = third.origins.map { each in f"{each.setting}={each.shown} {each.place}" }
+    for one in ["database=option --database", "greets=true --greets", "mail.host=smtp mail.host in birds.toml", "mail.password=hidden BIRDS_MAIL_PASSWORD", "key=hidden made for this machine"] {
+        #expect(origins.contains(one))
+    }
+    #expect(first.origins.contains(Origin(setting: "database", shown: "file", place: "database in birds.toml")))
+}
+
+@Test
+func everyMistakeIsFoundAtOnce() {
+    let file = "databse = \"x\"\nkey = \"hunter2\"\ngreets = \"no\"\nlisten = 5\n[mail]\nport = 0\npost = 1\n"
+    let mistakes = said(told(["BIRDS_PUBLIC_ADDRESS": "https://birds.example", "BIRDS_MAIL_HOST": "", "BIRDS_PEER": "a,,b"], file: file, ["--size", "many"]))
+    #expect(mistakes == [
+        "listen in birds.toml: must be text",
+        "BIRDS_DATABASE or --database: is required on a real server, and public-address is set",
+        "greets in birds.toml: must be true or false",
+        "BIRDS_PEER: has an empty entry",
+        "--size: must be a whole number",
+        "key in birds.toml: a secret may not stand in this file. Set BIRDS_KEY or key-file",
+        "BIRDS_MAIL_HOST: is empty. Leave it out instead",
+        "mail.port in birds.toml: must be from 1 to 65535",
+        "BIRDS_MAIL_PASSWORD or --mail-password-file: is required",
+        "databse in birds.toml: is not a setting",
+        "mail.post in birds.toml: is not a setting",
+    ])
+    #expect(said(told([:], file: "mail = 3")) == ["mail in birds.toml: must be a table, as in [mail]"])
+    #expect(said(told([:], file: "size = 1\nkey = \"hunter2\n")) == ["birds.toml:2:15: is not valid TOML"] || !said(told([:], file: "size = 1\nkey = \"hunter2\n"))[0].contains("hunter2"))
+    #expect(said(told([:], ["--greets", "--no-greets"])) == ["--greets and --no-greets: must be true or false"])
+}
+
+@Test(arguments: [
+    ("https://birds.example", "https://birds.example"), ("http://127.0.0.1:81/", "http://127.0.0.1:81"), ("https://[::1]:81", "https://[::1]:81"),
+    ("birds.example", ""), ("ftp://birds.example", ""), ("https://birds.example/a", ""), ("https://birds.example?a", ""), ("https://", ""),
+    ("https://a@birds.example", ""), ("https://birds.example\"", ""), ("https://birds .example", ""), ("https://birds.example#a", ""),
+])
+func aPublicAddressIsASchemeAndAHost(_ text: String, _ origin: String) { #expect((publicOrigin(text) ?? "") == origin) }
+
+@Test
+func aRealServerIsOneWithAPublicAddress() {
+    let key = "k".repeating(32)
+    let real = told(["BIRDS_PUBLIC_ADDRESS": "https://birds.example/", "BIRDS_DATABASE": "d", "BIRDS_KEY": key, "BIRDS_LISTEN": "0.0.0.0:80", "BIRDS_TRUSTED_PROXIES": "10.0.0.0/8, ::1"]).ok()!
+    #expect(!real.site.isHere() && real.site.overHttps() && real.site.origin() == "https://birds.example" && real.site.proxies.isSome)
+    #expect(said(told(["BIRDS_LISTEN": "0.0.0.0:80"])) == ["BIRDS_LISTEN: lets other machines in, so set public-address as well"])
+    #expect(said(told(["BIRDS_LISTEN": "80"])) == ["BIRDS_LISTEN: must look like 127.0.0.1:8080"])
+    #expect(said(told(["BIRDS_TRUSTED_PROXIES": "10.0.0.0/8,proxy"])) == ["BIRDS_TRUSTED_PROXIES: must be networks, such as 10.0.0.0/8,127.0.0.1"])
+    // One mistyped address does not hide what else a real server lacks.
+    let wrong = told(["BIRDS_PUBLIC_ADDRESS": "birds.example", "BIRDS_LISTEN": "0.0.0.0:80"])
+    #expect((wrong.err() ?? []).map { each in each.setting } == ["public-address", "database", "key"])
+}
+
+@Test
+func secretsComeFromAVariableOrAFile() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/key"
+        for (text, expected) in [("k".repeating(32) + "\n", "k".repeating(32)), (" " + "k".repeating(32) + "\r\n", " " + "k".repeating(32))] {
+            fs.writeString(path, text)?
+            #expect(told([:], ["--key-file", path]).map { found in found.value.key } == .ok(expected))
+            #expect(told([:], file: f"key-file = \"{path}\"").map { found in found.value.key } == .ok(expected))
+        }
+        #expect(said(told(["BIRDS_KEY": "hunter2", "BIRDS_KEY_FILE": path])) == ["BIRDS_KEY: stands beside BIRDS_KEY_FILE. Keep one of them"])
+        fs.writeString(path, "\n")?
+        #expect(said(told(["BIRDS_KEY_FILE": path])) == ["BIRDS_KEY_FILE: holds nothing"])
+        return .ok(())
+    }
+    #expect(used.isOk)
+    #expect(said(told(["BIRDS_KEY": "hunter2"])) == ["BIRDS_KEY: needs at least 32 bytes and has 7"])
+    #expect(said(told(["BIRDS_KEY_FILE": "no such file"])) == ["BIRDS_KEY_FILE: does not name a file that can be read"])
+    #expect(cli.Command.new("birds").parseArgs(["--key", "x"]).isErr && taking(cli.Command.new("birds"), known("birds", birds)).ok()!.parseArgs(["--key", "x"]).isErr)
+}
+
+@Test
+func variablesOfOthersAreOnlyMentioned() {
+    // Kubernetes makes these for services called birds and birds-mail.
+    let found = told(["BIRDS_SERVICE_HOST": "10.0.0.1", "BIRDS_MAIL_SERVICE_HOST": "10.0.0.2", "BIRDSONG": "x", "BIRDS_SETTINGS": "y"]).ok()!
+    #expect(found.value.mail.isNone && found.unread == ["BIRDS_MAIL_SERVICE_HOST", "BIRDS_SERVICE_HOST"])
+}
+
+@Test
+func mistakesInAProgramAreReported() {
+    let sometimes = read("t", Sources.environment(["T_A": "true"]), { s in if s.site.isHere() && s.flag("a", .always(false)) { s.text("b", .always("")) } else { "" } })
+    #expect((sometimes.err() ?? []).map { each in f"{each}" } == ["b: is only read sometimes. Read every setting each time"])
+    let twice = read("t", Sources.environment([:]), { s in s.text("mail.host", .always("")) + s.text("mail-host", .always("")) })
+    #expect((twice.err() ?? []).map { each in f"{each}" } == ["T_MAIL_HOST: stands for both mail.host and mail-host. Give one another name"])
+    #expect(taking(cli.Command.new("t").flag(cli.Flag.bool("greets")), known("birds", birds)).isErr)
+    let rule = { (a: String, b: String) in
+        read("t", Sources.environment(["T_A": a, "T_B": b]), { s in
+            let (a, b) = (s.int("a", .required, from: 0, to: 9), s.int("b", .required, from: 0, to: 9))
+            s.check("a", a < b, wisp_input.Problem.of("order", "must be below b"), with: ["b"])
+            return a
+        }).err() ?? []
+    }
+    #expect(rule("1", "2").isEmpty && rule("3", "2").map { each in f"{each}" } == ["T_A: must be below b"])
+    #expect(rule("3", "x").map { each in each.setting } == ["b"])
+}
+
+// Whatever is said where, a value that comes out is right, and no output holds a secret.
+@Test
+func nothingWrongGetsOut() {
+    let texts = ["", "true", "false", "5", "11", "smtp", "a,b", "hunter2", "hunter2hunter2hunter2hunter2hunter2", "https://birds.example", "x".repeating(50)]
+    let names = ["database", "greets", "peer", "size", "key", "key-file", "mail.host", "mail.port", "mail.password", "public-address"]
+    var good = 0
+    let rng = random.Xoshiro256PlusPlus.seeded(8)
+    for _ in 0..<3_000 {
+        var (variables, args): ([String: String], [String]) = ([:], [])
+        for name in names {
+            let text = texts[rng.int(in: 0..<texts.count).ok()!]
+            match rng.int(in: 0..<8).ok()! {
+                case 0 => { variables[variable("birds", name)] = text }
+                case 1 if !["greets", "key", "mail.password"].contains(name) => { args = args.appending("--" + option(name)).appending(text) }
+                case _ => {}
+            }
+        }
+        match told(variables, args) {
+            case let .ok(found) => {
+                good += 1
+                let birds = found.value
+                #expect(birds.size >= 1 && birds.size <= 10 && birds.key.utf8.count >= 32 && !birds.database.isEmpty && birds.database.count <= 40)
+                #expect(birds.peers.allSatisfy { peer in !peer.isEmpty && peer.count < 10 })
+                if let mail = birds.mail { #expect(!mail.host.isEmpty && mail.port > 0 && !mail.password.isEmpty) }
+                #expect(found.origins.allSatisfy { each in !["key", "mail.password"].contains(each.setting) || each.shown == "hidden" })
+            }
+            case let .err(mistakes) => {
+                #expect(!mistakes.isEmpty)
+                #expect(mistakes.allSatisfy { each in !f"{each}".contains("hunter2") && !f"{each}".contains("smtp") })
+            }
+        }
+    }
+    #expect(good > 100)
+}

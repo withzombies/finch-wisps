@@ -8,6 +8,7 @@ import wisp.auth
 import wisp.delivery
 import wisp.observe
 import wisp.security
+import wisp_cli
 import wisp_orm
 import wisp_queue
 import wisp_sessions
@@ -18,28 +19,40 @@ pub func migrator() -> wisp_orm.Migrator { wisp_orm.Migrator.new([sightings(), w
 
 /// To use another database, return a `postgres.PostgresPool` or a
 /// `mysql.MySqlPool` here. Nothing else has to change.
-pub func open() -> Result<sqlite.SqlitePool, sql.SqlError> { sqlite.openPool("starter.sqlite", maxConnections: 8) }
+pub func open(_ settings: Settings) -> Result<sqlite.SqlitePool, sql.SqlError> { sqlite.openPool(settings.database, maxConnections: 8) }
 
-/// The files that anyone may fetch.
-pub func files() -> Result<delivery.Assets, delivery.AssetError> { delivery.Assets.open("public", at: wisp.Base.at("/public")) }
+/// The site and the work that this process does beside it.
+pub func program(_ settings: Settings) -> Result<wisp.Program, StartError> {
+    let db = open(settings).mapError { e in StartError.database(e) }?
+    let files = delivery.Assets.open(settings.files, at: wisp.Base.at("/public")).mapError { e in StartError.files(e) }?
+    return .ok(working(kernel(db, files: files, at: settings.site)?, db))
+}
 
-/// Say `overHttps` if browsers reach
-/// the program that way, and it keeps its cookies off plain HTTP.
 pub func kernel<DB: sql.SqlExecutor & Send>(
-    _ db: DB, files: delivery.Assets, overHttps: Bool
+    _ db: DB, files: delivery.Assets, at site: wisp_cli.Site
 ) -> Result<wisp.Kernel, StartError> {
     let kept = auth.Sessions.forVisitors(wisp_sessions.DatabaseSessions.new(db))
-    let sessions = if overHttps { kept } else { kept.insecureForLocalWork() }
+    let sessions = if site.overHttps() { kept } else { kept.insecureForLocalWork() }
     let css = files.link("app.css").mapError { e in StartError.files(e) }?
     let routes = wisp.Routes.new()
         .get("/") { req in list(db, css, lastPlace(sessions, req)?) }
-        .post("/sightings") { req in store(db, css, sessions, req) }
         .get("/api/sightings") { _ in wisp.json(latest(db).orAbort()?) }
+    // Without this, `check` asks where the guard is.
+        .use(wisp.OpenToAll.new())
+        .post("/sightings") { req in store(db, css, sessions, req) }
     let kernel = wisp.Kernel.new(observe.Health.new().attached(to: files.attached(to: routes))).mapError { e in StartError.routes(e) }?
-    return .ok(kernel.use(observe.RequestId.new()).use(observe.AccessLog.new()).use(security.SecurityHeaders.new()).use(security.SameOrigin.new()))
+    let plain = security.SecurityHeaders.new()
+    // Browsers remember this, so make it longer than a day only once HTTPS is there to stay.
+    let headers = if site.overHttps() {
+        plain.servedOverHttps(maxAgeSeconds: 86_400)
+    } else {
+        plain
+    }
+    return .ok(site.layers(on: kernel.use(observe.RequestId.new()).use(observe.AccessLog.new())).use(headers).use(security.SameOrigin.new()))
 }
 
 pub enum StartError: Debug {
+    case database(sql.SqlError)
     case files(delivery.AssetError)
     case routes(wisp.RouteError)
 }
@@ -47,6 +60,7 @@ pub enum StartError: Debug {
 impl Display for StartError {
     func description() -> String {
         match self {
+            case let .database(e) => f"cannot open the database: {e}"
             case let .files(e) => e.description()
             case let .routes(e) => "the routes do not fit together: " + e.description()
         }

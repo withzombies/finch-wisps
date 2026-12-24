@@ -82,6 +82,8 @@ impl wisp.Middleware for RequireUser {
     }
 
     func name() -> String { "require-user" }
+
+    func isGuard() -> Bool { true }
 }
 
 /// Answers 401 to strangers and 403 to callers without the role.
@@ -101,6 +103,8 @@ impl wisp.Middleware for RequireRole {
     }
 
     func name() -> String { "require-role:" + self.role }
+
+    func isGuard() -> Bool { true }
 }
 
 /// Like `RequireRole`, but one of several roles is enough. An empty list
@@ -123,6 +127,8 @@ impl wisp.Middleware for RequireAnyRole {
     }
 
     func name() -> String { "require-any-role:" + self.roles.join("|") }
+
+    func isGuard() -> Bool { true }
 }
 
 // Abort.unauthorized always names the Bearer scheme, which is wrong for Basic.

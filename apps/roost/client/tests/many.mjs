@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 
 const people = Number(process.argv[2] ?? 50), seconds = Number(process.argv[3] ?? 16), rounds = Number(process.argv[4] ?? 1);
 const at = "127.0.0.1:8192", site = `http://${at}`, sleep = (ms) => new Promise((d) => setTimeout(d, ms));
-const server = spawn("target/release/roost", ["--at", at, "--media", "127.0.0.1:7192", "--database", ":memory:"], { stdio: ["ignore", "ignore", "pipe"] });
+const server = spawn("target/release/roost", ["--listen", at, "--media", "127.0.0.1:7192", "--database", ":memory:"], { stdio: ["ignore", "ignore", "pipe"] });
 let log = ""; server.stderr.on("data", (d) => { log += d; });
 // Whatever ends this file must not leave a server behind, which the next run would talk to.
 process.on("exit", () => server.kill("SIGKILL"));

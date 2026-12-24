@@ -20,7 +20,7 @@ pub func start(_ name: String, in folder: String, framework: String) -> Result<[
         let entries = fs.readDir(source + "/" + part).mapError { e in problem(source, e) }?
         for file in entries.map({ entry in entry.name }).sorted() {
             let text = fs.readString(source + "/" + part + "/" + file).mapError { e in problem(file, e) }?
-            written = written.appending(write(folder, part + "/" + file, text.replacing("starter", with: name))?)
+            written = written.appending(write(folder, part + "/" + file, text.replacing("starter", with: name).replacing("STARTER", with: name.uppercased()))?)
         }
     }
     written = written.appending(write(folder, "finch.toml", manifest(name, root))?)

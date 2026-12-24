@@ -2,11 +2,13 @@ import fs
 import http
 import strings
 
-func app(_ db: sqlite.SqlitePool) -> wisp.Kernel {
+func app(_ db: sqlite.SqlitePool, at site: wisp_cli.Site) -> wisp.Kernel {
     _ = migrator().run(db)
     let files = fs.MemFs.withFiles([("/public/app.css", "body {}")]).andThen { made in made.openRoot("/public") }.ok()!
-    return kernel(db, files: delivery.Assets.from(files, at: wisp.Base.at("/public")).ok()!, overHttps: false).ok()!
+    return kernel(db, files: delivery.Assets.from(files, at: wisp.Base.at("/public")).ok()!, at: site).ok()!
 }
+
+func app(_ db: sqlite.SqlitePool) -> wisp.Kernel { app(db, at: wisp_cli.Site.here()) }
 
 func office() -> sqlite.SqlitePool { sqlite.openPool(":memory:", maxConnections: 1).ok()! }
 
@@ -50,4 +52,14 @@ func aFormFromAnotherSiteIsRefused() {
     let app = app(office())
     let reply = app.handle(http.Request.post("/sightings").withHeader("Sec-Fetch-Site", "cross-site").withForm([("bird", "a"), ("place", "b")]))
     #expect(reply.status == 403)
+}
+
+@Test
+func aRealServerKeepsItsCookiesOffPlainHttp() {
+    let home = http.Request.post("/sightings").withForm([("bird", "Wren"), ("place", "Bath")])
+    let far = app(office(), at: wisp_cli.Site.at("https://birds.example")).handle(home.withHeader("Host", "birds.example"))
+    #expect(far.status == 303 && (far.headers.get("Set-Cookie") ?? "").contains("Secure") && far.headers.get("Strict-Transport-Security").isSome)
+    let near = app(office()).handle(home.withHeader("Host", "localhost:8080"))
+    #expect(near.status == 303 && !(near.headers.get("Set-Cookie") ?? "").contains("Secure") && near.headers.get("Strict-Transport-Security").isNone)
+    #expect(app(office()).handle(home.withHeader("Host", "birds.example")).status == 400)
 }

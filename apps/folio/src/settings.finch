@@ -1,0 +1,45 @@
+// What a server can be told, as an option, as a variable such as FOLIO_DATABASE or as a
+// line in the file that --settings names.
+
+import folio.mail
+import fs
+import wisp_cli
+import wisp_input
+
+pub struct Settings {
+    pub let site: wisp_cli.Site
+    pub let database: String
+    /// The folder with the built client.
+    pub let assets: String
+    pub let cluster: ClusterOptions
+    pub let mail: mail.MailServer?
+    /// Where letters go without a mail server.
+    pub let mailFolder: String
+}
+
+pub func settings(_ s: wisp_cli.Settings) -> Settings {
+    let database = s.text("database", .here("folio.sqlite"), help: "where documents are kept")
+    return Settings(
+        site: s.site,
+        database: database,
+        assets: s.text("assets", .always("apps/folio/client/public"), help: "built client files"),
+        cluster: cluster(s),
+        mail: s.optional("mail") { mail.MailServer.read(s) },
+        mailFolder: s.optional("mail-folder") { s.text("mail-folder", .required, help: "where letters go without a mail server") } ?? database + "-mail"
+    )
+}
+
+func cluster(_ s: wisp_cli.Settings) -> ClusterOptions {
+    let address = s.optional("node-address") { s.text("node-address", .required, help: "address for other folio servers. Keep it on a private network") }
+    let peers = s.list("peer", help: "another server's node address, or wss:// address. One for each")
+    let secret = s.optional("cluster-secret") { s.secret("cluster-secret", help: "what all servers share, at least 32 characters") }.map { secret in secret.expose() }
+    let authority = s.optional("peer-ca-file") {
+        s.value("peer-ca-file", standIn: "", .required, { path in
+            fs.readString(path).mapError { _ in wisp_input.Problem.of("file", "does not name a file that can be read") }
+        }, help: "certificate authority to trust for wss:// peers")
+    }
+    s.check("peer", address.isSome || peers.isEmpty, wisp_input.Problem.of("alone", "needs node-address too"), with: ["node-address"])
+    s.check("cluster-secret", address.isNone || (secret ?? "").utf8.count >= 32, wisp_input.Problem.of("short", "a cluster needs a secret of at least 32 characters"))
+    // Without an address there is no cluster, whatever else is set.
+    return ClusterOptions(address: address, peers: peers, secret: if address.isSome { secret } else { nil }, authority: authority)
+}

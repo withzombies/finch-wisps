@@ -1,91 +1,40 @@
-// Starts folio with the options it was given.
+// Starts folio. `settings --help` lists what it can be told.
 
 import cli
 import folio
 import folio.mail
-import fs
 import http
-import process
-import wisp.security
 import wisp_cli
 
 func main() -> Result<Void, wisp_cli.Failure> {
-    let given = process.args().dropFirst(1)
-    // Without a command it serves, with or without options.
-    let first = given.first ?? "--"
-    let serves = first.hasPrefix("-") && first != "--help" && first != "-h"
-    let console = wisp_cli.Console.new("folio", about: "A shared word processor")
-        .command("serve", about: "Serve people, and other servers. The default", options: { spec in serving(spec) }, action: { options in
-            serve(options).mapError { why in .failed(why) }
-        })
-    return folio.addingCommands(to: console).run(if serves {
-        ["serve"].appending(contentsOf: given)
-    } else {
-        given
-    })
+    folio.console()
+        .command(
+            "serve", about: "Serve people, and other servers", starting: true,
+            options: { spec in spec.flag(cli.Flag.bool("renamed", help: "take a new name in the cluster, once, after copying or restoring the database")) },
+            action: { settings, given in serve(settings, renamed: given.bool("renamed")).mapError { why in .failed(why) } }
+        )
+        .usually("serve")
+        .run()
 }
 
-func serving(_ spec: cli.Command) -> cli.Command {
-    spec
-        .option(cli.Opt.string("listen", default: "127.0.0.1:8080", help: "address to serve on"))
-        .option(cli.Opt.string("database", default: folio.usualDatabase, help: "where to keep documents"))
-        .option(cli.Opt.string("assets", default: "apps/folio/client/public", help: "built client files"))
-        .flag(cli.Flag.bool("secure-cookies", help: "send cookies over HTTPS only"))
-        .option(cli.Opt.string("node-address", default: "", help: "address for other folio servers. Keep it on a private network"))
-        .option(cli.Opt.string("peer", help: "another server's node address, or wss:// address. Repeat for each"))
-        .option(cli.Opt.string("cluster-secret-file", default: "", help: "file with the secret all servers share, instead of FOLIO_CLUSTER_SECRET"))
-        .option(cli.Opt.string("peer-ca-file", default: "", help: "certificate authority to trust for wss:// peers"))
-        .flag(cli.Flag.bool("renamed", help: "take a new name in the cluster, once, after copying or restoring the database"))
-        .option(cli.Opt.string("mail-settings", default: "", help: "a TOML file, see mail_settings.finch"))
-        .option(cli.Opt.string("mail-folder", default: "", help: "where letters go without a mail server"))
-        .option(cli.Opt.string("trusted-proxies", default: "", help: "networks of your proxies, as in 10.0.0.0/8,127.0.0.1"))
-}
-
-func serve(_ options: cli.Matches) -> Result<Void, String> {
-    let address = options.string("node-address")
-    let cluster = folio.ClusterOptions(
-        address: if address.isEmpty { nil } else { .some(address) },
-        peers: options.strings("peer"),
-        secret: if address.isEmpty { nil } else { secret(options.string("cluster-secret-file"))? },
-        authority: contents(options.string("peer-ca-file"))?
-    ).checked()?
-    let app = folio.Folio.open(options.string("database"), cluster, renamed: options.bool("renamed"))?
-    let assets = folio.Assets.load(from: options.string("assets"))
+func serve(_ settings: folio.Settings, renamed: Bool) -> Result<Void, String> {
+    let app = folio.Folio.open(settings.database, settings.cluster, renamed: renamed)?
+    let assets = folio.Assets.load(from: settings.assets)
         .mapError { e in f"cannot read the client files, run client/build.sh first: {e!r}" }?
-    let settings = mail.MailSettings.load(file: options.string("mail-settings"), environment: process.envMap())?
     // Every open editor holds a slot for as long as it stays connected.
-    let server = http.Server.bind(options.string("listen"), maxInFlight: 1024).mapError { e in e.description() }?
+    let server = http.Server.bind(settings.site.listen, maxInFlight: 1024).mapError { e in e.description() }?
     var nodes: http.Server? = nil
-    if let address = cluster.address { nodes = .some(http.Server.bind(address, maxInFlight: 128).mapError { e in e.description() }?) }
-    let here = f"http://127.0.0.1:{server.localPort()}"
-    let named = options.string("mail-folder")
-    let folder = if named.isEmpty { options.string("database") + "-mail" } else { named }
-    let post = settings.post(folder: folder, fallback: here)?
+    if let address = settings.cluster.address { nodes = .some(http.Server.bind(address, maxInFlight: 128).mapError { e in e.description() }?) }
+    let origin = settings.site.address ?? f"http://127.0.0.1:{server.localPort()}"
+    let post = if let known = settings.mail {
+        known.post(origin: origin)
+    } else {
+        mail.keptPost(in: settings.mailFolder, origin: origin)?
+    }
     let caretaker = mail.Caretaker.new(app.store, post)
-    let kernel = folio.app(
-        app.library, store: app.store, assets: assets, secure: options.bool("secure-cookies"),
-        caretaker: caretaker, proxies: proxies(options.string("trusted-proxies"))?
-    ).mapError { e in e.description() }?
-    print(f"folio is at {here}/")
-    if !settings.hasServer() { print(f"no mail server is configured, so letters are saved in {folder} and not sent") }
-    if let address = cluster.address { print(f"other servers reach {app.store.journal.node} at {address}") }
+    let kernel = folio.app(app.library, store: app.store, assets: assets, at: settings.site, caretaker: caretaker).mapError { e in e.description() }?
+    print(f"folio is at {origin}/")
+    if settings.mail.isNone { print(f"no mail server is configured, so letters are saved in {settings.mailFolder} and not sent") }
+    if let address = settings.cluster.address { print(f"other servers reach {app.store.journal.node} at {address}") }
     return (app.program(kernel, caretaker, nodes: nodes)?).serve(server).mapError { e in e.description() }
-}
-
-func contents(_ path: String) -> Result<String?, String> {
-    if path.isEmpty { return .ok(nil) }
-    let text = fs.readString(path).mapError { e in f"cannot read {path}: {e!r}" }?
-    return .ok(.some(text.trimmed()))
-}
-
-// Never an argument, since those are visible to everyone on the machine.
-func secret(_ path: String) -> Result<String?, String> {
-    if path.isEmpty { return .ok(process.envVar("FOLIO_CLUSTER_SECRET").map { text in text.trimmed() }) }
-    return contents(path)
-}
-
-func proxies(_ list: String) -> Result<security.TrustedProxies?, String> {
-    if list.isEmpty { return .ok(nil) }
-    let networks = list.split(separator: ",").map { each in each.trimmed() }
-    return .ok(.some(security.TrustedProxies.networks(networks).mapError { e in "trusted proxies: " + e.description() }?))
 }

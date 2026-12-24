@@ -1,117 +1,55 @@
-// Where mail goes. The settings come from a TOML file or from the environment,
-// which wins. The password has no command line option, since anybody on the
-// machine can read those.
-//
-//   host = "smtp.example.com"          FOLIO_MAIL_HOST
-//   port = 587                         FOLIO_MAIL_PORT
-//   security = "starttls"              FOLIO_MAIL_SECURITY   or "tls"
-//   username = "folio"                 FOLIO_MAIL_USERNAME
-//   password = "..."                   FOLIO_MAIL_PASSWORD
-//   from = "folio@example.com"         FOLIO_MAIL_FROM
-//   publicAddress = "https://..."      FOLIO_PUBLIC_ADDRESS
+// The mail server, as the group `mail` of folio's settings: `FOLIO_MAIL_HOST`, `--mail-host`,
+// or `host` below `[mail]` in the settings file.
 
-import fs
 import http
-import strings
-import toml
+import wisp_cli
+import wisp_input
 import wisp_mail
 
-/// It has no `Debug`, so that the password cannot be logged by accident.
-pub struct MailSettings: Decode {
-    pub let host: String = ""
-    pub let port: Int = 0
-    pub let security: String = "starttls"
-    pub let username: String = ""
-    pub let password: String = ""
-    pub let from: String = ""
-    pub let publicAddress: String = ""
+/// A mail server and who writes the letters.
+pub struct MailServer {
+    let server: wisp_mail.SmtpServer
+    let from: wisp_mail.Address
 }
 
-impl MailSettings {
-    /// Read `file`, unless it is empty, and then the environment.
-    pub static func load(file: String, environment: [String: String]) -> Result<MailSettings, String> {
-        var settings = MailSettings()
-        if !file.isEmpty {
-            let text = fs.readString(file).mapError { e in f"cannot read the mail settings: {e!r}" }?
-            settings = MailSettings.parse(text)?
-        }
-        return settings.overridden(by: environment)
-    }
-
-    static func parse(_ text: String) -> Result<MailSettings, String> {
-        let read: Result<MailSettings, toml.CodecError> = toml.decode(text)
-        // A syntax error may quote its line, and that may be the password.
-        return read.mapError { e in
-            match e {
-                case let .unknownKey(name) => "the mail settings have an unknown key: " + name
-                case _ => "the mail settings are not valid TOML, or a value has the wrong type"
+impl MailServer {
+    pub static func read(_ s: wisp_cli.Settings) -> MailServer {
+        let host = s.text("mail.host", .required, { host in
+            if wisp_mail.isHostName(host) {
+                .ok(host)
+            } else {
+                .err(wisp_input.Problem.of("host", "must be the name of a host"))
             }
+        }, help: "the server that takes letters")
+        let security = s.text("mail.security", .always("starttls"), wisp_input.oneOf(["starttls", "tls"]), help: "starttls or tls")
+        let port = s.optional("mail.port") { s.int("mail.port", .required, from: 1, to: 65_535, help: "587 with starttls and 465 with tls unless set") }
+        let username = s.optional("mail.username") { s.text("mail.username", .required, help: "leave it out if the server asks for none") }
+        let password = s.optional("mail.password") { s.secret("mail.password") }
+        s.check("mail.password", username.isSome == password.isSome, wisp_input.Problem.of("pair", "goes with mail.username. Set both or neither"))
+        let from = s.value("mail.from", standIn: nobody(), .required, { text in
+            wisp_mail.Address.new(text, name: "Folio").mapError { e in wisp_input.Problem.of("email", e.description()) }
+        }, help: "the address that letters come from")
+        s.check("public-address", !s.site.isHere(), wisp_input.Problem.of("mail", "is needed for the links in letters, since mail is set"))
+
+        var server = if security == "tls" {
+            wisp_mail.SmtpServer.implicitTls(host)
+        } else {
+            wisp_mail.SmtpServer.startTls(host)
         }
+        if let port { server = server.on(port: port) }
+        if let username, let password { server = server.signingIn(username: username, password: password.expose()) }
+        let name = http.Url.parse(s.site.origin()).map { url in url.host }.unwrapOr("")
+        return MailServer(server: if wisp_mail.isHostName(name) { server.introducing(as: name) } else { server }, from: from)
     }
 
-    func overridden(by environment: [String: String]) -> Result<MailSettings, String> {
-        let portText = environment["FOLIO_MAIL_PORT"] ?? f"{self.port}"
-        guard let port = strings.parseInt(portText)
-            .ok() else { return .err("FOLIO_MAIL_PORT is not a number") }
-        return .ok(MailSettings(
-            host: environment["FOLIO_MAIL_HOST"] ?? self.host,
-            port: port,
-            security: environment["FOLIO_MAIL_SECURITY"] ?? self.security,
-            username: environment["FOLIO_MAIL_USERNAME"] ?? self.username,
-            password: environment["FOLIO_MAIL_PASSWORD"] ?? self.password,
-            from: environment["FOLIO_MAIL_FROM"] ?? self.from,
-            publicAddress: environment["FOLIO_PUBLIC_ADDRESS"] ?? self.publicAddress
-        ))
-    }
-
-    /// Whether there is a mail server. Without one, letters go to a folder.
-    pub func hasServer() -> Bool { !self.host.isEmpty }
-
-    /// `fallback` is where this process listens. It serves only without a mail
-    /// server, because nobody else can follow a link to it.
-    pub func post(folder: String, fallback: String) -> Result<Post, String> {
-        if self.hasServer() && self.publicAddress.isEmpty {
-            return .err("set publicAddress or FOLIO_PUBLIC_ADDRESS, since links in mail need it")
-        }
-        let origin = checkedOrigin(if self.publicAddress.isEmpty { fallback } else { self.publicAddress })?
-        if !self.hasServer() {
-            let sender = if self.from.isEmpty { "folio@folio.invalid" } else { self.from }
-            let mailer = wisp_mail.FolderMailer.new(folder).mapError { e in e.description() }?
-            return .ok(Post.new(mailer, from: sentFrom(sender)?, origin: origin).copy(folder: .some(mailer)))
-        }
-        let mailer = wisp_mail.SmtpMailer.new(self.server(origin)?)
-        return .ok(Post.new(mailer, from: sentFrom(self.from)?, origin: origin))
-    }
-
-    func server(_ origin: String) -> Result<wisp_mail.SmtpServer, String> {
-        if !wisp_mail.isHostName(self.host) { return .err("the mail host is not a host name") }
-        if self.port < 0 || self.port > 65_535 { return .err("the mail port is out of range") }
-        var server = wisp_mail.SmtpServer.startTls(self.host)
-        match self.security {
-            case "starttls" => {}
-            case "tls" => { server = wisp_mail.SmtpServer.implicitTls(self.host) }
-            case _ => { return .err("mail security must be starttls or tls") }
-        }
-        if self.port != 0 { server = server.on(port: self.port) }
-        if self.username.isEmpty != self.password.isEmpty { return .err("mail needs both a username and a password, or neither") }
-        if !self.username.isEmpty { server = server.signingIn(username: self.username, password: self.password) }
-        let name = http.Url.parse(origin).map { url in url.host }.unwrapOr("")
-        return .ok(if wisp_mail.isHostName(name) { server.introducing(as: name) } else { server })
-    }
+    /// `origin` is what links in the letters begin with.
+    pub func post(origin: String) -> Post { Post.new(wisp_mail.SmtpMailer.new(self.server), from: self.from, origin: origin) }
 }
 
-func sentFrom(_ address: String) -> Result<wisp_mail.Address, String> {
-    wisp_mail.Address.new(address, name: "Folio").mapError { e in "the mail sender is " + e.description() }
+/// Letters that go to a folder, for a program without a mail server.
+pub func keptPost(in folder: String, origin: String) -> Result<Post, String> {
+    let mailer = wisp_mail.FolderMailer.new(folder).mapError { e in e.description() }?
+    return .ok(Post.new(mailer, from: nobody(), origin: origin).copy(folder: .some(mailer)))
 }
 
-// A scheme and a host, with nothing after them.
-func checkedOrigin(_ text: String) -> Result<String, String> {
-    let origin = if text.hasSuffix("/") { text.dropLast(1) } else { text }
-    let wrong = "the public address must look like https://folio.example.com"
-    guard let parts = strings.splitOnce(origin, separator: "://") else { return .err(wrong) }
-    let (scheme, host) = parts
-    if (scheme != "https" && scheme != "http") || host.isEmpty { return .err(wrong) }
-    let allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.:[]"
-    for ch in host { if !allowed.contains(ch) { return .err(wrong) } }
-    return .ok(origin)
-}
+func nobody() -> wisp_mail.Address { wisp_mail.Address.new("folio@folio.invalid", name: "Folio").ok()! }

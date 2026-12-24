@@ -1,0 +1,18 @@
+// What the program can be told. Each name is a line in a TOML file, a variable such as
+// STARTER_DATABASE and an option such as --database.
+
+import wisp_cli
+
+pub struct Settings {
+    pub let site: wisp_cli.Site
+    pub let database: String
+    pub let files: String
+}
+
+pub func settings(_ s: wisp_cli.Settings) -> Settings {
+    Settings(
+        site: s.site,
+        database: s.text("database", .here("starter.sqlite"), help: "the file with the sightings"),
+        files: s.text("files", .always("public"), help: "the folder with the files that anyone may fetch")
+    )
+}

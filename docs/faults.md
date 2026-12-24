@@ -13,7 +13,6 @@ Found on 24 December 2026 at `90d5b11` with Finch `2704fca6`. Those that were re
 | `wisp_orm`: SQLite's recipe for rebuilding a table deletes rows that point at it, and says `ok` | Run | `wisp_orm` 0005 |
 | `wisp_queue`: an entry of the timetable that changes from `.hourly` to `.daily` under one name never comes again | Run | `wisp_queue` 0001 |
 | **Security** | | |
-| Starter: HSTS is never sent | Read | 0008 |
 | `Policy`: its example tells strangers which things exist | Run | 0017 |
 | Folio: `quotable` lets U+202E through, which turns text around | Run | `wisp_mail` 0001 |
 | **Wrong behaviour** | | |
@@ -21,7 +20,6 @@ Found on 24 December 2026 at `90d5b11` with Finch `2704fca6`. Those that were re
 | `wisp_queue`: a program that cannot read a job gives it up at the first attempt | Run | `wisp_queue` 0001 |
 | `wisp_queue`: `.daily(hour: 25)` means 1:00, and weekday 9 is Tuesday | Run | `wisp_queue` 0001 |
 | Sockets of folio and roost: the reason for a refusal at the greeting never arrives, a message that cannot be encoded is skipped, and a flooding page stays for 26 s | Run, in a small program | 0012 |
-| The error page for browsers leaves out which fields were wrong, and a strict content policy blocks its `style` | Read | 0006 |
 | `wisp_orm`: `startsWith` reads the whole table on SQLite | Read | |
 
 Faults of Finch are in [finch-issues](../finch-issues/README.md).

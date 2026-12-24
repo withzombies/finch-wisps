@@ -101,4 +101,6 @@ impl wisp.Middleware for RequireAbility {
     }
 
     func name() -> String { "require:" + self.label }
+
+    func isGuard() -> Bool { true }
 }

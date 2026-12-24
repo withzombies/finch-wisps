@@ -7,6 +7,7 @@ import folio.web
 import http
 import json
 import wisp
+import wisp_cli
 
 struct Browser {
     let kernel: wisp.Kernel
@@ -28,7 +29,8 @@ impl Browser {
 func site() -> wisp.Kernel? {
     guard let store = storage.Store.open(":memory:").ok() else { return nil }
     let assets = folio.Assets(page: "page", script: "", editor: "", style: "")
-    return folio.app(live.Library.over(store), store: store, assets: assets, secure: false).ok()
+    return folio.app(live.Library.over(store), store: store, assets: assets, at: wisp_cli.Site.at("http://folio.example.com"))
+        .ok()
 }
 
 func visitor(_ kernel: wisp.Kernel, _ name: String) -> Browser {
@@ -100,7 +102,7 @@ func everyReplyIsProtected() {
         return
     }
     let assets = folio.Assets(page: "page", script: "x".repeating(5000), editor: "", style: "")
-    guard let kernel = folio.app(live.Library.over(store), store: store, assets: assets, secure: true).ok() else {
+    guard let kernel = folio.app(live.Library.over(store), store: store, assets: assets, at: wisp_cli.Site.at("https://folio.example.com")).ok() else {
         #expect(false)
         return
     }

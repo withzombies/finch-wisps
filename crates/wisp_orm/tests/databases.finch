@@ -445,8 +445,19 @@ func failing<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     return clear(db)
 }
 
+// Asking must not write, since an account may not be allowed to.
+func asking<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    _ = db.execute("DROP TABLE IF EXISTS wisp_migrations", params: [])?
+    #expect((migrator().status(db)?).allSatisfy { each in each.1 == .waiting })
+    #expect(db.query("SELECT * FROM wisp_migrations", params: []).isErr)
+    _ = migrator().run(db)?
+    #expect((migrator().status(db)?).allSatisfy { each in each.1 == .made(1) })
+    return clear(db)
+}
+
 func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
     clear(db)?
+    asking(db)?
     failing(db)?
     rings(db)?
     grants(db)?

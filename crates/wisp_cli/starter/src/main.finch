@@ -1,27 +1,13 @@
-// Run it without arguments to see the commands. Set APP_HTTPS=true if browsers
-// reach it over HTTPS.
+// Run it without arguments to see the commands, and with `settings --help` to see what it
+// can be told.
 
-import process
 import starter
 import wisp_cli
 
 func main() -> Result<Void, wisp_cli.Failure> {
-    wisp_cli.Console.new("starter", about: "Which birds people saw")
-        .site(address: "127.0.0.1:8080") {
-            let db = starter.open().mapError { e in wisp_cli.Failure.failed(f"{e}") }?
-            let files = starter.files().mapError { e in wisp_cli.Failure.failed(e.description()) }?
-            let kernel = starter.kernel(db, files: files, overHttps: overHttps()?).mapError { e in wisp_cli.Failure.failed(e.description()) }?
-            return .ok(starter.program(db, kernel))
-        }
-        .database(starter.migrator()) { starter.open() }
-        .jobs(starter.queue()) { starter.open() }
+    wisp_cli.Console.new("starter", about: "Which birds people saw", starter.settings)
+        .site(starter.program)
+        .database(starter.migrator(), starter.open)
+        .jobs(starter.queue(), starter.open)
         .run()
-}
-
-func overHttps() -> Result<Bool, wisp_cli.Failure> {
-    match process.envVar("APP_HTTPS") {
-        case .none | .some("false") => .ok(false)
-        case .some("true") => .ok(true)
-        case .some(_) => .err(.failed("APP_HTTPS must be true or false"))
-    }
 }

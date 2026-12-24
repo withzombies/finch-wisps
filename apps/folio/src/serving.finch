@@ -21,23 +21,6 @@ pub struct ClusterOptions {
     pub let authority: String? = nil
 }
 
-impl ClusterOptions {
-    /// Check that the options make sense together.
-    pub func checked() -> Result<ClusterOptions, String> {
-        if self.address.isNone {
-            return if self.peers.isEmpty {
-                .ok(self.copy(secret: nil))
-            } else {
-                .err("--peer needs --node-address too")
-            }
-        }
-        guard let secret = self.secret, secret.utf8.count >= 32 else {
-            return .err("a cluster needs a secret of at least 32 characters. Put it in FOLIO_CLUSTER_SECRET, or in a file named with --cluster-secret-file")
-        }
-        return .ok(self)
-    }
-}
-
 /// Everything one server consists of.
 pub struct Folio {
     pub let store: storage.Store

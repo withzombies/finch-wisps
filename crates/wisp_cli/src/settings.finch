@@ -1,0 +1,244 @@
+// What a program can be told, read once through one closure that builds the program's own
+// struct. A name such as `mail.host` is at once a line in a TOML file, the variable
+// `BIRDS_MAIL_HOST` and the option `--mail-host`. The option wins, then the variable.
+//
+// ```finch,ignore
+// func birds(_ s: wisp_cli.Settings) -> Birds {
+//     Birds(
+//         site: s.site,
+//         database: s.text("database", .here("birds.sqlite"), help: "where sightings are kept"),
+//         key: s.key("key", help: "signs the links in mail")
+//     )
+// }
+// ```
+//
+// The closure may only build the value. It always runs to its end, with stand-ins for what is
+// wrong, so that every mistake is found at once. It also runs once without any values, which
+// is how the console learns the options. So read every setting each time.
+
+import crypto
+import encoding
+import fs
+import mem
+import strings
+import wisp_input
+
+/// What holds if nobody sets a value.
+pub enum Unset<T> {
+    /// Then the program does not start.
+    case required
+    case always(T)
+    /// This while there is no `public-address`. On a real server it is required.
+    case here(T)
+}
+
+/// Hands out the settings, and notes what is wrong with them.
+pub class Settings {
+    /// Where the program is, and who may reach it.
+    pub let site: Site
+    let prefix: String
+    let sources: Sources
+    let notes: Notes
+    // Every setting there is, or nil in the run that finds them.
+    let known: [Known]?
+}
+
+impl Settings {
+    pub func text(_ name: String, _ unset: Unset<String>, help: String = "") -> String {
+        self.text(name, unset, { text in .ok(text) }, help: help)
+    }
+
+    /// `rule` says what is wrong with the text, as `wisp_input.length(from: 1, to: 100)` does.
+    pub func text(_ name: String, _ unset: Unset<String>, _ rule: wisp_input.Rule<String>, help: String = "") -> String {
+        self.read(Known(name: name, kind: .one, help: help, expected: "text"), unset, standIn: "", { given in given.text() }, rule) { text in text }
+    }
+
+    pub func int(_ name: String, _ unset: Unset<Int>, from least: Int, to most: Int, help: String = "") -> Int {
+        self.read(Known(name: name, kind: .one, help: help, expected: "a whole number"), unset, standIn: least, { given in given.whole() }, { number in
+            if number >= least && number <= most {
+                .ok(number)
+            } else {
+                .err(wisp_input.Problem.range(from: .whole(least), to: .whole(most)))
+            }
+        }) { number in f"{number}" }
+    }
+
+    /// It has two options, `--greets` and `--no-greets`.
+    pub func flag(_ name: String, _ unset: Unset<Bool>, help: String = "") -> Bool {
+        self.read(Known(name: name, kind: .flag, help: help, expected: "true or false"), unset, standIn: false, { given in given.flag() }, { flag in .ok(flag) }) { flag in f"{flag}" }
+    }
+
+    /// An array in the file, or a variable with commas. An option may have commas as well, or
+    /// be given several times. Empty unless set.
+    pub func list(_ name: String, help: String = "") -> [String] { self.list(name, { text in .ok(text) }, help: help) }
+
+    /// The same, with a rule for each entry.
+    pub func list(_ name: String, _ rule: wisp_input.Rule<String>, help: String = "") -> [String] {
+        self.read(Known(name: name, kind: .many, help: help, expected: "a list of texts"), .always([]), standIn: [], { given in given.many() }, { texts in
+            for text in texts {
+                if text.isEmpty { return .err(wisp_input.Problem.of("empty", "has an empty entry")) }
+                _ = rule(text)?
+            }
+            return .ok(texts)
+        }) { texts in texts.join(", ") }
+    }
+
+    /// Anything that a text can say. What `rule` answers is shown to whoever starts the
+    /// program, so leave the text itself out of it.
+    pub func value<T>(
+        _ name: String, standIn: T, _ unset: Unset<T>, _ rule: (String) -> Result<T, wisp_input.Problem>, help: String = ""
+    ) -> T {
+        var shown = ""
+        return self.read(Known(name: name, kind: .one, help: help, expected: "text"), unset, standIn: standIn, { given in given.text() }, { text in
+            shown = text
+            return rule(text)
+        }) { _ in shown }
+    }
+
+    /// What somebody else gave you, such as a password, or an address that has one in it.
+    ///
+    /// It comes from its variable, or from the file that `<name>-file` names. An option would
+    /// show it to everybody on the machine, and the settings file is one to commit.
+    pub func secret(_ name: String, help: String = "") -> mem.Secret<String> {
+        self.hidden(name, help, atLeast: 1) { () in nil }
+    }
+
+    /// `here` holds while there is no `public-address`.
+    pub func secret(_ name: String, here: String, help: String = "") -> mem.Secret<String> {
+        self.hidden(name, help, atLeast: 1) { () in .some(here) }
+    }
+
+    /// A secret of at least 32 bytes that only this program uses, to sign with. While there is
+    /// no `public-address`, each start makes one up.
+    pub func key(_ name: String, help: String = "") -> mem.Secret<String> {
+        self.hidden(name, help, atLeast: 32) { () in crypto.randomBytes(32).ok().map { bytes in encoding.encodeHex(bytes) } }
+    }
+
+    /// Settings that belong together and may all be missing: nil if neither `name` nor anything
+    /// below it is set. Once something is, `read` needs all that it requires.
+    ///
+    /// ```finch,ignore
+    /// mail: s.optional("mail") { Mail(host: s.text("mail.host", .required), password: s.secret("mail.password")) }
+    /// ```
+    pub func optional<T>(_ name: String, _ read: () -> T) -> T? {
+        guard let known = self.known else { return .some(read()) }
+        let isSet = known.contains(where: { each in
+            let isMeant = each.name == name || each.name.hasPrefix(name + ".") || (each.kind == .place && each.name == name + "-file")
+            return isMeant && self.sources.find(each, self.prefix).isSome
+        })
+        if isSet { return .some(read()) }
+        self.notes.origin(name, "", "not set")
+        return nil
+    }
+
+    /// A rule between settings, blamed on `name`. It is passed over if that or one of `others`
+    /// is wrong already, since then it was given a stand-in.
+    pub func check(_ name: String, _ isRight: Bool, _ problem: wisp_input.Problem, with others: [String] = []) {
+        if isRight || self.known.isNone { return }
+        let all = [name].appending(contentsOf: others)
+        if self.notes.mistakes.contains(where: { each in all.contains(each.setting) }) { return }
+        let place = self.notes.origins.first(where: { each in each.setting == name && each.place != "not set" })?.place
+        self.notes.mistake(name, place ?? variable(self.prefix, name), problem.message)
+    }
+
+    // ---- Behind all of them
+
+    func read<R, T>(
+        _ known: Known, _ unset: Unset<T>, standIn: T,
+        _ convert: (Given) -> R?, _ rule: (R) -> Result<T, wisp_input.Problem>, _ show: (T) -> String
+    ) -> T {
+        self.notes.known = self.notes.known.appending(known)
+        if self.known.isNone { return standIn }
+        let name = known.name
+        guard let found = self.sources.find(known, self.prefix) else {
+            guard let value = self.fallen(name, unset, f"{variable(self.prefix, name)} or --{option(name)}") else { return standIn }
+            self.notes.origin(name, show(value), "not set")
+            return value
+        }
+        if self.isEmpty(name, found) { return standIn }
+        guard let raw = convert(found.given) else {
+            self.notes.mistake(name, found.place, "must be " + known.expected)
+            return standIn
+        }
+        match rule(raw) {
+            case let .ok(value) => {
+                self.notes.origin(name, show(value), found.place)
+                return value
+            }
+            case let .err(problem) => {
+                self.notes.mistake(name, found.place, problem.message)
+                return standIn
+            }
+        }
+    }
+
+    // An empty variable is most often one whose name was mistyped where it was filled in.
+    func isEmpty(_ name: String, _ found: Found) -> Bool {
+        guard case .text("") = found.given else { return false }
+        self.notes.mistake(name, found.place, "is empty. Leave it out instead")
+        return true
+    }
+
+    func fallen<T>(_ name: String, _ unset: Unset<T>, _ place: String) -> T? {
+        match unset {
+            case let .always(value) => { return .some(value) }
+            case let .here(value) if self.site.isHere() => { return .some(value) }
+            case .here(_) => { self.notes.mistake(name, place, "is required on a real server, and public-address is set") }
+            case .required => { self.notes.mistake(name, place, "is required") }
+        }
+        return nil
+    }
+
+    func hidden(_ name: String, _ help: String, atLeast bytes: Int, _ here: () -> String?) -> mem.Secret<String> {
+        let nothing = mem.Secret("")
+        let direct = Known(name: name, kind: .secret, help: help)
+        let place = Known(name: name + "-file", kind: .place, help: "a file that holds " + name)
+        self.notes.known = self.notes.known.appending(direct).appending(place)
+        if self.known.isNone { return nothing }
+        let (given, named) = (self.sources.find(direct, self.prefix), self.sources.find(place, self.prefix))
+        if let given, let named {
+            self.notes.mistake(name, given.place, f"stands beside {named.place}. Keep one of them")
+            return nothing
+        }
+        if let given {
+            if self.isEmpty(name, given) { return nothing }
+            guard case let .text(text) = given.given else {
+                self.notes.mistake(name, given.place, f"a secret may not stand in this file. Set {variable(self.prefix, name)} or {name}-file")
+                return nothing
+            }
+            return self.sized(name, text, given.place, bytes)
+        }
+        if let named {
+            if self.isEmpty(name, named) { return nothing }
+            guard case let .text(path) = named.given, let text = fs.readString(path).ok() else {
+                self.notes.mistake(name, named.place, "does not name a file that can be read")
+                return nothing
+            }
+            return self.sized(name, withoutLineBreak(text), named.place, bytes)
+        }
+        let unset: Unset<String> = if let text = here() { .here(text) } else { .required }
+        guard let text = self.fallen(name, unset, f"{variable(self.prefix, name)} or --{option(name)}-file") else { return nothing }
+        self.notes.origin(name, "hidden", "made for this machine")
+        return mem.Secret(text)
+    }
+
+    func sized(_ name: String, _ text: String, _ place: String, _ bytes: Int) -> mem.Secret<String> {
+        let size = text.utf8.count
+        if size == 0 {
+            self.notes.mistake(name, place, "holds nothing")
+        } else if size < bytes {
+            self.notes.mistake(name, place, f"needs at least {bytes} bytes and has {size}")
+        }
+        self.notes.origin(name, "hidden", place)
+        return mem.Secret(text)
+    }
+}
+
+// Editors end a file with one. Anything else may belong to the secret.
+func withoutLineBreak(_ text: String) -> String {
+    if text.hasSuffix("\r\n") {
+        strings.trimSuffix(text, suffix: "\r\n")
+    } else {
+        strings.trimSuffix(text, suffix: "\n")
+    }
+}

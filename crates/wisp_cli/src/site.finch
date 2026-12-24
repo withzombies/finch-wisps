@@ -1,0 +1,112 @@
+// Where a program is. One setting, `public-address`, tells a real server from work on the
+// machine of whoever is writing it, and everything else follows from that.
+
+import ip
+import strings
+import uri
+import wisp
+import wisp.security
+import wisp_input
+
+/// What `Settings` knows before a program reads its own.
+pub struct Site {
+    /// Where to listen, `127.0.0.1:8080` unless `listen` is set.
+    pub let listen: String
+    /// `public-address`: what people type to get here, such as `https://birds.example`.
+    pub let address: String? = nil
+    /// The proxies of `trusted-proxies`, whose word about a visitor's address counts.
+    pub let proxies: security.TrustedProxies? = nil
+}
+
+impl Site {
+    /// A program on this machine, for tests.
+    pub static func here() -> Site { Site(listen: "127.0.0.1:8080") }
+
+    /// A real server, for tests.
+    pub static func at(_ address: String) -> Site { Site(listen: "127.0.0.1:8080", address: .some(address)) }
+
+    /// Whether only the machine it runs on uses the program, since there is no `public-address`.
+    pub func isHere() -> Bool { self.address.isNone }
+
+    /// Whether browsers reach it that way, so that cookies may stay off plain HTTP.
+    pub func overHttps() -> Bool { (self.address ?? "").hasPrefix("https://") }
+
+    /// What links in mail begin with.
+    pub func origin() -> String { self.address ?? "http://" + self.listen }
+
+    /// Add to `kernel` what depends on where it is. Do so after the access log and before
+    /// everything else.
+    ///
+    /// - With `trusted-proxies`, the visitor's address and scheme are those the proxy names.
+    /// - Without `public-address`, any other host is answered with 400. That finds a proxy
+    ///   that made the program public, and stops a page elsewhere that has its own name lead to
+    ///   this machine.
+    pub func layers(on kernel: wisp.Kernel) -> wisp.Kernel {
+        let known = if let proxies = self.proxies { kernel.use(proxies) } else { kernel }
+        if !self.isHere() { return known }
+        return known.use("this-machine") { req, next in
+            if req.raw.headers.getAll("Host")
+                .allSatisfy({ host in isThisMachine(host) }) { return next.call(req) }
+            return .err(wisp.Abort.badRequest("this program has no public-address, so it only answers its own machine"))
+        }
+    }
+}
+
+func readSite(_ s: Settings) -> Site {
+    let listen = s.text("listen", .always("127.0.0.1:8080"), { text in
+        let port = strings.splitLast(text, separator: ":").andThen { parts in strings.parseInt(parts.1).ok() } ?? -1
+        return if port >= 0 && port <= 65_535 {
+            .ok(text)
+        } else {
+            .err(wisp_input.Problem.of("listen", "must look like 127.0.0.1:8080"))
+        }
+    }, help: "where to listen")
+    let address = s.optional("public-address") {
+        s.value("public-address", standIn: "", .required, { text in
+            guard let origin = publicOrigin(text) else { return .err(wisp_input.Problem.of("address", "must look like https://birds.example")) }
+            return .ok(origin)
+        }, help: "what people type to get here. Set it on a real server")
+    }
+    let networks = s.list("trusted-proxies", { text in
+        if security.TrustedProxies.networks([text]).isOk {
+            .ok(text)
+        } else {
+            .err(wisp_input.Problem.of("networks", "must be networks, such as 10.0.0.0/8,127.0.0.1"))
+        }
+    }, help: "networks of the proxies before the program, as in 10.0.0.0/8,127.0.0.1")
+    let proxies = security.TrustedProxies.networks(networks).ok()
+    let site = Site(listen: listen, address: address, proxies: proxies)
+    s.check(
+        "listen", !site.isHere() || isThisMachine(listen),
+        wisp_input.Problem.of("open", "lets other machines in, so set public-address as well"), with: ["public-address"]
+    )
+    // A wrong address still means a real server. Its other mistakes would go unnoticed.
+    let isWrong = s.notes.mistakes.contains(where: { each in each.setting == "public-address" })
+    return if isWrong { site.copy(address: .some("https://unknown.invalid")) } else { site }
+}
+
+// The scheme and host of `text`, if it has nothing else.
+func publicOrigin(_ text: String) -> String? {
+    let origin = strings.trimSuffix(text, suffix: "/")
+    guard let parsed = uri.parse(origin)
+        .ok(), parsed.isHttp(), !parsed.host.isEmpty else { return nil }
+    // The host stands in links, so nothing may be in it that ends one.
+    let allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.:[]/".utf8.toArray()
+    let isPlain = origin.utf8.toArray()
+        .allSatisfy({ byte in allowed.contains(byte) }) && parsed.path.isEmpty
+    return if isPlain && parsed.userinfo.isNone { .some(origin) } else { nil }
+}
+
+/// Whether a host, with or without a port, is the machine that asks.
+func isThisMachine(_ host: String) -> Bool {
+    if let address = ip.SocketAddress.parse(host)
+        .ok() { return address.address().unmapped().isLoopback() }
+    let bare = if host.hasPrefix("[") && host.hasSuffix("]") {
+        host.dropFirst(1).dropLast(1)
+    } else {
+        host
+    }
+    if let address = ip.IpAddress.parse(bare).ok() { return address.unmapped().isLoopback() }
+    let name = (strings.splitOnce(host, separator: ":")?.0 ?? host).lowercased()
+    return name == "localhost" || name.hasSuffix(".localhost")
+}

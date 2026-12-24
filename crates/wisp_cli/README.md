@@ -18,15 +18,48 @@ The project has a page with a form, a table, a migration, a job that runs after 
 
 It is a copy of [`starter`](starter/src/lib.finch), which is tested here with everything else.
 
+## Settings
+
+One closure reads everything the program can be told into a struct of its own:
+
+```finch,ignore
+func birds(_ s: wisp_cli.Settings) -> Birds {
+    Birds(
+        site: s.site,
+        database: s.text("database", .here("birds.sqlite"), help: "where sightings are kept"),
+        greets: s.flag("greets", .always(true)),
+        key: s.key("key", help: "signs the links in mail"),
+        mail: s.optional("mail") {
+            Mail(host: s.text("mail.host", .required), port: s.int("mail.port", .always(587), from: 1, to: 65_535), password: s.secret("mail.password"))
+        }
+    )
+}
+```
+
+| In the file | Variable | Option |
+| --- | --- | --- |
+| `database = "…"` | `BIRDS_DATABASE` | `--database` |
+| `[mail]`, `host = "…"` | `BIRDS_MAIL_HOST` | `--mail-host` |
+
+- The option wins, then the variable. The file is read only if `--settings` or `BIRDS_SETTINGS` names it.
+- **The closure may only build the value.** It runs to its end with stand-ins for what is wrong, so that every mistake is reported at once. Read every setting each time, never under an `if`.
+- `.always(x)` holds everywhere, `.here(x)` only while there is no `public-address`, and `.required` means that there is no default.
+- `secret` and `key` give a `mem.Secret`. They come from the variable or from the file that `<name>-file` names, never from an option or the settings file, so that one can be committed.
+- `listen`, `public-address` and `trusted-proxies` are there in every program, as `s.site`.
+
+**`public-address` tells a real server from work on this machine.** Without one, a program listens and answers on this machine only, and makes up its keys. With one, such as `https://birds.example`, whatever is `.here` has to be set, `site.overHttps()` is true and links begin with `site.origin()`. Use `site.layers(on: kernel)` after the access log.
+
+`birds settings` says which values hold and where each came from. In a test, `wisp_cli.read("birds", wisp_cli.Sources.environment([…]), birds)` reads them without touching the process.
+
 ## Commands
 
 ```finch,ignore
 func main() -> Result<Void, wisp_cli.Failure> {
-    wisp_cli.Console.new("birds", about: "Who saw which bird")
-        .site(address: "127.0.0.1:8080") { .ok(wisp.Program.new(kernel()?)) }
-        .database(migrator()) { open() }
-        .jobs(queue()) { open() }
-        .command("greet", about: "Say hello", options: { spec in spec.arg(cli.Arg.required("name")) }, action: { given in
+    wisp_cli.Console.new("birds", about: "Who saw which bird", birds)
+        .site(program)
+        .database(migrator(), open)
+        .jobs(queue(), open)
+        .command("greet", about: "Say hello", options: { spec in spec.arg(cli.Arg.required("name")) }, action: { settings, given in
             print("Hello, " + given.arg("name"))
             return .ok(())
         })
@@ -34,8 +67,11 @@ func main() -> Result<Void, wisp_cli.Failure> {
 }
 ```
 
+`program` and `open` are functions that take a `Birds`. They may fail with anything that can be printed.
+
 | Method | Commands |
 | --- | --- |
+| always | `settings`, `check` |
 | `site` | `serve`, `routes` |
 | `database` | `migrate`, `migrate:status`, `migrate:sql`, `migrate:undo` |
 | `jobs` | `jobs`, `jobs:retry`, `jobs:forget` |
@@ -43,8 +79,21 @@ func main() -> Result<Void, wisp_cli.Failure> {
 | `routes` | `routes`, for a program that adds its own `serve` |
 | `command` | one of your own |
 
-- The closures run only when a command needs them, so `birds --help` opens no database.
+- `usually("serve")` names the command to do if none is given.
 - `migrate:undo` deletes tables with their data, so it only says what it would do until you add `--yes`.
-- `serve` does not migrate. Run `migrate` before starting a new version.
-- `jobs` and `worker` can be used once in a program, for one queue. The server can do the jobs itself, as in the starter, or another process with `worker`: `.worker(queue(), timetable(), wisp_queue.Shift.new(), performer: { .ok(crew()) }, open: { open() })`. The second is for jobs that need much memory or could trap, since a trap ends the whole process.
-- A `Failure` that `main` returns goes to standard error, and the program ends with status 1. In a test, call `console.run(["greet", "Ada"])`.
+- `serve` does not migrate, and refuses to start while a migration waits. So does `jobs:work`, and a command of your own with `starting: true`.
+- `jobs` and `worker` can be used once in a program, for one queue. The server can do the jobs itself, as in the starter, or another process with `worker`: `.worker(queue(), timetable(), wisp_queue.Shift.new(), performer: crew, open: open)`. The second is for jobs that need much memory or could trap, since a trap ends the whole process.
+- A `Failure` that `main` returns goes to standard error, and the program ends with status 1. In a test, call `console.run(["greet", "Ada"], environment: [:])`.
+
+## Before a release
+
+Run `birds check` on the server, with the new program and the settings it will have, after `migrate` and before the restart. It changes nothing and ends with status 1 if something has to be settled:
+
+```text
+stop  migrations: 2_places is not made. Run birds migrate
+warn  open-write: POST /signup has no guard
+```
+
+- It makes the program to look at its routes, so making it must not take a port or start work. That belongs in `beside`.
+- A route that anyone may write to stands behind `wisp.OpenToAll`. A closure that refuses says so with `use("editors only", guards: true)`.
+- `.check { settings in [wisp_cli.Finding.warn("mail", "…")] }` adds a finding of your own.

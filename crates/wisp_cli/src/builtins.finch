@@ -8,34 +8,47 @@ import wisp
 import wisp_orm
 import wisp_queue
 
-impl Console {
-    /// Add `serve` and `routes`. The program is only made when one of them runs. Its work
-    /// begins with `serve` alone.
-    pub func site(address: String, _ program: () -> Result<wisp.Program, Failure>) -> Console {
+impl<S> Console<S> {
+    /// Add `serve` and `routes`. The program is only made when one of them runs, or `check`.
+    /// Its work begins with `serve` alone.
+    ///
+    /// `program` may fail with anything that can be printed. A closure of more than one
+    /// expression has to name that type, so a function is easier to read here.
+    pub func site<E: Display>(_ program: (S) -> Result<wisp.Program, E>) -> Console<S> {
         self
-            .command(
-                "serve", about: "Answer requests until interrupted",
-                options: { spec in spec.option(cli.Opt.string("address", short: "a", default: address, valueName: "HOST:PORT", help: "Where to listen")) },
-                action: { given in
-                    (program()?).run(on: given.string("address")).mapError { e in Failure.failed(e.description()) }
-                }
-            )
-            .routes { .ok((program()?).routes()) }
+            .adding("serve", about: "Answer requests until interrupted", starting: true) { reading, _ in
+                let whole = program(reading.value).orStop()?
+                if reading.site.isHere() { print("public-address is not set, so this is for work on this machine") }
+                return whole.run(on: reading.site.listen).orStop()
+            }
+            .listing { settings in program(settings).map { whole in (whole.routes(), whole.layers()) }.orStop() }
     }
 
     /// Add only `routes`, for a program with a `serve` of its own.
-    pub func routes(_ list: () -> Result<[wisp.RouteInfo], Failure>) -> Console {
-        self.command("routes", about: "List the routes and what guards them") { _ in
-            print(routeTable(list()?))
-            return .ok(())
-        }
+    pub func routes<E: Display>(_ kernel: (S) -> Result<wisp.Kernel, E>) -> Console<S> {
+        self.listing { settings in kernel(settings).map { whole in (whole.routes(), whole.layers()) }.orStop() }
     }
 
-    /// Add `migrate`, `migrate:status`, `migrate:sql` and `migrate:undo`.
-    pub func database<DB: sql.SqlExecutor>(_ migrator: wisp_orm.Migrator, _ open: () -> Result<DB, sql.SqlError>) -> Console {
+    func listing(_ list: (S) -> Result<([wisp.RouteInfo], [String]), Failure>) -> Console<S> {
         self
-            .command("migrate", about: "Bring the tables up to date") { _ in
-                let made = migrator.run(open().orFail()?).orFail()?
+            .adding("routes", about: "List the routes and what guards them") { reading, _ in
+                print(routeTable((list(reading.value)?).0))
+                return .ok(())
+            }
+            .looking { reading in
+                match list(reading.value) {
+                    case let .ok((routes, layers)) => openRoutes(routes, layers)
+                    case let .err(why) => [Finding.stop("site", why.description())]
+                }
+            }
+    }
+
+    /// Add `migrate`, `migrate:status`, `migrate:sql` and `migrate:undo`. From then on nothing
+    /// starts while a migration waits.
+    pub func database<DB: sql.SqlExecutor, E: Display>(_ migrator: wisp_orm.Migrator, _ open: (S) -> Result<DB, E>) -> Console<S> {
+        self
+            .adding("migrate", about: "Bring the tables up to date") { reading, _ in
+                let made = migrator.run(open(reading.value).orClosed()?).orFail()?
                 print(if made.isEmpty {
                     "nothing to do"
                 } else {
@@ -43,116 +56,116 @@ impl Console {
                 })
                 return .ok(())
             }
-            .command("migrate:status", about: "List the migrations and which were made") { _ in
-                print(migrationTable(migrator.status(open().orFail()?).orFail()?))
+            .adding("migrate:status", about: "List the migrations and which were made") { reading, _ in
+                print(migrationTable(migrator.status(open(reading.value).orClosed()?).orFail()?))
                 return .ok(())
             }
-            .command("migrate:sql", about: "Print the statements of all migrations") { _ in
-                print(migrator.text((open().orFail()?).dialect()).map { line in line + ";" }.join("\n"))
+            .adding("migrate:sql", about: "Print the statements of all migrations") { reading, _ in
+                print(migrator.text((open(reading.value).orClosed()?).dialect()).map { line in line + ";" }.join("\n"))
                 return .ok(())
             }
-            .command(
+            .adding(
                 "migrate:undo", about: "Take back the latest run, with the data in it",
-                options: { spec in spec.flag(cli.Flag.bool("yes", help: "Do it. Without this, only say what would be undone")) },
-                action: { given in
-                    let db = open().orFail()?
-                    if !given.bool("yes") {
-                        let last = latest(migrator.status(db).orFail()?)
-                        print(if last.isEmpty {
-                            "nothing to undo"
-                        } else {
-                            "would undo " + last.join(", ") + ". Add --yes to do it"
-                        })
-                        return .ok(())
-                    }
-                    let undone = migrator.rollBack(db).orFail()?
-                    print(if undone.isEmpty {
+                options: { spec in spec.flag(cli.Flag.bool("yes", help: "Do it. Without this, only say what would be undone")) }
+            ) { reading, given in
+                let db = open(reading.value).orClosed()?
+                if !given.bool("yes") {
+                    let last = latest(migrator.status(db).orFail()?)
+                    print(if last.isEmpty {
                         "nothing to undo"
                     } else {
-                        undone.map { name in "undid " + name }.join("\n")
+                        "would undo " + last.join(", ") + ". Add --yes to do it"
                     })
                     return .ok(())
                 }
-            )
+                let undone = migrator.rollBack(db).orFail()?
+                print(if undone.isEmpty {
+                    "nothing to undo"
+                } else {
+                    undone.map { name in "undid " + name }.join("\n")
+                })
+                return .ok(())
+            }
+            .looking(atStart: true) { reading in
+                match open(reading.value).orClosed().andThen({ db in migrator.status(db).orFail() }) {
+                    // Those that the program does not know are fine: during a release the old
+                    // version sees the tables of the new one.
+                    case let .ok(states) => states.filter { each in each.1 == .waiting }
+                        .map { each in Finding.stop("migrations", f"{each.0} is not made. Run {self.name} migrate") }
+                    case let .err(why) => [Finding.stop("migrations", why.description())]
+                }
+            }
     }
 
     /// Add `jobs`, `jobs:retry` and `jobs:forget` for one queue.
-    pub func jobs<J: Encode & Decode, DB: sql.SqlExecutor>(_ queue: wisp_queue.JobQueue<J>, _ open: () -> Result<DB, sql.SqlError>) -> Console {
-        self.jobs(queue, options: { spec in spec }, open: { _ in open().orFail() })
-    }
-
-    /// The same, when finding the database takes `options` of its own.
-    pub func jobs<J: Encode & Decode, DB: sql.SqlExecutor>(
-        _ queue: wisp_queue.JobQueue<J>, options: (cli.Command) -> cli.Command, open: (cli.Matches) -> Result<DB, Failure>
-    ) -> Console {
+    pub func jobs<J: Encode & Decode, DB: sql.SqlExecutor, E: Display>(
+        _ queue: wisp_queue.JobQueue<J>, _ open: (S) -> Result<DB, E>
+    ) -> Console<S> {
         self
-            .command("jobs", about: "Count the jobs, and list those given up", options: options, action: { given in
-                let db = open(given)?
+            .adding("jobs", about: "Count the jobs, and list those given up") { reading, _ in
+                let db = open(reading.value).orClosed()?
                 let tally = queue.tally(db).orFail()?
                 print(f"{tally.waiting} waiting, {tally.failed} given up")
                 let failures = queue.failures(db, limit: 20).orFail()?
                 if !failures.isEmpty { print(failureTable(failures)) }
                 return .ok(())
-            })
-            .command(
+            }
+            .adding(
                 "jobs:retry", about: "Try jobs again that were given up",
-                options: { spec in options(spec).arg(cli.Arg.required("id", help: "Numbers from the list of `jobs`")).allowRest() },
-                action: { given in
-                    var ids: [Int] = []
-                    for text in [given.arg("id")].appending(contentsOf: given.rest) {
-                        guard let id = strings.parseInt(text)
-                            .ok() else { return .err(.usage(f"'{text}' is not the number of a job")) }
-                        ids = ids.appending(id)
-                    }
-                    print(f"{queue.revive(open(given)?, ids).orFail()?} queued again")
-                    return .ok(())
+                options: { spec in spec.arg(cli.Arg.required("id", help: "Numbers from the list of `jobs`")).allowRest() }
+            ) { reading, given in
+                var ids: [Int] = []
+                for text in [given.arg("id")].appending(contentsOf: given.rest) {
+                    guard let id = strings.parseInt(text)
+                        .ok() else { return .err(.usage(f"'{text}' is not the number of a job")) }
+                    ids = ids.appending(id)
                 }
-            )
-            .command(
+                print(f"{queue.revive(open(reading.value).orClosed()?, ids).orFail()?} queued again")
+                return .ok(())
+            }
+            .adding(
                 "jobs:forget", about: "Delete jobs that were given up long ago",
-                options: { spec in options(spec).option(cli.Opt.int("days", default: 30, nonNegative: true, help: "Keep those of the last N days")) },
-                action: { given in
-                    let days = given.int("days").min(36_500)
-                    let before = datetime.Instant.now()
-                        .toEpochMillis()
-                        .unwrapOr(0) - days * 86_400_000
-                    print(f"{queue.forget(open(given)?, failedBefore: before).orFail()?} deleted")
-                    return .ok(())
-                }
-            )
+                options: { spec in spec.option(cli.Opt.int("days", default: 30, nonNegative: true, help: "Keep those of the last N days")) }
+            ) { reading, given in
+                let days = given.int("days").min(36_500)
+                let before = datetime.Instant.now()
+                    .toEpochMillis()
+                    .unwrapOr(0) - days * 86_400_000
+                print(f"{queue.forget(open(reading.value).orClosed()?, failedBefore: before).orFail()?} deleted")
+                return .ok(())
+            }
     }
 
     /// Add `jobs:work`, which does the jobs and keeps the timetable, for a process of its own.
     /// Leave it out if the server does that beside it.
-    pub func worker<J: Encode & Decode & Send, P: wisp_queue.Performer, DB: sql.SqlExecutor & Send>(
+    pub func worker<J: Encode & Decode & Send, P: wisp_queue.Performer, DB: sql.SqlExecutor & Send, E: Display, F: Display>(
         _ queue: wisp_queue.JobQueue<J>,
         _ timetable: wisp_queue.Timetable<J>,
         _ shift: wisp_queue.Shift,
-        performer: () -> Result<P, Failure>,
-        open: () -> Result<DB, sql.SqlError>
-    ) -> Console where P.Job == J {
-        self.command(
-            "jobs:work", about: "Do jobs until interrupted",
-            options: { spec in spec.flag(cli.Flag.bool("once", help: "Do what is due now, and stop")) },
-            action: { given in
-                let db = open().orFail()?
-                let crew = performer()?
-                if given.bool("once") {
-                    _ = timetable.tick(db).orFail()?
-                    print(f"{queue.drain(db, crew, shift).orFail()?} attempts")
-                    return .ok(())
-                }
-                let ended: Result<Void, process.SignalError<Never>> = process.withSignalCancel([.interrupt, .terminate]) { stop in
-                    print(f"working on {queue.name}")
-                    withScope { scope in
-                        scope.spawn { timetable.run(db, shift, until: stop) }
-                        queue.run(db, crew, shift, until: stop)
-                    }
-                    return .ok(())
-                }
-                return ended.mapError { _ in Failure.failed("cannot listen for signals") }
+        performer: (S) -> Result<P, E>,
+        open: (S) -> Result<DB, F>
+    ) -> Console<S> where P.Job == J {
+        self.adding(
+            "jobs:work", about: "Do jobs until interrupted", starting: true,
+            options: { spec in spec.flag(cli.Flag.bool("once", help: "Do what is due now, and stop")) }
+        ) { reading, given in
+            let db = open(reading.value).orClosed()?
+            let crew = performer(reading.value).orStop()?
+            if given.bool("once") {
+                _ = timetable.tick(db).orFail()?
+                print(f"{queue.drain(db, crew, shift).orFail()?} attempts")
+                return .ok(())
             }
-        )
+            let ended: Result<Void, process.SignalError<Never>> = process.withSignalCancel([.interrupt, .terminate]) { stop in
+                print(f"working on {queue.name}")
+                withScope { scope in
+                    scope.spawn { timetable.run(db, shift, until: stop) }
+                    queue.run(db, crew, shift, until: stop)
+                }
+                return .ok(())
+            }
+            return ended.mapError { _ in Failure.failed("cannot listen for signals") }
+        }
     }
 }
 
@@ -163,6 +176,20 @@ trait OrFail {
 
 impl<T> OrFail for Result<T, sql.SqlError> {
     func orFail() -> Result<T, Failure> { self.mapError { e in Failure.failed(f"the database: {e}") } }
+}
+
+trait OrStop {
+    associatedtype Value
+    // The reason alone.
+    func orStop() -> Result<Self.Value, Failure>
+    // The reason why there is no database.
+    func orClosed() -> Result<Self.Value, Failure>
+}
+
+impl<T, E: Display> OrStop for Result<T, E> {
+    func orStop() -> Result<T, Failure> { self.mapError { e in Failure.failed(e.description()) } }
+
+    func orClosed() -> Result<T, Failure> { self.mapError { e in Failure.failed(f"cannot open the database: {e}") } }
 }
 
 func routeTable(_ routes: [wisp.RouteInfo]) -> String {

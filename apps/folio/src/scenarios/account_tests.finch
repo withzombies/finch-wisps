@@ -12,6 +12,7 @@ import strings
 import tasks
 import wisp
 import wisp.security
+import wisp_cli
 import wisp_mail
 
 struct Site {
@@ -31,7 +32,7 @@ impl Site {
         let post = mail.Post.new(letters, from: from, origin: "https://folio.example.com")
         let library = live.Library.over(store)
         let caretaker = mail.Caretaker.new(store, post)
-        let kernel = folio.app(library, store: store, assets: assets, secure: false, caretaker: caretaker, proxies: proxies)
+        let kernel = folio.app(library, store: store, assets: assets, at: wisp_cli.Site.at("http://folio.example.com").copy(proxies: proxies), caretaker: caretaker)
         guard let kernel = kernel.ok() else { return nil }
         return .some(Site(kernel: kernel, store: store, library: library, mail: letters, caretaker: caretaker))
     }

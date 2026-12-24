@@ -1,6 +1,7 @@
 // The commands of a program, and choosing one of them.
 
 import cli
+import fs
 import process
 
 /// Why a command did not do what it was asked. Return it from `main`, and the
@@ -20,70 +21,153 @@ impl Display for Failure {
     }
 }
 
-struct Order {
+struct Order<S> {
     let name: String
     let about: String
     let spec: cli.Command
-    let action: (cli.Matches) -> Result<Void, Failure>
+    // Whether it is work for visitors, which must not begin on a half-ready server.
+    let starts: Bool
+    let action: (Reading<S>, cli.Matches) -> Result<Void, Failure>
 }
 
-pub struct Console {
+/// The commands of a program. Each gets the settings that `build` read, and is only called
+/// when all of them are right.
+pub struct Console<S> {
     let name: String
     let about: String
-    let orders: [Order]
+    let build: (Settings) -> S
+    let usual: String
+    let orders: [Order<S>]
+    let looks: [Look<S>]
 }
 
-impl Console {
-    pub static func new(_ name: String, about: String = "") -> Console { Console(name: name, about: about, orders: []) }
-
-    /// Add a command without arguments.
-    pub func command(_ name: String, about: String, _ action: (cli.Matches) -> Result<Void, Failure>) -> Console {
-        self.command(name, about: about, options: { spec in spec }, action: action)
+impl<S> Console<S> {
+    /// `name` is also the prefix of the variables: `birds` reads `BIRDS_DATABASE`.
+    pub static func new(_ name: String, about: String = "", _ build: (Settings) -> S) -> Console<S> {
+        Console(name: name, about: about, build: build, usual: "", orders: [], looks: [])
     }
 
-    /// Add a command. `options` says what it takes:
+    /// The command to do if none is named, such as `serve`.
+    pub func usually(_ command: String) -> Console<S> { self.copy(usual: command) }
+
+    /// Add a command without arguments.
+    pub func command(_ name: String, about: String, starting: Bool = false, _ action: (S, cli.Matches) -> Result<Void, Failure>) -> Console<S> {
+        self.command(name, about: about, starting: starting, options: { spec in spec }, action: action)
+    }
+
+    /// Add a command. `options` says what it takes besides the settings:
     /// `{ spec in spec.arg(cli.Arg.required("name")) }`.
+    ///
+    /// Say `starting: true` if it answers visitors or does their jobs. Then it is refused
+    /// while migrations wait, as `serve` is.
     pub func command(
         _ name: String,
         about: String,
+        starting: Bool = false,
         options: (cli.Command) -> cli.Command,
-        action: (cli.Matches) -> Result<Void, Failure>
-    ) -> Console {
-        let spec = options(cli.Command.new(self.name + " " + name).about(about))
-        return self.copy(orders: self.orders.appending(Order(name: name, about: about, spec: spec, action: action)))
+        action: (S, cli.Matches) -> Result<Void, Failure>
+    ) -> Console<S> {
+        self.adding(name, about: about, starting: starting, options: options) { reading, given in action(reading.value, given) }
     }
 
-    /// Do what the arguments of this process say.
-    pub func run() -> Result<Void, Failure> { self.run(process.args().dropFirst(1)) }
+    func adding(_ name: String, about: String, starting: Bool = false, _ action: (Reading<S>, cli.Matches) -> Result<Void, Failure>) -> Console<S> {
+        self.adding(name, about: about, starting: starting, options: { spec in spec }, action)
+    }
+
+    func adding(
+        _ name: String, about: String, starting: Bool = false, options: (cli.Command) -> cli.Command,
+        _ action: (Reading<S>, cli.Matches) -> Result<Void, Failure>
+    ) -> Console<S> {
+        let spec = options(cli.Command.new(self.name + " " + name).about(about))
+        return self.copy(orders: self.orders.appending(Order(name: name, about: about, spec: spec, starts: starting, action: action)))
+    }
+
+    /// Do what the arguments and the variables of this process say.
+    pub func run() -> Result<Void, Failure> { self.run(process.args().dropFirst(1), environment: process.envMap()) }
 
     /// Do what `args` say, which do not include the name of the program.
-    pub func run(_ args: [String]) -> Result<Void, Failure> {
-        for (at, order) in self.orders.enumerated() {
-            if self.orders.dropFirst(at + 1).contains(where: { other in other.name == order.name }) {
+    pub func run(_ args: [String], environment: [String: String] = [:]) -> Result<Void, Failure> {
+        let orders = self.orders.appending(contentsOf: self.ownOrders())
+        for (at, order) in orders.enumerated() {
+            if orders.dropFirst(at + 1).contains(where: { other in other.name == order.name }) {
                 return .err(.failed(f"two commands are called {order.name}"))
             }
         }
-        guard let name = args.first, name != "help", name != "--help", name != "-h" else {
+        let first = args.first ?? "-"
+        if first == "help" || first == "--help" || first == "-h" || (first.hasPrefix("-") && self.usual.isEmpty) {
             print(self.help())
             return .ok(())
         }
-        guard let order = self.orders.first(where: { each in each.name == name }) else {
+        let (name, rest) = if first.hasPrefix("-") {
+            (self.usual, args)
+        } else {
+            (first, args.dropFirst(1))
+        }
+        guard let order = orders.first(where: { each in each.name == name }) else {
             return .err(.usage(f"there is no command '{name}'\n\n" + self.help()))
         }
-        let given = order.spec.parseArgs(args.dropFirst(1)).mapError { e in Failure.usage(e.message() + "\n\n" + order.spec.helpText()) }?
+        let spec = taking(order.spec, known(self.name, self.build))?
+        let given = spec.parseArgs(rest).mapError { e in Failure.usage(e.message() + "\n\n" + self.help(for: order)) }?
         if given.helpRequested {
-            print(order.spec.helpText())
+            print(self.help(for: order))
             return .ok(())
         }
-        return order.action(given)
+        let reading = self.reading(given, environment)?
+        if order.starts { self.checkStart(reading)? }
+        let action = order.action
+        return action(reading, given)
+    }
+
+    func reading(_ given: cli.Matches, _ environment: [String: String]) -> Result<Reading<S>, Failure> {
+        var sources = Sources.environment(environment).options(given)
+        let key = variable(self.name, "settings")
+        if let file = if given.optString("settings").isSome { given.optString("settings") } else { environment[key] } {
+            if file.isEmpty { return .err(.failed(f"{key} or --settings: is empty. Leave it out instead")) }
+            let text = fs.readString(file).mapError { e in Failure.failed(f"cannot read the settings in '{file}': {e.description()}") }?
+            sources = sources.file(file, holding: text).mapError { e in Failure.failed(f"{e}") }?
+        }
+        return read(self.name, sources, self.build).mapError { all in Failure.failed(all.map { each in f"{each}" }.join("\n")) }
     }
 
     /// Every command with what it does.
     pub func help() -> String {
         let title = if self.about.isEmpty { self.name } else { self.name + ": " + self.about }
-        let rows = self.orders.map { order in ["  " + order.name, order.about] }
+        let rows = self.orders.appending(contentsOf: self.ownOrders()).map { order in
+            ["  " + order.name, order.about + if order.name == self.usual { ". The usual one" } else { "" }]
+        }
         return title + "\n\nCommands:\n" + columns(rows) + "\n\nAdd --help to a command to see what it takes."
     }
+
+    func help(for order: Order<S>) -> String {
+        let whole = order.spec.helpText()
+        if order.name != "settings" { return whole + f"\n\nIt takes all settings too. See {self.name} settings --help." }
+        let rows = known(self.name, self.build).map { each in
+            let option = match each.kind {
+                case .secret => "-"
+                case .flag => f"--{option(each.name)}, --no-{option(each.name)}"
+                case _ => "--" + option(each.name)
+            }
+            return ["  " + each.name, variable(self.name, each.name), option, each.help]
+        }
+        return whole + "\n\nSETTINGS, in the file, as a variable and as an option:\n" + columns(rows) +
+            f"\n\nThe option wins, then the variable. Name the file, in TOML, with --settings or {variable(self.name, "settings")}."
+    }
+}
+
+// The command with an option for each setting that may be one.
+func taking(_ spec: cli.Command, _ known: [Known]) -> Result<cli.Command, Failure> {
+    let own = spec.options.map { each in each.long }.appending(contentsOf: spec.flags.map { each in each.long })
+    var spec = spec.option(cli.Opt.string("settings"))
+    for each in known {
+        let name = option(each.name)
+        if own.contains(name) || own.contains("settings") { return .err(.failed(f"--{name} is a setting, and an option of {spec.name} as well")) }
+        match each.kind {
+            case .secret => {}
+            case .flag => { spec = spec.flag(cli.Flag.bool(name)).flag(cli.Flag.bool("no-" + name)) }
+            case _ => { spec = spec.option(cli.Opt.string(name)) }
+        }
+    }
+    return .ok(spec)
 }
 
 // Lines with every column as wide as its widest cell.

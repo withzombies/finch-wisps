@@ -235,7 +235,8 @@ func errorPage(_ status: Int, _ reason: String, _ fields: [FieldError], _ reques
         f"<p><small>Request {escapeHtml(requestId)}</small></p>"
     }
     return f"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{status}</title></head>" +
-        "<body style=\"font-family:system-ui;margin:4rem auto;max-width:32rem\">" +
+    // No style: a strict content policy would block it and report every such page.
+        "<body>" +
         f"<main><h1>{status}</h1><p>{safe}</p>{list}{reference}</main></body></html>"
 }
 

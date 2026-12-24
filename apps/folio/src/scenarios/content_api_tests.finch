@@ -10,6 +10,7 @@ import hash
 import http
 import json
 import wisp_crdt
+import wisp_cli
 
 @Test
 func picturesAreForReadersOfTheirDocument() {
@@ -132,7 +133,7 @@ func picturesAndDownloadsAreLimited() {
 @Test
 func aDocumentAndAnHourHaveRoomForSoManyPictures() {
     let assets = folio.Assets(page: "page", script: "", editor: "", style: "")
-    guard let store = storage.Store.open(":memory:").ok(), let kernel = folio.app(live.Library.over(store), store: store, assets: assets, secure: false).ok() else {
+    guard let store = storage.Store.open(":memory:").ok(), let kernel = folio.app(live.Library.over(store), store: store, assets: assets, at: wisp_cli.Site.at("http://folio.example.com")).ok() else {
         #expect(false)
         return
     }

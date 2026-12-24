@@ -64,11 +64,11 @@ finch run -p folio --bin folio -- --node-address 10.0.0.1:7000 --peer 10.0.0.2:7
 
 Each server lists all the others. The secret comes from that file or from `FOLIO_CLUSTER_SECRET`, never from an argument. Links between servers are encrypted, but the node address also serves `/livez`, `/readyz`, `/metrics` and `/peers` to anyone, so keep it on a private network. Pass `--renamed` once after copying a database to another server.
 
-`finch run -p folio --bin folio -- --help` lists the other commands: `routes`, `jobs`, `jobs:retry` and `jobs:forget`. Options without a command go to `serve`.
+`finch run -p folio --bin folio -- --help` lists the other commands, and `settings --help` everything it can be told. Options without a command go to `serve`. Each setting is an option, a variable (`--mail-host`, `FOLIO_MAIL_HOST`) and a line in the TOML file that `--settings` names. `check` says what is wrong before a release.
 
-Without a mail server, letters are saved in `./folio.sqlite-mail/` for a month and the log says so. `--mail-settings file.toml` or `FOLIO_MAIL_*` variables name a server, as listed at the top of `mail_settings.finch`. A mail server also needs `FOLIO_PUBLIC_ADDRESS`, which the links in letters start with. Behind a proxy, pass `--trusted-proxies`.
+Without a mail server, letters are saved in `./folio.sqlite-mail/` for a month and the log says so. The settings `mail.*` name a server, see `mail_settings.finch`. **`public-address` tells a real server from work on this machine**, in both apps and in the starter: without it, a program listens and answers on this machine only, and with it `database` and the secrets are required, and `https://` keeps cookies off plain HTTP. Behind a proxy, pass `--trusted-proxies` too.
 
-To run `roost`: `apps/roost/client/build.sh`, then `finch run -p roost` for http://127.0.0.1:8090/. Its tests with browsers are at the end of its `PLAN.md`. Browsers give cameras only over HTTPS or to `localhost`, so for others put a proxy before it and pass `--https --trusted-proxies <its address>`. The Rust part of `wisp_rtc` has a test of its own: `cargo test` in `crates/wisp_rtc/rust`.
+To run `roost`: `apps/roost/client/build.sh`, then `finch run -p roost` for http://127.0.0.1:8080/ (`--listen` for another port). Its tests with browsers are at the end of its `PLAN.md`. Browsers give cameras only over HTTPS or to `localhost`, so for others put a proxy before it and pass `--public-address https://… --trusted-proxies <its address>`. The Rust part of `wisp_rtc` has a test of its own: `cargo test` in `crates/wisp_rtc/rust`.
 
 Client tests of `folio`:
 
@@ -120,9 +120,9 @@ Requests and responses are immutable values; layers pass on modified copies.
 - **Trail**: a `Request` is a value, so outer middleware never sees what inner layers added. All copies of one request share a `Trail`. Outer middleware calls `req.facts()` after `next.call(req)` to learn the id, the route pattern and the user.
 - **Observability**: `RequestId`, `AccessLog`, `Metrics` and `ServerTiming` (in the core, with `req.timed`) are middleware. `Health` adds `/livez` and `/readyz`. Label metrics by route pattern, never by path, and pass anything a client chose through `printable` before logging it.
 
-**Order of layers**, outermost first: `RequestId`, `AccessLog`, `TrustedProxies`, `TrustedHosts`, `HttpsRedirect`, `SecurityHeaders`, `Cors`, `SameOrigin`, sign-in (`Authenticate`), `CacheControl`, `Compress`, `ETag`, `StaticFiles`. `Compress` must be outside `ETag`, and `SecurityHeaders` outside both. `MethodOverride` must be global, since it runs before routing.
+**Order of layers**, outermost first: `RequestId`, `AccessLog`, `TrustedProxies`, `TrustedHosts`, `HttpsRedirect`, `SecurityHeaders`, `Cors`, `SameOrigin`, sign-in (`Authenticate`), `CacheControl`, `Compress`, `ETag`, `StaticFiles`. A program with `wisp_cli` adds `TrustedProxies` with `settings.site.layers(on:)`. `Compress` must be outside `ETag`, and `SecurityHeaders` outside both. `MethodOverride` must be global, since it runs before routing.
 
-**Do not protect routes by testing `req.path` in global middleware.** The path is still percent-encoded and the router matches decoded segments, so `/%61dmin` slips past. Put the guard in the route's `group`.
+**Do not protect routes by testing `req.path` in global middleware.** The path is still percent-encoded and the router matches decoded segments, so `/%61dmin` slips past. Put the guard in the route's `group`. Middleware that refuses says so with `isGuard`, or `use("name", guards: true)`, and routes that anyone may write to stand behind `wisp.OpenToAll`. `check` names those with neither.
 
 **How often somebody may do something is an `Allowance`**, the same one in a handler (`spend`) and in front of routes (`RateLimit`). `traffic.spend([...])` takes from all or from none. When something did not count after all, such as a right password, call `giveBack()` on what it returned. How many at the same time is `Places`.
 

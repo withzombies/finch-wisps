@@ -3,7 +3,6 @@ import folio.storage
 import fs
 import sql
 import tempfile
-import wisp_cli
 import wisp_queue
 
 @Test
@@ -13,7 +12,7 @@ func givenUpLettersCanBeTriedAgain() {
         let home = Household.new(path)
         #expect(home.store.later(.reset(address: "ada@example.com")).isOk)
         #expect(sql.exec(home.store.pool, "UPDATE wisp_jobs SET failed_at = 1, attempts = 8, error = 'the mail server is away'").isOk)
-        let console = folio.addingCommands(to: wisp_cli.Console.new("folio"))
+        let console = folio.console()
         #expect(console.run(["jobs", "--database", path]).isOk && console.run(["routes"]).isOk)
         #expect(console.run(["jobs:retry", "1", "--database", path]).isOk)
         #expect(storage.chores().tally(home.store.pool) == .ok(wisp_queue.Tally(waiting: 1, failed: 0)))

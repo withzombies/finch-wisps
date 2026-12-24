@@ -19,7 +19,7 @@ struct Visitor {
 func site(overHttps: Bool = false) -> Site {
     let store = storage.Store.open(":memory:").ok()!
     let hall = live.Hall.open("127.0.0.1:0", keeping: store).ok()!
-    return Site(kernel: kernel(store, hall, folder: "apps/roost/client/public", overHttps: overHttps).ok()!, store: store)
+    return Site(kernel: kernel(store, hall, folder: "apps/roost/client/public", at: wisp_cli.Site.at(if overHttps { "https://roost.example" } else { "http://roost.example" })).ok()!, store: store)
 }
 
 impl Visitor {

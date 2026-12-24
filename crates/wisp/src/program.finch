@@ -122,6 +122,9 @@ impl Program {
     /// Every registered route, for listings.
     pub func routes() -> [RouteInfo] { self.kernel.routes() }
 
+    /// The names of the middleware around all of them, outermost first.
+    pub func layers() -> [String] { self.kernel.layers() }
+
     func adding(_ work: Work) -> Program {
         precondition(!self.works.contains(where: { other in other.name == work.name }))
         if case let .startAgain(ms) = work.after { precondition(ms > 0) }

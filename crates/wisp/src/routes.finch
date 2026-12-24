@@ -28,6 +28,9 @@ pub struct RouteInfo: Encode, Equatable, Debug {
     pub let path: String
     pub let name: String
     pub let middleware: [String]
+    /// Whether one of its layers, or of the kernel's, is a guard. It does not say that it is
+    /// the right one, and cannot see what a handler checks.
+    pub let isGuarded: Bool = false
 }
 
 /// Handlers for the five conventional operations on a collection. Implement
@@ -73,7 +76,9 @@ impl Routes {
         let isBelow = head == "/" || place == head || place.hasPrefix(head + "/")
         let table = other.table.map { route in
             route.copy(
-                info: route.info.copy(middleware: self.chainNames.appending(contentsOf: route.info.middleware)),
+                info: route.info.copy(
+                    middleware: self.chainNames.appending(contentsOf: route.info.middleware), isGuarded: route.info.isGuarded || hasGuard(self.chain)
+                ),
                 chain: self.chain.appending(contentsOf: route.chain),
                 // Unlike those of every other `each` in this table.
                 place: route.place.map { place in place.copy(set: place.set + self.table.count) }
@@ -118,12 +123,14 @@ impl Routes {
     /// route listings.
     ///
     /// ```finch,ignore
-    /// routes.use("editors only") { req, next in
+    /// routes.use("editors only", guards: true) { req, next in
     ///     if !(req.user()?).hasRole("editor") { return .err(wisp.Abort.forbidden()) }
     ///     return next.call(req)
     /// }
     /// ```
-    pub func use(_ name: String, _ layer: Layer) -> Routes { self.use(NamedLayer(label: name, run: layer)) }
+    ///
+    /// Say `guards: true` if it refuses whoever may not pass, as this one does.
+    pub func use(_ name: String, guards: Bool = false, _ layer: Layer) -> Routes { self.use(NamedLayer(label: name, run: layer, guards: guards)) }
 
     /// The most bytes that a body may have on every route registered after this call,
     /// within the current group. More is a 413, before the handler runs.
@@ -183,7 +190,7 @@ impl Routes {
         } else {
             .some(f"is outside of the group {head}")
         }
-        let info = RouteInfo(method: method.asString(), path: path.pattern, name: "", middleware: self.chainNames)
+        let info = RouteInfo(method: method.asString(), path: path.pattern, name: "", middleware: self.chainNames, isGuarded: hasGuard(self.chain))
         let added = self.copy(table: self.table.appending(Route(info: info, method: method, chain: self.chain, endpoint: .page(handler), maxBody: self.maxBody)))
         guard let problem else { return added }
         return added.copy(mistake: .some(added.mistake ?? RouteError(path: path.pattern, reason: problem)))
@@ -197,7 +204,7 @@ impl Routes {
     pub func socket(_ path: String, _ handler: Opener) -> Routes { self.adding(.get, "WS", path, .socket(handler)) }
 
     func adding(_ method: http.Method, _ kind: String, _ path: String, _ endpoint: Endpoint) -> Routes {
-        let info = RouteInfo(method: kind, path: joinPath(self.prefix, path), name: "", middleware: self.chainNames)
+        let info = RouteInfo(method: kind, path: joinPath(self.prefix, path), name: "", middleware: self.chainNames, isGuarded: hasGuard(self.chain))
         return self.copy(table: self.table.appending(Route(info: info, method: method, chain: self.chain, endpoint: endpoint, maxBody: self.maxBody)))
     }
 
@@ -238,6 +245,8 @@ impl Routes {
     /// Check the table and make it ready to serve, as `Kernel.new` does.
     pub func build() -> Result<Kernel, RouteError> { Kernel.new(self) }
 }
+
+func hasGuard(_ chain: [any Middleware & Send]) -> Bool { chain.contains(where: { layer in layer.isGuard() }) }
 
 pub func joinPath(_ prefix: String, _ path: String) -> String {
     let head = if prefix.hasSuffix("/") { prefix.dropLast(1) } else { prefix }

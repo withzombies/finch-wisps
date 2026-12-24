@@ -13,6 +13,10 @@ pub trait Middleware: Send {
     /// Shown by route listings.
     func name() -> String { "middleware" }
 
+    /// Whether it refuses whoever may not pass. `check` of `wisp_cli` names each route that
+    /// changes something and has no guard.
+    func isGuard() -> Bool { false }
+
     /// Dress a refusal that the server makes before any layer has run, such as 431
     /// for headers that are too large. `request` is nil if there is none to show.
     func refused(_ abort: Abort, request: http.Request?) -> Abort { abort }
@@ -24,6 +28,7 @@ pub typealias Layer = ((Request, Next) -> Reply) & Send
 struct NamedLayer {
     let label: String
     let run: Layer
+    let guards: Bool
 }
 
 impl Middleware for NamedLayer {
@@ -33,6 +38,24 @@ impl Middleware for NamedLayer {
     }
 
     func name() -> String { self.label }
+
+    func isGuard() -> Bool { self.guards }
+}
+
+/// Says that anyone may use the routes after it, on purpose. It does nothing else, so that
+/// a route without any guard is one where somebody forgot it.
+pub struct OpenToAll {}
+
+impl OpenToAll {
+    pub static func new() -> OpenToAll { OpenToAll() }
+}
+
+impl Middleware for OpenToAll {
+    func handle(_ req: Request, next: Next) -> Reply { next.call(req) }
+
+    func name() -> String { "open-to-all" }
+
+    func isGuard() -> Bool { true }
 }
 
 /// The rest of the pipeline: the remaining middleware, then the handler.

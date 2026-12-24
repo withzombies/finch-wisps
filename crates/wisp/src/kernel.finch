@@ -63,13 +63,19 @@ impl Kernel {
     }
 
     /// Add a closure as global middleware.
-    pub func use(_ name: String, _ layer: Layer) -> Kernel { self.use(NamedLayer(label: name, run: layer)) }
+    pub func use(_ name: String, guards: Bool = false, _ layer: Layer) -> Kernel { self.use(NamedLayer(label: name, run: layer, guards: guards)) }
 
     /// Show clients the reason for a 5xx. Only for development.
     pub func exposingFaults(_ expose: Bool = true) -> Kernel { self.copy(exposeFaults: expose) }
 
     /// Every registered route, for listings.
-    pub func routes() -> [RouteInfo] { self.table }
+    pub func routes() -> [RouteInfo] {
+        let isGuarded = hasGuard(self.chain)
+        return self.table.map { route in route.copy(isGuarded: route.isGuarded || isGuarded) }
+    }
+
+    /// The names of the global middleware, outermost first.
+    pub func layers() -> [String] { self.chain.map { layer in layer.name() } }
 
     func dispatch(_ req: Request, _ arrival: Arrival) -> Reply {
         let (route, req) = self.signpost.find(req)?

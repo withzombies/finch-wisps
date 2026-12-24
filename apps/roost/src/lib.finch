@@ -11,18 +11,18 @@ import wisp.auth
 import wisp.delivery
 import wisp.observe
 import wisp.security
+import wisp_cli
 import wisp_sessions
 
-/// `folder` holds the page and its files. Say `overHttps` if browsers reach the server
-/// that way. They give cameras only to such pages, and to those of their own computer.
-/// The server itself speaks no HTTPS, so then a proxy stands before it. Without
-/// `proxies`, everybody has the proxy's address and shares one allowance of sign-ins.
-pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overHttps: Bool, proxies: security.TrustedProxies? = nil) -> Result<wisp.Kernel, StartError> {
+/// `folder` holds the page and its files. Browsers give cameras only to pages that came
+/// over HTTPS, and to those of their own computer. The server itself speaks no HTTPS, so
+/// elsewhere a proxy stands before it.
+pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, at place: wisp_cli.Site) -> Result<wisp.Kernel, StartError> {
     let files = delivery.Assets.open(folder, at: wisp.Base.at("/assets")).mapError { e in StartError.files(e) }?
     let page = linked(fs.readString(folder + "/index.html").mapError { e in StartError.files(.files(e)) }?, files).mapError { e in StartError.files(e) }?
     let kept = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(store.db)) { id in store.login(withId: id).orAbort() }
         .lasting(idleSeconds: 604_800, lifetimeSeconds: 2_592_000)
-    let accounts = web.Accounts.new(store, if overHttps { kept } else { kept.insecureForLocalWork() }).mapError { e in StartError.settings(e) }?
+    let accounts = web.Accounts.new(store, if place.overHttps() { kept } else { kept.insecureForLocalWork() }).mapError { e in StartError.settings(e) }?
     let rooms = web.Rooms.new(store, hall)
     let routes = wisp.Routes.new()
         .group("/") { site in
@@ -48,10 +48,8 @@ pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, overH
         .feature(.microphone, .sameOrigin)
         .feature(.displayCapture, .sameOrigin)
     let kernel = wisp.Kernel.new(observe.Health.new().attached(to: files.attached(to: routes))).mapError { e in StartError.routes(e) }?
-    let logged = kernel.use(observe.RequestId.new()).use(observe.AccessLog.new())
-    let outside = if let proxies = proxies { logged.use(proxies) } else { logged }
-    return .ok(outside
-            .use(if overHttps { headers.servedOverHttps() } else { headers })
+    return .ok(place.layers(on: kernel.use(observe.RequestId.new()).use(observe.AccessLog.new()))
+            .use(if place.overHttps() { headers.servedOverHttps() } else { headers })
             .use(security.SameOrigin.new())
             .use(delivery.Compress.new())
             .use(delivery.ETag.new()))

@@ -1,62 +1,47 @@
-// The server. `--help` lists what it can be told.
+// The server. `settings --help` lists what it can be told.
 
-import cli
 import log
 import roost
 import roost.live
 import roost.storage
 import tasks
 import wisp
-import wisp.security
+import wisp_cli
 import wisp_sessions
 
-func command() -> cli.Command {
-    cli.Command.new("roost")
-        .option(cli.Opt.string("at", default: "127.0.0.1:8090"))
-        .option(cli.Opt.string("media", default: "127.0.0.1:7000"))
-        .option(cli.Opt.string("announce", default: ""))
-        .option(cli.Opt.string("files", default: "apps/roost/client/public"))
-        .option(cli.Opt.string("database", default: "roost.sqlite"))
-        .flag(cli.Flag.bool("https", help: "browsers reach a proxy before this server over HTTPS"))
-        .option(cli.Opt.string("trusted-proxies", default: "", help: "networks of your proxies, as in 10.0.0.0/8,127.0.0.1"))
-}
-
-func main() -> Result<Void, String> {
-    let args = command().parseProcess().mapError { e in f"{e}" }?
-    if args.helpRequested {
-        print(command().helpText())
-        return .ok(())
-    }
-    let announced = args.string("announce")
-    let store = storage.Store.open(args.string("database")).mapError { e in f"cannot open the database: {e}" }?
-    let hall = live.Hall.open(args.string("media"), announcing: if announced.isEmpty { nil } else { .some(announced) }, keeping: store).mapError { e in f"cannot open the port for sound and pictures: {e}" }?
-    let kernel = roost.kernel(store, hall, folder: args.string("files"), overHttps: args.bool("https"), proxies: proxies(args.string("trusted-proxies"))?).mapError { e in f"{e}" }?
-    return wisp.Program.new(kernel)
-    // Told only when the pages are gone, so nobody talks to a room that has no sound.
-        .beside("sound and pictures", onFailure: .stopTheProgram) { stop in
-            withScope { scope in
-                let ended = tasks.Cancellation()
-                scope.spawn {
-                    hall.run()
-                    ended.cancel()
-                }
-                _ = tasks.withCancellation(ended) { () -> Result<Void, Never> in
-                    while !wisp.rest(3_600_000, unless: stop) {}
-                    return .ok(())
-                }
-                hall.close()
-            }
-            return .ok(())
+func main() -> Result<Void, wisp_cli.Failure> {
+    wisp_cli.Console.new("roost", about: "Calls for a whole team", roost.settings)
+        .command("serve", about: "Serve people until interrupted", starting: true) { settings, _ in
+            (program(settings).mapError { why in wisp_cli.Failure.failed(why) }?).run(on: settings.site.listen).mapError { e in .failed(e.description()) }
         }
-        .beside("old sessions", onFailure: .startAgain(afterMs: 60_000)) { stop in sweep(store, until: stop) }
-        .beside("lost packets", onFailure: .goOnWithout) { stop in watch(hall, until: stop) }
-        .run(on: args.string("at")).mapError { e in f"{e}" }
+        .routes(roost.outline)
+        .usually("serve")
+        .run()
 }
 
-func proxies(_ list: String) -> Result<security.TrustedProxies?, String> {
-    let networks = list.split(separator: ",").map { each in each.trimmed() }.filter { each in !each.isEmpty }
-    if networks.isEmpty { return .ok(nil) }
-    return .ok(.some(security.TrustedProxies.networks(networks).mapError { e in "trusted proxies: " + e.description() }?))
+func program(_ settings: roost.Settings) -> Result<wisp.Program, String> {
+    let store = storage.Store.open(settings.database).mapError { e in f"cannot open the database: {e}" }?
+    let hall = live.Hall.open(settings.media, announcing: settings.announce, keeping: store).mapError { e in f"cannot open the port for sound and pictures: {e}" }?
+    let kernel = roost.kernel(store, hall, folder: settings.files, at: settings.site).mapError { e in f"{e}" }?
+    // Told only when the pages are gone, so nobody talks to a room that has no sound.
+    return .ok(wisp.Program.new(kernel)
+            .beside("sound and pictures", onFailure: .stopTheProgram) { stop in
+                withScope { scope in
+                    let ended = tasks.Cancellation()
+                    scope.spawn {
+                        hall.run()
+                        ended.cancel()
+                    }
+                    _ = tasks.withCancellation(ended) { () -> Result<Void, Never> in
+                        while !wisp.rest(3_600_000, unless: stop) {}
+                        return .ok(())
+                    }
+                    hall.close()
+                }
+                return .ok(())
+            }
+            .beside("old sessions", onFailure: .startAgain(afterMs: 60_000)) { stop in sweep(store, until: stop) }
+            .beside("lost packets", onFailure: .goOnWithout) { stop in watch(hall, until: stop) })
 }
 
 /// Lost packets look like a bad line to everybody, so say when it is this machine.
