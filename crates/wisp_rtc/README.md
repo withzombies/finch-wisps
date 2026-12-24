@@ -21,6 +21,7 @@ impl wisp_rtc.Host for Room {
     func speaking(_ line: wisp_rtc.Line) {}
     func quiet(_ line: wisp_rtc.Line) {}
     func fits(_ line: wisp_rtc.Line, _ isEnough: Bool) {}
+    func watched(_ line: wisp_rtc.Line, _ sizes: [String]) {}
 }
 
 impl Room {
@@ -57,7 +58,7 @@ for (let n = 0; n < 9; n++) pc.addTransceiver("video", { direction: "recvonly" }
 for (let n = 0; n < 3; n++) pc.addTransceiver("audio", { direction: "recvonly" });
 ```
 
-These are the rates of `Rates.usual()`. For other sizes, tell each `Line` with `expect` and the pages with a message of your own; `sender.setParameters` changes them during a call. `Line.expect(now, hoping: better)` makes `Host.fits` say whether a line could carry the better ones.
+These are the rates of `Rates.usual()`. For other sizes, tell each `Line` with `expect` and the pages with a message of your own; `sender.setParameters` changes them during a call. `Host.watched` names the sizes that somebody watches, so that a page can set the others to `active: false`. `Line.expect(now, hoping: better)` makes `Host.fits` say whether a line could carry the better ones.
 
 Wait until `iceGatheringState` is `complete` before you send the offer.
 

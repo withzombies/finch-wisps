@@ -8,12 +8,15 @@ const PLACES = 9, VOICES = 3;
 const USUAL = [[180, 150000], [360, 500000], [720, 2500000]], SMALL_CALL = [[360, 500000], [720, 2500000], [1080, 4500000]];
 
 // How to send this track in those sizes. A camera that has no more than 720 lines leaves
-// the largest out. A screen is always sent whole, and at a half and a quarter.
-const sizes = (track, isHigh, isScreen) => {
-  const { width, height } = track?.getSettings() ?? {}, has = Math.min(width || 1280, height || 720);
+// the largest out. A screen is always sent whole, and at a half and a quarter. Sizes that
+// nobody watches are left out as well, once the server has said so.
+const sizes = (track, isHigh, isScreen, watched = ["q", "h", "f"]) => {
+  const { width, height } = track?.getSettings() ?? {}, has = Math.min(width || 1280, height || 720), hasLarge = isScreen || !isHigh || has > 720;
+  // Whoever watches the largest gets the next one if there is none.
+  const isWatched = (rid) => watched.includes(rid) || (rid === "h" && !hasLarge && watched.includes("f"));
   return (isHigh ? SMALL_CALL : USUAL).map(([lines, maxBitrate], n) => ({
     rid: "qhf"[n], maxBitrate, scaleResolutionDownBy: isScreen ? 4 / 2 ** n : Math.max(1, has / lines),
-    active: isScreen || !isHigh || n < 2 || has > 720,
+    active: isWatched("qhf"[n]) && (n < 2 || hasLarge),
   }));
 };
 
@@ -146,7 +149,7 @@ class Call {
     const link = this.link, sender = link?.peer?.camera.sender; if (!sender) return;
     link.resizing = (link.resizing ?? Promise.resolve()).then(() => {
       const all = sender.getParameters(); if (!all.encodings?.length) return;
-      const next = sizes(sender.track, link.isHigh, !!this.screen);
+      const next = sizes(sender.track, link.isHigh, !!this.screen, link.watched);
       for (const one of all.encodings) Object.assign(one, next.find((each) => each.rid === one.rid));
       return sender.setParameters(all);
     }).catch(() => {});
@@ -176,6 +179,7 @@ class Call {
 
   heard(link, message) {
     if (message.case === "detail") { link.isHigh = message.data.isHigh; return this.resize(); }
+    if (message.case === "watched") { link.watched = message.data.sizes; return this.resize(); }
     if (message.case === "welcome") { link.delay = 500; link.isHigh = false; this.connect(link); }
     if (message.case === "answer") return link.peer?.setRemoteDescription({ type: "answer", sdp: message.data.sdp }).catch(() => this.again(link));
     // Coming back would not help.
@@ -191,7 +195,7 @@ class Call {
   }
 
   async connect(link) {
-    this.hangUp(link);
+    this.hangUp(link); link.watched = undefined;
     const peer = link.peer = new RTCPeerConnection(), [sound] = this.own.getAudioTracks(), picture = this.screen ?? this.own.getVideoTracks()[0];
     peer.microphone = peer.addTransceiver(sound ?? "audio", { direction: "sendonly", streams: [this.own] });
     peer.camera = peer.addTransceiver(picture ?? "video", { direction: "sendonly", streams: [this.own], sendEncodings: sizes(picture, link.isHigh, !!this.screen) });

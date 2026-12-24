@@ -49,19 +49,19 @@ struct Shown {
 let BETWEEN_PICTURES = 300
 /// How long a page may take to connect after it got its answer.
 let TO_CONNECT = 15_000
-/// When a line carries no picture at all, it is tried in the last part of each such
-/// round whether it has become better. The filling for that takes from the voices, so
-/// the rest of the time is theirs.
-let ROUND = 20_000
-let TRYING = 5_000
 /// Quiet for this long means that somebody has stopped speaking.
 let PAUSE = 800
 /// Speech is louder than this, in decibels below the loudest possible.
 let SPEECH = 50
 
-/// After a line has turned out too weak for the better sizes, it counts as such for this
-/// long, and longer each time.
-let WEAK_FOR = 15_000
+/// A page goes on sending a size for this long after the last one who watched it. In a
+/// conversation the same few people take turns on the large place.
+let LINGER = 10_000
+/// A size that has not come this long after the page was told to send it does not fit
+/// through its line, so the next smaller one is needed.
+let TO_BEGIN = 2_000
+/// How often to look whether a size is still watched.
+let BETWEEN_LOOKS = 500
 
 class Connection<H: Host & Send> {
     let line: Line
@@ -87,6 +87,9 @@ class Connection<H: Host & Send> {
     /// How many places had somebody when the sizes were last worked out.
     var filled: Int = 0
     var isFilled: Bool = true
+    /// When something new was last to be seen, and whether filling still takes its place.
+    var changedAt: Int = 0
+    var isAwaited: Bool = false
     // By size: when it last came, when a whole one was last asked for, and whether
     // one is still wanted.
     var came: [String: Int] = [:]
@@ -94,6 +97,12 @@ class Connection<H: Host & Send> {
     var wanted: [String: Bool] = [:]
     // How many of the other sizes came since the last one of this.
     var missed: [String: Int] = [:]
+    // The sizes the page is to send, when each was last of use, when the large one was
+    // asked for, and when this was last worked out.
+    var watched: [String] = ["q", "h", "f"]
+    var usedAt: [String: Int] = [:]
+    var largeAt: Int = 0
+    var lookedAt: Int = 0
     // What may still come, by size and "sound", and the sizes that came too much of.
     var allowed: [String: Allowance] = [:]
     var cut: Set<String> = Set.from([])
@@ -132,8 +141,10 @@ impl<H: Host & Send> Connection<H> {
                 guard self.settle()? else { return .ok(.left) }
             }
             self.askAgain()
+            if millis() - self.lookedAt >= BETWEEN_LOOKS { self.look() }
             self.listen()
             self.fill()
+            if self.isAwaited && millis() - self.changedAt >= TO_ARRIVE { self.setRates() }
         }
         return .ok(.left)
     }
@@ -166,6 +177,7 @@ impl<H: Host & Send> Connection<H> {
                 case 3 => { self.complain(Int(self.peer.asked())) }
                 case 4 => {
                     if !self.isConnected { _ = self.gate.coming.add(-1) }
+                    if !self.isConnected { self.usedAt = ["h": millis(), "f": millis()] }
                     self.isConnected = true
                 }
                 case 5 => { return .ok(false) }
@@ -278,7 +290,28 @@ impl<H: Host & Send> Connection<H> {
         } else {
             before?.now ?? ""
         }))
-        if one.isVideo && one.most != "" { self.want(self.best(one.most, millis())) }
+        if one.isVideo && one.most != "" {
+            self.look()
+            self.want(self.best(one.most, millis()))
+        }
+    }
+
+    /// Tell the host when other sizes are watched than before. The small one always is,
+    /// so that there is something to show at once.
+    func look() {
+        if !self.isConnected { return }
+        let now = millis()
+        self.lookedAt = now
+        for each in self.followers {
+            if !each.isVideo || each.most == "" { continue }
+            self.usedAt[each.most] = now
+            if each.most == "f" && self.watched.contains("f") && now - self.largeAt > TO_BEGIN && !self.isSent("f", now) { self.usedAt["h"] = now }
+        }
+        let sizes = ["q", "h", "f"].filter { size in size == "q" || now - (self.usedAt[size] ?? 0) < LINGER }
+        if sizes == self.watched { return }
+        if sizes.contains("f") && !self.watched.contains("f") { self.largeAt = now }
+        self.watched = sizes
+        self.host.watched(self.line, sizes)
     }
 
     func want(_ size: String) {
@@ -310,9 +343,23 @@ impl<H: Host & Send> Connection<H> {
     // ---- As a viewer
 
     func arrange(_ pictures: [Line?], _ voices: [Line?]) {
+        let before = self.aimed()
         self.pictures = self.moved(self.pictures, pictures, isVideo: true)
+        let isOther = self.aimed() != before
         self.voices = self.moved(self.voices, voices, isVideo: false)
         self.fit()
+        // The one on the large place may have to begin with the size for it.
+        if isOther {
+            self.changedAt = millis()
+            self.setRates()
+        }
+    }
+
+    /// Whom the large place shows or will show.
+    func aimed() -> Int? {
+        guard let place = self.pictures.first else { return nil }
+        if let next = place.next { return .some(next.id) }
+        return place.now?.id
     }
 
     func moved(_ before: [Shown], _ seats: [Line?], isVideo: Bool) -> [Shown] {
@@ -367,109 +414,6 @@ impl<H: Host & Send> Connection<H> {
             self.voices[place] = Shown(now: .some(next))
         }
         return .ok(())
-    }
-
-    /// The places in which somebody is or will be.
-    func taken() -> [Int] { (0..<self.pictures.count).stream().toArray().filter { n in self.pictures[n].now.isSome || self.pictures[n].next.isSome } }
-
-    /// Without any picture, send filling only now and then.
-    func fill() {
-        if !self.isBare { return }
-        let time = (millis() - self.bareSince) % ROUND
-        let isDue = time >= ROUND - TRYING
-        if isDue == self.isFilled { return }
-        self.isFilled = isDue
-        self.setRates()
-    }
-
-    func setRates() {
-        // A fifth more, since a better size is only taken with that to spare.
-        if self.isFilled {
-            let taken = self.taken()
-            let places = taken.count
-            let step = oneBetter(taken.map { place in if place < self.sizes.count { self.sizes[place] } else { "" } }, self.rates, hasLarge: taken.first == .some(0))
-            let hoped = if let better = self.better, better != self.rates, places > 0 {
-                better.needs(places)
-            } else {
-                0
-            }
-            let most = VOICES * 50_000 + self.rates.large + places * self.rates.small
-            self.peer.setRates((if step == 0 { hoped } else { step }) * 5 / 4, most.max(hoped) * 5 / 4)
-        } else {
-            self.peer.setRates(0, 0)
-        }
-    }
-
-    func expect(_ rates: Rates, _ better: Rates?) {
-        if rates == self.rates && better == self.better { return }
-        if rates != self.rates { self.allowed = [:] }
-        self.rates = rates
-        self.better = better
-        self.setRates()
-        self.fit()
-    }
-
-    /// Tell the host whether the better sizes would fit on this line.
-    func weigh() {
-        guard let better = self.better else { return }
-        let places = self.taken().count
-        if places == 0 {
-            // Nothing is sent that could show it, and that is not the line's fault.
-            if self.fits {
-                self.fits = false
-                self.host.fits(self.line, false)
-            }
-            return
-        }
-        let needs = better.needs(places)
-        let now = millis()
-        if self.fits && self.estimate < needs {
-            self.weakAt = now
-            self.weakTimes += 1
-        } else if self.fits || self.estimate * 4 / 5 < needs || (self.weakTimes > 0 && now - self.weakAt < WEAK_FOR * self.weakTimes) {
-            return
-        }
-        self.fits = !self.fits
-        self.host.fits(self.line, self.fits)
-    }
-
-    /// Choose the sizes that this line can carry. Only places with somebody in them count.
-    /// A page has nine, and with room for all of them kept free, a call of two would need
-    /// more than twice the line.
-    func fit() {
-        self.weigh()
-        let taken = self.taken()
-        let old = taken.map { place in if place < self.sizes.count { self.sizes[place] } else { "" } }
-        let hasLarge = taken.first == .some(0)
-        let next = divided(self.estimate, taken.count, self.rates, keepsLast: !self.isBare, hasLarge: hasLarge)
-        // A better size needs some room to spare, or it would come and go.
-        let careful = divided(self.estimate * 4 / 5, taken.count, self.rates, keepsLast: !self.isBare, hasLarge: hasLarge)
-        var sizes = self.pictures.map { _ in "" }
-        for (n, place) in taken.enumerated() {
-            let isBetter = self.rates.of(next[n]) > self.rates.of(old[n])
-            sizes[place] = if !isBetter {
-                next[n]
-            } else if self.rates.of(careful[n]) < self.rates.of(old[n]) {
-                old[n]
-            } else {
-                careful[n]
-            }
-        }
-        if sizes == self.sizes && taken.count == self.filled { return }
-        let places = sizes.count
-        let wasBare = self.isBare
-        self.sizes = sizes
-        self.filled = taken.count
-        self.isBare = !taken.isEmpty && sizes[taken[0]] == ""
-        if self.isBare && !wasBare { self.bareSince = millis() }
-        self.isFilled = !self.isBare
-        self.setRates()
-        for place in 0..<places {
-            for seat in [self.pictures[place].now, self.pictures[place].next] {
-                guard let one = seat else { continue }
-                one.box.order(.follow(Follower(viewer: self.line.id, box: self.box, isVideo: true, place: place, most: sizes[place])))
-            }
-        }
     }
 
     func complain(_ place: Int) { if place < self.pictures.count, let seat = self.pictures[place].now { _ = seat.box.push(.picture(self.line.id, place)) } }

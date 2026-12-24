@@ -20,6 +20,7 @@ actor Notebook {
     var endings: [Ending] = []
     var shown: [Change] = []
     var fitting: [Int: Bool] = [:]
+    var sizes: [Int: [String]] = [:]
 }
 
 impl Host for Notebook {
@@ -28,6 +29,7 @@ impl Host for Notebook {
     func speaking(_ line: Line) { if !self.speaking.contains(line.id) { self.speaking = self.speaking.appending(line.id) } }
     func quiet(_ line: Line) { self.quiet = self.quiet.appending(line.id) }
     func fits(_ line: Line, _ isEnough: Bool) { self.fitting[line.id] = isEnough }
+    func watched(_ line: Line, _ sizes: [String]) { self.sizes[line.id] = sizes }
     func left(_ line: Line, _ ending: Ending) { self.endings = self.endings.appending(ending) }
 }
 
@@ -35,6 +37,7 @@ impl Notebook {
     func line(_ id: Int) -> Line? { self.lines[id] }
     func heard() -> ([Int], [Int]) { (self.speaking, self.quiet) }
     func isFitting(_ id: Int) -> Bool { self.fitting[id] ?? false }
+    func watched(_ id: Int) -> [String]? { self.sizes[id] }
     func ended() -> [Ending] { self.endings }
     func changes() -> [Change] { self.shown }
 }

@@ -47,6 +47,10 @@ pub trait Host {
     /// size on the large place, and the small one on the others. Until the first call it
     /// cannot.
     func fits(_ line: Line, _ isEnough: Bool)
+    /// The sizes of this browser's camera that somebody watches, of "q", "h" and "f". Its
+    /// page may leave out the others until this is called again, and saves its battery and
+    /// its line. Until the first call it should send all.
+    func watched(_ line: Line, _ sizes: [String])
     /// It is over. Called once for each `Line` that `join` gave, also if it was never
     /// ready.
     func left(_ line: Line, _ ending: Ending)

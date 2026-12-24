@@ -227,6 +227,8 @@ impl Room {
             return
         }
         if let old = guest.line { old.hangUp() }
+        // What the old one still said about sizes may be on its way.
+        _ = guest.news.push(.watched(sizes: ["q", "h", "f"]))
         self.guests[id] = guest.copy(line: .some(line), isRoomy: false, places: 0, seen: [])
         self.quiet(id)
         line.silence(!guest.person.microphone)
@@ -285,6 +287,11 @@ impl Room {
         guard let guest = self.guests[id], guest.line?.id == .some(line.id) else { return }
         self.guests[id] = guest.copy(isRoomy: isEnough)
         self.arrange()
+    }
+
+    func watched(_ id: Int, _ line: wisp_rtc.Line, _ sizes: [String]) {
+        guard let guest = self.guests[id], guest.line?.id == .some(line.id) else { return }
+        _ = guest.news.push(.watched(sizes: sizes))
     }
 
     func shows(_ id: Int, place: Int, _ other: wisp_rtc.Line?) {

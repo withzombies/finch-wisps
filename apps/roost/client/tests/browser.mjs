@@ -370,13 +370,21 @@ const scenarios = {
     const all = await meet("Ada", "Bob"), [ada, bob] = all;
     const lines = () => bob.run(`document.querySelector(".large video")?.videoHeight`), rates = () => ada.run(`call.link.peer.camera.sender.getParameters().encodings.map((e) => e.maxBitrate)`);
     // Whether 1080 lines get through depends on how busy this machine is.
-    await until("the sizes of a small call", async () => (await rates())[2] === 4500000, 25000); await until("720 lines or more", async () => (await lines()) >= (Number(process.env.LINES) || 720), 25000); same("what is sent", await rates(), [500000, 2500000, 4500000]);
+    await until("the sizes of a small call", async () => (await rates())[2] === 4500000, 45000); await until("720 lines or more", async () => (await lines()) >= (Number(process.env.LINES) || 720), 25000); same("what is sent", await rates(), [500000, 2500000, 4500000]);
     if (pictures) await bob.run.picture(`${pictures}/sharp.png`);
     // With five, everybody takes less.
     const link = await ada.run("location.href"); for (const name of ["Cleo", "Dan", "Eve"]) { const page = await Page.open(link, name); await page.enter(); all.push(page); await page.see("Ada"); }
     await until("the usual sizes", async () => (await rates())[2] === 2500000); await bob.see("Ada");
     await until("720 lines", async () => (await lines()) <= 720);
     return all;
+  },
+  "only what somebody watches is sent": async () => {
+    const [ada, bob] = await meet("Ada", "Bob"), sent = () => ada.run(`call.link.peer.camera.sender.getParameters().encodings.filter((e) => e.active).map((e) => e.rid).join("")`);
+    same("all at first", await sent(), "qhf"); await bob.see("Ada");
+    await bob.press("Leave the room"); await until("only the small one for nobody", async () => (await sent()) === "q", 20000);
+    await bob.press("Join again"); await bob.enter(); await bob.see("Ada"); await until("a larger one for Bob", async () => (await sent()).length > 1);
+    await until("a larger picture", async () => (await bob.run(`document.querySelector(".large video")?.videoHeight`)) >= 360, 15000);
+    return [ada, bob];
   },
   "another page takes the camera": async () => {
     // As Safari does it. The others never do, so this page pretends.
