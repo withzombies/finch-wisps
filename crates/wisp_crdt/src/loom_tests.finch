@@ -23,7 +23,7 @@ func plainly(_ log: [Operation]) -> (Text, [Operation]) {
 
 // Every character in order, however the blocks are cut.
 func characters(_ doc: Text) -> [String] {
-    doc.blocks.flatMap { block in
+    doc.blocks.all().flatMap { block in
         block.chars.enumerated().map { pair in
             let (offset, char) = pair
             f"{block.start.site}{block.start.counter + offset}{textOf([char])}{block.deleted}"

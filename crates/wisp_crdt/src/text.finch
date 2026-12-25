@@ -50,7 +50,7 @@ pub struct Text {
     pub let site: String
     pub let version: Version
     let clock: Int
-    let blocks: [Block]
+    let blocks: Pages
     let pending: [Operation]
     let marks: [Mark]
     let records: [String: Record]
@@ -61,12 +61,12 @@ pub struct Text {
 impl Text {
     /// Each replica that edits needs a `site` no other replica uses.
     pub static func empty(site: String) -> Text {
-        Text(site: site, version: Version.empty(), clock: 0, blocks: [], pending: [], marks: [], records: [:], issued: [:])
+        Text(site: site, version: Version.empty(), clock: 0, blocks: Pages(), pending: [], marks: [], records: [:], issued: [:])
     }
 
     pub func toString() -> String {
         var parts: [String] = []
-        for block in self.blocks {
+        for block in self.blocks.all() {
             if !block.deleted { parts = parts.appending(textOf(block.chars)) }
         }
         return parts.join("")
@@ -74,7 +74,8 @@ impl Text {
 
     /// Number of visible Unicode scalars.
     pub func count() -> Int {
-        self.blocks.reduce(0) { total, block in if block.deleted { total } else { total + block.chars.count } }
+        self.blocks.all()
+            .reduce(0) { total, block in if block.deleted { total } else { total + block.chars.count } }
     }
 
     /// Operations held back because something they build on has not arrived.
@@ -128,23 +129,12 @@ impl Text {
         return match op.change {
             case let .insert(_, after, _) => {
                 guard let after else { return true }
-                self.blocks.contains(where: { block in block.offset(of: after).isSome })
+                self.blocks.find(after).isSome
             }
-            case let .delete(spans) => spans.allSatisfy { span in self.holds(span) }
+            case let .delete(spans) => spans.allSatisfy { span in self.blocks.holds(span) }
             case let .mark(_, from, to, _, _) => self.knows(from) && self.knows(to)
             case .put(_, _, _) => true
         }
-    }
-
-    func holds(_ span: Span) -> Bool {
-        var found = 0
-        for block in self.blocks {
-            if block.start.site != span.start.site { continue }
-            let low = block.start.counter.max(span.start.counter)
-            let high = (block.start.counter + block.chars.count).min(span.start.counter + span.length)
-            if high > low { found += high - low }
-        }
-        return found == span.length
     }
 
     func integrate(_ op: Operation) -> Text {
@@ -152,12 +142,14 @@ impl Text {
         return match op.change {
             case let .insert(id, after, text) => {
                 let chars = scalarsOf(text)
-                next.issuing(id, count: chars.count).place(id, after, chars, void: op.void)
+                if chars.isEmpty { return next }
+                next.issuing(id, count: chars.count)
+                    .copy(blocks: next.blocks.placing(id, after: after, chars, void: op.void))
             }
             case .delete(_) if op.void => next
             case let .mark(id, _, _, _, _) if op.void => next.issuing(id, count: 1)
             case let .put(id, _, _) if op.void => next.issuing(id, count: 1)
-            case let .delete(spans) => next.copy(blocks: spans.reduce(next.blocks) { blocks, span in erase(blocks, span) })
+            case let .delete(spans) => next.copy(blocks: spans.reduce(next.blocks) { blocks, span in blocks.erasing(span) })
             case let .mark(id, from, to, name, value) => {
                 let mark = Mark(id: id, from: from, to: to, name: name, value: value)
                 next.issuing(id, count: 1).copy(marks: next.marks.appending(mark))
@@ -180,41 +172,11 @@ impl Text {
         return self.copy(clock: self.clock.max(last), issued: self.issued.inserting(highest, forKey: id.site))
     }
 
-    func place(_ id: CharId, _ after: CharId?, _ chars: [UnicodeScalar], void: Bool) -> Text {
-        if chars.isEmpty { return self }
-        var blocks = self.blocks
-        var index = 0
-        if let after {
-            for (i, block) in self.blocks.enumerated() {
-                guard let offset = block.offset(of: after) else { continue }
-                index = i + 1
-                if offset + 1 < block.chars.count {
-                    blocks = blocks.replacing(at: i, with: block.head(offset + 1))
-                        .inserting(block.tail(from: offset + 1), at: index)
-                }
-                break
-            }
-        }
-        // Concurrent inserts at one spot sort newest first. Anything typed after
-        // a newer neighbour is newer still, so whole blocks can be stepped over.
-        while index < blocks.count && blocks[index].start > id { index += 1 }
-        let block = Block(start: id, chars: chars, deleted: void)
-        // Continue the previous run in place, so steady typing stays one block.
-        if index > 0 && !void {
-            let previous = blocks[index - 1]
-            if !previous.deleted && previous.start.advanced(by: previous.chars.count) == id {
-                let joined = previous.copy(chars: previous.chars.appending(contentsOf: chars))
-                return self.copy(blocks: blocks.replacing(at: index - 1, with: joined))
-            }
-        }
-        return self.copy(blocks: blocks.inserting(block, at: index))
-    }
-
     func charBefore(_ position: Int) -> CharId? {
         if position <= 0 { return nil }
         var left = position
         var last: CharId? = nil
-        for block in self.blocks {
+        for block in self.blocks.all() {
             if block.deleted { continue }
             if left <= block.chars.count { return .some(block.start.advanced(by: left - 1)) }
             left -= block.chars.count
@@ -227,7 +189,7 @@ impl Text {
         var result: [Span] = []
         var at = 0
         let from = position.max(0)
-        for block in self.blocks {
+        for block in self.blocks.all() {
             if block.deleted { continue }
             let low = from.max(at)
             let high = (from + count).min(at + block.chars.count)

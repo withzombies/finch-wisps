@@ -1,0 +1,120 @@
+// The rules for blocks in their plainest form, one list that is searched from its beginning. This
+// is how `Text` kept them once. `Pages` is faster and has to give the same blocks.
+
+func plainlyPlaced(_ all: [Block], _ id: CharId, _ after: CharId?, _ chars: [UnicodeScalar], _ void: Bool) -> [Block] {
+    var blocks = all
+    var index = 0
+    if let after {
+        for (i, block) in all.enumerated() {
+            guard let offset = block.offset(of: after) else { continue }
+            index = i + 1
+            if offset + 1 < block.chars.count {
+                blocks = blocks.replacing(at: i, with: block.head(offset + 1))
+                    .inserting(block.tail(from: offset + 1), at: index)
+            }
+            break
+        }
+    }
+    while index < blocks.count && blocks[index].start > id { index += 1 }
+    if index > 0 && !void {
+        let previous = blocks[index - 1]
+        if !previous.deleted && previous.start.advanced(by: previous.chars.count) == id {
+            return blocks.replacing(at: index - 1, with: previous.copy(chars: previous.chars.appending(contentsOf: chars)))
+        }
+    }
+    return blocks.inserting(Block(start: id, chars: chars, deleted: void), at: index)
+}
+
+func plainlyHolds(_ blocks: [Block], _ span: Span) -> Bool {
+    var found = 0
+    for block in blocks {
+        if block.start.site != span.start.site { continue }
+        let low = block.start.counter.max(span.start.counter)
+        let high = (block.start.counter + block.chars.count).min(span.start.counter + span.length)
+        if high > low { found += high - low }
+    }
+    return found == span.length
+}
+
+func blockTexts(_ blocks: [Block]) -> [String] {
+    blocks.map { block in f"{block.start.site}{block.start.counter} {textOf(block.chars)} {block.deleted}" }
+}
+
+// What `Pages` promises about itself.
+func isSound(_ pages: Pages) -> Bool {
+    var seen = 0
+    var page = 0
+    while page >= 0 {
+        let blocks = pages.list[page].blocks
+        if blocks.count > fullPage || (blocks.isEmpty && page != 0) { return false }
+        for block in blocks {
+            guard let place = pages.find(block.start) else { return false }
+            if place.page != page || pages.list[page].blocks[place.block].start != block.start { return false }
+        }
+        seen += blocks.count
+        page = pages.list[page].next
+    }
+    let entries = pages.shelves.values().reduce(0) { total, shelf in total + shelf.starts.count }
+    return entries == seen && pages.shelves.values().allSatisfy { shelf in
+        shelf.starts.count == shelf.pages.count && (1..<shelf.starts.count.max(1)).stream()
+            .toArray().allSatisfy { n in shelf.starts[n - 1] < shelf.starts[n] }
+    }
+}
+
+// Several sites whose clocks are close, so that concurrent text often meets, and enough blocks to
+// cut pages many times.
+@Test(arguments: [0, 1, 2, 3, 4, 5, 6, 7])
+func pagesGiveTheSameBlocks(_ seed: Int) {
+    var dice = Dice(state: seed * 7919 + 3)
+    let roll = { (sides: Int) -> Int in
+        let (following, value) = dice.roll(sides)
+        dice = following
+        return value
+    }
+    let sites = ["ada", "bo", "cy", "dee"]
+    var next: [String: Int] = [:]
+    var plain: [Block] = []
+    var pages = Pages()
+    var spans: [Span] = []
+    for step in 0..<1500 {
+        let site = sites[roll(4)]
+        if spans.isEmpty || roll(4) != 0 {
+            // Mostly a little ahead of the others, sometimes the next number, which can join a run.
+            let counter = (next[site] ?? 1) + (if roll(3) == 0 { roll(5) } else { 0 })
+            let id = CharId(counter: counter, site: site)
+            let chars = scalarsOf("abcdefgh".prefix(1 + roll(8)))
+            var after: CharId? = nil
+            if !spans.isEmpty && roll(20) != 0 {
+                let span = if roll(3) == 0 {
+                    spans[spans.count - 1]
+                } else {
+                    spans[roll(spans.count)]
+                }
+                after = .some(span.start.advanced(by: if roll(2) == 0 {
+                    span.length - 1
+                } else {
+                    roll(span.length)
+                }))
+            }
+            let void = roll(15) == 0
+            plain = plainlyPlaced(plain, id, after, chars, void)
+            pages = pages.placing(id, after: after, chars, void: void)
+            spans = spans.appending(Span(start: id, length: chars.count))
+            next[site] = counter + chars.count
+        } else {
+            let start = CharId(counter: 1 + roll(next[site] ?? 1), site: site)
+            let span = Span(start: start, length: 1 + roll(if roll(30) == 0 { 600 } else { 12 }))
+            #expect(pages.holds(span) == plainlyHolds(plain, span))
+            plain = erase(plain, span)
+            pages = pages.erasing(span)
+        }
+        if step % 50 == 0 || step == 1499 {
+            #expect(blockTexts(pages.all()) == blockTexts(plain))
+            #expect(isSound(pages))
+        }
+    }
+    #expect(pages.list.count > 8)
+    let again = Pages.of(plain)
+    #expect(isSound(again) && blockTexts(again.all()) == blockTexts(plain))
+    #expect(pages.find(CharId(counter: 1, site: "nobody")).isNone && !pages.holds(Span(start: CharId(counter: 1, site: "nobody"), length: 1)))
+}

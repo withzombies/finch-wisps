@@ -1,0 +1,196 @@
+// The blocks of a document, kept so that one edit costs about the same in a long
+// document as in a short one. `Text` is a value, so an edit copies what it
+// changes. Here that is one page of blocks and the list of pages, not every
+// block, and a character is found by its id without looking at the others.
+//
+// Pages are named by their place in `list` and joined by `next`, so a new one in
+// the middle of the document moves none of the others. The first is always 0,
+// and only that one can be empty.
+
+struct Page {
+    let blocks: [Block]
+    /// The page that follows in the document, or -1.
+    let next: Int
+}
+
+/// Where the blocks of one site are, by the counter each of them starts at.
+struct Shelf {
+    /// Rising.
+    let starts: [Int] = []
+    let pages: [Int] = []
+}
+
+impl Shelf {
+    func adding(_ start: Int, _ page: Int) -> Shelf {
+        let at = lastAtOrBelow(start, self.starts.count) { index in self.starts[index] }
+        if at >= 0 && self.starts[at] == start { return self.copy(pages: self.pages.replacing(at: at, with: page)) }
+        return Shelf(starts: self.starts.inserting(start, at: at + 1), pages: self.pages.inserting(page, at: at + 1))
+    }
+}
+
+/// A character: the page, the block in it and the place in that.
+struct Place {
+    let page: Int
+    let block: Int
+    let offset: Int
+}
+
+// The entries of a shelf that is being made. A class, so that adding one copies nothing.
+class Entries { var all: [(Int, Int)] = [] }
+
+// A page with more blocks is cut in two. Measured with 16 to 256: larger pages make typing in very
+// long documents faster and deleting much at once slower.
+let fullPage = 64
+
+struct Pages {
+    let list: [Page] = [Page(blocks: [], next: -1)]
+    let shelves: [String: Shelf] = [:]
+}
+
+impl Pages {
+    static func of(_ blocks: [Block]) -> Pages {
+        if blocks.isEmpty { return Pages() }
+        let size = fullPage / 2
+        let count = (blocks.count + size - 1) / size
+        var list: [Page] = []
+        var sites: [String: Entries] = [:]
+        for n in 0..<count {
+            let part = blocks.slice((n * size)..<((n + 1) * size).min(blocks.count))
+            list = list.appending(Page(blocks: part, next: if n + 1 < count { n + 1 } else { -1 }))
+            for block in part {
+                let own = sites[block.start.site] ?? Entries()
+                own.all = own.all.appending((block.start.counter, n))
+                sites[block.start.site] = own
+            }
+        }
+        let shelves = sites.mapValues { own in
+            let sorted = own.all.sorted(by: { a, b in a.0 < b.0 })
+            return Shelf(starts: sorted.map { entry in entry.0 }, pages: sorted.map { entry in entry.1 })
+        }
+        return Pages(list: list, shelves: shelves)
+    }
+
+    /// Every block, in the order of the document.
+    func all() -> [Block] {
+        var blocks: [Block] = []
+        var page = 0
+        while page >= 0 {
+            for block in self.list[page].blocks { blocks = blocks.appending(block) }
+            page = self.list[page].next
+        }
+        return blocks
+    }
+
+    func find(_ id: CharId) -> Place? {
+        guard let shelf = self.shelves[id.site] else { return nil }
+        let at = lastAtOrBelow(id.counter, shelf.starts.count) { index in shelf.starts[index] }
+        if at < 0 { return nil }
+        let page = shelf.pages[at]
+        for (index, block) in self.list[page].blocks.enumerated() {
+            if let offset = block.offset(of: id) { return .some(Place(page: page, block: index, offset: offset)) }
+        }
+        return nil
+    }
+
+    /// Whether every character of `span` is here.
+    func holds(_ span: Span) -> Bool {
+        var counter = span.start.counter
+        let end = counter + span.length
+        while counter < end {
+            guard let place = self.find(span.start.copy(counter: counter)) else { return false }
+            counter += self.list[place.page].blocks[place.block].chars.count - place.offset
+        }
+        return span.length >= 0
+    }
+
+    /// Put new characters after the character `after`, or at the start.
+    func placing(_ id: CharId, after: CharId?, _ chars: [UnicodeScalar], void: Bool) -> Pages {
+        var pages = self
+        var page = 0
+        var index = 0
+        if let after, let place = self.find(after) {
+            page = place.page
+            index = place.block + 1
+            let block = self.list[page].blocks[place.block]
+            if place.offset + 1 < block.chars.count {
+                let rest = block.tail(from: place.offset + 1)
+                let blocks = self.list[page].blocks.replacing(at: place.block, with: block.head(place.offset + 1))
+                    .inserting(rest, at: index)
+                pages = pages.writing(blocks, to: page).shelving([rest], on: page)
+            }
+        }
+        // Concurrent inserts at one spot sort newest first. Anything typed after
+        // a newer neighbour is newer still, so whole blocks can be stepped over.
+        while true {
+            let current = pages.list[page]
+            if index < current.blocks.count {
+                if current.blocks[index].start <= id { break }
+                index += 1
+            } else {
+                if current.next < 0 || pages.list[current.next].blocks[0].start <= id { break }
+                page = current.next
+                index = 1
+            }
+        }
+        let blocks = pages.list[page].blocks
+        // Continue the previous run in place, so steady typing stays one block.
+        if index > 0 && !void {
+            let previous = blocks[index - 1]
+            if !previous.deleted && previous.start.advanced(by: previous.chars.count) == id {
+                let joined = previous.copy(chars: previous.chars.appending(contentsOf: chars))
+                return pages.writing(blocks.replacing(at: index - 1, with: joined), to: page)
+            }
+        }
+        let block = Block(start: id, chars: chars, deleted: void)
+        return pages.writing(blocks.inserting(block, at: index), to: page)
+            .shelving([block], on: page)
+            .cutting(page)
+    }
+
+    func erasing(_ span: Span) -> Pages {
+        guard let shelf = self.shelves[span.start.site] else { return self }
+        let end = span.start.counter + span.length
+        var at = lastAtOrBelow(span.start.counter, shelf.starts.count) { index in shelf.starts[index] }.max(0)
+        var touched: Set<Int> = Set.from([])
+        while at < shelf.starts.count && shelf.starts[at] < end {
+            touched = touched.inserting(shelf.pages[at])
+            at += 1
+        }
+        var pages = self
+        for page in touched {
+            let before = pages.list[page].blocks
+            let after = erase(before, span)
+            // The parts of a block that was cut start inside it.
+            let new = after.filter { block in block.start.site == span.start.site && !before.contains(where: { old in old.start == block.start }) }
+            pages = pages.writing(after, to: page)
+                .shelving(new, on: page)
+                .cutting(page)
+        }
+        return pages
+    }
+
+    func writing(_ blocks: [Block], to page: Int) -> Pages {
+        self.copy(list: self.list.replacing(at: page, with: self.list[page].copy(blocks: blocks)))
+    }
+
+    func shelving(_ blocks: [Block], on page: Int) -> Pages {
+        var shelves = self.shelves
+        for block in blocks {
+            let shelf = shelves[block.start.site] ?? Shelf()
+            shelves[block.start.site] = shelf.adding(block.start.counter, page)
+        }
+        return self.copy(shelves: shelves)
+    }
+
+    // Move the second half of a page that is too full to a new one.
+    func cutting(_ page: Int) -> Pages {
+        let full = self.list[page]
+        if full.blocks.count <= fullPage { return self }
+        let half = full.blocks.count / 2
+        let added = self.list.count
+        let rest = full.blocks.dropFirst(half)
+        let list = self.list.replacing(at: page, with: Page(blocks: full.blocks.prefix(half), next: added))
+            .appending(Page(blocks: rest, next: full.next))
+        return self.copy(list: list).shelving(rest, on: added)
+    }
+}

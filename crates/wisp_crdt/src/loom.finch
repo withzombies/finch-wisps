@@ -215,7 +215,7 @@ impl Loom {
             site: site,
             version: Version(seen: self.version),
             clock: self.clock,
-            blocks: blocks,
+            blocks: Pages.of(blocks),
             pending: [],
             marks: self.marks,
             records: self.records,

@@ -66,7 +66,8 @@ impl Text {
     /// that will not be shown also saves working out what they cover. Of names
     /// like `comment:x` a run has the newest `familyLimit` only.
     pub func rendered(showing isWanted: (String) -> Bool) -> Rendered {
-        let map = SlotMap.of(self.blocks)
+        let blocks = self.blocks.all()
+        let map = SlotMap.of(blocks)
         var turns: [Turn] = []
         for mark in self.marks.filter({ mark in isWanted(mark.name) }) {
             let low = map.slot(of: mark.from, closing: false)
@@ -81,7 +82,7 @@ impl Text {
         var attributes: [String: String] = [:]
         var next = 0
         var slot = 0
-        for block in self.blocks {
+        for block in blocks {
             var offset = 0
             while offset < block.chars.count {
                 let before = next
@@ -111,7 +112,7 @@ impl Text {
 
     func edgeBefore(_ position: Int) -> Edge {
         var left = position
-        for block in self.blocks {
+        for block in self.blocks.all() {
             if block.deleted { continue }
             if left < block.chars.count { return .before(id: block.start.advanced(by: left)) }
             left -= block.chars.count
@@ -122,8 +123,8 @@ impl Text {
     func knows(_ edge: Edge) -> Bool {
         match edge {
             case .end => true
-            case let .before(id) => self.holds(Span(start: id, length: 1))
-            case let .after(id) => self.holds(Span(start: id, length: 1))
+            case let .before(id) => self.blocks.find(id).isSome
+            case let .after(id) => self.blocks.find(id).isSome
         }
     }
 }

@@ -10,6 +10,7 @@ import folio.live
 import folio.model
 import folio.past
 import folio.storage
+import time
 import wisp_crdt
 
 func main() -> Result<Void, String> {
@@ -54,40 +55,59 @@ func main() -> Result<Void, String> {
         began = model.now()
         let runs = open.shown().runs.count
         print(f"made ready to export in {model.now() - began} ms, {runs} runs")
-        print(f"a commenter's letters took {suggested(200, in: open, store, id, after: writing)?} ms for 200")
+        print(f"an editor's letters: {written(200, as: .editor, in: open, store, id, after: writing)?}")
+        print(f"a commenter's letters: {written(200, as: .commenter, in: open, store, id, after: writing)?}")
     }
     return .ok(())
 }
 
-// Someone who may only suggest types, each letter in a message of its own.
-func suggested(_ count: Int, in document: live.Document, _ store: storage.Store, _ id: String, after log: [wisp_crdt.Operation]) -> Result<Int, String> {
-    let lin = store.signUp(name: "lin", display: "Lin", password: "correct horse").mapError { e in f"cannot sign up: {e!r}" }?
-    store.share(id, with: lin, as: .some(.commenter)).mapError { e in f"cannot share: {e!r}" }?
-    let identity = store.newIdentity(for: lin).mapError { e in f"no identity: {e!r}" }?
-    let peer = live.Peer(identity: identity, person: lin, outbox: sockets.Outbox<live.ServerMessage>.new(limit: 1000), connection: 1)
+// Someone types in the middle of the document, each letter in a message of its own.
+func written(_ count: Int, as role: model.Role, in document: live.Document, _ store: storage.Store, _ id: String, after log: [wisp_crdt.Operation]) -> Result<String, String> {
+    let suggests = role == .commenter
+    let who = if suggests { "lin" } else { "bo" }
+    let person = store.signUp(name: who, display: who, password: "correct horse").mapError { e in f"cannot sign up: {e!r}" }?
+    store.share(id, with: person, as: .some(role)).mapError { e in f"cannot share: {e!r}" }?
+    let identity = store.newIdentity(for: person).mapError { e in f"no identity: {e!r}" }?
+    let peer = live.Peer(identity: identity, person: person, outbox: sockets.Outbox<live.ServerMessage>.new(limit: 1000), connection: if suggests {
+        1
+    } else {
+        2
+    })
     var seen: [String: Int] = [:]
     for op in log { seen[op.site] = op.seq }
     if !document.join(peer, having: wisp_crdt.Version(seen: seen)) { return .err("cannot join") }
     let site = identity.site
     let first = log.count * 2 + 10_000
     let name = f"suggest-insert:{site}-1"
-    let began = model.now()
+    var last = middle(of: log)
+    var began = time.elapsed()
+    var opening = 0
     for n in 0..<count {
         let place = wisp_crdt.CharId(counter: first + n * 2, site: site)
-        let before: wisp_crdt.CharId? = if n == 0 {
-            nil
-        } else {
-            .some(wisp_crdt.CharId(counter: first + n * 2 - 2, site: site))
-        }
-        let edits = [
-            wisp_crdt.Operation(site: site, seq: n * 2 + 1, change: .insert(id: place, after: before, text: "e")),
-            wisp_crdt.Operation(site: site, seq: n * 2 + 2, change: .mark(
+        let seq = if suggests { n * 2 + 1 } else { n + 1 }
+        var edits = [wisp_crdt.Operation(site: site, seq: seq, change: .insert(id: place, after: last, text: "e"))]
+        if suggests {
+            edits = edits.appending(wisp_crdt.Operation(site: site, seq: seq + 1, change: .mark(
                 id: wisp_crdt.CharId(counter: first + n * 2 + 1, site: site), from: .before(id: place), to: .after(id: place), name: name, value: .some("1")
-            )),
-        ]
+            )))
+        }
+        last = .some(place)
         document.edit(edits, from: peer).mapError { e in f"refused: {e!r}" }?
+        // The first one also makes what the others only add to.
+        if n == 0 {
+            opening = (time.elapsed().asMilliseconds() - began.asMilliseconds())
+            began = time.elapsed()
+        }
     }
-    return .ok(model.now() - began)
+    return .ok(f"{opening} ms for the first, then {(time.elapsed().asMilliseconds() - began.asMilliseconds()) * 1000 / (count - 1)} us each")
+}
+
+// The first character of the text that was typed half way through.
+func middle(of log: [wisp_crdt.Operation]) -> wisp_crdt.CharId? {
+    for op in log.dropFirst(log.count / 2) {
+        if case let .insert(id, _, _) = op.change { return .some(id) }
+    }
+    return nil
 }
 
 func versionOf(_ log: [model.Saved]) -> wisp_crdt.Version {
