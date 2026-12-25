@@ -1,0 +1,23 @@
+import sql
+import time
+
+// What `givingWay` answers if the first `failures` tries meet `error`, and how often it tried.
+func tried(_ error: sql.SqlError, failures: Int) -> (Result<Int, sql.SqlError>, Int) {
+    let patience = Patience(wait: time.Duration.milliseconds(1), tries: 3)
+    var count = 0
+    let result = patience.givingWay("1_birds") { () -> Result<Int, sql.SqlError> in
+        count += 1
+        return if count <= failures { .err(error) } else { .ok(count) }
+    }
+    return (result, count)
+}
+
+@Test
+func triesAgainOnlyWhatOthersWereInTheWayOf() {
+    for error in [sql.SqlError.tryAgain("deadlock"), sql.SqlError.lockTimeout("locked")] {
+        #expect(tried(error, failures: 2) == (.ok(3), 3))
+    }
+    #expect(tried(.syntax("near x"), failures: 1) == (.err(.syntax("near x")), 1))
+    #expect(tried(.tryAgain("deadlock"), failures: 9) == (.err(.tryAgain("1_birds met others 3 times: deadlock")), 3))
+    #expect(tried(.lockTimeout("locked"), failures: 9) == (.err(.lockTimeout("1_birds found its table in use 3 times: locked")), 3))
+}
