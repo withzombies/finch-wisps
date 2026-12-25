@@ -51,7 +51,7 @@ finch lint --workspace         # -D warnings to fail on warnings
 
 `wisp_orm`, `wisp_queue`, `wisp_sessions` and `wisp_tickets` also run on PostgreSQL and MySQL when `WISP_POSTGRES_PORT` and `WISP_MYSQL_PORT` are set. How to start both is at the top of `crates/wisp_orm/tests/databases.finch`. `wisp_files` tests S3 with `WISP_S3_PORT`, see its `s3_tests.finch`.
 
-To run `folio`, build the client first. The server reads it at startup.
+To run `folio`, build the client first. The program carries it (`[files]` in `finch.toml`), so build the program after the client. `--assets apps/folio/client/public` reads it at startup instead, and so does `--files` for roost.
 
 ```sh
 apps/folio/client/build.sh
@@ -266,7 +266,7 @@ A suggestion is named `<site>-<number>`, after the site that began it. It is mad
 
 - They name each other by path, so that a package can be moved out of this workspace as it is.
 - Proposals are in `rfcs/` of a package, with an index in `crates/wisp/rfcs/README.md`. Build nothing from one that is only proposed.
-- `crates/wisp_cli/starter` is a real member of the workspace, so its tests cover what `wisp new` makes. The word `starter` in its files becomes the name of the new project, so use it for nothing else there. Files in new folders are copied only if `starting.finch` lists the folder.
+- `crates/wisp_cli/starter` is a real member of the workspace, so its tests cover what `wisp new` makes. The program `wisp` carries the folder. The word `starter` in its files becomes the name of the new project, so use it for nothing else there. Files in new folders are copied only if `starting.finch` lists the folder.
 
 ## Architecture of `roost`
 

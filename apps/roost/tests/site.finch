@@ -18,7 +18,7 @@ struct Site {
 func site(at address: String = "http://roost.example") -> Site {
     let store = storage.Store.open(":memory:").ok()!
     let hall = live.Hall.open("127.0.0.1:0", keeping: store).ok()!
-    return Site(kernel: roost.kernel(store, hall, folder: "apps/roost/client/public", at: wisp_cli.Site.at(address)).ok()!, store: store, address: address)
+    return Site(kernel: roost.kernel(store, hall, at: wisp_cli.Site.at(address)).ok()!, store: store, address: address)
 }
 
 impl Site {

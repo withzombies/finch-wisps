@@ -1,13 +1,13 @@
 // The routes: a page per document, its assets and its socket.
 
 import folio.admission
+import folio.client
 import folio.live
 import folio.mail
 import folio.storage
 import folio.web
 import fs
 import hash
-import path
 import wisp
 import wisp.delivery
 import wisp.observe
@@ -15,7 +15,7 @@ import wisp.security
 import wisp_cli
 import wisp_mail
 
-/// Files built from client/, read once at startup.
+/// Files built from client/, read once at startup. The program carries them.
 pub struct Assets {
     pub let page: String
     pub let script: String
@@ -26,13 +26,15 @@ pub struct Assets {
 }
 
 impl Assets {
-    pub static func load(from directory: String) -> Result<Assets, fs.FsError> {
-        .ok(Assets(
-            page: fs.readString(path.join(directory, "index.html"))?,
-            script: fs.readString(path.join(directory, "elm.js"))?,
-            editor: fs.readString(path.join(directory, "folio.js"))?,
-            style: fs.readString(path.join(directory, "folio.css"))?,
-            worker: fs.readString(path.join(directory, "worker.js"))?
+    /// `folder` is used instead of what the program carries.
+    pub static func load(from folder: String? = nil) -> Result<Assets, fs.FsError> {
+        let files = if let folder { fs.openRoot(folder)? } else { client.root() }
+        return .ok(Assets(
+            page: files.readString("index.html")?,
+            script: files.readString("elm.js")?,
+            editor: files.readString("folio.js")?,
+            style: files.readString("folio.css")?,
+            worker: files.readString("worker.js")?
         ))
     }
 }

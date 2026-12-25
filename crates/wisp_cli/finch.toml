@@ -7,3 +7,6 @@ wisp = { path = "../wisp" }
 wisp_orm = { path = "../wisp_orm" }
 wisp_queue = { path = "../wisp_queue" }
 wisp_input = { path = "../wisp_input" }
+
+[files]
+starter = "starter"

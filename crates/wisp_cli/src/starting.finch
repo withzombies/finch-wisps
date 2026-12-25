@@ -6,35 +6,41 @@ import process
 // What the starter uses, and what it is likely to want next.
 func packages() -> [String] { ["html", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_tickets"] }
 
-/// Make a project called `name` in `folder`, which must not exist yet.
-/// `framework` is a checkout of the repository that holds `wisp`. Answers with
-/// the files it wrote.
-///
-/// The project uses that checkout by its path, so it builds on this machine only. With `git`,
-/// the address of the repository, it uses the newest commit there, and builds wherever that
-/// can be reached.
-pub func start(_ name: String, in folder: String, framework: String, git: String = "") -> Result<[String], Failure> {
+/// Where a new project gets `wisp` from.
+pub enum Framework {
+    /// A checkout of the repository, by its path. The project builds on this machine only.
+    case checkout(String)
+    /// The address of the repository. The project uses the newest commit there, and builds
+    /// wherever that can be reached.
+    case git(String)
+}
+
+/// Make a project called `name` in `folder`, which must not exist yet, from the files of
+/// `starter`. The program `wisp` carries them. Answers with the files it wrote.
+pub func start(_ name: String, in folder: String, from starter: fs.Root, using framework: Framework) -> Result<[String], Failure> {
     checkName(name)?
-    let source = framework + "/crates/wisp_cli/starter"
-    if !fs.exists(source + "/finch.toml") {
-        return .err(.usage(f"'{framework}' is not a checkout of wisp. Name one with --framework"))
+    var root: String? = nil
+    if case let .checkout(place) = framework {
+        if !fs.exists(place + "/crates/wisp/finch.toml") {
+            return .err(.usage(f"'{place}' is not a checkout of wisp. Name one with --framework, or a repository with --git"))
+        }
+        root = .some(fs.canonicalize(place).mapError { e in problem(place, e) }?)
     }
-    let root = fs.canonicalize(framework).mapError { e in problem(framework, e) }?
     if fs.exists(folder) { return .err(.failed(f"'{folder}' exists already")) }
     fs.createDirAll(folder).mapError { e in problem(folder, e) }?
     var written: [String] = []
     for part in ["src", "public", "tests"] {
         fs.createDir(folder + "/" + part).mapError { e in problem(folder, e) }?
-        let entries = fs.readDir(source + "/" + part).mapError { e in problem(source, e) }?
+        let entries = starter.readDir(part).mapError { e in problem(part, e) }?
         for file in entries.map({ entry in entry.name }).sorted() {
-            let text = fs.readString(source + "/" + part + "/" + file).mapError { e in problem(file, e) }?
+            let text = starter.readString(part + "/" + file).mapError { e in problem(file, e) }?
             written = written.appending(write(folder, part + "/" + file, text.replacing("starter", with: name).replacing("STARTER", with: name.uppercased()))?)
         }
     }
-    written = written.appending(write(folder, "finch.toml", manifest(name, if git.isEmpty { .some(root) } else { nil }))?)
+    written = written.appending(write(folder, "finch.toml", manifest(name, root))?)
     // The database, and what SQLite keeps beside it.
     written = written.appending(write(folder, ".gitignore", "target/\n.finch-cache/\n*.sqlite\n*.sqlite-shm\n*.sqlite-wal\nphotos/\n")?)
-    if git.isEmpty { return .ok(written) }
+    guard case let .git(git) = framework else { return .ok(written) }
     let added = add(packages().appending(contentsOf: ["--git", git, "--name", "wisps"]), to: folder)
         .andThen { _ in add(["wisp_testing", "--dev"], to: folder) }
     if let error = added.err() {
@@ -62,11 +68,12 @@ func problem(_ what: String, _ error: fs.FsError) -> Failure { .failed(f"{what}:
 // Without a checkout, `finch add` fills in the packages.
 func manifest(_ name: String, _ root: String?) -> String {
     let head = f"[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n"
-    guard let root else { return head + "\n[dev-dependencies]\n" }
+    let files = "\n[files]\nassets = \"public\"\n"
+    guard let root else { return head + "\n[dev-dependencies]\n" + files }
     let safe = root.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")
     let line = { (each: String) in f"{each} = {{ path = \"{safe}/crates/{each}\" }}" }
     return head + packages().map(line)
-        .join("\n") + "\n\n[dev-dependencies]\n" + line("wisp_testing") + "\n"
+        .join("\n") + "\n\n[dev-dependencies]\n" + line("wisp_testing") + "\n" + files
 }
 
 // The name becomes that of a module, so it must not be a word of the language or

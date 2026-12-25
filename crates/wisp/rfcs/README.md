@@ -40,7 +40,7 @@ And those of other packages:
 | [`wisp_orm` 0005 Migrations at work](../../wisp_orm/rfcs/0005-migrations-at-work.md) | Changing tables while people use them. **Done** |
 | [`wisp_queue` 0001 Jobs that hang](../../wisp_queue/rfcs/0001-jobs-that-hang.md) | Limits, cancelling, and a timetable with time zones. **Done** |
 | [`wisp_mail` 0001 Letters](../../wisp_mail/rfcs/0001-letters.md) | A letter written once, as text and HTML. **Done** |
-| [`wisp_cli` 0001 Packages and shipping](../../wisp_cli/rfcs/0001-packages-and-shipping.md) | Packages from git, and a program in one file. **The first is done**, the second is for Finch |
+| [`wisp_cli` 0001 Packages and shipping](../../wisp_cli/rfcs/0001-packages-and-shipping.md) | Packages from git, and a program in one file. **Done** |
 
 ## What makes something belong in the standard library
 

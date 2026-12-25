@@ -22,7 +22,7 @@ The project has a page with a form, a table, a migration, a job that runs after 
 finch run -p wisp_cli --bin wisp -- new ../birds --git https://example.org/wisps
 ```
 
-The project then uses the newest commit there, by its exact hash. Commit `finch.toml` and `finch.lock`. `finch update wisps` takes a newer one. The files of the project still come from your checkout, so bring that up to date first. To work on `wisp` and the project together, write a `finch.local.toml` beside `finch.toml` and keep it out of git:
+The project then uses the newest commit there, by its exact hash. Commit `finch.toml` and `finch.lock`. `finch update wisps` takes a newer one. The files of the project come with the program `wisp`, so `target/release/wisp new` works without a checkout. To work on `wisp` and the project together, write a `finch.local.toml` beside `finch.toml` and keep it out of git:
 
 ```toml
 [sources.wisps]
@@ -30,6 +30,8 @@ path = "../wisps"
 ```
 
 It is a copy of [`starter`](starter/src/lib.finch), which is tested here with everything else.
+
+**The program carries its files.** `[files]` in `finch.toml` puts the folder `public` into it, so one file is all that a server needs. While you work on a style, start it with `BIRDS_FILES=public`. Then it reads the folder when it starts, and nothing is built. Whoever has the program can read what is in that folder.
 
 ## Settings
 

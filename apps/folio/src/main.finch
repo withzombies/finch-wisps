@@ -20,7 +20,7 @@ func main() -> Result<Void, wisp_cli.Failure> {
 func serve(_ settings: folio.Settings, renamed: Bool) -> Result<Void, String> {
     let app = folio.Folio.open(settings.database, settings.cluster, renamed: renamed)?
     let assets = folio.Assets.load(from: settings.assets)
-        .mapError { e in f"cannot read the client files, run client/build.sh first: {e!r}" }?
+        .mapError { e in f"cannot read the client files, run client/build.sh and build again: {e!r}" }?
     // Every open editor holds a slot for as long as it stays connected.
     let server = http.Server.bind(settings.site.listen, maxInFlight: 1024).mapError { e in e.description() }?
     var nodes: http.Server? = nil

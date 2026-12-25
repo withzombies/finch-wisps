@@ -1,6 +1,6 @@
 #!/bin/sh
-# Compile the Elm client and its custom elements into public/elm.js, where the
-# server reads it at startup. The server serves one script for each, so the
+# Compile the Elm client and its custom elements into public/elm.js. The next
+# build of folio puts it into the program. The server serves one script for each, so the
 # files in editor/ and device/ are joined here instead of being imported.
 set -eu
 cd "$(dirname "$0")"

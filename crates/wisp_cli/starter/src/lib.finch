@@ -4,6 +4,7 @@
 import fs
 import sql
 import sqlite
+import starter.assets
 import tasks
 import trace
 import wisp
@@ -36,12 +37,22 @@ pub func open(_ settings: Settings) -> Result<sqlite.SqlitePool, sql.SqlError> {
 /// The site and the work that this process does beside it.
 pub func program(_ settings: Settings) -> Result<wisp.Program, StartError> {
     let db = open(settings).mapError { e in StartError.database(e) }?
-    let files = delivery.Assets.open(settings.files, at: wisp.Base.at("/public")).mapError { e in StartError.files(e) }?
+    let files = publicFiles(settings).mapError { e in StartError.files(e) }?
     // For S3, make a `wisp_files.s3(…)` here. Nothing else has to change.
     let photos = wisp_files.Folder.open(settings.photos).mapError { e in StartError.photos(e) }?
     // The trace of the request, or the job, that a task works for. All lines of the log have its id.
     let current = tasks.Scoped<trace.SpanContext?>(default: nil)
     return .ok(working(kernel(db, files: files, photos: photos, at: settings.site, following: current)?, db, following: current))
+}
+
+/// What anyone may fetch. The program carries the folder `public` as it was when it was built.
+pub func publicFiles(_ settings: Settings) -> Result<delivery.Assets, delivery.AssetError> {
+    let base = wisp.Base.at("/public")
+    return if let folder = settings.files {
+        delivery.Assets.open(folder, at: base)
+    } else {
+        delivery.Assets.from(assets.root(), at: base)
+    }
 }
 
 pub func kernel<DB: sql.SqlExecutor & Send, F: wisp_files.FileStore & Send>(

@@ -22,7 +22,7 @@ func main() -> Result<Void, wisp_cli.Failure> {
 func program(_ settings: roost.Settings) -> Result<wisp.Program, String> {
     let store = storage.Store.open(settings.database).mapError { e in f"cannot open the database: {e}" }?
     let hall = live.Hall.open(settings.media, announcing: settings.announce, keeping: store).mapError { e in f"cannot open the port for sound and pictures: {e}" }?
-    let kernel = roost.kernel(store, hall, folder: settings.files, at: settings.site).mapError { e in f"{e}" }?
+    let kernel = roost.kernel(store, hall, files: settings.files, at: settings.site).mapError { e in f"{e}" }?
     // Told only when the pages are gone, so nobody talks to a room that has no sound.
     return .ok(wisp.Program.new(kernel)
             .beside("sound and pictures", onFailure: .stopTheProgram) { stop in

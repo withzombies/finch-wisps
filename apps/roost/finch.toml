@@ -12,3 +12,6 @@ wisp_sessions = { workspace = true }
 
 [dev-dependencies]
 wisp_testing = { workspace = true }
+
+[files]
+client = "client/public"

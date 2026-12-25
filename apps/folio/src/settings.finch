@@ -9,8 +9,8 @@ import wisp_input
 pub struct Settings {
     pub let site: wisp_cli.Site
     pub let database: String
-    /// The folder with the built client.
-    pub let assets: String
+    /// A folder with the built client, instead of the one in the program.
+    pub let assets: String?
     pub let cluster: ClusterOptions
     pub let mail: mail.MailServer?
     /// Where letters go without a mail server.
@@ -22,7 +22,7 @@ pub func settings(_ s: wisp_cli.Settings) -> Settings {
     return Settings(
         site: s.site,
         database: database,
-        assets: s.text("assets", .always("apps/folio/client/public"), help: "built client files"),
+        assets: s.optional("assets") { s.text("assets", .required, help: "a folder to read the built client from, instead of the one in the program") },
         cluster: cluster(s),
         mail: s.optional("mail") { mail.MailServer.read(s) },
         mailFolder: s.optional("mail-folder") { s.text("mail-folder", .required, help: "where letters go without a mail server") } ?? database + "-mail"

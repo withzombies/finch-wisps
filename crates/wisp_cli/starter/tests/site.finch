@@ -1,9 +1,9 @@
 // The site as a browser sees it, without a network.
 
-import fs
 import http
 import sqlite
 import starter
+import starter.assets
 import tasks
 import trace
 import wisp
@@ -27,9 +27,8 @@ func office() -> Office {
 
 impl Office {
     func kernel(at site: wisp_cli.Site) -> wisp.Kernel {
-        let files = fs.MemFs.withFiles([("/public/app.css", "body {}")]).andThen { made in made.openRoot("/public") }.ok()!
-        let assets = delivery.Assets.from(files, at: wisp.Base.at("/public")).ok()!
-        return starter.kernel(self.db, files: assets, photos: self.photos, at: site, following: tasks.Scoped<trace.SpanContext?>(default: nil))
+        let files = delivery.Assets.from(assets.root(), at: wisp.Base.at("/public")).ok()!
+        return starter.kernel(self.db, files: files, photos: self.photos, at: site, following: tasks.Scoped<trace.SpanContext?>(default: nil))
             .ok()!
     }
 

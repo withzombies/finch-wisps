@@ -1,0 +1,41 @@
+// Files in the program are answered as files on the disk are.
+
+import fs
+import http
+import wisp
+import wisp.delivery
+import wisp_cli.starter
+
+func onDisk() -> fs.Root { fs.openRoot(if fs.exists("crates/wisp") { "crates/wisp_cli/starter" } else { "starter" }).ok()! }
+
+func site(_ files: fs.Root) -> wisp.Kernel {
+    wisp.Kernel.new(wisp.Routes.new())
+        .ok()!
+        .use(delivery.StaticFiles.from(files, at: "/s"))
+}
+
+@Test(arguments: ["/s/public/app.css", "/s/finch.toml", "/s/public", "/s/public/", "/s/none.css", "/s/public/app.css/x", "/s/../finch.toml", "/s/%2e%2e/finch.toml", "/s/public/%2e%2e/finch.toml"])
+func aPackedFileIsAnsweredLikeOneOnDisk(_ target: String) {
+    let packed = site(starter.root())
+    let disk = site(onDisk())
+    for request in [http.Request.get(target), http.Request.get(target).withHeader("Range", "bytes=2-5"), http.Request.get(target).withHeader("Range", "bytes=999999-")] {
+        let (one, other) = (packed.handle(request), disk.handle(request))
+        #expect(one.status == other.status && one.headers.get("Content-Range") == other.headers.get("Content-Range"))
+        // Finch words this one itself for a file on the disk, as plain text.
+        if one.status != 416 {
+            #expect(one.text() == other.text())
+            let names = ["Content-Type", "Content-Length", "Accept-Ranges", "Cache-Control", "X-Content-Type-Options"]
+            #expect(names.filter { name in one.headers.get(name) != other.headers.get(name) } == [])
+        }
+        if one.status == 200 {
+            let tag = one.headers.get("ETag") ?? ""
+            #expect(!tag.isEmpty && packed.handle(request.withHeader("If-None-Match", tag)).status == 304)
+        }
+    }
+}
+
+@Test
+func theSameFilesHaveTheSameAddresses() {
+    let digest = { (files: fs.Root) in delivery.Assets.from(files, at: wisp.Base.at("/a")).map { made in made.digest } }
+    #expect(digest(starter.root()).isOk && digest(starter.root()) == digest(onDisk()))
+}

@@ -3,6 +3,7 @@
 
 import wisp.sockets
 import fs
+import roost.client
 import roost.live
 import roost.storage
 import roost.web
@@ -16,12 +17,17 @@ import wisp.security
 import wisp_cli
 import wisp_sessions
 
-/// `folder` holds the page and its files. Browsers give cameras only to pages that came
+/// The program carries the page and its files, unless `folder` names others. Browsers give cameras only to pages that came
 /// over HTTPS, and to those of their own computer. The server itself speaks no HTTPS, so
 /// elsewhere a proxy stands before it.
-pub func kernel(_ store: storage.Store, _ hall: live.Hall, folder: String, at place: wisp_cli.Site) -> Result<wisp.Kernel, StartError> {
-    let files = delivery.Assets.open(folder, at: wisp.Base.at("/assets")).mapError { e in StartError.files(e) }?
-    let page = linked(fs.readString(folder + "/index.html").mapError { e in StartError.files(.files(e)) }?, files).mapError { e in StartError.files(e) }?
+pub func kernel(_ store: storage.Store, _ hall: live.Hall, files folder: String? = nil, at place: wisp_cli.Site) -> Result<wisp.Kernel, StartError> {
+    let root = if let folder {
+        fs.openRoot(folder).mapError { e in StartError.files(.files(e)) }?
+    } else {
+        client.root()
+    }
+    let files = delivery.Assets.from(root, at: wisp.Base.at("/assets")).mapError { e in StartError.files(e) }?
+    let page = linked(root.readString("index.html").mapError { e in StartError.files(.files(e)) }?, files).mapError { e in StartError.files(e) }?
     let kept = auth.Sessions.new(wisp_sessions.DatabaseSessions.new(store.db)) { id in store.login(withId: id).orAbort() }
         .lasting(idleSeconds: 604_800, lifetimeSeconds: 2_592_000)
     let accounts = web.Accounts.new(store, if place.overHttps() { kept } else { kept.insecureForLocalWork() }).mapError { e in StartError.settings(e) }?

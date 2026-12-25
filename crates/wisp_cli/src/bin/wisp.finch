@@ -4,13 +4,14 @@ import cli
 import path
 import process
 import wisp_cli
+import wisp_cli.starter
 
 func spec() -> cli.Command {
     cli.Command.new("wisp new")
         .about("Make a project with a page, a form, a database and a queue")
         .arg(cli.Arg.required("folder", help: "Where to make it. Its last part is the name"))
         .option(cli.Opt.string("name", valueName: "NAME", help: "Another name than that of the folder"))
-        .option(cli.Opt.string("framework", default: ".", valueName: "DIR", help: "The checkout of wisp to copy from"))
+        .option(cli.Opt.string("framework", default: ".", valueName: "DIR", help: "A checkout of wisp for the project to use"))
         .option(cli.Opt.string("git", valueName: "ADDRESS", help: "Use wisp from this repository instead of the checkout, so that others can build the project"))
 }
 
@@ -31,7 +32,12 @@ func main() -> Result<Void, wisp_cli.Failure> {
     }
     let folder = given.arg("folder")
     let name = given.optString("name") ?? path.split(path.normalize(folder)).last ?? ""
-    for file in wisp_cli.start(name, in: folder, framework: given.string("framework"), git: given.optString("git") ?? "")? { print("  " + file) }
+    let framework = if let address = given.optString("git") {
+        wisp_cli.Framework.git(address)
+    } else {
+        wisp_cli.Framework.checkout(given.string("framework"))
+    }
+    for file in wisp_cli.start(name, in: folder, from: starter.root(), using: framework)? { print("  " + file) }
     print(f"\nNow try:\n  cd {folder}\n  finch test\n  finch run -- migrate\n  finch run -- serve")
     return .ok(())
 }

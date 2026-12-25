@@ -4,6 +4,7 @@
 import fs
 import tempfile
 import wisp_cli
+import wisp_cli.starter
 
 // Tests run in the package or in the workspace.
 func checkout() -> String { if fs.exists("crates/wisp") { "." } else { "../.." } }
@@ -12,16 +13,18 @@ func checkout() -> String { if fs.exists("crates/wisp") { "." } else { "../.." }
 func aProjectIsMadeOnce() {
     let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
         let place = folder.path() + "/some where/finches"
-        let files = wisp_cli.start("finches", in: place, framework: checkout()).unwrapOr([])
+        let files = wisp_cli.start("finches", in: place, from: starter.root(), using: .checkout(checkout()))
+            .unwrapOr([])
         #expect(files.contains("src/main.finch") && files.contains("public/app.css") && files.contains("finch.toml"))
         for file in files {
             let text = fs.readString(place + "/" + file)?
             #expect(!text.contains("starter") && !text.contains("STARTER"))
         }
         #expect((fs.readString(place + "/src/main.finch")?).contains("import finches\n"))
+        #expect((fs.readString(place + "/finch.toml")?).contains("[files]\nassets = \"public\"\n"))
         #expect((fs.readString(place + "/src/settings.finch")?).contains("FINCHES_DATABASE"))
-        #expect(wisp_cli.start("finches", in: place, framework: checkout()).isErr)
-        #expect(wisp_cli.start("finches", in: folder.path() + "/b", framework: folder.path()).isErr && !fs.exists(folder.path() + "/b"))
+        #expect(wisp_cli.start("finches", in: place, from: starter.root(), using: .checkout(checkout())).isErr)
+        #expect(wisp_cli.start("finches", in: folder.path() + "/b", from: starter.root(), using: .checkout(folder.path())).isErr && !fs.exists(folder.path() + "/b"))
         return .ok(())
     }
     #expect(used.isOk)
@@ -31,12 +34,12 @@ func aProjectIsMadeOnce() {
 func othersCanBuildAProjectFromARepository() {
     let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
         let place = folder.path() + "/finches"
-        let wrong = wisp_cli.start("finches", in: place, framework: checkout(), git: "file://" + folder.path() + "/nothing")
+        let wrong = wisp_cli.start("finches", in: place, from: starter.root(), using: .git("file://" + folder.path() + "/nothing"))
         #expect(wrong.isErr && !fs.exists(place))
         // Somebody may have the files without the repository.
         if !fs.exists(checkout() + "/.git") { return .ok(()) }
         let address = "file://" + fs.canonicalize(checkout())?
-        #expect(wisp_cli.start("finches", in: place, framework: checkout(), git: address).map { files in files.contains("finch.lock") } == .ok(true))
+        #expect(wisp_cli.start("finches", in: place, from: starter.root(), using: .git(address)).map { files in files.contains("finch.lock") } == .ok(true))
         let manifest = fs.readString(place + "/finch.toml")?
         #expect(manifest.contains("wisp = { from = \"wisps\" }") && manifest.contains("wisp_testing = { from") && manifest.contains(address))
         #expect(!manifest.contains("path = ") && fs.exists(place + "/finch.lock"))
