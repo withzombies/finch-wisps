@@ -35,6 +35,14 @@ struct InviteAt: Encode, Decode {
     let id: uuid.Uuid
     let invitation: Int
 }
+enum Song: Encode, Decode {
+    case dawn
+    case alarm
+}
+struct SongAt: Encode, Decode {
+    let song: Song
+    let part: Int
+}
 struct Misspelt: Encode, Decode {
     let id: uuid.Uuid
     let invitatoin: Int
@@ -57,6 +65,10 @@ func pathsAreCheckedAtTheStart() {
     #expect(refusal(Routes.new().get(at: Path<InviteAt>.new("/i/{id}")) { _, _ in noContent() }) == "/i/{id} has no parameter invitation")
     #expect(refusal(Routes.new().get(at: Path<InviteAt>.new("/i/{id}/{invitation}/{more}")) { _, _ in noContent() })
             == "/i/{id}/{invitation}/{more} has a parameter more that its value lacks")
+    // Also behind a field that takes only a few words.
+    #expect(refusal(Routes.new().get(at: Path<SongAt>.new("/s/{song}/{prat}")) { _, _ in noContent() }) == "/s/{song}/{prat} has no parameter part")
+    #expect(refusal(Routes.new().get(at: Path<SongAt>.new("/s/{song}/{part}/{more}")) { _, _ in noContent() })
+            == "/s/{song}/{part}/{more} has a parameter more that its value lacks")
     #expect(refusal(Routes.new().get(at: Path<uuid.Uuid>.new("/i/{id}/{more}")) { _, _ in noContent() }) == "/i/{id}/{more} has 2 parameters for one value")
     #expect(refusal(Routes.new().get(at: Path<uuid.Uuid>.new("/i")) { _, _ in noContent() }) == "/i has 0 parameters for one value")
     #expect(refusal(Routes.new().get(at: Path<uuid.Uuid>.new("/i/{rest...}/x")) { _, _ in noContent() }) == "/i/{rest...}/x is malformed")

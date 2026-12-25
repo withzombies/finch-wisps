@@ -248,7 +248,6 @@ impl Model for Shift {
     static func key() -> Key<Shift, ((Size, datetime.CivilDate), Int64)> {
         Key<Shift, (Size, datetime.CivilDate)>.of(Shift.size, Shift.day).and(Shift.number)
     }
-    static func columns() -> Result<[String], sql.SqlError> { .ok(["size", "day", "number"]) }
 }
 
 @Test

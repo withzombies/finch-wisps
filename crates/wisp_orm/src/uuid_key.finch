@@ -65,6 +65,3 @@ impl Decode for Uuid {
 impl KeyValue for Uuid {
     func keyValues() -> Result<[sql.SqlValue], sql.SqlError> { saved(self) }
 }
-
-// Something that every type which checks for a UUID can read.
-let someUuid = "00000000-0000-0000-0000-000000000000"

@@ -280,7 +280,7 @@ impl Asking {
 impl Decoder for Asking {
     // The name of a case, or JSON. Its fields do not matter, and asking them too
     // would take twice as long for each level of nesting.
-    func record(_ name: String) -> Result<FieldLister, DecodeError> { self.note("text") }
+    func record(_ name: String) -> Result<CaseReader, DecodeError> { self.note("text") }
 
     func integer() -> Result<Int, DecodeError> { self.note("an integer") }
     func string() -> Result<String, DecodeError> { self.note("text") }

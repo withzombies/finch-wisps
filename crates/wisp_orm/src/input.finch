@@ -101,29 +101,23 @@ impl<M: Model> Input<M> {
             }
             cells[change.ref.name] = value
         }
+        let blamed = problems.map { each in columnName(each.field) }
+        for name in FieldNames.of<M>().required {
+            let column = columnName(name)
+            if cells[column].isNone && !blamed.contains(column) { problems = problems.appending(problem(name, "required", "is required")) }
+        }
+        if !problems.isEmpty { return .err(.fields(problems)) }
         let names = cells.keys()
         let row = sql.SqlRow(columns: names, values: names.map { name in cells[name] ?? .nullValue })
-        let reader = PatientReader(row: RowReader(row: row, places: Places(columns: names)), blamed: Blamed(columns: problems.map { each in columnName(each.field) }))
-        // Decoding stops at the first field that is missing. So each is noted and
-        // made up in turn, until there is nothing more to complain about.
-        while true {
-            let read: Result<M, DecodeError> = M.decode(from: reader)
-            match read {
-                case let .ok(record) => { return if problems.isEmpty { .ok(record) } else { .err(.fields(problems)) } }
-                case let .err(.missingKey(name)) if !reader.blamed.columns.contains(columnName(name)) => {
-                    problems = problems.appending(problem(name, "required", "is required"))
-                    reader.blamed.columns = reader.blamed.columns.appending(columnName(name))
-                }
-                case let .err(error) => {
-                    if !problems.isEmpty { return .err(.fields(problems)) }
-                    return .err(.fields([match error {
-                        case let .missingKey(name) => problem(name, "required", "is required")
-                        case let .unknownKey(name) => problem(name, "unknown", "is not a known field")
-                        case let .duplicateKey(name) => problem(name, "repeated", "was sent twice")
-                        case .invalidValue(_) => problem(reader.blamed.failed, "type", "has the wrong type")
-                    }]))
-                }
-            }
+        let reader = NotingReader(row: RowReader(row: row, places: Places(columns: names)), noted: Noted())
+        return M.decode(from: reader).mapError { e in
+            .fields([match e {
+                // Only from a `decode` that does not tell its fields.
+                case let .missingKey(name) => problem(name, "required", "is required")
+                case let .unknownKey(name) => problem(name, "unknown", "is not a known field")
+                case let .duplicateKey(name) => problem(name, "repeated", "was sent twice")
+                case .invalidValue(_) => problem(reader.noted.failed, "type", "has the wrong type")
+            }])
         }
     }
 }
@@ -132,35 +126,29 @@ func problem(_ field: String, _ code: String, _ message: String) -> wisp_input.F
     wisp_input.FieldError(field: field, code: code, message: message)
 }
 
-// The columns that something is known to be wrong with.
-class Blamed {
-    var columns: [String]
+class Noted {
     // The last field whose value did not fit. Only one from the program can be such,
     // since those of the client were read as what their columns hold.
     var failed: String = ""
 }
 
-// Reads a row, and makes up the fields that were blamed already.
-struct PatientReader {
+struct NotingReader {
     let row: RowReader
-    let blamed: Blamed
+    let noted: Noted
 }
 
-impl Decoder for PatientReader {
-    func record(_ name: String) -> Result<PatientReader, DecodeError> { .ok(self) }
+impl Decoder for NotingReader {
+    func record(_ name: String) -> Result<NotingReader, DecodeError> { .ok(self) }
     func integer() -> Result<Int, DecodeError> { self.row.integer() }
     func string() -> Result<String, DecodeError> { self.row.string() }
     func optional<T: Decode>() -> Result<T?, DecodeError> { self.row.optional() }
 }
 
-impl RecordDecoder for PatientReader {
+impl RecordDecoder for NotingReader {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
-        if !self.blamed.columns.contains(columnName(name)) {
-            let read: Result<Field<T>, DecodeError> = self.row.field(name)
-            if read.isErr { self.blamed.failed = name }
-            return read
-        }
-        return FieldLister(names: FieldNames()).field(name)
+        let read: Result<Field<T>, DecodeError> = self.row.field(name)
+        if read.isErr { self.noted.failed = name }
+        return read
     }
 }
 

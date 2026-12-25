@@ -210,7 +210,7 @@ struct BirdLine: Encode, Decode { let id: Int; let name: String }
 let lines = Bird.query().sorted(by: Bird.name.ascending()).only<BirdLine>().limit(50).fetch(db)?
 ```
 
-There is nothing to convert, and the result can be sent as JSON. `only` comes after filters and orders, which may use the other columns, and before `limit`, `atMost`, `fetchAll`, `page` or `part`. A field that is no column of the model is an error, and nothing is sent. A field that is an enum needs a default.
+There is nothing to convert, and the result can be sent as JSON. `only` comes after filters and orders, which may use the other columns, and before `limit`, `atMost`, `fetchAll`, `page` or `part`. A field that is no column of the model is an error, and nothing is sent.
 
 ## What a client may set
 
@@ -506,6 +506,6 @@ A migration is a transaction of its own, so `Migrator.run` and `rollBack` refuse
 - A sum of integers that is too large for an `Int` is an error.
 - A `[UInt8]` field would be stored as a JSON list. Read and write large binary values with `sql`.
 - SQLite checks references only on connections with `PRAGMA foreign_keys = ON`. `sqlite.openPool` sets that for a file. For `:memory:`, and with `sqlite.open`, you have to.
-- If a field without a default is an enum, or a type that checks what it reads, list the columns in `columns()`. The error says so. If the list forgets one, reading is an error too.
+- A struct whose `decode` is written by hand has to write `visitFields` as well, or a model its `columns()`. The error says so. If the list of a model forgets a field, reading is an error too.
 - A migration on SQLite cannot turn foreign keys off, so `.run("PRAGMA foreign_keys …")` is refused. To change a column, add a new one, copy, drop the old one and rename.
 - `startsWith` reads the whole table on SQLite and PostgreSQL unless it has an index of its own, see [Migrations](#migrations).

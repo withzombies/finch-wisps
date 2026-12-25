@@ -18,7 +18,7 @@ enum Size: Encode, Decode, Equatable, Debug {
     case large
 }
 
-/// The size has no default, so the columns have to be listed.
+/// The size is an enum without a default.
 struct Sighting: Encode, Decode, Equatable, Debug {
     let id: wisp_orm.Uuid = .unset
     let size: Size
@@ -30,7 +30,6 @@ struct Sighting: Encode, Decode, Equatable, Debug {
 impl wisp_orm.Model for Sighting {
     static func table() -> String { "wisp_seen" }
     static func key() -> wisp_orm.Key<Sighting, wisp_orm.Uuid> { wisp_orm.Key.generated(Sighting.id) }
-    static func columns() -> Result<[String], sql.SqlError> { .ok(["id", "size", "seen", "ended", "note"]) }
 }
 
 impl Sighting {

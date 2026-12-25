@@ -7,8 +7,7 @@ enum Size: Encode, Decode, Equatable, Debug {
     case odd(Int)
 }
 
-// Saved as an integer. It takes no zero, though a zero is what stands in for a
-// number when the library asks a type for its fields.
+// Saved as an integer. It takes no zero.
 struct Cents: Equatable, Debug { let value: Int }
 
 impl Encode for Cents {
@@ -44,7 +43,6 @@ impl Egg {
 impl Model for Egg {
     static func table() -> String { "eggs" }
     static func key() -> Key<Egg, Int> { Key.generated(Egg.id) }
-    static func columns() -> Result<[String], sql.SqlError> { .ok(["id", "size", "tip", "marks", "price"]) }
 }
 
 // 1 is small, 2 is large and has a tip, 3 is odd.

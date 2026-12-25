@@ -1,6 +1,6 @@
 # RFC 0002: Times in a database
 
-**Status:** Accepted as a whole on 24 December 2026, with the recommended answers. Implemented the same day, except `visitFields`, which needs Finch. *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Code marked `ignore` shows the proposal, or is part of a longer program.
+**Status:** Accepted as a whole on 24 December 2026, with the recommended answers. Implemented the same day, and `visitFields` on 25 December 2026, when Finch had it. There it answers with a `Bool`: whether the type has told its fields. *Today* means Wisps `90d5b11` with the Finch installed on 24 December 2026. Code marked `ignore` shows the proposal, or is part of a longer program.
 
 ## Summary
 

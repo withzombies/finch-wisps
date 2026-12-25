@@ -212,9 +212,11 @@ impl Model for Ringed {
 }
 
 @Test
-func columnsAreFoundOrAskedFor() {
+func columnsAreFound() {
     #expect(Bird.columns() == .ok(["id", "common_name", "is_wild", "weight", "songs", "plumage"]))
-    #expect(Ringed.columns().isErr && Ringed.query().text(.sqlite).isErr)
+    // Also behind an enum without a default.
+    #expect(Ringed.columns() == .ok(["plumage", "id"]))
+    #expect(Ringed.query().text(.sqlite) == .ok(#"SELECT "plumage", "id" FROM "ringed""#))
     #expect(columnName("isWildAGoose") == "is_wild_a_goose")
 }
 
@@ -354,7 +356,25 @@ struct BirdLine: Encode, Decode, Equatable, Debug {
 }
 
 struct Misspelt: Decode { let commonNmae: String }
-struct Stuck: Decode { let plumage: Plumage }
+struct Plumed: Decode, Equatable, Debug { let plumage: Plumage }
+struct Silent { let commonName: String }
+impl Decode for Silent {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Silent, DecodeError> {
+        let record = decoder.record("Silent")?
+        return .ok(Silent(commonName: record.required("commonName")?))
+    }
+}
+struct Telling { let commonName: String }
+impl Decode for Telling {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Telling, DecodeError> {
+        let record = decoder.record("Telling")?
+        return .ok(Telling(commonName: record.required("commonName")?))
+    }
+    static func visitFields<V: FieldVisitor>(_ visitor: V) -> Bool {
+        visitor.field<String>("commonName", hasDefault: false)
+        return true
+    }
+}
 struct Look: Decode, Equatable, Debug { let plumage: Plumage = .plain }
 
 @Test
@@ -371,6 +391,9 @@ func onlySomeColumnsAreRead() {
         // The filter is on a column that is not read.
         #expect((sorted.filter(Bird.isWild.equals(false)).only<BirdLine>().fetchAll(db)?) == [all[2]])
         #expect((sorted.only<Look>().limit(1).fetch(db)?) == [Look()])
+        // An enum needs no default, and a `decode` of one's own a list.
+        #expect((sorted.only<Plumed>().limit(1).fetch(db)?) == [Plumed(plumage: .plain)])
+        #expect((sorted.only<Telling>().limit(1).fetch(db)?).first?.commonName == .some("Finch"))
         return .ok(())
     }
 }
@@ -380,7 +403,7 @@ func aFieldThatIsNoColumnSendsNothing() {
     aviary { db in
         let meter = Meter<sqlite.SqliteDb>.over(db)
         #expect(Bird.query().only<Misspelt>().limit(1).fetch(meter).err() == .some(.columnNotFound("birds.common_nmae")))
-        #expect(f"{Bird.query().only<Stuck>().limit(1).fetch(meter).err()!r}".contains("give the field plumage a default"))
+        #expect(f"{Bird.query().only<Silent>().limit(1).fetch(meter).err()!r}".contains("has to write visitFields"))
         #expect(Bird.query().only<Int>().fetchAll(meter).isErr && meter.count() == 0)
         return .ok(())
     }

@@ -48,7 +48,27 @@ func everyMissingFieldIsNamed() {
     #expect(said(read("{}").record()) == "to required, from required, pages required")
     #expect(said(read(#"{"pages": "x"}"#).record()) == "pages type, to required, from required")
     #expect(said(read(#"{"to": "a", "pages": 1}"#).record(with: [Column<Letter, Uuid>(name: "from").to(.unset)])) == "from type")
-    #expect(read(#"{"to": "a", "pages": 1}"#).record(with: [Column<Letter, Uuid>(name: "from").to(Uuid.parse(someUuid) ?? .unset)]).isOk)
+    #expect(read(#"{"to": "a", "pages": 1}"#).record(with: [Column<Letter, Uuid>(name: "from").to(Uuid.parse("00000000-0000-0000-0000-000000000000") ?? .unset)]).isOk)
+}
+
+struct Crate: Encode, Decode, Equatable, Debug {
+    let id: Uuid = .unset
+    let plumage: Plumage
+    let weight: Float64?
+    let to: String
+}
+
+impl Model for Crate {
+    static func table() -> String { "crates" }
+    static func key() -> Key<Crate, Uuid> { Key.generated(Column<Crate, Uuid>(name: "id")) }
+}
+
+// What is missing behind a field that only takes a few words is named too.
+@Test
+func aMissingEnumHidesNoOther() {
+    let read = { (body: String) in Input<Crate>.read(body).take(Column<Crate, Plumage>(name: "plumage")).take(Column<Crate, String>(name: "to")) }
+    #expect(said(read("{}").record()) == "plumage required, weight required, to required")
+    #expect(said(read(#"{"plumage": "red"}"#).record()) == "plumage type, weight required, to required")
 }
 
 @Test

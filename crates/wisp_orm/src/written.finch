@@ -57,9 +57,7 @@ impl<Row: Decode> BoundedSql<Row> {
 // default, and none at all without rows. Of two with one name, only the first
 // would be read.
 func checkColumns<Row: Decode>(_ result: sql.QueryResult) -> Result<Void, sql.SqlError> {
-    let names = FieldNames.of<Row>().columns
-    if names.isEmpty { return .err(.decode("only a struct can be a row")) }
-    for name in names {
+    for name in columnsOf<Row>()? {
         let found = result.columns.filter { column in column.name == name }.count
         if found == 0 { return .err(.columnNotFound(name)) }
         if found > 1 { return .err(.decode(f"two columns have the name {name}, so give one another with AS")) }

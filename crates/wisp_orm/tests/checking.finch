@@ -55,7 +55,7 @@ impl Nest {
     static let birdId = wisp_orm.Column<Nest, wisp_orm.Uuid>(name: "bird_id")
 }
 
-/// A field without a default is an enum, so the columns are listed, and one is forgotten.
+/// The columns are listed, and one is forgotten.
 struct Egg: Encode, Decode {
     let id: Int = 0
     let color: String

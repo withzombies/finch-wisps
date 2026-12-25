@@ -17,9 +17,8 @@ pub trait Model: Encode & Decode {
     /// `insert` answers with the record as saved.
     static func key() -> Key<Self, Self.Id>
 
-    /// Every column. This works by itself unless a field without a default is an
-    /// enum or a type that checks what it reads. Then queries say which field,
-    /// and the names have to be listed here.
+    /// Every column. This works by itself unless `decode` is written by hand. Then
+    /// write `visitFields` too, or list the names here.
     static func columns() -> Result<[String], sql.SqlError> { columnsOf<Self>() }
 
     /// What this model needs of its table, for `differences`.

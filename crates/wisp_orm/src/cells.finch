@@ -311,70 +311,41 @@ impl RecordDecoder for CaseReader {
     }
 }
 
-// Asks a type which fields it has by letting it read from here.
+// The fields of a struct, in their order.
 class FieldNames {
     var columns: [String] = []
+    // Those without a default, by their names in the struct.
+    var required: [String] = []
     // What each column is saved as. See `kindOf`.
     var kinds: [String: String] = [:]
     var optional: [String: Bool] = [:]
-    // The last field that could not be made up. Reading goes on after one with a
-    // default, so this is the one that stopped it.
-    var stuck: String? = nil
     var isAskingKinds: Bool = false
 }
 
-struct FieldLister {
-    let names: FieldNames
-    // What stands in for a text.
-    let text: String = ""
-}
-
 impl FieldNames {
+    /// None for a type that does not tell its fields.
     static func of<T: Decode>(kinds: Bool = false) -> FieldNames {
         let names = FieldNames()
         names.isAskingKinds = kinds
-        let made: Result<T, DecodeError> = T.decode(from: FieldLister(names: names))
-        // A default took the place of the field.
-        if made.isOk { names.stuck = nil }
+        _ = T.visitFields(names)
         return names
     }
 }
 
-func columnsOf<T: Decode>() -> Result<[String], sql.SqlError> {
-    let names = FieldNames.of<T>()
-    if let stuck = names.stuck {
-        return .err(.decode(f"write columns() by hand for this model, because nothing can stand in for its field {stuck}"))
-    }
-    return .ok(names.columns)
-}
-
-impl Decoder for FieldLister {
-    func record(_ name: String) -> Result<FieldLister, DecodeError> { .ok(self) }
-    func integer() -> Result<Int, DecodeError> { .ok(0) }
-    func string() -> Result<String, DecodeError> { .ok(self.text) }
-    func boolean() -> Result<Bool, DecodeError> { .ok(false) }
-    func float() -> Result<Float64, DecodeError> { .ok(0.0) }
-    func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
-}
-
-impl RecordDecoder for FieldLister {
-    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+impl FieldVisitor for FieldNames {
+    func field<T: Decode>(_ name: String, hasDefault: Bool) {
         let column = columnName(name)
-        self.names.columns = self.names.columns.appending(column)
-        if self.names.isAskingKinds {
-            self.names.kinds[column] = kindOf<T>()
-            self.names.optional[column] = isOptional<T>()
+        self.columns = self.columns.appending(column)
+        if !hasDefault { self.required = self.required.appending(name) }
+        if self.isAskingKinds {
+            self.kinds[column] = kindOf<T>()
+            self.optional[column] = isOptional<T>()
         }
-        for text in ["", someUuid, "2000-01-01T00:00:00Z", "2000-01-01", "00:00:00", "2000-01-01T00:00:00"] {
-            let plain: Result<T, DecodeError> = T.decode(from: FieldLister(names: FieldNames(), text: text))
-            if let value = plain.ok() { return .ok(.present(value)) }
-        }
-        for text in ["[]", "{}"] {
-            let nested: Result<T, JsonError> = json.decode(text)
-            if let value = nested.ok() { return .ok(.present(value)) }
-        }
-        self.names.stuck = .some(column)
-        // Enough when the field has a default.
-        return .ok(.missing)
     }
+}
+
+func columnsOf<T: Decode>() -> Result<[String], sql.SqlError> {
+    let columns = FieldNames.of<T>().columns
+    if columns.isEmpty { return .err(.decode("only a struct can be a row, and one with a decode of its own has to write visitFields too")) }
+    return .ok(columns)
 }

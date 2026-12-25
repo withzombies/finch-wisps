@@ -34,7 +34,7 @@ And those of other packages:
 
 | RFC | In one sentence |
 | --- | --- |
-| [`wisp_orm` 0002 Times](../../wisp_orm/rfcs/0002-times.md) | Times that sort correctly on every database. **Done**, except `visitFields`, which needs Finch |
+| [`wisp_orm` 0002 Times](../../wisp_orm/rfcs/0002-times.md) | Times that sort correctly on every database. **Done** |
 | [`wisp_orm` 0003 Checking models](../../wisp_orm/rfcs/0003-checking-models.md) | Every difference between the models and the tables, in one test. **Done** |
 | [`wisp_orm` 0004 Transactions and errors](../../wisp_orm/rfcs/0004-transactions-and-errors.md) | Transactions inside transactions, and errors that name the field. **Done** |
 | [`wisp_orm` 0005 Migrations at work](../../wisp_orm/rfcs/0005-migrations-at-work.md) | Changing tables while people use them. **Done** |

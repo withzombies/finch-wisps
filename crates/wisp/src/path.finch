@@ -77,13 +77,10 @@ impl<T: Encode & Decode> Path<T> {
                 case .word(_) => {}
             }
         }
-        let asked = Asked()
-        let made: Result<T, DecodeError> = T.decode(from: Prober(asked: asked))
-        if !asked.isRecord { return if names.count == 1 { nil } else { .some(f"has {names.count} parameters for one value") } }
-        for name in asked.names { if !names.contains(name) { return .some(f"has no parameter {name}") } }
-        // A field that nothing can stand in for ends the questions early.
-        if made.isErr { return nil }
-        for name in names { if !asked.names.contains(name) { return .some(f"has a parameter {name} that its value lacks") } }
+        let fields = FieldNames()
+        if !T.visitFields(fields) { return if names.count == 1 { nil } else { .some(f"has {names.count} parameters for one value") } }
+        for name in fields.names { if !names.contains(name) { return .some(f"has no parameter {name}") } }
+        for name in names { if !fields.names.contains(name) { return .some(f"has a parameter {name} that its value lacks") } }
         return nil
     }
 }
@@ -181,32 +178,12 @@ impl RecordDecoder for PathReader {
     }
 }
 
-class Asked {
+class FieldNames {
     var names: [String] = []
-    var isRecord: Bool = false
 }
 
-struct Prober {
-    let asked: Asked
-    let text: String = "00000000-0000-0000-0000-000000000000"
-}
-
-impl Decoder for Prober {
-    func record(_ name: String) -> Result<Prober, DecodeError> {
-        self.asked.isRecord = true
-        return .ok(self)
-    }
-    func integer() -> Result<Int, DecodeError> { .ok(0) }
-    func string() -> Result<String, DecodeError> { .ok(self.text) }
-    func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
-}
-
-impl RecordDecoder for Prober {
-    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
-        self.asked.names = self.asked.names.appending(name)
-        let value: T = T.decode(from: Prober(asked: Asked()))?
-        return .ok(.present(value))
-    }
+impl FieldVisitor for FieldNames {
+    func field<T: Decode>(_ name: String, hasDefault: Bool) { self.names = self.names.appending(name) }
 }
 
 impl Request {

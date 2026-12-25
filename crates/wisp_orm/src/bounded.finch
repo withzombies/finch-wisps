@@ -69,13 +69,11 @@ impl<M: Model, Row: Decode> Only<M, Row> {
 
     func columns(_ shape: Shape) -> Result<[String], sql.SqlError> {
         if !self.isNarrow { return .ok(shape.columns) }
-        let names = FieldNames.of<Row>()
-        if let stuck = names.stuck { return .err(.decode(f"give the field {stuck} a default, because nothing can stand in for it")) }
-        if names.columns.isEmpty { return .err(.decode("only a struct can be a row")) }
-        for name in names.columns {
+        let names = columnsOf<Row>()?
+        for name in names {
             if !self.revealed.contains(name) { shape.check(Ref(name: name))? }
         }
-        return .ok(names.columns)
+        return .ok(names)
     }
 
     func select(_ dialect: sql.SqlDialect) -> Result<Statement, sql.SqlError> {
