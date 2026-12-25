@@ -19,7 +19,7 @@ mark { color: #1d2426; } mark.red { background: #fbd9d5; } mark.orange { backgro
 @media print { body { max-width: none; margin: 0; } tr, img { break-inside: avoid; } }
 """
 
-func colourNames() -> [String] { ["red", "orange", "green", "blue", "purple", "gray"] }
+let colourNames: [String] = ["red", "orange", "green", "blue", "purple", "gray"]
 
 func htmlFile(_ draft: Draft) -> String {
     let policy = html.element("meta", html.nothing()).attr("http-equiv", "Content-Security-Policy")
@@ -256,8 +256,8 @@ func wrapped(_ inner: html.Html, _ attributes: [String: String]) -> html.Html {
     for (name, tag) in [("code", "code"), ("bold", "strong"), ("italic", "em"), ("underline", "u"), ("strike", "s")] {
         if attributes[name].isSome { part = html.element(tag, part) }
     }
-    if let colour = attributes["color"], colourNames().contains(colour) { part = html.span(part).classes(colour) }
-    if let colour = attributes["highlight"], colourNames().contains(colour) { part = html.mark(part).classes(colour) }
+    if let colour = attributes["color"], colourNames.contains(colour) { part = html.span(part).classes(colour) }
+    if let colour = attributes["highlight"], colourNames.contains(colour) { part = html.mark(part).classes(colour) }
     if let address = safeAddress(attributes) { part = html.a(part).href(printable(address)).attr("rel", "noopener noreferrer nofollow") }
     return part
 }

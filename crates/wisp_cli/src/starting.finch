@@ -4,7 +4,7 @@ import fs
 import process
 
 // What the starter uses, and what it is likely to want next.
-func packages() -> [String] { ["html", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_tickets"] }
+let packages: [String] = ["html", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_tickets"]
 
 /// Where a new project gets `wisp` from.
 pub enum Framework {
@@ -41,7 +41,7 @@ pub func start(_ name: String, in folder: String, from starter: fs.Root, using f
     // The database, and what SQLite keeps beside it.
     written = written.appending(write(folder, ".gitignore", "target/\n.finch-cache/\n*.sqlite\n*.sqlite-shm\n*.sqlite-wal\nphotos/\n")?)
     guard case let .git(git) = framework else { return .ok(written) }
-    let added = add(packages().appending(contentsOf: ["--git", git, "--name", "wisps"]), to: folder)
+    let added = add(packages.appending(contentsOf: ["--git", git, "--name", "wisps"]), to: folder)
         .andThen { _ in add(["wisp_testing", "--dev"], to: folder) }
     if let error = added.err() {
         // It is new, and without its packages of no use. So the same command can be tried again.
@@ -72,7 +72,7 @@ func manifest(_ name: String, _ root: String?) -> String {
     guard let root else { return head + "\n[dev-dependencies]\n" + files }
     let safe = root.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")
     let line = { (each: String) in f"{each} = {{ path = \"{safe}/crates/{each}\" }}" }
-    return head + packages().map(line)
+    return head + packages.map(line)
         .join("\n") + "\n\n[dev-dependencies]\n" + line("wisp_testing") + "\n" + files
 }
 

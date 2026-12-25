@@ -27,10 +27,11 @@ pub trait Sentences {
     func other(_ error: FieldError) -> String? { nil }
 }
 
+let kindsByCode: [String: Kind] = ["type.text": .text, "type.whole": .whole, "type.number": .number, "type.flag": .flag, "type.list": .list, "type.object": .object]
+
 impl FieldError {
     /// The message in the language of `words`.
     pub func message<S: Sentences>(in words: S) -> String {
-        let kinds: [String: Kind] = ["type.text": .text, "type.whole": .whole, "type.number": .number, "type.flag": .flag, "type.list": .list, "type.object": .object]
         if let own = words.other(self) { return own }
         return match self.code {
             case "required" => words.required()
@@ -40,7 +41,7 @@ impl FieldError {
             case "date" => words.date()
             case "email" => words.email()
             case "address" => words.webAddress()
-            case "type" | "type.text" | "type.whole" | "type.number" | "type.flag" | "type.list" | "type.object" => words.type(kinds[self.code])
+            case "type" | "type.text" | "type.whole" | "type.number" | "type.flag" | "type.list" | "type.object" => words.type(kindsByCode[self.code])
             case "length" | "length.least" | "length.most" => words.length(from: count(self.least), to: count(self.most))
             case "length.bytes" => words.tooLong()
             case "entries.most" => words.entries(atMost: count(self.most) ?? 0)

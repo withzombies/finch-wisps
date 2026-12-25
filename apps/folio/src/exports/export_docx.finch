@@ -248,6 +248,6 @@ func docxRun(_ words: String, _ attributes: [String: String], _ bold: Bool, _ ou
 }
 
 func colourCode(_ name: String?, _ codes: [String]) -> String? {
-    guard let name, let index = colourNames().firstIndex(of: name) else { return nil }
+    guard let name, let index = colourNames.firstIndex(of: name) else { return nil }
     return .some(codes[index])
 }

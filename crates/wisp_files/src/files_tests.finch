@@ -3,7 +3,7 @@ import http
 import tempfile
 import wisp
 
-func pngBytes() -> [UInt8] { [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3] }
+let pngBytes: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]
 
 func binary(_ bytes: [UInt8], _ text: String) -> [UInt8] { bytes.appending(contentsOf: text.utf8.toArray()) }
 
@@ -11,7 +11,7 @@ func ftyp(_ brand: String) -> [UInt8] { binary([0, 0, 0, 24], "ftyp" + brand + "
 
 @Test
 func theFirstBytesSayWhatAFileIs() {
-    let png = pngBytes()
+    let png = pngBytes
     let known: [([UInt8], String)] = [
         (png, "png"), ([0xFF, 0xD8, 0xFF, 0xE0], "jpg"), ("GIF89a".utf8.toArray(), "gif"), ("RIFF1234WEBPVP8 ".utf8.toArray(), "webp"),
         ("RIFF1234WAVEfmt ".utf8.toArray(), "wav"), ("RIFF1234AVI ".utf8.toArray(), "bin"), ("%PDF-1.7".utf8.toArray(), "pdf"),
@@ -36,7 +36,7 @@ func onlyNamesOfAStoreAreLookedFor(_ name: String) { #expect(typeNamed(name).isN
 
 @Test
 func kindsCanBeCombined() {
-    let png = pngBytes()
+    let png = pngBytes
     let either = FileKind.either([.image, .pdf])
     #expect(either.accepts(typeOf(png)) && either.accepts(typeOf("%PDF-1".utf8.toArray())) && !either.accepts(typeOf("OggS".utf8.toArray())))
     #expect(FileKind.anything.accepts(unknown) && !FileKind.image.accepts(unknown))
@@ -45,7 +45,7 @@ func kindsCanBeCombined() {
 
 // What every store has to do. `status` is what a visitor gets for a file that is there.
 func behaves<S: FileStore>(_ store: S, _ folder: String) -> Result<Void, FileError> {
-    let png = pngBytes()
+    let png = pngBytes
     let (picture, page) = (folder + "/a", folder + "/b")
     #expect(fs.writeBytes(picture, png).isOk && fs.writeString(page, "<script>alert(1)</script>").isOk)
     let req = wisp.Request.from(http.Request.get("/files/x"))
@@ -96,7 +96,7 @@ func everyStoreOfThisMachineBehaves() {
 @Test
 func visitorsGetFilesSafely() {
     inFolder { folder in
-        let png = pngBytes()
+        let png = pngBytes
         #expect(fs.writeBytes(folder + "/a", png).isOk && fs.writeString(folder + "/b", "<script>").isOk)
         for store in [boxed(InMemory.new()), boxed(Folder.open(folder + "/kept").ok()!)] {
             let picture = store.keep(path: folder + "/a", as: .image).ok()!.name
@@ -124,7 +124,7 @@ func boxed<S: FileStore>(_ store: S) -> any FileStore & Send { store }
 @Test
 func aFolderAnswersForPartsAndOldCopies() {
     inFolder { folder in
-        let png = pngBytes()
+        let png = pngBytes
         #expect(fs.writeBytes(folder + "/a", png).isOk)
         let store = Folder.open(folder + "/kept").ok()!
         let name = store.keep(path: folder + "/a", as: .image).ok()!.name
@@ -142,7 +142,7 @@ func aFolderFollowsNoLinks() {
     inFolder { folder in
         let store = Folder.open(folder + "/kept").ok()!
         let name = "0123456789abcdef0123456789abcdef.png"
-        #expect(fs.writeBytes(folder + "/secret", pngBytes()).isOk)
+        #expect(fs.writeBytes(folder + "/secret", pngBytes).isOk)
         #expect(fs.OsFs().symlink(target: folder + "/secret", link: folder + "/kept/" + name).isOk)
         var pieces = 0
         let read = store.read(name) { _ in

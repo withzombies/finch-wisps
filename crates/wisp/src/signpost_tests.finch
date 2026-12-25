@@ -3,8 +3,8 @@ import random
 
 // Pieces that are easy to confuse: escaped letters and slashes, nothing at all,
 // what is not an escape, and words that look like parameters.
-func patternParts() -> [String] { ["a", "b", "%61", "{x}", "{y}", "", "a%2Fb", "{x", "{}", "{1}", "%zz"] }
-func pathParts() -> [String] { ["a", "b", "%61", "%41", "c", "", "a%2Fb", "a%2fb", "%zz", "%ff", "%", "{x}", "a?q=/b", "a#b", ".."] }
+let patternParts: [String] = ["a", "b", "%61", "{x}", "{y}", "", "a%2Fb", "{x", "{}", "{1}", "%zz"]
+let pathParts: [String] = ["a", "b", "%61", "%41", "c", "", "a%2Fb", "a%2fb", "%zz", "%ff", "%", "{x}", "a?q=/b", "a#b", ".."]
 
 struct Dice { let rng: random.Xoshiro256PlusPlus }
 
@@ -30,7 +30,7 @@ func agreesWithTheStandardRouter() {
         var theirs = http.Router.builder()
         for index in 0..<((1 + rng.below(6))) {
             // Mostly well formed, or few tables would be accepted.
-            let pattern = some(patternParts().slice(0..<(if rng.below(20) == 0 { 11 } else { 7 })), rng)
+            let pattern = some(patternParts.slice(0..<(if rng.below(20) == 0 { 11 } else { 7 })), rng)
             let method = methods[rng.below(3)]
             let answer = { (x: String?, y: String?) -> http.Response in http.Response.ok(f"{index} {x!r} {y!r}") }
             ours = ours.on(method, pattern) { req in .ok(http.Answer.from(answer(lookup(req.params, "x"), lookup(req.params, "y")))) }
@@ -45,9 +45,9 @@ func agreesWithTheStandardRouter() {
         }
         for _ in 0..<12 {
             let path = if rng.below(10) == 0 {
-                "http://bird.test" + some(pathParts(), rng)
+                "http://bird.test" + some(pathParts, rng)
             } else {
-                some(pathParts(), rng)
+                some(pathParts, rng)
             }
             let request = http.Request.get(path).copy(method: methods[rng.below(3)])
             let answer = kernel.handle(request)

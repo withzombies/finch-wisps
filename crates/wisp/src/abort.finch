@@ -95,6 +95,9 @@ impl AbortError for Abort {
     func abort() -> Abort { self }
 }
 
+// What `json` says it expected.
+let kindsExpected: [String: wisp_input.Kind] = ["Int": .whole, "Float64": .number, "String": .text, "Bool": .flag, "Array": .list]
+
 /// Fields inside others are named as `req.read` names them, such as `address.zip` and
 /// `birds.0.name`.
 impl AbortError for JsonError {
@@ -104,8 +107,7 @@ impl AbortError for JsonError {
             case let .unknownKey(_) => Abort.field(placeOf(self), Problem.unknown())
             case let .duplicateKey(_) => Abort.field(placeOf(self), Problem.repeated())
             case let .invalidValue(expected) => {
-                let kinds: [String: wisp_input.Kind] = ["Int": .whole, "Float64": .number, "String": .text, "Bool": .flag, "Array": .list]
-                let problem = if let kind = kinds[expected] {
+                let problem = if let kind = kindsExpected[expected] {
                     Problem.type(kind)
                 } else {
                     Problem.of("type", f"is not valid: {expected}")

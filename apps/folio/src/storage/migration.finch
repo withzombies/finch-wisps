@@ -13,7 +13,7 @@ struct OldEdit {
     let author: String
 }
 
-func oldTables() -> [String] { ["accounts", "sessions", "documents", "grants"] }
+let oldTables: [String] = ["accounts", "sessions", "documents", "grants"]
 
 func isOld(_ db: sqlite.SqlitePool) -> Result<Bool, sql.SqlError> {
     let count = sql.queryOne(
@@ -25,7 +25,7 @@ func isOld(_ db: sqlite.SqlitePool) -> Result<Bool, sql.SqlError> {
 
 /// Move the old tables aside, before the new ones are created.
 func setAside(_ db: sqlite.SqlitePool) -> Result<Void, sql.SqlError> {
-    for table in oldTables() { _ = sql.exec(db, f"ALTER TABLE {table} RENAME TO old_{table}")? }
+    for table in oldTables { _ = sql.exec(db, f"ALTER TABLE {table} RENAME TO old_{table}")? }
     for column in ["stamp INTEGER NOT NULL DEFAULT 0", "node TEXT NOT NULL DEFAULT ''", "author TEXT NOT NULL DEFAULT ''"] {
         _ = sql.exec(db, f"ALTER TABLE operations ADD COLUMN {column}")?
     }
@@ -108,9 +108,9 @@ func importPresent(
         readFact(row)
     }?
     for fact in facts { note(fact.kind, fact.key, fact.value, clock.tick())? }
-    for table in oldTables().appending("sites").appending("events") {
+    for table in oldTables.appending("sites").appending("events") {
         // Set aside or empty of purpose. Every row was copied above.
-        _ = sql.exec(db, f"DROP TABLE {if oldTables().contains(table) { "old_" + table } else { table }}")?
+        _ = sql.exec(db, f"DROP TABLE {if oldTables.contains(table) { "old_" + table } else { table }}")?
     }
     return .ok(())
 }

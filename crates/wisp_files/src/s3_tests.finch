@@ -69,11 +69,11 @@ func aRealServerTakesAndGivesFiles() {
     #expect(bucket.andThen { request in store.client.send(request) }.isOk)
     inFolder { folder in
         #expect(behaves(store, folder) == .ok(()))
-        #expect(fs.writeBytes(folder + "/a", pngBytes()).isOk)
+        #expect(fs.writeBytes(folder + "/a", pngBytes).isOk)
         let name = store.keep(path: folder + "/a", as: .image).ok()!.name
         let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
         // What a browser does with the redirect, and with a name that is not plain.
-        browses(client, store, name, .get, pngBytes())
+        browses(client, store, name, .get, pngBytes)
         browses(client, store, name, .head, [])
         // An address that ended, one that was changed, and the bucket without any.
         let past = store.withClock(datetime.FixedClock.utc(datetime.Instant.fromEpochSeconds(1_600_000_000)))

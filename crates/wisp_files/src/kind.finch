@@ -28,25 +28,23 @@ struct FileType: Equatable, Debug {
 let unknown = FileType(ending: "bin", contentType: "application/octet-stream", kind: .anything, isShown: false)
 
 // The endings are in the names of files that were kept, so never take one away.
-func knownTypes() -> [FileType] {
-    [
-        FileType(ending: "png", contentType: "image/png", kind: .image),
-        FileType(ending: "jpg", contentType: "image/jpeg", kind: .image),
-        FileType(ending: "gif", contentType: "image/gif", kind: .image),
-        FileType(ending: "webp", contentType: "image/webp", kind: .image),
-        FileType(ending: "avif", contentType: "image/avif", kind: .image),
-        FileType(ending: "mp3", contentType: "audio/mpeg", kind: .audio),
-        FileType(ending: "m4a", contentType: "audio/mp4", kind: .audio),
-        FileType(ending: "ogg", contentType: "audio/ogg", kind: .audio),
-        FileType(ending: "wav", contentType: "audio/wav", kind: .audio),
-        FileType(ending: "flac", contentType: "audio/flac", kind: .audio),
-        FileType(ending: "mp4", contentType: "video/mp4", kind: .video),
-        FileType(ending: "mov", contentType: "video/quicktime", kind: .video),
-        FileType(ending: "webm", contentType: "video/webm", kind: .video),
-        FileType(ending: "pdf", contentType: "application/pdf", kind: .pdf),
-        FileType(ending: "bin", contentType: "application/octet-stream", kind: .anything, isShown: false),
-    ]
-}
+let knownTypes: [FileType] = [
+    FileType(ending: "png", contentType: "image/png", kind: .image),
+    FileType(ending: "jpg", contentType: "image/jpeg", kind: .image),
+    FileType(ending: "gif", contentType: "image/gif", kind: .image),
+    FileType(ending: "webp", contentType: "image/webp", kind: .image),
+    FileType(ending: "avif", contentType: "image/avif", kind: .image),
+    FileType(ending: "mp3", contentType: "audio/mpeg", kind: .audio),
+    FileType(ending: "m4a", contentType: "audio/mp4", kind: .audio),
+    FileType(ending: "ogg", contentType: "audio/ogg", kind: .audio),
+    FileType(ending: "wav", contentType: "audio/wav", kind: .audio),
+    FileType(ending: "flac", contentType: "audio/flac", kind: .audio),
+    FileType(ending: "mp4", contentType: "video/mp4", kind: .video),
+    FileType(ending: "mov", contentType: "video/quicktime", kind: .video),
+    FileType(ending: "webm", contentType: "video/webm", kind: .video),
+    FileType(ending: "pdf", contentType: "application/pdf", kind: .pdf),
+    FileType(ending: "bin", contentType: "application/octet-stream", kind: .anything, isShown: false),
+]
 
 impl FileKind {
     func accepts(_ type: FileType) -> Bool {
@@ -85,7 +83,7 @@ impl FileKind {
 
 func typeOf(_ head: [UInt8]) -> FileType {
     let ending = endingOf(head)
-    return knownTypes().first(where: { type in type.ending == ending }) ?? unknown
+    return knownTypes.first(where: { type in type.ending == ending }) ?? unknown
 }
 
 func endingOf(_ head: [UInt8]) -> String {
