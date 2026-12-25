@@ -12,7 +12,7 @@ func enter(_ document: live.Document, _ store: storage.Store, _ who: model.Perso
     let identity = store.newIdentity(for: who).unwrapOr(model.Identity(site: "none", key: ""))
     let outbox = sockets.Outbox<live.ServerMessage>.new(limit: 100)
     let peer = live.Peer(identity: identity, person: who, outbox: outbox, connection: live.connections.add(1))
-    #expect(document.join(peer, having: wisp_crdt.Version.empty()))
+    #expect(document.join(peer, having: wisp_crdt.Version.empty()) == .welcome)
     return peer
 }
 
@@ -95,7 +95,7 @@ func lostAccessTakesEffectAtOnce() {
     #expect(store.share(id, with: guest, as: nil).isOk)
     document.recheck()
     #expect(document.edit([typed(lin, "x")], from: lin) == .err(.notPresent))
-    #expect(!document.join(lin, having: wisp_crdt.Version.empty()))
+    #expect(document.join(lin, having: wisp_crdt.Version.empty()) == .forbidden)
     #expect(document.contents() == "")
 }
 

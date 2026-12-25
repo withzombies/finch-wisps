@@ -70,6 +70,8 @@ pub struct Delivered: Encode, Decode, Equatable, Debug {
 
 pub enum EditError: Equatable, Debug {
     case notPresent
+    /// See `Joined.closed`.
+    case closed
     case forbidden
     case refused(wisp_crdt.OperationError)
     case unsaved(storage.StoreError)
@@ -96,6 +98,16 @@ pub actor Document {
     /// How often the verdict on edits in the log changed. What was made from an
     /// earlier log no longer holds after that.
     var rulings: Int
+    /// Nobody was here, so the library dropped it and may have opened another.
+    var isClosed: Bool = false
+}
+
+pub enum Joined: Equatable, Debug {
+    case welcome
+    /// They may not open the document.
+    case forbidden
+    /// Ask the library for the document that is open now.
+    case closed
 }
 
 impl Document {
@@ -120,12 +132,23 @@ impl Document {
         return .ok(document)
     }
 
-    /// Add an editor and queue the edits it lacks. False when the person may
-    /// not open the document. All in one turn, so no edit or change of
+    /// Close this if nobody is connected. It then takes no more edits, for good, so
+    /// that two copies of a document never both do.
+    func close() -> Bool {
+        self.isClosed = self.seats.isEmpty
+        return self.isClosed
+    }
+
+    func isEmpty() -> Bool { self.seats.isEmpty }
+
+    func isGone() -> Bool { self.isClosed }
+
+    /// Add an editor and queue the edits it lacks. All in one turn, so no edit or change of
     /// permission can slip in between.
-    pub func join(_ peer: Peer, having version: wisp_crdt.Version, void: [EditId] = []) -> Bool {
+    pub func join(_ peer: Peer, having version: wisp_crdt.Version, void: [EditId] = []) -> Joined {
+        if self.isClosed { return .closed }
         guard let role = self.store.role(of: peer.person.id, in: self.id)
-            .unwrapOr(nil) else { return false }
+            .unwrapOr(nil) else { return .forbidden }
         let site = peer.identity.site
         self.seats = self.seats.filter { seat in seat.peer.identity.site != site }
         self.people[site] = peer.person
@@ -141,7 +164,7 @@ impl Document {
         self.tell(.arrived(site: site, person: peer.person), except: peer.connection)
         self.seats = self.seats.appending(Seat(peer: peer, role: role, kept: kept, incomplete: disputed.filter { saved in isIncomplete(saved) }.map { saved in editId(saved) }, offers: offers))
         self.announce(peer, at: nil)
-        return true
+        return .welcome
     }
 
     /// Remove a connection. A newer one from the same tab stays.
@@ -172,6 +195,7 @@ impl Document {
     /// far this server and every server have come with each site. Edits past the
     /// first number build on text that is not here yet, so offer them again.
     pub func deliver(_ operations: [wisp_crdt.Operation], as sites: [String], from person: model.Person) -> Result<Delivered, EditError> {
+        if self.isClosed { return .err(.closed) }
         guard let role = self.store.role(of: person.id, in: self.id)
             .unwrapOr(nil) else { return .err(.forbidden) }
         let taken = self.accept(operations, from: Sender(person: person, role: role, sites: sites, connection: 0))?

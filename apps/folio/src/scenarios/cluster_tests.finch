@@ -252,7 +252,7 @@ func onePageTellingTwoServersDifferentThingsCannotSplitThem() {
     #expect(here.edit([typed(liar, "one")], from: liar).isOk)
     south.clock.advance(by: 100)
     let again = live.Peer(identity: liar.identity, person: ada, outbox: sockets.Outbox<live.ServerMessage>.new(limit: 100), connection: live.connections.add(1))
-    #expect(there.join(again, having: wisp_crdt.Version.empty()))
+    #expect(there.join(again, having: wisp_crdt.Version.empty()) == .welcome)
     let other = typed(liar, "a longer text")
     #expect(there.edit([other, then(other, liar, "more ")], from: again).isOk)
     exchange(north, south)

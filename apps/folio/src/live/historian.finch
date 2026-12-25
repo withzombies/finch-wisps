@@ -2,7 +2,6 @@
 // are writing in it. There is one for each document people are looking back at.
 
 import folio.past
-import folio.storage
 import wisp_crdt
 
 pub actor Historian {
@@ -36,20 +35,19 @@ impl Historian {
 // Chronicles take about as much memory as their documents.
 let maxHistorians = 8
 
-pub actor Historians {
-    let library: Library
+actor Historians {
     // The one asked last comes last.
-    var kept: [(String, Historian)]
+    var kept: [(String, Document, Historian)]
 }
 
 impl Historians {
-    pub static func over(_ library: Library) -> Historians { Historians(library: library, kept: []) }
-
-    pub func historian(of id: String) -> Result<Historian, storage.StoreError> {
+    func historian(of id: String, _ document: Document) -> Historian {
         let others = self.kept.filter { each in each.0 != id }
-        let found = self.kept.first(where: { each in each.0 == id }).map { each in each.1 }
-        let historian = found ?? Historian.of(self.library.document(id)?)
-        self.kept = others.suffix(maxHistorians - 1).appending((id, historian))
-        return .ok(historian)
+        let found = self.kept.first(where: { each in each.0 == id && !each.1.isGone() }).map { each in each.2 }
+        let historian = found ?? Historian.of(document)
+        self.kept = others.suffix(maxHistorians - 1).appending((id, document, historian))
+        return historian
     }
+
+    func forget(_ id: String) { self.kept = self.kept.filter { each in each.0 != id } }
 }

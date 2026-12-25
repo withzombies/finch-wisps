@@ -1,18 +1,60 @@
-// The documents that are open on this server.
+// The documents that are open on this server. One that nobody has used for some minutes
+// is closed, since a long one takes hundreds of megabytes.
 
 import folio.model
 import folio.storage
+import wisp_crdt
+
+/// How often to look for documents to close. One goes when nobody used it from one time
+/// to the next.
+pub let closingMs = 300_000
 
 /// Finds open documents, loading each from the store on first use.
 pub struct Library {
     let store: storage.Store
     let shelf: Shelf
+    let historians: Historians
 }
 
 impl Library {
-    pub static func over(_ store: storage.Store) -> Library { Library(store: store, shelf: Shelf(places: [:], visitors: [:])) }
+    pub static func over(_ store: storage.Store) -> Library { Library(store: store, shelf: Shelf(places: [:], visitors: [:]), historians: Historians(kept: [])) }
 
     pub func document(_ id: String) -> Result<Document, storage.StoreError> { self.shelf.place(for: id).open(id, from: self.store, self.shelf) }
+
+    /// Add an editor to a document, see `Document.join`. Nil if they may not open it.
+    func join(_ peer: Peer, to id: String, having version: wisp_crdt.Version, void: [EditId]) -> Result<Document?, storage.StoreError> {
+        while true {
+            let document = self.document(id)?
+            match document.join(peer, having: version, void: void) {
+                case .welcome => { return .ok(.some(document)) }
+                case .forbidden => { return .ok(nil) }
+                case .closed => { continue }
+            }
+        }
+    }
+
+    /// Accept edits of pages that closed, see `Document.deliver`.
+    pub func deliver(_ operations: [wisp_crdt.Operation], as sites: [String], from person: model.Person, to id: String) -> Result<Delivered, EditError> {
+        while true {
+            let document = self.document(id).mapError { e in EditError.unsaved(e) }?
+            let answer = document.deliver(operations, as: sites, from: person)
+            if answer != .err(.closed) { return answer }
+        }
+    }
+
+    /// Who answers questions about the past of a document.
+    pub func historian(of id: String) -> Result<Historian, storage.StoreError> { self.document(id).map { document in self.historians.historian(of: id, document) } }
+
+    /// Close what nobody used since the last call. Returns how many that were.
+    pub func closeIdle() -> Int {
+        var count = 0
+        for (id, place) in self.shelf.places() {
+            if !place.closeIfIdle() { continue }
+            self.historians.forget(id)
+            count += 1
+        }
+        return count
+    }
 
     /// The document if it is open, after waiting for one that is being loaded.
     /// One opened after this call has everything that was saved before it.
@@ -59,6 +101,8 @@ impl Shelf {
 
     func found(_ id: String) -> Place? { self.places[id] }
 
+    func places() -> [String: Place] { self.places }
+
     func everyPlace() -> [Place] { self.places.values() }
 
     /// Remember a visitor, or with nil forget one, and say which document they
@@ -94,10 +138,13 @@ impl Shelf {
 // want the same one wait for it.
 actor Place {
     var document: Document?
+    /// Whether nobody was here when `closeIfIdle` last looked, nor came since.
+    var isIdle: Bool = false
 }
 
 impl Place {
     func open(_ id: String, from store: storage.Store, _ shelf: Shelf) -> Result<Document, storage.StoreError> {
+        self.isIdle = false
         if let found = self.document { return .ok(found) }
         let loaded = Document.open(id, from: store)?
         // Whoever comes or goes from here on is told to this place, and waits.
@@ -107,4 +154,15 @@ impl Place {
     }
 
     func current() -> Document? { self.document }
+
+    func closeIfIdle() -> Bool {
+        guard let document = self.document else { return false }
+        if !self.isIdle {
+            self.isIdle = document.isEmpty()
+            return false
+        }
+        if !document.close() { return false }
+        self.document = nil
+        return true
+    }
 }

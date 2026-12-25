@@ -2,7 +2,6 @@
 
 import wisp.sockets
 import folio.model
-import folio.storage
 import wisp
 
 /// Messages an editor may fall behind by before it is dropped. It reconnects
@@ -20,14 +19,16 @@ pub func terms() -> sockets.Terms { sockets.Terms(largest: maxEditBytes, behind:
 
 /// Run a conversation until either side ends it.
 pub func converse(
-    _ page: Talk, on document: Document, store: storage.Store, person: model.Person, stillAllowed: () -> Result<Void, wisp.Abort>
+    _ page: Talk, on id: String, in library: Library, person: model.Person, stillAllowed: () -> Result<Void, wisp.Abort>
 ) -> Result<Void, wisp.Abort> {
+    let store = library.store
     guard case let .some(.hello(claimed, version, void)) = page.first(withinMs: greetingMs) else { return .err(wisp.Abort.badRequest("expected a hello message")) }
     let identity = claimed ?? store.newIdentity(for: person).mapError { e in wisp.Abort.internal(f"cannot create an identity: {e!r}") }?
     if claimed.isSome && !store.owns(identity, person) { return .err(wisp.Abort.conflict("unknown identity")) }
 
     let peer = Peer(identity: identity, person: person, outbox: page.outbox, connection: connections.add(1))
-    if !document.join(peer, having: version, void: void) { return .err(wisp.Abort.forbidden("you do not have access to this document")) }
+    let joined = library.join(peer, to: id, having: version, void: void).mapError { e in wisp.Abort.internal(f"cannot open the document: {e!r}") }?
+    guard let document = joined else { return .err(wisp.Abort.forbidden("you do not have access to this document")) }
     // They may have signed out while this was waiting for a hello. From here on
     // `disconnect` finds the peer.
     let result = stillAllowed().andThen { _ in receiveEdits(page, document, peer) }
@@ -51,7 +52,7 @@ func receiveEdits(_ page: Talk, _ document: Document, _ peer: Peer) -> Result<Vo
 func ending(_ error: EditError) -> wisp.Abort {
     match error {
         case .forbidden | .refused(_) => wisp.Abort.conflict(describe(error))
-        case .notPresent => wisp.Abort.unavailable(describe(error))
+        case .notPresent | .closed => wisp.Abort.unavailable(describe(error))
         case let .unsaved(e) => wisp.Abort.internal(f"an edit could not be saved: {e!r}")
     }
 }
@@ -59,6 +60,7 @@ func ending(_ error: EditError) -> wisp.Abort {
 pub func describe(_ error: EditError) -> String {
     match error {
         case .notPresent => "you are no longer connected to this document"
+        case .closed => "the document was closed meanwhile"
         case .forbidden => "you may not make that change"
         case .refused(_) => "that edit does not fit this document"
         case .unsaved(_) => "the edit could not be saved"

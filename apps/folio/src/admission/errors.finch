@@ -66,7 +66,7 @@ impl wisp.AbortError for live.EditError {
         return match self {
             case let .unsaved(e) => e.abort()
             case .forbidden => wisp.Abort.forbidden(reason)
-            case .notPresent => wisp.Abort.conflict(reason)
+            case .notPresent | .closed => wisp.Abort.conflict(reason)
             case .refused(_) => wisp.Abort.conflict(reason)
         }
     }

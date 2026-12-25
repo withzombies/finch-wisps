@@ -53,6 +53,9 @@ impl Folio {
         let program = wisp.Program.new(kernel).beside("letters", onFailure: .stopTheProgram) { stop in
             caretaker.run(until: stop)
             return .ok(())
+        }.beside("idle documents", onFailure: .stopTheProgram) { stop in
+            while !wisp.rest(live.closingMs, unless: stop) { _ = self.library.closeIdle() }
+            return .ok(())
         }
         guard let cluster = self.cluster, let nodes else { return .ok(program) }
         let numbers = wisp_metrics.Page.new(

@@ -40,7 +40,7 @@ impl Readable {
     pub func events() -> Result<[past.Event], wisp.Abort> { self.rooms.store.events(of: self.id).orAbort() }
 
     pub func compare(_ version: wisp_crdt.Version, with base: wisp_crdt.Version?) -> Result<past.Comparison, wisp.Abort> {
-        let historian = self.rooms.historians.historian(of: self.id).orAbort()?
+        let historian = self.rooms.library.historian(of: self.id).orAbort()?
         return .ok(historian.compare(version, with: base))
     }
 
@@ -68,8 +68,9 @@ impl Readable {
     /// Write and read together, until either side ends it. What each may change
     /// is up to their role at that moment, see access.finch.
     pub func converse(_ req: wisp.Request) -> Result<http.UpgradeReply, wisp.Abort> {
-        let document = self.document()?
-        let (store, person) = (self.rooms.store, self.person)
+        // Opened before the page is let in, so that it gets an answer if that fails.
+        _ = self.document()?
+        let (store, person, library, id) = (self.rooms.store, self.person, self.rooms.library, self.id)
         let session = req.cookie(sessionCookie) ?? ""
         let stillAllowed: (() -> Result<Void, wisp.Abort>) & Send = {
             let known = store.person(forSession: session).orAbort()?
@@ -80,7 +81,7 @@ impl Readable {
             }
         }
         return sockets.converse(req, live.terms(), stillAllowed: stillAllowed) { (page: live.Talk) in
-            live.converse(page, on: document, store: store, person: person, stillAllowed: stillAllowed)
+            live.converse(page, on: id, in: library, person: person, stillAllowed: stillAllowed)
         }
     }
 }
@@ -102,7 +103,8 @@ impl Commentable {
             if live.weight(op.change) > live.maxEditBytes * 2 { return .err(wisp.Abort.badRequest("that change is too large")) }
         }
         let sites = identities.map { each in each.site }
-        return (self.reading.document()?).deliver(operations, as: sites, from: person).orAbort()
+        return self.rooms.library.deliver(operations, as: sites, from: person, to: self.reading.id)
+            .orAbort()
     }
 
     /// Put back a picture that belongs here but was lost with another server.

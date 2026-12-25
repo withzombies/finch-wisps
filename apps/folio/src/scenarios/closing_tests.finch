@@ -1,0 +1,102 @@
+import folio.live
+import folio.model
+import folio.storage
+import tasks
+import time
+import wisp_crdt
+
+struct House {
+    let store: storage.Store
+    let library: live.Library
+    let ada: model.Person
+    let id: String
+}
+
+func house() -> House {
+    let store = storage.Store.open(":memory:").ok()!
+    let ada = person(store, "ada")
+    return House(store: store, library: live.Library.over(store), ada: ada, id: store.createDocument(title: "Notes", owner: ada).ok()!)
+}
+
+impl House {
+    func document() -> live.Document { self.library.document(self.id).ok()! }
+
+    func write(_ operations: [wisp_crdt.Operation], as site: String) -> Bool {
+        self.library.deliver(operations, as: [site], from: self.ada, to: self.id).isOk
+    }
+}
+
+@Test
+func aDocumentClosesWhenNobodyUsedItForAWhile() {
+    let house = house()
+    #expect(house.write([wisp_crdt.Text.empty(site: "pen").insert("kept", at: 0).1], as: "pen"))
+    #expect(house.library.closeIdle() == 0)
+    // Somebody read it in between.
+    #expect(house.document().contents() == "kept")
+    #expect(house.library.closeIdle() == 0)
+    #expect(house.library.closeIdle() == 1 && house.library.closeIdle() == 0)
+    #expect(house.document().contents() == "kept")
+}
+
+@Test
+func aDocumentWithAPageStaysOpenAndClosesSomeTimeAfterItLeft() {
+    let house = house()
+    let peer = enter(house.document(), house.store, house.ada)
+    for _ in 0..<4 { #expect(house.library.closeIdle() == 0) }
+    house.document().leave(peer)
+    #expect(house.library.closeIdle() == 0 && house.library.closeIdle() == 1)
+}
+
+@Test
+func aClosedDocumentTakesNothingAnyMore() {
+    let house = house()
+    let old = house.document()
+    #expect(house.library.closeIdle() == 0 && house.library.closeIdle() == 1)
+    let op = wisp_crdt.Text.empty(site: "pen").insert("late", at: 0).1
+    #expect(old.deliver([op], as: ["pen"], from: house.ada) == .err(.closed))
+    #expect(old.contents() == "" && house.write([op], as: "pen"))
+    #expect(house.document().contents() == "late")
+}
+
+@Test
+func thePastIsReadFromTheDocumentThatIsOpenNow() {
+    let house = house()
+    let (text, first) = wisp_crdt.Text.empty(site: "pen").insert("one", at: 0)
+    #expect(house.write([first], as: "pen"))
+    let before = house.library.historian(of: house.id).ok()!
+    _ = before.compare(text.version, with: nil)
+    #expect(house.library.closeIdle() == 0 && house.library.closeIdle() == 1)
+    let (now, second) = text.insert(" two", at: 3)
+    #expect(house.write([second], as: "pen"))
+    let shown = house.library.historian(of: house.id)
+        .ok()!
+        .compare(now.version, with: nil)
+    #expect(shown == live.Historian.of(house.document()).compare(now.version, with: nil))
+}
+
+// Each of them writes while the document closes again and again under their hands.
+@Test
+func nothingIsLostWhileADocumentCloses() {
+    let house = house()
+    let left = Atomic(3)
+    let closed = Atomic(0)
+    withScope { scope in
+        for n in 0..<3 {
+            scope.spawn {
+                let site = f"pen{n}"
+                var text = wisp_crdt.Text.empty(site: site)
+                for _ in 0..<100 {
+                    let (next, op) = text.insert("e", at: 0)
+                    text = next
+                    #expect(house.write([op], as: site))
+                    tasks.sleep(time.Duration.milliseconds(1))
+                }
+                left.add(-1)
+            }
+        }
+        scope.spawn { while left.read() > 0 { closed.add(house.library.closeIdle()) } }
+    }
+    #expect(closed.read() > 10)
+    #expect(house.document().contents().utf8.count == 300)
+    #expect(house.store.load(house.id).ok()!.count == 300)
+}

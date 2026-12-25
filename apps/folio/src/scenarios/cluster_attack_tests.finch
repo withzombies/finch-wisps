@@ -14,7 +14,7 @@ import wisp_crdt
 
 func joined(_ document: live.Document, _ identity: model.Identity, _ who: model.Person) -> live.Peer {
     let peer = live.Peer(identity: identity, person: who, outbox: sockets.Outbox<live.ServerMessage>.new(limit: 1000), connection: live.connections.add(1))
-    #expect(document.join(peer, having: wisp_crdt.Version.empty()))
+    #expect(document.join(peer, having: wisp_crdt.Version.empty()) == .welcome)
     return peer
 }
 

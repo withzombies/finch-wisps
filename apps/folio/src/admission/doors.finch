@@ -24,14 +24,13 @@ struct Rooms {
     let library: live.Library
     let store: storage.Store
     let registrar: mail.Registrar
-    let historians: live.Historians
 }
 
 pub struct Doors { let rooms: Rooms }
 
 impl Doors {
     pub static func over(_ library: live.Library, _ store: storage.Store, _ registrar: mail.Registrar) -> Doors {
-        Doors(rooms: Rooms(library: library, store: store, registrar: registrar, historians: live.Historians.over(library)))
+        Doors(rooms: Rooms(library: library, store: store, registrar: registrar))
     }
 
     /// Answer whoever may read the document `{id}`.

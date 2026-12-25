@@ -81,7 +81,7 @@ func written(_ count: Int, as role: model.Role, in document: live.Document, _ st
     })
     var seen: [String: Int] = [:]
     for op in log { seen[op.site] = op.seq }
-    if !document.join(peer, having: wisp_crdt.Version(seen: seen)) { return .err("cannot join") }
+    if document.join(peer, having: wisp_crdt.Version(seen: seen)) != .welcome { return .err("cannot join") }
     let site = identity.site
     let first = log.count * 2 + 10_000
     let name = f"suggest-insert:{site}-1"
