@@ -1,0 +1,76 @@
+func packed(_ log: [Operation]) -> [UInt8] {
+    let packer = Packer.new()
+    for op in log { packer.add(op) }
+    return packer.finish()
+}
+
+func unpacked(_ data: [UInt8]) -> Result<[Operation], PackingError> {
+    let reader = Unpacker.of(data)
+    var log: [Operation] = []
+    while !reader.isAtEnd() { log = log.appending(reader.operation()?) }
+    return .ok(log)
+}
+
+func everyKind() -> [Operation] {
+    let first = CharId(counter: 1, site: "ada")
+    let far = CharId(counter: 9_007_199_254_740_000, site: "lin")
+    let changes: [Change] = [
+        .insert(id: first, after: nil, text: "a"),
+        .insert(id: far, after: .some(first), text: "\u{1F426} två\nrader"),
+        .insert(id: first, after: .some(far), text: ""),
+        .delete(spans: []),
+        .delete(spans: [Span(start: far, length: 3), Span(start: first, length: 1)]),
+        .mark(id: far, from: .before(id: first), to: .after(id: far), name: "bold", value: .some("on")),
+        .mark(id: first, from: .end, to: .end, name: "bold", value: nil),
+        .put(id: far, key: "title", value: .some("")),
+        .put(id: first, key: "", value: nil)
+    ]
+    return changes.enumerated().flatMap { pair in
+        [false, true].map { void in Operation(site: if pair.0 % 2 == 0 { "ada" } else { "lin" }, seq: pair.0 + 1, change: pair.1, void: void) }
+    }
+}
+
+@Test
+func packedOperationsComeBackAsTheyWere() {
+    #expect(unpacked(packed(everyKind())) == .ok(everyKind()))
+    #expect(unpacked(packed([])) == .ok([]))
+}
+
+@Test
+func numbersAndNamesOfTheProgramMayStandBetween() {
+    let packer = Packer.new()
+    for op in everyKind() {
+        packer.add(op)
+        packer.number(-op.seq)
+        packer.name("node")
+    }
+    let reader = Unpacker.of(packer.finish())
+    for op in everyKind() {
+        #expect(reader.operation() == .ok(op))
+        #expect(reader.number() == .ok(-op.seq))
+        #expect(reader.name() == .ok("node"))
+    }
+    #expect(reader.isAtEnd())
+}
+
+@Test
+func aLetterTakesFewBytes() {
+    var log: [Operation] = []
+    for n in 1...1000 {
+        let id = CharId(counter: n, site: "32472d5a8c7d9099")
+        log = log.appending(Operation(site: id.site, seq: n, change: .insert(id: id, after: if n == 1 { nil } else { .some(id.advanced(by: -1)) }, text: "e")))
+    }
+    #expect(packed(log).count < 12 * log.count)
+}
+
+@Test
+func damagedBytesAreAnErrorAndNeverStopTheProgram() {
+    let data = packed(everyKind())
+    for size in 1..<data.count {
+        // Cut between two operations it is a shorter log, and else an error.
+        if case let .ok(log) = unpacked(data.prefix(size)) { #expect(log == everyKind().prefix(log.count)) }
+    }
+    for at in 0..<data.count {
+        for value in 0..<256 { _ = unpacked(data.replacing(at: at, with: UInt8(value))) }
+    }
+}

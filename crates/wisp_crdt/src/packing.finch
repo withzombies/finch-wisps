@@ -1,0 +1,199 @@
+// Operations in few bytes, for keeping a long history. An operation of one letter is
+// about 200 bytes as JSON and 15 here, and reading many is more than ten times faster.
+//
+// ```finch,ignore
+// let packer = wisp_crdt.Packer.new()
+// for op in log { packer.add(op) }
+// let bytes = packer.finish()
+//
+// let reader = wisp_crdt.Unpacker.of(bytes)?
+// while !reader.isAtEnd() { log = log.appending(reader.operation()?) }
+// ```
+//
+// Numbers have a variable length, an id is written as its distance from the one before,
+// and a name of a site or an attribute only once. A program can write numbers and names
+// of its own between the operations, and must then read them in the same order.
+//
+// The form may change with the package, so keep it beside the operations as JSON and
+// not instead of them. `packing` tells one form from the next.
+
+import bytes
+
+/// The form that this version writes. Store it with the bytes.
+pub let packing = 1
+
+pub enum PackingError: Equatable, Debug {
+    /// The bytes end too early or mean nothing.
+    case damaged
+}
+
+pub class Packer {
+    let out: bytes.ByteWriter
+    var names: [String: Int] = [:]
+    var counter: Int = 0
+}
+
+impl Packer {
+    pub static func new() -> Packer { Packer(out: bytes.ByteWriter.empty()) }
+
+    pub func add(_ op: Operation) {
+        self.name(op.site)
+        self.number(op.seq)
+        let void = if op.void { 4 } else { 0 }
+        match op.change {
+            case let .insert(id, after, text) => {
+                self.number(void)
+                self.id(id)
+                self.option(after) { each in self.id(each) }
+                self.text(text)
+            }
+            case let .delete(spans) => {
+                self.number(void + 1)
+                self.number(spans.count)
+                for span in spans {
+                    self.id(span.start)
+                    self.number(span.length)
+                }
+            }
+            case let .mark(id, from, to, name, value) => {
+                self.number(void + 2)
+                self.id(id)
+                self.edge(from)
+                self.edge(to)
+                self.name(name)
+                self.option(value) { each in self.text(each) }
+            }
+            case let .put(id, key, value) => {
+                self.number(void + 3)
+                self.id(id)
+                self.name(key)
+                self.option(value) { each in self.text(each) }
+            }
+        }
+    }
+
+    pub func number(_ value: Int) { self.out.writeZigZagVarint(Int64(value)) }
+
+    /// A text that comes again and again. It is written the first time only.
+    pub func name(_ value: String) {
+        if let known = self.names[value] {
+            self.number(known)
+        } else {
+            let next = self.names.count
+            self.number(next)
+            self.text(value)
+            self.names[value] = next
+        }
+    }
+
+    pub func text(_ value: String) {
+        let data = value.utf8.toArray()
+        self.number(data.count)
+        self.out.writeBytes(data)
+    }
+
+    pub func finish() -> [UInt8] { self.out.toBytes() }
+
+    func id(_ id: CharId) {
+        self.name(id.site)
+        self.number(id.counter - self.counter)
+        self.counter = id.counter
+    }
+
+    func edge(_ edge: Edge) {
+        match edge {
+            case .end => { self.number(0) }
+            case let .before(id) => {
+                self.number(1)
+                self.id(id)
+            }
+            case let .after(id) => {
+                self.number(2)
+                self.id(id)
+            }
+        }
+    }
+
+    func option<T>(_ value: T?, _ write: (T) -> Void) {
+        guard let value else { return self.number(0) }
+        self.number(1)
+        write(value)
+    }
+}
+
+/// Reads what a `Packer` wrote. Damaged bytes are an error and never stop the program.
+pub class Unpacker {
+    let data: bytes.ByteReader
+    var names: [String] = []
+    var counter: Int = 0
+}
+
+impl Unpacker {
+    pub static func of(_ data: [UInt8]) -> Unpacker { Unpacker(data: bytes.ByteReader.fromBytes(data)) }
+
+    pub func isAtEnd() -> Bool { self.data.isAtEnd() }
+
+    pub func operation() -> Result<Operation, PackingError> {
+        let site = self.name()?
+        let seq = self.number()?
+        let kind = self.number()?
+        if kind < 0 || kind > 7 { return .err(.damaged) }
+        let change: Change = match kind % 4 {
+            case 0 => .insert(id: self.id()?, after: self.option { self.id() }?, text: self.text()?)
+            case 1 => {
+                var spans: [Span] = []
+                for _ in 0..<(self.count()?) { spans = spans.appending(Span(start: self.id()?, length: self.number()?)) }
+                    .delete(spans: spans)
+            }
+            case 2 => .mark(id: self.id()?, from: self.edge()?, to: self.edge()?, name: self.name()?, value: self.option { self.text() }?)
+            case _ => .put(id: self.id()?, key: self.name()?, value: self.option { self.text() }?)
+        }
+        return .ok(Operation(site: site, seq: seq, change: change, void: kind >= 4))
+    }
+
+    pub func number() -> Result<Int, PackingError> { self.data.readZigZagVarint().map { n in Int(n) }.mapError { _ in PackingError.damaged } }
+
+    pub func name() -> Result<String, PackingError> {
+        let place = self.number()?
+        if place == self.names.count { self.names = self.names.appending(self.text()?) }
+        if place < 0 || place >= self.names.count { return .err(.damaged) }
+        return .ok(self.names[place])
+    }
+
+    pub func text() -> Result<String, PackingError> {
+        let data = self.data.readExact(self.count()?).mapError { _ in PackingError.damaged }?
+        guard let text = String.fromUtf8(data) else { return .err(.damaged) }
+        return .ok(text)
+    }
+
+    // Of things that take a byte each at least, so a damaged number cannot ask for more
+    // than there is.
+    func count() -> Result<Int, PackingError> {
+        let count = self.number()?
+        return if count < 0 || count > self.data.remaining() { .err(.damaged) } else { .ok(count) }
+    }
+
+    func id() -> Result<CharId, PackingError> {
+        let site = self.name()?
+        guard let sum = self.counter.checkedAdd(self.number()?) else { return .err(.damaged) }
+        self.counter = sum
+        return .ok(CharId(counter: sum, site: site))
+    }
+
+    func edge() -> Result<Edge, PackingError> {
+        match self.number()? {
+            case 0 => .ok(.end)
+            case 1 => .ok(.before(id: self.id()?))
+            case 2 => .ok(.after(id: self.id()?))
+            case _ => .err(.damaged)
+        }
+    }
+
+    func option<T>(_ read: () -> Result<T, PackingError>) -> Result<T?, PackingError> {
+        match self.number()? {
+            case 0 => .ok(nil)
+            case 1 => read().map { value in .some(value) }
+            case _ => .err(.damaged)
+        }
+    }
+}
