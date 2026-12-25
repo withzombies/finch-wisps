@@ -4,16 +4,12 @@ import bytes
 import fs
 import http
 import io
-import path
 import wisp
 
 /// Keeps files in one folder. Several programs can share it, also over a network, since a
 /// file has its name only once it is whole.
 pub struct Folder {
     let root: fs.Root
-    // To open a file for many readers, which a root cannot do yet. Every name was checked by
-    // `typeNamed` before it is joined to this.
-    let place: String
 }
 
 impl Folder {
@@ -21,14 +17,14 @@ impl Folder {
     /// `Assets` serves, since everybody could then fetch what is in it.
     pub static func open(_ directory: String) -> Result<Folder, fs.FsError> {
         fs.createDirAll(directory)?
-        return .ok(Folder(root: fs.openRoot(directory)?, place: directory))
+        return .ok(Folder(root: fs.openRoot(directory)?))
     }
 
-    func opened(_ name: String) -> Result<io.SharedFile, FileError> {
+    func opened(_ name: String) -> Result<fs.SharedFile, FileError> {
         if typeNamed(name).isNone { return .err(.missing) }
-        return io.SharedFile.open(path.join(self.place, name)).mapError { e in
+        return self.root.openFile(name).mapError { e in
             match e {
-                case .notFound => .missing
+                case .notFound(_) => .missing
                 case _ => .storage(f"{e}")
             }
         }

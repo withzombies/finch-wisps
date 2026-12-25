@@ -5,6 +5,7 @@ import fs
 import http
 import io
 import tasks
+import tempfile
 import time
 import wisp
 import wisp.traffic
@@ -79,4 +80,42 @@ func middlewareSurvivesTheWire() {
     #expect(sent.head.contains("Content-Encoding: gzip\r\n") && compress.gunzipString(sent.body) == .ok(longText()))
     #expect(head.ok()?.headers?.get("Content-Encoding") == .some("gzip"))
     #expect(head.ok()?.headers?.contentLength() == .some(sent.body.count))
+}
+
+// A film is sent from the disk, while the layers around it see only its headers.
+@Test
+func aFileOnTheDiskSurvivesTheWire() {
+    let ran = tempfile.withTempDir { dir in
+        let film = "0123456789".repeating(300_000)
+        fs.writeString(dir.childPath("film.mp4"), film)?
+        let router = wisp.Routes.new()
+            .use(Compress.new())
+            .use(ETag.new())
+            .use(StaticFiles.open(dir.path(), at: "/films")?)
+            .get("/films/{file}") { _ in wisp.noContent() }
+            .build().ok()!
+        let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4).ok()!
+        let stop = tasks.Cancellation()
+        par let serving = server.serve(router, until: stop)
+        let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+        let request = http.Request.get(f"http://127.0.0.1:{server.localPort()}/films/film.mp4")
+            .withHeader("Accept-Encoding", "gzip")
+            .withTimeout(time.Duration.seconds(10))
+        par let one = client.send(request)
+        par let two = client.send(request)
+        let head = client.send(request.copy(method: .head))
+        let tag = one.ok()?.headers?.get("ETag") ?? ""
+        let same = client.send(request.withHeader("If-None-Match", tag))
+        let part = client.send(request.withHeader("Range", "bytes=2999995-").withHeader("If-Range", tag))
+        stop.cancel()
+        #expect(serving.isOk)
+        #expect(one.ok()?.text() == .some(.ok(film)) && two.ok()?.text() == .some(.ok(film)))
+        #expect(one.ok()?.headers?.contains("Content-Encoding") == .some(false))
+        #expect(head.ok()?.headers?.contentLength() == .some(3_000_000) && head.ok()?.body?.isEmpty == .some(true))
+        #expect(!tag.isEmpty && head.ok()?.headers?.get("ETag") == .some(tag))
+        #expect(same.ok()?.status == .some(304))
+        #expect(part.ok()?.status == .some(206) && part.ok()?.text() == .some(.ok("56789")))
+        return .ok(())
+    }
+    #expect(ran.isOk)
 }

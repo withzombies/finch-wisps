@@ -1,6 +1,6 @@
 # RFC 0011: Answers in pieces
 
-**Status:** Accepted on 24 December 2026. **Steps 1 to 4 are implemented.** Step 5, large files from the disk, waits for `fs.Root.openFile`, so `StaticFiles` still reads files whole. The gauge of open replies comes with [RFC 0016](0016-watching-a-program.md). *Today* describes `wisp` at `90d5b11` and the Finch installed on 24 December 2026. The design ran as a [prototype](#what-was-checked) in a copy of this repository. Examples marked `ignore` show the proposed syntax.
+**Status:** Accepted on 24 December 2026. **Implemented.** The gauge of open replies comes with [RFC 0016](0016-watching-a-program.md). *Today* describes `wisp` at `90d5b11` and the Finch installed on 24 December 2026. The design ran as a [prototype](#what-was-checked) in a copy of this repository. Examples marked `ignore` show the proposed syntax.
 
 **Moved since:** `wisp.asDownload` is `delivery.asDownload` now.
 
@@ -169,7 +169,11 @@ A block that writes gets an error at its next write, and `?` ends it. A block of
 - The tag is the size and the time of change to the nanosecond, and not a hash. nginx does the same with whole seconds *(from memory)*. So 304 needs no read. A file must be replaced and not overwritten in place, or a client could join two versions.
 - Text up to 1 MiB is still read whole, so that `Compress` can shrink it. Everything else goes out as `http.Answer.file`, with ranges. `withMaxBytes` and its 500 for large files go away.
 
-**This needs one thing from the standard library: `fs.Root.openFile(name)`**, which gives an `io.File` and its time of change. Today a `Root` can only read a file whole or from its start. The prototype joined paths instead, which follows links to other folders. That must not be shipped. Finch's main has `io.SharedFile` since 24 December 2026, an open file that several tasks can read. `http.Answer` takes it, so `openFile` could return that. It is not installed yet, and the prototype did not use it.
+**This needed one thing from the standard library: `fs.Root.openFile(name)`.** It gives an open file that many tasks can read, with its size and time of change, and follows no links. The prototype joined paths instead, which follows links to other folders. `Folder` of `wisp_files` did that too and now uses `openFile`.
+
+**What the tag cannot see:** a change that keeps both the size and the time. Some tools give every file the same time, so that a build can be repeated. `Assets` has a digest of the contents and is right for those.
+
+A root in memory (`fs.MemFs`) has no open files. Its files are read whole and tagged by a hash.
 
 ### What is left of RFC 0002
 

@@ -8,6 +8,7 @@
 import encoding
 import fs
 import http
+import io
 import wisp
 
 /// Answers GET and HEAD requests under a path prefix with files from one
@@ -20,9 +21,13 @@ import wisp
 /// once and files are found relative to that handle, which follows no symbolic
 /// links. A link inside the directory is therefore not served either.
 ///
-/// Files are read whole, and hashed for their `ETag`, on every request. That
-/// suits the pages, scripts and images of an application. Put large downloads
-/// behind a proxy or a file host.
+/// Files are sent from the disk piece by piece, so a film needs no more memory than a
+/// picture. Text of up to 1 MiB is read whole, so that `Compress` can shrink it.
+///
+/// **Replace a file, never overwrite it in place.** Its `ETag` is its size and its time of
+/// change. A client that goes on with a download could otherwise join two versions. A tool
+/// that gives all files the same time, as some do for builds that can be repeated, hides a
+/// change that keeps the size. Use `Assets` there, whose addresses come from the contents.
 ///
 /// Add it to the kernel. Middleware added to `Routes` runs only when a route
 /// matches. For files that belong to the program, such as scripts and styles, use
@@ -31,8 +36,10 @@ pub struct StaticFiles {
     let root: fs.Root
     let prefix: String
     let index: String = "index.html"
-    let maxBytes: Int = 67_108_864
 }
+
+// Text up to this size is read whole, for `Compress`.
+let wholeTextBytes = 1_048_576
 
 impl StaticFiles {
     /// Serve the files below `directory` at URLs that start with `prefix`.
@@ -48,40 +55,27 @@ impl StaticFiles {
     /// The file that answers for a path ending in `/`, `index.html` by default.
     pub func withIndex(_ name: String) -> StaticFiles { self.copy(index: name) }
 
-    /// Refuse to read files larger than this, 64 MiB by default.
-    pub func withMaxBytes(_ maxBytes: Int) -> StaticFiles {
-        precondition(maxBytes >= 0)
-        return self.copy(maxBytes: maxBytes)
-    }
-
-    func read(_ name: String) -> FileRead {
-        // Measure first, then read in one piece. Joining the chunks here would copy
-        // the file many times over, and this pass costs little beside the hash.
-        var size = 0
-        let limit = self.maxBytes
-        let measured = self.root.readChunks(name) { chunk in
-            size += chunk.count
-            return if size > limit { .err(.unsupported("file too large")) } else { .ok(()) }
-        }
-        let outcome = measured.andThen { _ in self.root.readBytes(name) }
-        return match outcome {
-            case let .ok(data) => .found(data)
-            case .err(.notFound(_)) => .missing
-            case .err(.notDirectory(_)) => .missing
-            case .err(.isDirectory(_)) => .missing
-            case .err(.unsupported(_)) => .tooLarge
-            // A link, a name the system rejects or a file we may not read. The
-            // client learns only that there is nothing for it here.
-            case .err(_) => .refused
+    // Nil if there is no such file, so that the next layer can answer.
+    func answer(_ req: wisp.Request, _ name: String) -> wisp.Reply? {
+        match self.root.openFile(name) {
+            case let .ok(file) => .some(serveOpen(req, name, file))
+            // Files in memory, which no one can open.
+            case .err(.unsupported(_)) => match self.root.readBytes(name) {
+                case let .ok(data) => .some(serveBytes(req, name, data, tag: contentTag(data)))
+                case let .err(e) => absent(e)
+            }
+            case let .err(e) => absent(e)
         }
     }
 }
 
-enum FileRead {
-    case found([UInt8])
-    case missing
-    case refused
-    case tooLarge
+func absent(_ error: fs.FsError) -> wisp.Reply? {
+    match error {
+        case .notFound(_) | .notDirectory(_) | .isDirectory(_) => nil
+        // A link, a name the system rejects or a file we may not read. The
+        // client learns only that there is nothing for it here.
+        case _ => .some(.err(wisp.Abort.notFound("file")))
+    }
 }
 
 enum FileName: Equatable, Debug {
@@ -131,12 +125,8 @@ impl wisp.Middleware for StaticFiles {
             case .elsewhere => { return next.call(req) }
             case .refused => { return .err(wisp.Abort.notFound("file")) }
             case let .named(name) => {
-                match self.read(name) {
-                    case let .found(data) => { return serveFile(req, name, data) }
-                    case .missing => { return next.call(req) }
-                    case .refused => { return .err(wisp.Abort.notFound("file")) }
-                    case .tooLarge => { return .err(wisp.Abort.internal(f"{name} is over the size limit for static files")) }
-                }
+                if let reply = self.answer(req, name) { return reply }
+                return next.call(req)
             }
         }
     }
@@ -144,13 +134,43 @@ impl wisp.Middleware for StaticFiles {
     func name() -> String { "static-files" }
 }
 
-func serveFile(_ req: wisp.Request, _ name: String, _ data: [UInt8]) -> wisp.Reply {
-    let tag = contentTag(data)
-    let whole = http.Answer.from(http.Response.bytes(200, data, contentType: contentType(forFile: name)))
-        .withHeader("ETag", tag)
+func serveOpen(_ req: wisp.Request, _ name: String, _ file: fs.SharedFile) -> wisp.Reply {
+    guard let info = file.metadata()
+        .ok() else { return .err(wisp.Abort.internal(f"cannot ask {name} for its size")) }
+    let version = f"{info.size}-{info.modifiedEpochSeconds}-{info.modifiedNanos}"
+    let type = contentType(forFile: name)
+    if info.size > wholeTextBytes || !isCompressible(type) {
+        return .ok(http.Answer.file(file, for: req.raw, contentType: type, etag: version)
+                .withHeader("X-Content-Type-Options", "nosniff"))
+    }
+    let tag = f"\"{version}\""
+    let known = notModifiedIfHeld(req, trusted(http.Answer.from(http.Response.statusOnly(200)), tag))
+    if known.status == 304 { return .ok(known) }
+    // From the open file, since another one can have its name by now.
+    guard let data = contents(file, info.size).ok() else { return .err(wisp.Abort.internal(f"cannot read {name}")) }
+    return serveBytes(req, name, data, tag: tag)
+}
+
+func contents(_ file: fs.SharedFile, _ size: Int) -> Result<[UInt8], IOError> {
+    let reader = file.reader(at: 0)?
+    var data: [UInt8] = []
+    while data.count < size {
+        let piece = reader.readBytes(maxBytes: size - data.count)?
+        if piece.isEmpty { return .err(.other("the file became shorter while it was read")) }
+        data = if data.isEmpty { piece } else { data.appending(contentsOf: piece) }
+    }
+    return .ok(data)
+}
+
+func trusted(_ answer: http.Answer, _ tag: String) -> http.Answer {
+    // Believe the type, so an uploaded text file never runs as a script.
+    answer.withHeader("ETag", tag)
         .withHeader("Accept-Ranges", "bytes")
-    // Believe the type above, so an uploaded text file never runs as a script.
         .withHeader("X-Content-Type-Options", "nosniff")
+}
+
+func serveBytes(_ req: wisp.Request, _ name: String, _ data: [UInt8], tag: String) -> wisp.Reply {
+    let whole = trusted(http.Answer.from(http.Response.bytes(200, data, contentType: contentType(forFile: name))), tag)
     let checked = notModifiedIfHeld(req, whole)
     if checked.status == 304 { return .ok(checked) }
     // The server sends only the headers of a reply to HEAD. The body stays until

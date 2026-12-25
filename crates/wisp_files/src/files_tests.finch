@@ -136,6 +136,24 @@ func aFolderAnswersForPartsAndOldCopies() {
     }
 }
 
+// Somebody who can write in the folder cannot make it give away files beside it.
+@Test
+func aFolderFollowsNoLinks() {
+    inFolder { folder in
+        let store = Folder.open(folder + "/kept").ok()!
+        let name = "0123456789abcdef0123456789abcdef.png"
+        #expect(fs.writeBytes(folder + "/secret", pngBytes()).isOk)
+        #expect(fs.OsFs().symlink(target: folder + "/secret", link: folder + "/kept/" + name).isOk)
+        var pieces = 0
+        let read = store.read(name) { _ in
+            pieces += 1
+            return .ok(())
+        }
+        #expect(read.isErr && pieces == 0)
+        #expect(store.answer(name, for: wisp.Request.from(http.Request.get("/"))).isErr)
+    }
+}
+
 @Test
 func aFormKeepsItsFileAndSaysWhatIsWrong() {
     let store = InMemory.new()

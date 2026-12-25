@@ -2,6 +2,8 @@
 
 import fs
 import http
+import tasks
+import time
 import wisp
 
 import tempfile
@@ -127,10 +129,58 @@ func headIgnoresRangesAndDescribesTheWholeFile() {
 }
 
 @Test
-func otherMethodsAndLargeFilesAreNotServed() {
+func otherMethodsAreNotServed() {
     #expect(fetch(http.Request.post("/assets/index.html"), assets()).status == 299)
-    #expect(fetch(http.Request.get("/assets/css/app.css"), assets().withMaxBytes(10)).status == 200)
-    #expect(fetch(http.Request.get("/assets/css/app.css"), assets().withMaxBytes(9)).status == 500)
+}
+
+func reach(_ request: http.Request, _ layer: StaticFiles) -> http.Answer {
+    let last = wisp.Next.reaching { _ in wisp.text("next", status: 299) }
+    return layer.handle(wisp.Request.from(request), next: last).ok()!
+}
+
+// The files above are in memory. These are on the disk, where text is read and the rest is sent
+// from the open file.
+@Test
+func filesOnTheDiskAreTaggedByTheirTimeOfChange() {
+    let ran = tempfile.withTempDir { dir in
+        let disk = fs.OsFs()
+        let (page, film) = (dir.childPath("page.txt"), dir.childPath("film.mp4"))
+        disk.writeString(page, "0123456789")?
+        disk.writeString(film, "0123456789")?
+        disk.createDir(dir.childPath("sub"))?
+        let layer = StaticFiles.open(dir.path(), at: "/")?
+        #expect(reach(http.Request.get("/sub"), layer).status == 299)
+        for name in ["/page.txt", "/film.mp4"] {
+            let request = http.Request.get(name)
+            let first = reach(request, layer)
+            let tag = first.headers.get("ETag") ?? ""
+            #expect(first.status == 200 && tag.hasPrefix("\"10-"))
+            #expect(first.headers.get("X-Content-Type-Options") == .some("nosniff"))
+            #expect(first.headers.get("Accept-Ranges") == .some("bytes"))
+            // Only what `Compress` can shrink is read.
+            #expect(first.whole().isSome == (name == "/page.txt"))
+            #expect(reach(request.withHeader("If-None-Match", "W/" + tag), layer).status == 304)
+            let part = reach(request.withHeader("Range", "bytes=2-4").withHeader("If-Range", tag), layer)
+            #expect(part.status == 206 && part.headers.get("Content-Range") == .some("bytes 2-4/10"))
+            let outside = match layer.handle(wisp.Request.from(request.withHeader("Range", "bytes=10-")), next: wisp.Next.reaching { _ in wisp.noContent() }) {
+                case let .ok(answer) => (answer.status, answer.headers.get("Content-Range"))
+                case let .err(abort) => (abort.status, abort.headers.first(where: { field in field.name == "Content-Range" }).map { field in field.value })
+            }
+            #expect(outside == (416, .some("bytes */10")))
+            // The same size, but another file. Linux counts the time in steps of some milliseconds.
+            tasks.sleep(time.Duration.milliseconds(20))
+            let path = dir.childPath(name.dropFirst(1))
+            disk.writeString(path + ".new", "abcdefghij")?
+            disk.rename(from: path + ".new", to: path)?
+            #expect(reach(request.withHeader("If-None-Match", tag), layer).status == 200)
+            #expect(reach(request.withHeader("Range", "bytes=2-4").withHeader("If-Range", tag), layer).status == 200)
+        }
+        // Too long to be read whole.
+        disk.writeString(page, "x".repeating(1_048_577))?
+        #expect(reach(http.Request.get("/page.txt"), layer).whole().isNone)
+        return .ok(())
+    }
+    #expect(ran.isOk)
 }
 
 @Test
