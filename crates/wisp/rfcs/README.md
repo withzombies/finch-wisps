@@ -36,7 +36,7 @@ And those of other packages:
 | --- | --- |
 | [`wisp_orm` 0002 Times](../../wisp_orm/rfcs/0002-times.md) | Times that sort correctly on every database. **Done**, except `visitFields`, which needs Finch |
 | [`wisp_orm` 0003 Checking models](../../wisp_orm/rfcs/0003-checking-models.md) | Every difference between the models and the tables, in one test. **Done** |
-| [`wisp_orm` 0004 Transactions and errors](../../wisp_orm/rfcs/0004-transactions-and-errors.md) | Transactions inside transactions, and errors that name the field. **Done**, except `attempts:` and `withRollback` |
+| [`wisp_orm` 0004 Transactions and errors](../../wisp_orm/rfcs/0004-transactions-and-errors.md) | Transactions inside transactions, and errors that name the field. **Done** |
 | [`wisp_orm` 0005 Migrations at work](../../wisp_orm/rfcs/0005-migrations-at-work.md) | Changing tables while people use them. **Done** |
 | [`wisp_queue` 0001 Jobs that hang](../../wisp_queue/rfcs/0001-jobs-that-hang.md) | Limits, cancelling, and a timetable with time zones. **Done** |
 | [`wisp_mail` 0001 Letters](../../wisp_mail/rfcs/0001-letters.md) | A letter written once, as text and HTML. **Done** |
@@ -76,7 +76,7 @@ Those above make those below smaller. Lines do not wait for each other unless th
 1. **What removes or changes most:** 0015 part B, then 0011, then 0013. Each later step would otherwise be written twice.
 2. **Accounts:** 0019, 0009, 0010.
 3. **Pages:** 0006 after 0015, then 0007.
-4. **The database:** `wisp_orm` 0002, 0003, 0005. `attempts:` of 0004 waits for Finch.
+4. **The database:** `wisp_orm` 0002, 0003, 0005.
 5. **Running a program:** 0014, then 0008 after `wisp_orm` 0003. `wisp_queue` 0001 at any time, and 0016 after it.
 6. **At any time:** `wisp_mail` 0001, 0012, and part A of 0015.
 7. **Uploads:** what is left of 0002.

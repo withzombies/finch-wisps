@@ -490,6 +490,10 @@ UPDATE birds SET seen = CONCAT(SUBSTR(seen, 1, 19), '.',
 
 **After a single statement has failed, PostgreSQL refuses the rest of your transaction.** One statement gets no savepoint by itself, since that costs two more. If you want to go on after an error, put it in a block: `sql.withTransaction(tx) { part in bird.insert(part) }`. Keep such blocks out of long loops, because PostgreSQL becomes slow with more than 64 in one transaction.
 
+**A deadlock is nobody's mistake, and doing it all again usually works.** `sql.withTransaction(db, attempts: 3) { tx in … }` does that after a `.tryAgain`. Everything in the block can then happen more than once, so send mail after it, or push a job in it. In a block inside, MySQL ends your whole transaction after a deadlock and PostgreSQL only that block.
+
+In a test, `sql.withRollback(db) { tx in … }` undoes all that was done with `tx`, including transactions of the code under test.
+
 A migration is a transaction of its own, so `Migrator.run` and `rollBack` refuse to work inside one.
 
 ## Limits
