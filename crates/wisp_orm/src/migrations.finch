@@ -111,7 +111,8 @@ impl Migrator {
 
     /// How long a change may wait for people who use the table, and how often it is tried. While
     /// it waits, everybody who comes later waits behind it. So it gives up after `each`, lets them
-    /// pass for as long, and tries again. Without this, ten times 5 seconds. SQLite needs none of it.
+    /// pass for as long, and tries again. Without this, ten times 5 seconds.
+    /// SQLite waits for the whole file instead, in each try as long as `PRAGMA busy_timeout` says.
     ///
     /// An index that PostgreSQL builds online holds up nobody, and waits as long as it has to.
     pub func waitingForLocks(_ each: time.Duration, tries: Int) -> Migrator {
@@ -128,13 +129,13 @@ impl Migrator {
     pub func run<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
         self.checkNames()?
         return alone(db) { db in
-            patiently { prepare(db) }?
-            let states = patiently { made(db) }?
+            self.patience.givingWay("wisp_migrations") { prepare(db) }?
+            let states = self.patience.givingWay("wisp_migrations") { made(db) }?
             let batch = latest(states) + 1
             var done: [String] = []
             for migration in self.migrations {
                 if states[migration.name].isSome { continue }
-                if patiently({ self.make(db, migration, batch) })? { done = done.appending(migration.name) }
+                if self.make(db, migration, batch)? { done = done.appending(migration.name) }
             }
             return .ok(done)
         }
@@ -174,8 +175,9 @@ impl Migrator {
     pub func rollBack<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
         self.checkNames()?
         return alone(db) { db in
-            prepare(db)?
-            let plan = self.wayBack(made(db)?)?
+            self.patience.givingWay("wisp_migrations") { prepare(db) }?
+            let states = self.patience.givingWay("wisp_migrations") { made(db) }?
+            let plan = self.wayBack(states)?
             for migration in plan { self.takeBack(db, migration)? }
             return .ok(plan.map { each in each.name })
         }

@@ -1,0 +1,60 @@
+// Migrations while another program is writing to the same SQLite file.
+
+import fs
+import sql
+import sqlite
+import tasks
+import tempfile
+import time
+import wisp_orm
+
+func ms(_ count: Int) -> time.Duration { time.Duration.milliseconds(count) }
+
+func birds() -> [wisp_orm.Migration] {
+    [wisp_orm.Migration.new("1_birds", [.create(wisp_orm.Table.new("birds").id(.counted))])]
+}
+
+// Somebody else has the file for `held`, and SQLite itself waits only 20 ms for it.
+func migrating(besides held: time.Duration, tries: Int, _ path: String) -> Result<[String], sql.SqlError> {
+    let other = sqlite.openPool(path, maxConnections: 1)?
+    let ours = sqlite.openPool(path, maxConnections: 1)?
+    _ = other.execute("CREATE TABLE notes (text TEXT)", params: [])?
+    _ = ours.execute("PRAGMA busy_timeout = 20", params: [])?
+    let writing = Atomic(0)
+    var made: Result<[String], sql.SqlError> = .ok([])
+    withScope { scope in
+        scope.spawn {
+            let saved: Result<Void, sql.SqlError> = sql.withTransaction(other) { tx in
+                _ = tx.execute("INSERT INTO notes VALUES ('x')", params: [])?
+                _ = writing.add(1)
+                tasks.sleep(held)
+                return .ok(())
+            }
+            #expect(saved == .ok(()))
+        }
+        while writing.read() == 0 { tasks.sleep(ms(1)) }
+        made = wisp_orm.Migrator.new(birds())
+            .waitingForLocks(ms(50), tries: tries)
+            .run(ours)
+    }
+    return made
+}
+
+@Test
+func waitsUntilTheFileIsFree() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(migrating(besides: ms(500), tries: 100, folder.path() + "/db.sqlite") == .ok(["1_birds"]))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+@Test
+func saysThatTheFileWasNeverFree() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let gaveUp = migrating(besides: ms(2_000), tries: 2, folder.path() + "/db.sqlite")
+        #expect(match gaveUp { case let .err(.lockTimeout(why)) => why.contains("in use 2 times") case _ => false })
+        return .ok(())
+    }
+    #expect(used.isOk)
+}

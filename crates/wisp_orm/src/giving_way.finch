@@ -37,41 +37,24 @@ impl Patience {
         return result
     }
 
-    // Tries again what waited too long, with a pause in which the others get on.
+    // Tries again what found somebody else in the way, with a pause in which they get on.
+    // `body` is a whole transaction or a statement outside any, since a conflict undoes that much.
     func givingWay<T>(_ name: String, _ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         for _ in 1..<self.tries {
             let result = body()
-            guard let error = result.err(), waitedTooLong(error) else { return result }
-            tasks.sleep(self.wait)
+            match result {
+                case .err(.lockTimeout(_)) | .err(.tryAgain(_)) => tasks.sleep(self.wait)
+                case _ => { return result }
+            }
         }
         return body().mapError { error in
-            if waitedTooLong(error) {
-                .server(f"{name} found its table in use {self.tries} times: {error}")
-            } else {
-                error
+            match error {
+                case let .lockTimeout(text) => .lockTimeout(f"{name} found its table in use {self.tries} times: {text}")
+                case let .tryAgain(text) => .tryAgain(f"{name} met others {self.tries} times: {text}")
+                case _ => error
             }
         }
     }
-}
-
-// TODO: `.lockTimeout`, once `sql` has it. See rfcs/0004-transactions-and-errors.md.
-func waitedTooLong(_ error: sql.SqlError) -> Bool {
-    match error {
-        case let .server(text) => text.contains("55P03")
-        case let .transaction(text) => text.contains("1205")
-        case _ => false
-    }
-}
-
-// SQLite answers at once that a database is locked, unless the connection was
-// told to wait, and another server may be making the same migrations.
-func patiently<T>(_ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-    for _ in 0..<100 {
-        let result = body()
-        guard case let .err(.connection(why)) = result, why.contains("locked") else { return result }
-        tasks.sleep(time.Duration.milliseconds(100))
-    }
-    return body()
 }
 
 // Runs `body` on one connection, while no other server does the same. SQLite sees to that by

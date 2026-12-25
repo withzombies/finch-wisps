@@ -159,6 +159,8 @@ impl AbortError for sql.SqlError {
             case .constraint(_) => Abort.conflict("that conflicts with something already saved")
             case .connection(_) => Abort.unavailable("the database cannot be reached")
             case .closed => Abort.unavailable("the database is closed")
+            // Somebody else was in the way, so the same request may work in a moment.
+            case .tryAgain(_) | .lockTimeout(_) => Abort.unavailable("the database is busy, please try again")
             case _ => Abort.internal(f"database: {self}")
         }
     }
@@ -304,6 +306,9 @@ func databaseErrorsDoNotLeak() {
     #expect(abort?.status == .some(409) && !(abort?.reason ?? "").contains("email"))
     let lost: Result<Int, sql.SqlError> = .err(.connection("10.0.0.7 refused"))
     #expect(lost.orAbort().err() == .some(Abort.unavailable("the database cannot be reached")))
+    for error in [sql.SqlError.tryAgain("deadlock on birds"), sql.SqlError.lockTimeout("birds is locked")] {
+        #expect(error.abort() == Abort.unavailable("the database is busy, please try again"))
+    }
     let wrong: Result<Int, sql.SqlError> = .err(.syntax("near x"))
     #expect(wrong.orAbort().err()?.isServerFault() == .some(true))
 }

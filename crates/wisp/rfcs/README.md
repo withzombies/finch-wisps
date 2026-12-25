@@ -76,7 +76,7 @@ Those above make those below smaller. Lines do not wait for each other unless th
 1. **What removes or changes most:** 0015 part B, then 0011, then 0013. Each later step would otherwise be written twice.
 2. **Accounts:** 0019, 0009, 0010.
 3. **Pages:** 0006 after 0015, then 0007.
-4. **The database:** `wisp_orm` 0002, 0003, 0005. 0004 waits for Finch.
+4. **The database:** `wisp_orm` 0002, 0003, 0005. The nested transactions of 0004 wait for Finch.
 5. **Running a program:** 0014, then 0008 after `wisp_orm` 0003. `wisp_queue` 0001 at any time, and 0016 after it.
 6. **At any time:** `wisp_mail` 0001, 0012, and part A of 0015.
 7. **Uploads:** what is left of 0002.

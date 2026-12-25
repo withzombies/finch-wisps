@@ -354,7 +354,7 @@ A migration is a list of steps, and steps are values, so most can be taken back 
 
 Something that only adds a table or an optional column disturbs nobody. The rest can stop a site in three ways.
 
-**It waits for a table that is in use, and everybody who comes later waits behind it.** So a migration gives up after 5 seconds, lets them pass for as long and tries again, ten times in all. `migrator.waitingForLocks(time.Duration.seconds(2), tries: 30)` changes that.
+**It waits for a table that is in use, and everybody who comes later waits behind it.** So a migration gives up after 5 seconds, lets them pass for as long and tries again, ten times in all. `migrator.waitingForLocks(time.Duration.seconds(2), tries: 30)` changes that. SQLite has one lock for the whole file, and waits for it in each try as long as `PRAGMA busy_timeout` says, 5 seconds unless you change it.
 
 **It reads a long table while nobody may write.** Build an index beside the people who write:
 
@@ -453,7 +453,7 @@ let account = saved.orAbort()?      // 422, with "is taken" at the field `name` 
 
 ## In a wisp handler
 
-`sql.SqlError` is an `AbortError`, so `.orAbort()?` works on every result here. A broken constraint is answered with 409, unless [`unlessTaken`](#when-a-value-is-taken) names the field. What the database said never reaches the client.
+`sql.SqlError` is an `AbortError`, so `.orAbort()?` works on every result here. A broken constraint is answered with 409, unless [`unlessTaken`](#when-a-value-is-taken) names the field. A conflict with another transaction (`.tryAgain`) or a lock that did not become free (`.lockTimeout`) is a 503, so the client may send the request again. What the database said never reaches the client.
 
 ## Times
 

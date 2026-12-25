@@ -174,7 +174,7 @@ func racing<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> 
 func patiently<T>(_ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
     for _ in 0..<500 {
         let result = body()
-        guard case let .err(error) = result, f"{error}".contains("locked") else { return result }
+        guard case .err(.lockTimeout(_)) = result else { return result }
         tasks.sleep(time.Duration.milliseconds(5))
     }
     return body()
