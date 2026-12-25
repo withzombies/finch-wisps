@@ -1,5 +1,6 @@
-// For pages that work without a connection. They ask for a site name ahead of
-// time, and later hand over edits that a closed page never sent.
+// For what pages do beside their socket. A new one fetches the history here, since
+// a long one is compressed on this way. Those that work without a connection ask for
+// a site name ahead of time, and later hand over edits that a closed page never sent.
 
 import folio.admission
 import folio.model
@@ -13,6 +14,7 @@ struct Unsent: Encode, Decode {
 
 func unsentApi(_ routes: wisp.Routes, _ doors: admission.Doors) -> wisp.Routes {
     return routes
+        .get("/edits", doors.reader { _, doc in wisp.json(doc.edits()?) })
         .post("/identity", doors.reader { _, doc in wisp.json(doc.newIdentity()?) })
         .post("/unsent", doors.commenter { req, doc in
             let unsent: Unsent = req.json()?

@@ -20,11 +20,13 @@ const connect = async (mine) => {
   };
   if (!await device.prepare()) return again(false);
   if (mine !== link) return;
+  // Read or fetched while the socket opens, and before Elm says what it has.
+  const beginning = device.begin();
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   mine.socket = new WebSocket(`${scheme}//${location.host}${mine.path}`);
   let opened = false;
   const before = mine.delay;
-  mine.socket.onopen = () => { opened = true; if (mine === link) app.ports.socketEvents.send({}); };
+  mine.socket.onopen = async () => { opened = true; await beginning; if (mine === link) app.ports.socketEvents.send({}); };
   mine.socket.onmessage = ({ data }) => { mine.delay = 500; if (mine === link) { device.heard(data); app.ports.socketEvents.send({ message: data }); } };
   mine.socket.onclose = ({ code, reason }) => {
     // The server has trouble, so come back later each time.

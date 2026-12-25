@@ -1,4 +1,4 @@
-module Connection exposing (disconnected, opened, received, refused, signedOut, stop, unheard)
+module Connection exposing (begun, disconnected, opened, received, refused, signedOut, stop, unheard)
 
 {-| What an editing session does when the connection comes or goes, and with
 everything the server says. Each function returns the messages to send.
@@ -14,6 +14,18 @@ import Screen
 import Session exposing (Session, Status(..), examine, hasStopped, init, pointing)
 import Suggest.Mark
 import Text
+
+
+{-| What the page starts from: this browser's own copy or a history fetched ahead.
+Nothing of it is shown before the server has said that this person may see it.
+-}
+begun : List Operation -> Session -> Session
+begun operations session =
+    if session.status == Live || hasStopped session then
+        session
+
+    else
+        { session | screen = Screen.load operations session.screen }
 
 
 {-| The socket is open, so say what this page has.
@@ -33,7 +45,7 @@ disconnected session =
         session
 
     else
-        { session | status = Offline, present = [], cursors = Dict.empty }
+        { session | status = Offline, present = [], cursors = Dict.empty, early = [] }
 
 
 {-| The sign-in ended. The text stays, because it may hold unsent work.
@@ -57,12 +69,25 @@ received message session =
             welcomed welcome session
 
         Edited operations ->
-            ( examine (merge operations session), [] )
+            if session.status == Live then
+                ( examine (merge operations session), [] )
+
+            else
+                -- A long history comes in parts. Laying the document out again for
+                -- each of them takes time with the square of their number.
+                ( { session | early = operations :: session.early }, [] )
 
         Ruled operations notice ->
             ( examine
                 { session
-                    | screen = Screen.merge operations session.screen
+                    | screen =
+                        if session.status == Live then
+                            Screen.merge operations session.screen
+
+                        else
+                            -- In the order in which they came.
+                            session.screen |> Screen.load (parts session) |> Screen.load operations
+                    , early = []
                     , notice = Notice.or session.notice notice
                 }
             , []
@@ -122,13 +147,31 @@ received message session =
 -}
 merge : List Operation -> Session -> Session
 merge operations session =
+    noting operations { session | screen = Screen.merge operations session.screen }
+
+
+{-| What came ahead of the welcome, from the first on.
+-}
+parts : Session -> List Operation
+parts session =
+    List.concat (List.reverse session.early)
+
+
+{-| Take in everything up to the welcome, and show it.
+-}
+arrive : List Operation -> Session -> Session
+arrive operations session =
+    noting operations { session | screen = Screen.refresh (Screen.load operations session.screen) }
+
+
+noting : List Operation -> Session -> Session
+noting operations session =
     let
         isLost op =
             op.void && Maybe.map .site session.identity == Just op.site
     in
     { session
-        | screen = Screen.merge operations session.screen
-        , notice =
+        | notice =
             if List.any isLost operations then
                 Just Notice.lost
 
@@ -194,7 +237,7 @@ welcomed welcome before =
             List.filter (\op -> op.seq > seen) session.unconfirmed
 
         current =
-            merge welcome.operations session
+            arrive (parts session ++ welcome.operations) session
 
         joined =
             { current
@@ -206,6 +249,7 @@ welcomed welcome before =
                 , unconfirmed = List.filter (\op -> op.seq > welcome.kept) session.unconfirmed
                 , saved = seen
                 , waiting = False
+                , early = []
                 , demoted = False
                 , notice =
                     if current.notice /= session.notice || session.demoted || Dict.isEmpty session.screen.shown then

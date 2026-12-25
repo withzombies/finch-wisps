@@ -1,4 +1,4 @@
-// What is done later: letters, and once a day the clearing up. Each is a row in
+// What is done later: letters, packing long documents, and once a day the clearing up. Each is a row in
 // this server's own database until it is done, so a restart or a mail server
 // that is away for some hours loses nothing.
 //
@@ -15,6 +15,8 @@ pub enum Chore: Encode, Decode, Equatable, Debug {
     case invite(document: String, invitation: String)
     case notice(account: String, address: String, change: String)
     case farewell(account: String, address: String, change: String)
+    /// See packs.finch.
+    case pack(document: String)
     case tidy
 }
 
@@ -30,9 +32,14 @@ impl Store {
 
     pub func turns() -> Turns { Turns(db: self.pool, journal: self.journal) }
 
-    pub func later(_ chore: Chore) -> Result<Void, StoreError> {
+    pub func later(_ chore: Chore) -> Result<Void, StoreError> { self.later(chore, wisp_queue.Terms.now()) }
+
+    /// Unless one with this name waits already.
+    func later(_ chore: Chore, once name: String) -> Result<Void, StoreError> { self.later(chore, wisp_queue.Terms.now().once(name)) }
+
+    func later(_ chore: Chore, _ terms: wisp_queue.Terms) -> Result<Void, StoreError> {
         self.chores()
-            .push(self.turns(), chore).map { _ in () }.mapError { e in StoreError.database(e) }
+            .push(self.turns(), chore, terms).map { _ in () }.mapError { e in StoreError.database(e) }
     }
 
     /// Set a fact and queue what follows from it, or neither.

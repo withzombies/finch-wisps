@@ -27,6 +27,8 @@ const latest = (operations) => {
   return [...all.values()];
 };
 
+const mostRows = 100;
+
 class Rows {
   // Resolves with null where the browser will not store anything.
   static open() {
@@ -137,6 +139,18 @@ class Rows {
   async copy(account, document) {
     const rows = await this.read("copies", (store) => asked(store.index("place").getAll([account, document])));
     return latest(rows.flatMap((row) => row.operations));
+  }
+
+  // Everything that arrives adds a row. Many small ones are slow to read.
+  tidy(account, document) {
+    return this.change(["copies"], async (store) => {
+      const place = store("copies").index("place");
+      const keys = await asked(place.getAllKeys([account, document]));
+      if (keys.length <= mostRows) return;
+      const rows = await asked(place.getAll([account, document]));
+      for (const key of keys) store("copies").delete(key);
+      store("copies").add({ account, document, operations: latest(rows.flatMap((row) => row.operations)) });
+    });
   }
 
   // --- Pictures

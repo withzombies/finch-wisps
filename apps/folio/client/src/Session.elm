@@ -38,6 +38,8 @@ server this page connects to may lack what the last one had. `saved` is the
 number of the latest that some server has, and `stored` of the latest that this
 browser has stored. `waiting` is set while some of them build on text that this
 server has yet to receive.
+`early` holds the parts of a long history that came ahead of the welcome, the last
+of them first.
 `placed` is where an edit of ours last put the selection. `suggesting` is what
 an editor chose, and `now` is the time for dating suggestions.
 -}
@@ -58,6 +60,7 @@ type alias Session =
     , saved : Int
     , stored : Int
     , waiting : Bool
+    , early : List (List Operation)
     , demoted : Bool
     , notice : Maybe String
     , suggesting : Bool
@@ -85,6 +88,7 @@ init =
     , saved = 0
     , stored = 0
     , waiting = False
+    , early = []
     , demoted = False
     , notice = Nothing
     , suggesting = False

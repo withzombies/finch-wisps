@@ -8,8 +8,9 @@ import wisp
 /// Messages an editor may fall behind by before it is dropped. It reconnects
 /// and asks for what it missed.
 let outboxLimit = 1000
-/// How long a page may take to say hello. It says all that it has, over what may be a slow line.
-let greetingMs = 30_000
+/// How long a page may take to say hello. It may be fetching the history of a long
+/// document first, over what may be a slow line.
+let greetingMs = 120_000
 
 pub let connections = Atomic(0)
 

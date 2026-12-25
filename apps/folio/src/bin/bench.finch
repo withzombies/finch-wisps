@@ -36,6 +36,12 @@ func main() -> Result<Void, String> {
     _ = store.load(id).mapError { e in f"cannot load: {e!r}" }?
     print(f"read from the database in {model.now() - began} ms")
     began = model.now()
+    let packs = store.pack(id).mapError { e in f"cannot pack: {e!r}" }?
+    print(f"{packs} packs made in {model.now() - began} ms")
+    began = model.now()
+    _ = store.load(id).mapError { e in f"cannot load: {e!r}" }?
+    print(f"read from its packs in {model.now() - began} ms")
+    began = model.now()
     let history = past.History(log: loaded, people: [:])
     print(f"{past.revisions(history).count} revisions in {model.now() - began} ms")
     began = model.now()

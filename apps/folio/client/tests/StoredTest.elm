@@ -86,6 +86,45 @@ suite =
                     |> Expect.equal [ 4, 4, 1 ]
         , test "stored edits are still unsent" <|
             \_ -> [ Stored.stored "me" 4, receive (Saved 4) ] |> List.map (\step -> Stored.unsent (step wrote)) |> Expect.equal [ True, False ]
+        , test "what a page starts from shows once the server has agreed" <|
+            \_ ->
+                let
+                    begun =
+                        Connection.begun (copyOf "cats").operations Session.init
+                in
+                [ begun, receive (welcome []) begun ] |> List.map written |> Expect.equal [ "", "cats" ]
+        , test "and says what it has" <|
+            \_ ->
+                Connection.begun (copyOf "cats").operations Session.init
+                    |> Connection.opened
+                    |> Tuple.second
+                    |> Expect.equal [ Protocol.Hello Nothing (Dict.singleton "seed" 1) [] ]
+        , test "a verdict that changed since counts, though it comes before the welcome" <|
+            \_ ->
+                Connection.begun (copyOf "cats").operations Session.init
+                    |> receive (Ruled (voided (copyOf "cats")).operations "")
+                    |> receive (welcome [])
+                    |> written
+                    |> Expect.equal ""
+        , test "the parts of a long history show together, in any order they build on" <|
+            \_ ->
+                let
+                    ( one, first ) =
+                        Text.edit "seed" "cats" Text.empty
+
+                    parts =
+                        receive (Edited first) Session.init |> receive (Edited (Text.edit "seed" "cats and dogs" one |> Tuple.second))
+                in
+                [ parts, receive (welcome []) parts ] |> List.map written |> Expect.equal [ "", "cats and dogs" ]
+        , test "and a verdict on one of them does not overtake it" <|
+            \_ ->
+                receive (Edited (copyOf "cats").operations) Session.init
+                    |> receive (Ruled (voided (copyOf "cats")).operations "")
+                    |> receive (welcome [])
+                    |> written
+                    |> Expect.equal ""
+        , test "parts of a connection that broke are not kept, since the next one sends them again" <|
+            \_ -> receive (Edited (copyOf "cats").operations) Session.init |> Connection.disconnected |> .early |> Expect.equal []
         , test "a copy knows which edits had stopped counting" <|
             \_ ->
                 Stored.recalled (voided (copyOf "cat")) Session.init |> written |> Expect.equal ""

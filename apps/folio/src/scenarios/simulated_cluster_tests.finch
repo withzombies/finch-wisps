@@ -344,6 +344,8 @@ impl Simulation {
         let which = self.chance.roll(self.tabs.count)
         let some = self.chance.roll(self.machines.count)
         let other = (some + 1 + self.chance.roll(self.machines.count - 1)) % self.machines.count
+        // At any moment, and in packs of any size. A crash then reads them.
+        if self.chance.roll(10) == 0 { #expect(self.machines[some].store.pack(self.name, by: 1 + self.chance.roll(12)).isOk) }
         match self.chance.roll(20) {
             case 0 => {
                 self.disconnect(which)

@@ -24,6 +24,8 @@ pub class Journal {
     pub let clustered: Bool
     let beacon: wisp_cluster.Beacon
     let turn: Semaphore = Semaphore(1)
+    /// How often an edit took the place of another. See packs.finch.
+    let replaced: Atomic<Int> = Atomic(0)
     // How many other servers there are, and what each last said it holds.
     pub let others: Int
     let held: Mutex<[String: wisp_cluster.Version]>

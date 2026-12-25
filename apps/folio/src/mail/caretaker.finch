@@ -1,4 +1,4 @@
-// Does the chores: sends letters, and once a day clears up letters in a folder,
+// Does the chores: sends letters, packs long documents, and once a day clears up letters in a folder,
 // chores that were given up, and pictures that no document needs.
 
 import datetime
@@ -63,7 +63,7 @@ impl Caretaker {
                 guard let person = kept(self.store.person(id: account))? else { return .ok(nil) }
                 return written(self.post.farewell(to: address, person, change))
             }
-            case .tidy => { return .ok(nil) }
+            case .pack(_) | .tidy => { return .ok(nil) }
         }
     }
 }
@@ -91,6 +91,8 @@ impl wisp_queue.Performer for Caretaker {
             // Longer than `wisp_mail` allows a mail server, which is two minutes, so that its
             // own error is the one that is kept.
             case .confirm(_, _) | .reset(_) | .invite(_, _) | .notice(_, _, _) | .farewell(_, _, _) => .within(time.Duration.minutes(3))
+            // Seconds, for a million edits.
+            case .pack(_) => .within(time.Duration.minutes(3))
             // It goes through the whole log.
             case .tidy => .unlimited
         }
@@ -98,6 +100,7 @@ impl wisp_queue.Performer for Caretaker {
 
     func perform(_ chore: storage.Chore, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
         if chore == .tidy { return self.tidy() }
+        if case let .pack(document) = chore { return kept(self.store.pack(document)).map { _ in () } }
         guard let letter = self.letter(chore)? else { return .ok(()) }
         return self.post.mailer.send(letter).mapError { e in setback(e) }
     }

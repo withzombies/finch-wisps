@@ -220,14 +220,12 @@ impl Document {
             }
         }
         if fresh.isEmpty { return .ok(Taken(isNews: false, waiting: waiting)) }
-        let saved = self.store.append(fresh, by: sender.person.id, to: self.id).mapError { e in EditError.unsaved(e) }?
+        let saved = self.store.append(fresh, by: sender.person.id, to: self.id, title: titleSet(by: fresh, in: next)).mapError { e in EditError.unsaved(e) }?
         self.text = next
         self.hasProposals = self.hasProposals || self.access.hasProposals(saved)
         let revives = self.revives(self.access.entries(saved))
         self.log = self.log.appending(contentsOf: saved)
         self.file(saved)
-        // The edit is safe by now, and lists of documents may lag behind.
-        self.retitle(saved)
         self.tell(.edit(operations: fresh), except: sender.connection)
         self.accepted(saved)
         if revives { self.reload() }
@@ -321,6 +319,9 @@ impl Document {
         return model.Shown.forExport(self.text, model.claims(self.log.map { saved in saved.operation }), remarks: said)
     }
 
+    /// Everything a page without a copy needs, except who is here.
+    pub func edits() -> [wisp_crdt.Operation] { self.log.map { saved in saved.operation } }
+
     /// The log with its verdicts, which is the same on every server that has
     /// received the same. Read it outside this actor's turn, so that nobody
     /// studying the past holds up people who are writing.
@@ -350,7 +351,7 @@ pub func inParts(_ operations: [wisp_crdt.Operation], limit: Int = 2_097_152) ->
     for (index, op) in operations.enumerated() {
         let bytes = weight(op.change)
         if index > start && size + bytes > limit && bonds[index] < index {
-            parts = parts.appending(operations.prefix(index).dropFirst(start))
+            parts = parts.appending(operations.slice(start..<index))
             start = index
             size = 0
         }

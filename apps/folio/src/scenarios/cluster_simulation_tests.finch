@@ -9,18 +9,26 @@ func listed(_ store: storage.Store, _ person: model.Person) -> [storage.Listing]
     store.documents(for: person.id).unwrapOr([]).map { each in each.copy(changed: 0) }
 }
 
+// What the packs and rows of a server say is what it has open. Verdicts are not stored.
+func keepsWhatItShows(_ store: storage.Store, _ document: live.Document, _ name: String) -> Bool {
+    let shown = document.history().log.map { saved in saved.copy(operation: saved.operation.copy(void: false)) }
+    return store.load(name).ok() == .some(shown)
+}
+
 func agree(_ simulation: Simulation) {
     guard let first = simulation.document(at: 0) else {
         #expect(false)
         return
     }
     let store = simulation.machines[0].store
+    #expect(keepsWhatItShows(store, first, simulation.name))
     for index in 1..<simulation.machines.count {
         guard let other = simulation.document(at: index) else {
             #expect(false)
             return
         }
         let there = simulation.machines[index].store
+        #expect(keepsWhatItShows(there, other, simulation.name))
         #expect(other.contents() == first.contents())
         #expect(other.history().log == first.history().log)
         #expect(past.revisions(other.history()) == past.revisions(first.history()))

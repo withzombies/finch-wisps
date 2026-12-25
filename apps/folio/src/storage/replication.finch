@@ -7,6 +7,7 @@ import json
 import sql
 import sqlite
 import wisp_cluster
+import wisp_crdt
 
 /// The body of a cluster entry.
 pub enum Shared: Encode, Decode {
@@ -55,11 +56,15 @@ impl Store {
         self.journal.turn.withPermit {
             sql.withTransaction(self.pool, body: { db in
                 lock(db)?
+                let newest = sql.queryOne(db, "SELECT COALESCE(MAX(position), 0) AS newest FROM operations") { row in row.int("newest") }?
                 var edits: [String: [model.Saved]] = [:]
                 var news: [(String, String)] = []
                 for entry in batch.entries {
                     match keepEntry(db, entry)? {
-                        case let .edit(document, saved) => { edits[document] = (edits[document] ?? []).appending(saved) }
+                        case let .edit(document, saved) => {
+                            edits[document] = (edits[document] ?? []).appending(saved)
+                            self.outdate(db, saved.operation, in: document, newest)?
+                        }
                         case let .fact(kind, key) => { news = news.appending((kind, key)) }
                         case .oldFact => {}
                     }
@@ -74,6 +79,14 @@ impl Store {
                 ))
             })
         }.mapError { e in StoreError.database(e) }
+    }
+
+    // An edit that was here before this batch may have been accepted earlier elsewhere, and
+    // then its row changed. `newest` is the last row from before.
+    func outdate(_ db: sqlite.SqlitePool, _ op: wisp_crdt.Operation, in document: String, _ newest: Int) -> Result<Void, sql.SqlError> {
+        if place(db, of: op, in: document)? > newest { return .ok(()) }
+        self.journal.replaced.add(1)
+        return dropPacks(db, of: document)
     }
 
     /// How many entries a server that holds only `version` lacks.
@@ -111,6 +124,14 @@ func keepEntry(_ db: sqlite.SqlitePool, _ entry: wisp_cluster.Entry) -> Result<K
             return .ok(if isNew { .fact(kind, key) } else { .oldFact })
         }
     }
+}
+
+func place(_ db: sqlite.SqlitePool, of op: wisp_crdt.Operation, in document: String) -> Result<Int, sql.SqlError> {
+    sql.queryOne(
+        db,
+        "SELECT position FROM operations WHERE document = ? AND site = ? AND seq = ?",
+        params: [.text(document), .text(op.site), .int(op.seq)]
+    ) { row in row.int("position") }
 }
 
 func opened<T: Decode>(_ body: String) -> Result<T, sql.SqlError> {

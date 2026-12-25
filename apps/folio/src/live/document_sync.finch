@@ -281,16 +281,8 @@ impl Document {
 
     // Keep this server's list of documents in step with the text.
     func retitle(_ log: [model.Saved]) {
-        let named = log.contains(where: { saved in if case .put(_, "title", _) = saved.operation.change { true } else { false } })
-        let title = self.text.entries(prefix: "title")
-            .first(where: { entry in entry.key == "title" })
-        let name: String? = if named {
-            .some((title.map { entry in entry.value } ?? "Untitled").prefix(200))
-        } else {
-            nil
-        }
         guard let last = log.last else { return }
-        _ = self.store.touch(self.id, title: name, at: last.at)
+        _ = self.store.touch(self.id, title: titleSet(by: log.map { saved in saved.operation }, in: self.text), at: last.at)
     }
 
     /// Correct the lists after loading a document only for that.
@@ -475,4 +467,11 @@ func merged(_ log: [model.Saved], _ fresh: [model.Saved]) -> [model.Saved] {
         result = result.appending(saved)
     }
     return result.appending(contentsOf: rest)
+}
+
+/// The title of `text`, if any of these edits set it.
+func titleSet(by operations: [wisp_crdt.Operation], in text: wisp_crdt.Text) -> String? {
+    if !operations.contains(where: { op in if case .put(_, "title", _) = op.change { true } else { false } }) { return nil }
+    let title = text.entries(prefix: "title").first(where: { entry in entry.key == "title" })
+    return .some((title.map { entry in entry.value } ?? "Untitled").prefix(200))
 }

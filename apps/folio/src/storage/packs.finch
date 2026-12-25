@@ -1,0 +1,134 @@
+// Old edits of a document in few bytes, so that a long one opens quickly. Reading a row
+// for each edit, and its JSON, took most of the time.
+//
+// The rows stay, and they alone are the truth: servers exchange them, and whatever is here
+// can be deleted and made again. A pack holds the edits of one document up to a position.
+// Later ones are found by their position, also those of other servers that belong earlier in
+// the log. An edit that another server accepted first can replace a row, see `keepEdit`, and
+// then the packs of its document go.
+
+import folio.model
+import sql
+import sqlite
+import wisp_crdt
+
+/// Edits in one pack, and how many a document must have beyond its packs to get another.
+let packSize = 16_384
+
+let packSchema = "CREATE TABLE IF NOT EXISTS packs (id INTEGER PRIMARY KEY, document TEXT NOT NULL, until INTEGER NOT NULL, form INTEGER NOT NULL, body BLOB NOT NULL, UNIQUE (document, until)); "
+
+/// An edit as it is stored, with the place of its row.
+typealias Placed = (Int, model.Saved)
+
+func packed(_ edits: [model.Saved]) -> [UInt8] {
+    let packer = wisp_crdt.Packer.new()
+    var stamp = 0
+    for saved in edits {
+        packer.add(saved.operation)
+        packer.number(saved.stamp - stamp)
+        packer.number(saved.at)
+        packer.name(saved.node)
+        packer.name(saved.author)
+        stamp = saved.stamp
+    }
+    return packer.finish()
+}
+
+func unpacked(_ body: [UInt8]) -> Result<[model.Saved], wisp_crdt.PackingError> {
+    let reader = wisp_crdt.Unpacker.of(body)
+    var edits: [model.Saved] = []
+    var stamp = 0
+    while !reader.isAtEnd() {
+        let operation = reader.operation()?
+        guard let next = stamp.checkedAdd(reader.number()?) else { return .err(.damaged) }
+        stamp = next
+        edits = edits.appending(model.Saved(operation: operation, at: reader.number()?, stamp: stamp, node: reader.name()?, author: reader.name()?))
+    }
+    return .ok(edits)
+}
+
+func isInOrder(_ log: [model.Saved]) -> Bool {
+    for n in 1..<log.count.max(1) {
+        if log[n].isBefore(log[n - 1]) { return false }
+    }
+    return true
+}
+
+/// The edits of a document whose rows come after `position`, in the order of the log.
+func edits(_ db: sqlite.SqlitePool, of document: String, after position: Int) -> Result<[Placed], sql.SqlError> {
+    sql.queryAll(
+        db,
+        "SELECT body, at, stamp, node, author, position FROM operations WHERE document = ? AND position > ? ORDER BY stamp, node",
+        params: [.text(document), .int(position)]
+    ) { row in .ok((row.int("position")?, readSaved(row)?)) }
+}
+
+/// Packs of a document that can no longer be right.
+func dropPacks(_ db: sqlite.SqlitePool, of document: String) -> Result<Void, sql.SqlError> {
+    sql.exec(db, "DELETE FROM packs WHERE document = ?", params: [.text(document)]).map { _ in () }
+}
+
+impl Store {
+    /// Every operation of a document in the order of acceptance. None is marked
+    /// void yet. See `AccessHistory`.
+    pub func load(_ document: String) -> Result<[model.Saved], StoreError> {
+        let (old, until) = self.fromPacks(document)?
+        let new = edits(self.pool, of: document, after: until).mapError { e in StoreError.database(e) }?
+        // Reading must not fail because this does. The next time asks again.
+        if new.count >= packSize { _ = self.later(.pack(document: document), once: "pack-" + document) }
+        let log = old.appending(contentsOf: new.map { each in each.1 })
+        return .ok(if isInOrder(log) { log } else { log.sorted(by: { a, b in a.isBefore(b) }) })
+    }
+
+    // With the position of the last. A pack that cannot be read counts as none, and so do
+    // those after it.
+    func fromPacks(_ document: String) -> Result<([model.Saved], Int), StoreError> {
+        let packs = sql.queryAll(
+            self.pool,
+            "SELECT until, form, body FROM packs WHERE document = ? ORDER BY until",
+            params: [.text(document)]
+        ) { row in .ok((row.int("until")?, row.int("form")?, row.blob("body")?)) }.mapError { e in StoreError.database(e) }?
+        var log: [model.Saved] = []
+        var last = 0
+        for (until, form, body) in packs {
+            guard form == wisp_crdt.packing, let part = unpacked(body).ok() else { break }
+            log = log.appending(contentsOf: part)
+            last = until
+        }
+        return .ok((log, last))
+    }
+
+    /// Pack what a document has beyond its packs, except for the newest part. Returns how
+    /// many packs that made.
+    pub func pack(_ document: String) -> Result<Int, StoreError> { self.pack(document, by: packSize) }
+
+    /// Tests take small packs.
+    pub func pack(_ document: String, by size: Int) -> Result<Int, StoreError> {
+        // While nobody writes: what is counted but not committed yet would be missed here.
+        let replaced = self.journal.turn.withPermit { self.journal.replaced.read() }
+        let (_, until) = self.fromPacks(document)?
+        let loose = edits(self.pool, of: document, after: until).mapError { e in StoreError.database(e) }?
+        var rest = loose.sorted(by: { a, b in a.0 < b.0 })
+        var made: [(Int, [UInt8])] = []
+        while rest.count >= size {
+            let part = rest.prefix(size)
+            rest = rest.dropFirst(size)
+            let log = part.map { each in each.1 }.sorted(by: { a, b in a.isBefore(b) })
+            made = made.appending((part[size - 1].0, packed(log)))
+        }
+        return self.write { db in
+            // The rows were read outside of the turn to write.
+            if made.isEmpty || self.journal.replaced.read() != replaced { return .ok(0) }
+            // Those that could not be read.
+            _ = sql.exec(db, "DELETE FROM packs WHERE document = ? AND until > ?", params: [.text(document), .int(until)])?
+            for (last, body) in made {
+                _ = sql.exec(
+                    db,
+                    "INSERT INTO packs (document, until, form, body) VALUES (?, ?, ?, ?)",
+                    params: [.text(document), .int(last), .int(wisp_crdt.packing), .blob(body)]
+                )?
+            }
+            return .ok(made.count)
+        }
+    }
+}

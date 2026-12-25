@@ -1,0 +1,100 @@
+import folio.model
+import sql
+import wisp_cluster
+import wisp_crdt
+
+struct Shelfful {
+    let store: Store
+    let ada: model.Person
+    let document: String
+}
+
+func filled(_ count: Int) -> Shelfful {
+    let store = Store.open(":memory:").ok()!
+    let ada = store.signUp(name: "ada", display: "Ada", password: "correct horse").ok()!
+    let document = store.createDocument(title: "Long", owner: ada).ok()!
+    let full = Shelfful(store: store, ada: ada, document: document)
+    full.write(1...count)
+    return full
+}
+
+func letter(_ n: Int, _ text: String = "e", by site: String = "pen") -> wisp_crdt.Operation {
+    let id = wisp_crdt.CharId(counter: n, site: site)
+    return wisp_crdt.Operation(site: site, seq: n, change: .insert(id: id, after: if n == 1 { nil } else { .some(id.advanced(by: -1)) }, text: text))
+}
+
+impl Shelfful {
+    func write(_ numbers: ClosedRange<Int>) {
+        #expect(self.store.append(numbers.stream().map { n in letter(n) }.toArray(), by: self.ada.id, to: self.document).isOk)
+    }
+
+    func packs() -> Int {
+        sql.queryOne(self.store.pool, "SELECT COUNT(*) AS n FROM packs") { row in row.int("n") }.ok()!
+    }
+
+    // As the rows alone say.
+    func rows() -> [model.Saved] { edits(self.store.pool, of: self.document, after: 0).ok()!.map { each in each.1 } }
+
+    func isRight() -> Bool { self.store.load(self.document).ok()! == self.rows() }
+
+    // Another server accepted this at some moment.
+    func hear(_ operation: wisp_crdt.Operation, at stamp: Int) {
+        let shared = Shared.edit(document: self.document, author: self.ada.id, operation: encoded(operation).ok()!)
+        let entry = wisp_cluster.Entry(node: "south", stamp: stamp, body: encoded(shared).ok()!)
+        #expect(self.store.receive(wisp_cluster.Batch.cut([entry], complete: true, holding: wisp_cluster.Version(newest: ["south": stamp]))).isOk)
+    }
+}
+
+@Test
+func aLongDocumentReadsTheSameFromItsPacks() {
+    let full = filled(2 * packSize + 100)
+    #expect(full.isRight() && full.packs() == 0)
+    #expect(full.store.pack(full.document) == .ok(2))
+    #expect(full.isRight() && full.packs() == 2)
+    full.write((2 * packSize + 101)...(2 * packSize + 200))
+    #expect(full.isRight())
+    // Nothing more to do until there is a whole pack again.
+    #expect(full.store.pack(full.document) == .ok(0) && full.packs() == 2)
+}
+
+@Test
+func readingALongDocumentAsksForPacksOnce() {
+    let full = filled(packSize)
+    for _ in 0..<3 { #expect(full.isRight()) }
+    #expect(chores().tally(full.store.pool).ok()!.waiting == 1)
+}
+
+@Test
+func editsOfOtherServersFindTheirPlaceBeforeAndAfterPacking() {
+    let full = filled(packSize)
+    let early = full.rows()[100].stamp
+    #expect(full.store.pack(full.document) == .ok(1))
+    full.hear(letter(1, by: "south pen"), at: early)
+    #expect(full.isRight() && full.packs() == 1)
+    // In the next pack it stands among edits that are in this one.
+    full.write((packSize + 1)...(2 * packSize))
+    #expect(full.store.pack(full.document) == .ok(1))
+    #expect(full.isRight() && full.packs() == 2)
+}
+
+@Test
+func anEditThatTakesThePlaceOfAnotherEndsThePacks() {
+    let full = filled(packSize)
+    #expect(full.store.pack(full.document) == .ok(1))
+    full.hear(letter(5, "other"), at: full.rows()[0].stamp)
+    #expect(full.packs() == 0 && full.isRight())
+    #expect(full.rows()[1].operation == letter(5, "other"))
+    #expect(full.store.pack(full.document) == .ok(1) && full.isRight())
+}
+
+@Test
+func aPackThatCannotBeReadIsMadeAgain() {
+    for change in ["body = x'0102'", "form = 99"] {
+        let full = filled(2 * packSize)
+        #expect(full.store.pack(full.document) == .ok(2))
+        #expect(sql.exec(full.store.pool, "UPDATE packs SET " + change + " WHERE id = 1").isOk)
+        #expect(full.isRight())
+        #expect(full.store.pack(full.document) == .ok(2) && full.packs() == 2)
+        #expect(full.isRight())
+    }
+}

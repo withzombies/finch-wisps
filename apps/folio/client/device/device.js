@@ -9,8 +9,11 @@
 // disagree. That is why this needs no locks between tabs.
 
 const sparesWanted = 3;
-// Larger documents are not copied. Their unsent edits still are.
-const largestCopy = 30_000_000;
+// Larger documents are not copied, by the length of their edits as JSON. Their
+// unsent edits still are.
+const largestCopy = 100_000_000;
+// The server waits this long for a hello, and a little more.
+const longestFetch = 100_000;
 const largestRequest = 1_500_000;
 // Pictures added here are kept for a week, and not too many of them. By then
 // every server has them, or somebody has noticed.
@@ -43,7 +46,7 @@ class Device {
   // --- One document on screen
 
   enter(document) {
-    this.visit = { document, account: null, site: null, own: [], saved: 0, people: {}, early: [], heard: [], welcomed: false, recalled: false, refused: null, broken: false };
+    this.visit = { document, account: null, site: null, own: [], saved: 0, people: {}, early: [], size: 0, heard: [], welcomed: false, recalled: false, copied: null, sites: new Set(), refused: null, broken: false };
   }
 
   leave() { clearTimeout(this.visit?.handing); this.settle(this.visit); this.visit = null; }
@@ -91,6 +94,35 @@ class Device {
     } catch { return false; }
   }
 
+  // What the page starts from, so that the server need only send what is new: the
+  // copy that is here, or else the history over HTTP, where it is compressed.
+  // Without either everything comes through the socket.
+  async begin() {
+    const { visit } = this;
+    if (visit.welcomed || visit.recalled) return;
+    const copy = await this.attempt(async (rows) => {
+      const account = await rows.account();
+      const about = account && await rows.document(account, visit.document);
+      return about?.whole ? { account, operations: await rows.copy(account, visit.document) } : null;
+    }, null);
+    const operations = copy ? copy.operations : await this.fetched(visit);
+    if (visit !== this.visit || visit.welcomed || visit.recalled) return;
+    visit.copied = copy?.account ?? null;
+    visit.sites = new Set(copy?.operations.map((operation) => operation.site));
+    if (!copy) visit.early = operations;
+    if (operations.length) this.tell({ beginning: operations });
+  }
+
+  async fetched(visit) {
+    try {
+      const reply = await fetch(`/api/documents/${visit.document}/edits`, { signal: AbortSignal.timeout(longestFetch) });
+      if (!reply.ok) return [];
+      const text = await reply.text();
+      visit.size = text.length;
+      return JSON.parse(text);
+    } catch { return []; }
+  }
+
   offerAgain(visit, wait) {
     visit.handing = setTimeout(async () => {
       if (visit === this.visit && !await this.prepare() && visit === this.visit) this.offerAgain(visit, later);
@@ -109,6 +141,7 @@ class Device {
     const { visit } = this;
     if (!visit) return;
     const message = JSON.parse(text);
+    if (!visit.welcomed) visit.size += text.length;
     if (message.case === "edit") {
       if (visit.welcomed) this.note(visit, message.data.operations); else visit.early.push(...message.data.operations);
     } else if (message.case === "ruled") {
@@ -124,7 +157,7 @@ class Device {
     } else if (message.case === "kept") {
       this.confirm(visit, message.data.seq);
       this.note(visit, []);
-    } else if (message.case === "welcome") this.welcomed(visit, message.data._0, text.length);
+    } else if (message.case === "welcome") this.welcomed(visit, message.data._0);
     else if (message.case === "access" && visit.account) this.attempt((rows) => rows.describe(visit.account, visit.document, { role: message.data.role }));
   }
 
@@ -135,7 +168,7 @@ class Device {
     if (done.length) this.attempt((rows) => rows.confirm(done));
   }
 
-  welcomed(visit, { identity, role, people, version, kept, operations }, size) {
+  welcomed(visit, { identity, role, people, version, kept, operations }) {
     const all = visit.early.concat(operations);
     visit.early = [];
     visit.site = identity.site;
@@ -144,14 +177,17 @@ class Device {
     visit.saved = version.seen[identity.site] ?? 0;
     const { account, document } = visit;
     // A page that comes back is sent only what it lacks.
-    const returned = visit.welcomed || visit.recalled;
+    // Unless it could not use its copy and got the same from the start again.
+    const isUsed = visit.copied === people[identity.site].id && !all.some((operation) => operation.seq === 1 && visit.sites.has(operation.site));
+    const returned = visit.welcomed || visit.recalled || isUsed;
     this.attempt(async (rows) => {
       await this.changeAccount(rows, account);
       const about = { account, document, role, people, title: globalThis.document.title, at: Date.now() };
       if (returned) {
         await rows.extend(account, document, all);
         await rows.describe(account, document, { role, people, at: about.at });
-      } else await rows.replace(about, size < largestCopy ? all : null);
+        await rows.tidy(account, document);
+      } else await rows.replace(about, visit.size < largestCopy ? all : null);
       for (let count = await rows.spares(account); count < sparesWanted; count++) {
         const reply = await post(`/api/documents/${document}/identity`);
         if (!reply.ok) break;
@@ -254,7 +290,7 @@ class Device {
   dropSite(site) {
     const { visit } = this;
     if (!visit?.account) return;
-    Object.assign(visit, { own: [], saved: 0, site: null, welcomed: false, recalled: false });
+    Object.assign(visit, { own: [], saved: 0, site: null, early: [], size: 0, welcomed: false, recalled: false, copied: null });
     this.attempt((rows) => rows.forgetSite(visit.account, visit.document, site));
   }
 

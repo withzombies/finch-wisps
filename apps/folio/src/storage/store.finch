@@ -71,7 +71,7 @@ impl Store {
         let (own, node) = sql.withTransaction(pool, body: { db in
             let old = isOld(db)?
             if old { setAside(db)? }
-            _ = db.execBatch(schema + projectionSchema + factSchema + journalSchema)?
+            _ = db.execBatch(schema + packSchema + projectionSchema + factSchema + journalSchema)?
             if part.renamed {
                 _ = sql.exec(db, "DELETE FROM settings WHERE name = 'node'")?
                 // The server this was copied from sends those letters.
@@ -99,19 +99,10 @@ impl Store {
         return .ok(Store(pool: pool, keys: keys, journal: Journal.new(node: node, log: if part.secret.isSome { log } else { node }, clock: clock, clustered: part.secret.isSome, others: part.others), images: images, current: tasks.Scoped<trace.SpanContext?>(default: nil)))
     }
 
-    /// Every operation of a document in the order of acceptance. None is marked
-    /// void yet. See `AccessHistory`.
-    pub func load(_ document: String) -> Result<[model.Saved], StoreError> {
-        let rows = sql.queryAll(
-            self.pool,
-            "SELECT body, at, stamp, node, author FROM operations WHERE document = ? ORDER BY stamp, node",
-            params: [.text(document)]
-        ) { row in readSaved(row) }.mapError { e in StoreError.database(e) }?
-        return .ok(rows)
-    }
-
     /// Save all of `operations`, made by `author`, or none of them.
-    pub func append(_ operations: [wisp_crdt.Operation], by author: String, to document: String) -> Result<[model.Saved], StoreError> {
+    /// Also notes the change, and with it a new `title`, for people's document lists. In one
+    /// transaction, since each waits for the disk at its end.
+    pub func append(_ operations: [wisp_crdt.Operation], by author: String, to document: String, title: String? = nil) -> Result<[model.Saved], StoreError> {
         self.write { db in
             var saved: [model.Saved] = []
             for op in operations {
@@ -120,6 +111,7 @@ impl Store {
                 keepEdit(db, each, in: document)?
                 saved = saved.appending(each)
             }
+            if let last = saved.last { listChange(db, document, title: title, at: last.at)? }
             return .ok(saved)
         }
     }
@@ -153,17 +145,9 @@ impl Store {
 
     /// Note a change for people's document lists, which each server makes for itself.
     pub func touch(_ document: String, title: String?, at: Int) -> Result<Void, StoreError> {
-        let value: sql.SqlValue = if let title { .text(title) } else { .nullValue }
         // In turn with the rest. A transaction that has read something fails if
         // anyone else writes before it does.
-        _ = self.journal.turn.withPermit {
-            sql.exec(
-                self.pool,
-                "UPDATE documents SET changed = MAX(changed, ?), title = COALESCE(?, title) WHERE id = ?",
-                params: [.int(at), value, .text(document)]
-            )
-        }.mapError { e in StoreError.database(e) }?
-        return .ok(())
+        self.journal.turn.withPermit { listChange(self.pool, document, title: title, at: at) }.mapError { e in StoreError.database(e) }
     }
 
     /// Record something that happened to a document besides edits to its text.
@@ -215,6 +199,15 @@ func keepEdit(_ db: sqlite.SqlitePool, _ saved: model.Saved, in document: String
         params: [.text(document), .text(op.site), .int(op.seq), .text(encoded(op)?), .int(saved.at), .int(saved.stamp), .text(saved.node), .text(saved.author)]
     )?
     return .ok(())
+}
+
+func listChange(_ db: sqlite.SqlitePool, _ document: String, title: String?, at: Int) -> Result<Void, sql.SqlError> {
+    let value: sql.SqlValue = if let title { .text(title) } else { .nullValue }
+    return sql.exec(
+        db,
+        "UPDATE documents SET changed = MAX(changed, ?), title = COALESCE(?, title) WHERE id = ?",
+        params: [.int(at), value, .text(document)]
+    ).map { _ in () }
 }
 
 func identityData(_ site: String, _ person: model.Person) -> [UInt8] { f"{site} {person.id}".utf8.toArray() }

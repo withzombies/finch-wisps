@@ -35,6 +35,8 @@ impl Readable {
 
     pub func history() -> Result<past.History, wisp.Abort> { .ok((self.document()?).history()) }
 
+    pub func edits() -> Result<[wisp_crdt.Operation], wisp.Abort> { .ok((self.document()?).edits()) }
+
     pub func events() -> Result<[past.Event], wisp.Abort> { self.rooms.store.events(of: self.id).orAbort() }
 
     pub func compare(_ version: wisp_crdt.Version, with base: wisp_crdt.Version?) -> Result<past.Comparison, wisp.Abort> {

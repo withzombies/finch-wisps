@@ -47,6 +47,7 @@ func rows() -> [(String, [Int])] {
         ("POST /api/documents/{id}/versions/steps", readers(422)),
         ("POST /api/documents/{id}/versions/view", readers(422)),
         ("GET /api/documents/{id}/activity", readers(200)),
+        ("GET /api/documents/{id}/edits", readers(200)),
         ("POST /api/documents/{id}/identity", readers(200)),
         ("GET /api/documents/{id}/images/{hash}", readers(200)),
         ("GET /api/documents/{id}/export/{format}", readers(200)),

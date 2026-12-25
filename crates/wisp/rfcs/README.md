@@ -41,7 +41,6 @@ And those of other packages:
 | [`wisp_queue` 0001 Jobs that hang](../../wisp_queue/rfcs/0001-jobs-that-hang.md) | Limits, cancelling, and a timetable with time zones. **Done** |
 | [`wisp_mail` 0001 Letters](../../wisp_mail/rfcs/0001-letters.md) | A letter written once, as text and HTML. **Done** |
 | [`wisp_cli` 0001 Packages and shipping](../../wisp_cli/rfcs/0001-packages-and-shipping.md) | Packages from git, and a program in one file. **Done** |
-| [`folio` 0001 Opening long documents](../../../apps/folio/rfcs/0001-opening-long-documents.md) | Start from the browser's copy, and send a history once and compressed. **Proposed** |
 
 ## What makes something belong in the standard library
 

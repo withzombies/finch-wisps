@@ -1,4 +1,4 @@
-module Screen exposing (Placed, Screen, adopt, at, current, draw, edited, init, merge, place, report, restart)
+module Screen exposing (Placed, Screen, adopt, at, current, draw, edited, init, load, merge, place, refresh, report, restart)
 
 {-| The document, and what the editor is showing of it. The two can differ,
 because the editor draws a moment later than edits arrive.
@@ -82,7 +82,14 @@ merge operations screen =
         screen
 
     else
-        refresh { screen | doc = Text.apply operations screen.doc }
+        refresh (load operations screen)
+
+
+{-| Take in edits without showing them yet.
+-}
+load : List Operation -> Screen -> Screen
+load operations screen =
+    { screen | doc = Text.apply operations screen.doc }
 
 
 {-| The editor now shows `revision`.

@@ -28,6 +28,7 @@ type alias Recalled =
 type Event
     = Stored String Int
     | GotRecalled Recalled
+    | Beginning (List Operation)
     | Leftover { reason : String, operations : List Operation, edits : List Operation }
     | Unsent (List { id : String, title : String })
     | Library (List { id : String, title : String })
@@ -63,6 +64,7 @@ eventDecoder =
                 (operations "operations")
             )
             |> Decode.map GotRecalled
+        , Decode.map Beginning (operations "beginning")
         , Decode.field "leftover"
             (Decode.map3 (\reason all edits -> Leftover { reason = reason, operations = all, edits = edits })
                 (Decode.field "reason" Decode.string)

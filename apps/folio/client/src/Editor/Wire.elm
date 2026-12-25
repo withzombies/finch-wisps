@@ -52,6 +52,9 @@ onDevice event model =
         Device.GotRecalled copy ->
             { model | session = Stored.recalled copy model.session, createdAs = Just copy.title }
 
+        Device.Beginning operations ->
+            { model | session = Connection.begun operations model.session }
+
         Device.Leftover found ->
             { model | leftover = Just (Leftover.from found) }
 
