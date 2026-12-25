@@ -10,7 +10,7 @@ import log
 import sql
 
 /// Passes everything on to `DB` and tells of each statement when it has ended, also of
-/// BEGIN and COMMIT. The closure runs in the task that asked, so a line that it logs
+/// BEGIN, COMMIT and savepoints. The closure runs in the task that asked, so a line that it logs
 /// has the id of the request. It is waited for, so keep it short.
 pub struct Timed<DB: sql.SqlExecutor> {
     let db: DB
@@ -29,6 +29,9 @@ pub struct Took: Equatable, Debug {
 
 impl<DB: sql.SqlExecutor> Timed<DB> {
     pub static func over(_ db: DB, _ tell: ((Took) -> Void) & Send) -> Timed<DB> { Timed(db: db, tell: tell) }
+
+    // A block inside a transaction is a savepoint.
+    func name(_ outside: String, inside: String) -> String { if self.db.transactionDepth() == 0 { outside } else { inside } }
 
     func timed<T, E>(_ text: String, _ body: () -> Result<T, E>) -> Result<T, E> {
         let began = log.Instant.now()
@@ -62,6 +65,17 @@ impl<DB: sql.SqlExecutor> sql.SqlExecutor for Timed<DB> {
         self.timed(sqlText) { self.db.withRows(sqlText, params: params, mapError: mapError, body) }
     }
 
-    func beginTransaction() -> Result<Void, sql.SqlError> { self.timed("BEGIN") { self.db.beginTransaction() } }
-    func commitTransaction() -> Result<Void, sql.SqlError> { self.timed("COMMIT") { self.db.commitTransaction() } }
+    func transactionDepth() -> Int { self.db.transactionDepth() }
+
+    func beginTransaction() -> Result<Void, sql.SqlError> {
+        self.timed(self.name("BEGIN", inside: "SAVEPOINT")) { self.db.beginTransaction() }
+    }
+
+    func commitTransaction() -> Result<Void, sql.SqlError> {
+        self.timed(self.name("COMMIT", inside: "RELEASE SAVEPOINT")) { self.db.commitTransaction() }
+    }
+
+    func rollbackTransaction() -> Result<Void, sql.SqlError> {
+        self.timed(self.name("ROLLBACK", inside: "ROLLBACK TO SAVEPOINT")) { self.db.rollbackTransaction() }
+    }
 }

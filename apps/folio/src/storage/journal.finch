@@ -73,7 +73,8 @@ impl Store {
     pub func write<T>(_ body: (sqlite.SqlitePool) -> Result<T, sql.SqlError>) -> Result<T, StoreError> {
         let journal = self.journal
         let result = journal.turn.withPermit {
-            sql.withTransaction(self.pool, body: { db in
+            // The others are told after it, so it has to be stored by then.
+            sql.withTransaction(self.pool, outermost: true, body: { db in
                 lock(db)?
                 let value = body(db)?
                 saw(db, journal.log, journal.clock.tick())?

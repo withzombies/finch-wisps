@@ -135,7 +135,7 @@ func insertRows<DB: sql.SqlExecutor>(
         }
         return .ok(total)
     }
-    return if batches.count > 1 { together(db, send) } else { send(db) }
+    return if batches.count > 1 { sql.withTransaction(db, body: send) } else { send(db) }
 }
 
 // The rows that go into one statement each, which has one list of columns.

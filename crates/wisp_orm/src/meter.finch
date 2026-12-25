@@ -104,8 +104,10 @@ impl<DB: sql.SqlExecutor> sql.SqlExecutor for Meter<DB> {
         return self.db.withRows(sqlText, params: params, mapError: mapError, body)
     }
 
+    func transactionDepth() -> Int { self.db.transactionDepth() }
     func beginTransaction() -> Result<Void, sql.SqlError> { self.db.beginTransaction() }
     func commitTransaction() -> Result<Void, sql.SqlError> { self.db.commitTransaction() }
+    func rollbackTransaction() -> Result<Void, sql.SqlError> { self.db.rollbackTransaction() }
 }
 
 // An actor, since the parts of a page may ask at the same time.

@@ -18,6 +18,17 @@ func theQueueCanUseATransaction() {
         return .err(.closed)
     }
     #expect(undone == .err(.closed) && chores().tally(db).map { tally in tally.waiting } == .ok(1))
+    // A block inside another is undone alone, and needs no second turn.
+    let partly: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = chores().push(tx, .reset(address: "eve@example.org"))?
+        let inner: Result<Void, sql.SqlError> = sql.withTransaction(tx) { part in
+            _ = chores().push(part, .reset(address: "bob@example.org"))?
+            return .err(.closed)
+        }
+        #expect(inner == .err(.closed))
+        return .ok(())
+    }
+    #expect(partly == .ok(()) && chores().tally(db).map { tally in tally.waiting } == .ok(2))
     // Each has given its turn back, or this would wait for ever.
     #expect(store.setFact("color", "a", .some("red")).isOk)
 }

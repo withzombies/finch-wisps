@@ -60,6 +60,8 @@ impl Patience {
 // Runs `body` on one connection, while no other server does the same. SQLite sees to that by
 // itself. The lock ends with the connection, so a program that was killed does not keep it.
 func alone<DB: sql.SqlExecutor, T>(_ db: DB, _ body: (DB) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+    // Trying again has to begin a whole transaction again, and MySQL would end that of the caller.
+    if db.transactionDepth() > 0 { return .err(.transaction("migrations are transactions of their own, so they cannot be made inside one")) }
     // Asked again and again. A server that waits inside one statement would hold up
     // CREATE INDEX CONCURRENTLY, which waits for every statement, and neither would end.
     let (take, free) = match db.dialect() {

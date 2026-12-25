@@ -204,7 +204,7 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
         let rights = keysOf(rights)?
         // One statement is all or nothing by itself.
         return if rights.count > 500 {
-            together(db) { db in self.add(db, left, rights) }
+            sql.withTransaction(db) { db in self.add(db, left, rights) }
         } else {
             self.add(db, left, rights)
         }
@@ -239,7 +239,7 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
         let left = soleValue(left)?
         let rights = keysOf(rights)?
         return if rights.count > 500 {
-            together(db) { db in self.remove(db, left, rights) }
+            sql.withTransaction(db) { db in self.remove(db, left, rights) }
         } else {
             self.remove(db, left, rights)
         }
@@ -250,7 +250,7 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
     pub func set<DB: sql.SqlExecutor>(_ db: DB, _ left: Left, _ rights: [Right]) -> Result<Void, sql.SqlError> {
         let wanted = keysOf(rights)?
         let key = soleValue(left)?
-        return together(db) { db in
+        return sql.withTransaction(db) { db in
             self.lock(db, key)?
             let old = (self.pairs(db, [key], nil, isLocking: true)?).map { pair in pair.1 }
             self.remove(db, key, without(wanted, old))?
@@ -259,7 +259,7 @@ impl<Left: Model, Right: Model> ManyToMany<Left, Right> {
     }
 
     // Waits for others that are changing the pairs of this record. SQLite has one writer at
-    // a time, and `together` already is that one in a pool.
+    // a time, and the transaction already is that one in a pool.
     func lock<DB: sql.SqlExecutor>(_ db: DB, _ left: sql.SqlValue) -> Result<Void, sql.SqlError> {
         if db.dialect() == .sqlite { return .ok(()) }
         return Statement.over(db.dialect())

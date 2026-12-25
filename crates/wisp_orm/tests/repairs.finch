@@ -266,6 +266,16 @@ func together<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let kept: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in wisp_orm.insertAll(tx, good) }
     #expect(kept == .ok(650))
     #expect((Tag.query().count(db)?) == 650)
+    // Or the caller goes on without what failed.
+    let others: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = Post(title: "y").insert(tx)?
+        #expect(wisp_orm.insertAll(tx, marks).isErr)
+        _ = Tag(name: "after").insert(tx)?
+        return .ok(())
+    }
+    #expect(others == .ok(()) && (Tag.query().count(db)?) == 651 && (Post.query().count(db)?) == 1)
+    _ = Tag.query().everyRow().delete(db)?
+    _ = Post.query().everyRow().delete(db)?
     return .ok(())
 }
 
@@ -298,7 +308,13 @@ func contract<DB: sql.SqlExecutor & Send>(_ db: DB, _ what: String) -> Result<Vo
             _ = Sighting(size: .small, seen: at(0), note: "x").insert(db)?
             return forgotten(db)
         }
-        case "together" => together(db)
+        case "together" => {
+            let inside: Result<[String], sql.SqlError> = sql.withTransaction(db) { tx in wisp_orm.Migrator.new([]).run(tx) }
+            #expect(match inside { case let .err(.transaction(why)) => why.contains("of their own") case _ => false })
+            together(db)?
+            together(wisp_orm.Meter<DB>.over(db))?
+            return together(wisp_orm.Timed<DB>.over(db) { _ in })
+        }
         case "old rows" => oldRows(db)
         case "kinds of time" => kindsOfTime(db)
         case "early years" => earlyYears(db)

@@ -16,10 +16,19 @@ func everyStatementIsToldOf() {
         #expect(done.isOk)
         let undone: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in tx.query("SELECT nonsense", params: []).map { _ in 1 } }
         #expect(undone.isErr)
+        let nested: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+            let part: Result<Void, sql.SqlError> = sql.withTransaction(tx) { _ in .ok(()) }
+            let failed: Result<Void, sql.SqlError> = sql.withTransaction(tx) { _ in .err(.closed) }
+            #expect(part.isOk && failed == .err(.closed))
+            return .ok(())
+        }
+        #expect(nested.isOk)
         #expect(Bird.query().each(db) { _ in .ok(()) } == .ok(()))
         let all = told.all.read()
         let kinds = all.map { took in took.text.split(separator: " ").first ?? "" }
-        #expect(kinds.count > 8 && kinds.slice(0..<8) == ["SELECT", "BEGIN", "INSERT", "SELECT", "COMMIT", "BEGIN", "SELECT", "ROLLBACK"])
+        #expect(kinds.count > 14 && kinds.slice(0..<8) == ["SELECT", "BEGIN", "INSERT", "SELECT", "COMMIT", "BEGIN", "SELECT", "ROLLBACK"])
+        #expect(all.slice(8..<14).map { took in took.text }
+                == ["BEGIN", "SAVEPOINT", "RELEASE SAVEPOINT", "SAVEPOINT", "ROLLBACK TO SAVEPOINT", "COMMIT"])
         #expect(all.filter { took in took.failed }.map { took in took.text } == ["SELECT nonsense"])
         #expect(all.allSatisfy { took in took.micros >= 0 && !took.text.contains("hunter2") })
         return .ok(())

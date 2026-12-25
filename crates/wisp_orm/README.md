@@ -444,7 +444,7 @@ let account = saved.orAbort()?      // 422, with "is taken" at the field `name` 
 ```
 
 - **There are two errors.** The inner one, a `wisp_input.Refused`, is for whoever filled in the form. The outer one is every other error. For a page with a form, `form.refused(by: refused)` shows it again with the message beside the field.
-- It works on the result of every statement that writes. **In a transaction, put it around the whole**, as in `sql.withTransaction(db) { tx in … }.unlessTaken([…])`. Inside, the refusal would no longer be an error, and what was written before would be saved.
+- It works on the result of every statement that writes. **In a transaction, put it around the whole**, as in `sql.withTransaction(db) { tx in … }.unlessTaken([…])`. Inside, the refusal would no longer be an error, and what was written before would be saved. For a part that you can do without, put it around a block inside: `sql.withTransaction(tx) { part in … }.unlessTaken([…])`.
 - `taken(field: "nick")` is for a form that calls it something else, and `taken(as: Problem.of("name-in-use", "belongs to somebody else"))` for other words, which need a code of their own.
 - **It never guesses.** An index that you do not list stays a 409, as does a broken reference. MySQL does not say which index stopped an `upsert`, other than the one in `conflict`, so that stays a 409 too.
 - PostgreSQL and MySQL tell only the name of the index. Those that this package makes are known. For another one, write `Key<Seat, String>.of(Seat.owner).index("one_seat_each")`, and `differences` checks that name if the key is in `unique`.
@@ -486,7 +486,11 @@ UPDATE birds SET seen = CONCAT(SUBSTR(seen, 1, 19), '.',
 
 ## All or nothing
 
-`insertAll`, `upsertAll`, `attach`, `detach` and `ManyToMany.set` do all of their work or none. They begin a transaction if they need more than one statement and you have none. In a transaction of yours they are a part of it, so pass their error on and it is undone as a whole. Of several `set` for one record at once, the last one counts.
+`insertAll`, `upsertAll`, `attach`, `detach` and `ManyToMany.set` do all of their work or none, also in a transaction of yours. What needs more than one statement is a `sql.withTransaction` of its own, and inside another that is a savepoint. So you may pass the error on and undo everything, or go on without that part. Of several `set` for one record at once, the last one counts.
+
+**After a single statement has failed, PostgreSQL refuses the rest of your transaction.** One statement gets no savepoint by itself, since that costs two more. If you want to go on after an error, put it in a block: `sql.withTransaction(tx) { part in bird.insert(part) }`. Keep such blocks out of long loops, because PostgreSQL becomes slow with more than 64 in one transaction.
+
+A migration is a transaction of its own, so `Migrator.run` and `rollBack` refuse to work inside one.
 
 ## Limits
 

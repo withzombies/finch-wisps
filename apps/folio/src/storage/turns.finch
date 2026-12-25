@@ -46,4 +46,10 @@ impl sql.SqlExecutor for Turns {
         if sqlText.hasPrefix("SELECT ") { return self.db.withRows(sqlText, params: params, mapError: mapError, body) }
         return self.inTurn { self.db.withRows(sqlText, params: params, mapError: mapError, body) }
     }
+
+    // Only the connection of `pinned` begins one, and it has the turn.
+    func transactionDepth() -> Int { self.db.transactionDepth() }
+    func beginTransaction() -> Result<Void, sql.SqlError> { self.db.beginTransaction() }
+    func commitTransaction() -> Result<Void, sql.SqlError> { self.db.commitTransaction() }
+    func rollbackTransaction() -> Result<Void, sql.SqlError> { self.db.rollbackTransaction() }
 }
