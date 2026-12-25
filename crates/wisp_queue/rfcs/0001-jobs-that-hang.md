@@ -247,7 +247,7 @@ The clock of the queue decides what is due, leased and behind. Waiting between t
 4. **Should a moment be left out while the job of the last one still waits?** Recommended: not now. If no worker runs for a day, `.minutes(10)` queues 144 equal jobs. `once` would prevent that, but an unreadable job would then block its entry.
 
 ## Future possibilities
-`Limit` with a `Duration`, when `withTimeout` takes one, as [Finch plans](../../../../finch-lang/docs/rfcs/open/timeouts.md). When Finch has defaults that are lists or structs, `Timetable` and `JobQueue` get shorter. Nothing here waits for that.
+`Limit` with a `Duration`, when `withTimeout` takes one, as [Finch plans](../../../../finch-lang/docs/rfcs/0025-timeouts.md). When Finch has defaults that are lists or structs, `Timetable` and `JobQueue` get shorter. Nothing here waits for that.
 
 ## What was checked
 

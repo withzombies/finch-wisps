@@ -189,7 +189,7 @@ Its library half exists under other names: `HttpHandler.begin` with `Intake` in 
 | `_csrf` before the first file, `form.upload`, `wisp_files` | Left, as described there |
 | `Idempotency` refuses such routes at the start | Simpler: `next.withBody` on an upload route is a 500 that says why |
 
-One claim there is too strong. The server need not keep a refused upload, but [Firefox shows the early answer only if the server goes on reading](../../../../finch-lang/docs/rfcs/closed/http-bodies.md). So memory and work are saved, and the transfer only for clients like `curl`.
+One claim there is too strong. The server need not keep a refused upload, but [Firefox shows the early answer only if the server goes on reading](../../../../finch-lang/docs/rfcs/0030-http-bodies.md). So memory and work are saved, and the transfer only for clients like `curl`.
 
 **Order:** steps 1 and 2 here, then `Routes.upload`, then `wisp_files`. Steps 3 to 5 here can come before or after.
 

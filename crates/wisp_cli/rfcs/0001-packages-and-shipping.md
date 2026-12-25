@@ -1,6 +1,6 @@
 # RFC 0001: Packages from elsewhere, and programs that ship as one file
 
-**Status:** Both parts accepted on 24 December 2026, with the recommended answers, and an RFC of Finch now, `docs/rfcs/open/packages-and-shipping.md` in `finch-lang`. Part A is there since Finch `b752845d`, and `wisp new --git` uses it. Part B is there since Finch `7075439e`: folio, roost, the starter and `wisp` itself carry their files. For the maintainers of Finch, written from the side of `wisp`, a web framework. *Today* means Finch's source at `925013a7`, the installed `finch 0.1.0` and Wisps at `4a972b9` (24 December 2026). Examples marked `ignore` show proposed syntax.
+**Status:** Both parts accepted on 24 December 2026, with the recommended answers, and an RFC of Finch now, `docs/rfcs/0036-packages-and-shipping.md` in `finch-lang`. Part A is there since Finch `b752845d`, and `wisp new --git` uses it. Part B is there since Finch `7075439e`: folio, roost, the starter and `wisp` itself carry their files. For the maintainers of Finch, written from the side of `wisp`, a web framework. *Today* means Finch's source at `925013a7`, the installed `finch 0.1.0` and Wisps at `4a972b9` (24 December 2026). Examples marked `ignore` show proposed syntax.
 
 The two parts do not need each other. **Part A** is about packages, **Part B** about files. Accept either alone.
 
@@ -255,7 +255,7 @@ Two more facts shaped Part A. In January 2023 [the hashes of GitHub's archives c
 - `finch vendor`, which puts the stored copies into the project, for repositories that may vanish.
 - `finch install --git`, so that `wisp new` can be had without a checkout or a download page.
 - The hash of each packed file, made at build time, so that `StaticFiles` need not hash on every request.
-- Large constants that are never copied, as step 3 of [Finch's RFC on constants](../../../../finch-lang/docs/rfcs/open/declaration-values.md) plans, would let `readBytes` hand out packed bytes without a copy.
+- Large constants that are never copied, as step 3 of [Finch's RFC on constants](../../../../finch-lang/docs/rfcs/0031-declaration-values.md) plans, would let `readBytes` hand out packed bytes without a copy.
 
 ## What was checked
 

@@ -100,7 +100,7 @@ From a prototype, on an Apple M5 Max, one run. Nanoseconds for a value that is t
 Three things follow:
 
 - **It has to be in parts**, as `ConcurrentMap` is.
-- Parts do not make it scale. With 8 tasks, a hit costs about 8 µs. That is as much as `ConcurrentMap` itself needs, so it is not the fault of the cache. I did not look for the cause. [Passing shared objects without waiting for other cores](../../../../finch-lang/docs/rfcs/open/shared-object-calls.md) is about costs of this kind.
+- Parts do not make it scale. With 8 tasks, a hit costs about 8 µs. That is as much as `ConcurrentMap` itself needs, so it is not the fault of the cache. I did not look for the cause. [Passing shared objects without waiting for other cores](../../../../finch-lang/docs/rfcs/0027-shared-object-calls.md) is about costs of this kind.
 - 8 µs is still little beside anything worth keeping.
 
 ## Why in the standard library
