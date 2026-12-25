@@ -114,7 +114,7 @@ func raceWithAChange<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.S
     for n in 0..<50 {
         let token = (resets.issue(db, Reset(account: 1))?).map { s in s.expose() } ?? ""
         par let link = resets.spend(db, token) { tx, _ in set(tx, 1, f"link {n}").orAbort() }
-        par let change = sql.withTransaction(db, mapError: { e in e }) { tx in
+        par let change = sql.withTransaction(db, attempts: 5) { tx in
             _ = resets.withdraw(tx, owner: "1")?
             return set(tx, 1, f"change {n}")
         }

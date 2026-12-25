@@ -59,7 +59,7 @@ Add all of `wisp_tickets.migrations()` to the migrations of the program, and cal
 - **Every failure is the same 410**: used, withdrawn, too old, for another purpose, or never made.
 - **If the change fails, the link still works.** So a taken address or a mistake in a form costs nothing.
 - **The change runs in a transaction.** Use only the `tx` it gets. To send a letter, push a job with `tx`.
-- **A change that should end links calls `withdraw`** in its own transaction, such as a new password that is chosen in the account. The seal sees it as well, but not if both happen at the same moment.
+- **A change that should end links calls `withdraw`** in its own transaction, such as a new password that is chosen in the account. The seal sees it as well, but not if both happen at the same moment. MySQL may end one of the two then (`.tryAgain`), so give that transaction `attempts: 5`. `spend` tries again by itself, but only as long as your change has not begun.
 - **Several links may be out at once**, and there is no limit. A job that is tried again makes another, and the first may still arrive.
 - **Signing in by mail proves an address.** If the account had a password before that, a stranger may have chosen it, so take it away. `flows.finch` does.
 - Switch off click tracking at the mail provider. It passes every link through somebody else.

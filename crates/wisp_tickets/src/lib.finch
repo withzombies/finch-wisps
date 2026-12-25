@@ -68,7 +68,8 @@ impl<T: Ticket> Tickets<T> {
     pub func look<DB: sql.SqlExecutor>(_ db: DB, _ token: String) -> Result<T, wisp.Abort> {
         let row = self.live(token).first(db).orAbort()?
         guard let row else { return .err(spent()) }
-        return self.opened(db, row)
+        guard let ticket = self.opened(db, row).orAbort()? else { return .err(spent()) }
+        return .ok(ticket)
     }
 
     /// Use the link up and make the change it allows, or neither. If `change` answers with an
@@ -82,20 +83,33 @@ impl<T: Ticket> Tickets<T> {
         // Outside the transaction, so that made-up tokens never take a lock.
         let row = self.live(token).first(db).orAbort()?
         guard let row else { return .err(spent()) }
-        return sql.withTransaction(db, mapError: { e in e.abort() }) { tx in
-            // Changes nothing, but holds all links of the owner, and in one order. Two
-            // callers with two of these links would otherwise wait for each other.
-            _ = self.of(row.owner)
-                .update(tx, [Row.expiresAt.plus(0)])
-                .orAbort()?
-            // Only one caller deletes the row, on any number of servers.
-            if self.live(token)
-                .delete(tx)
-                .orAbort()? != 1 { return .err(spent()) }
-            let ticket = self.opened(tx, row)?
-            _ = self.of(row.owner).delete(tx).orAbort()?
-            return change(tx, ticket)
+        // Within a transaction of the caller, only the caller can begin again.
+        let attempts = if db.transactionDepth() == 0 { 5 } else { 1 }
+        for attempt in 1...attempts {
+            var isConflict = false
+            let result: Result<R, wisp.Abort> = sql.withTransaction(db, mapError: { e in e.abort() }) { tx in
+                let claimed = self.claim(tx, row, token)
+                if case .err(.tryAgain(_)) = claimed { isConflict = true }
+                guard let ticket = claimed.orAbort()? else { return .err(spent()) }
+                return change(tx, ticket)
+            }
+            // The database undid everything, and `change` never began.
+            if !isConflict || attempt == attempts { return result }
         }
+        return .err(spent())
+    }
+
+    // Take the link and the others of its owner, or nil if somebody else did.
+    func claim<DB: sql.SqlExecutor>(_ tx: DB, _ row: Row, _ token: String) -> Result<T?, sql.SqlError> {
+        // Changes nothing, but holds all links of the owner. Two callers with two of these
+        // links would otherwise wait for each other. MySQL reads a small table sometimes by
+        // its index and sometimes from the start, so they still can, though seldom.
+        _ = self.of(row.owner).update(tx, [Row.expiresAt.plus(0)])?
+        // Only one caller deletes the row, on any number of servers.
+        if self.live(token).delete(tx)? != 1 { return .ok(nil) }
+        guard let ticket = self.opened(tx, row)? else { return .ok(nil) }
+        _ = self.of(row.owner).delete(tx)?
+        return .ok(.some(ticket))
     }
 
     /// End all links of one owner. Call this in the transaction of a change that should end
@@ -118,13 +132,12 @@ impl<T: Ticket> Tickets<T> {
             .filter(Row.expiresAt.above(wisp.epochSeconds(self.clock)))
     }
 
-    func opened<DB: sql.SqlExecutor>(_ db: DB, _ row: Row) -> Result<T, wisp.Abort> {
+    func opened<DB: sql.SqlExecutor>(_ db: DB, _ row: Row) -> Result<T?, sql.SqlError> {
         let read: Result<T, JsonError> = json.decode(row.body)
         // Written by an older program whose ticket had other fields.
-        guard let ticket = read.ok() else { return .err(spent()) }
-        guard let seal = ticket.seal(db)
-            .orAbort()?, digest(seal) == row.seal else { return .err(spent()) }
-        return .ok(ticket)
+        guard let ticket = read.ok() else { return .ok(nil) }
+        guard let seal = ticket.seal(db)?, digest(seal) == row.seal else { return .ok(nil) }
+        return .ok(.some(ticket))
     }
 }
 

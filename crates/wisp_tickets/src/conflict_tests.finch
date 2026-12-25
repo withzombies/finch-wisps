@@ -1,0 +1,61 @@
+// A database may end one of two transactions that wait for each other.
+
+import sql
+import wisp
+
+struct Door: Encode, Decode, Equatable, Debug { let number: Int }
+
+impl Ticket for Door {
+    static func purpose() -> String { "door" }
+    static func lastsSeconds() -> Int { 60 }
+    func owner() -> String { "1" }
+    func seal<DB: sql.SqlExecutor>(_ db: DB) -> Result<String?, sql.SqlError> { .ok(.some("")) }
+}
+
+func dbWithADoor() -> sql.MockSqlDb {
+    let db = sql.MockSqlDb.create()
+    db.expectQuery("SELECT", columns: ["id", "token", "purpose", "owner", "seal", "body", "expires_at"], rows: [[
+        .text("6f1c1e6e-8d0b-4a55-9b0e-0d8f5a7f3c11"), .text("t"), .text("door"), .text(digest("1")), .text(digest("")),
+        .text(#"{"number":7}"#), .int(9_999_999_999)
+    ]])
+    return db
+}
+
+@Test
+func aConflictWhileTakingTheLinkIsTriedAgain() {
+    let db = dbWithADoor()
+    db.expectError("UPDATE", error: .tryAgain("deadlock"))
+    db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
+    db.expectExec("DELETE", rowsAffected: 1, lastInsertId: nil)
+    db.expectExec("DELETE", rowsAffected: 0, lastInsertId: nil)
+    var opened: [Int] = []
+    let result = Tickets<Door>.new().spend(db, "t") { _, door in
+        opened = opened.appending(door.number)
+        return .ok(door.number)
+    }
+    #expect(result == .ok(7) && opened == [7])
+    #expect(db.executedSql().filter { text in text == "ROLLBACK" }.count == 1)
+    #expect(db.pendingExpectations() == 0)
+}
+
+@Test
+func aConflictThatStaysIsReported() {
+    let db = dbWithADoor()
+    for _ in 0..<5 { db.expectError("UPDATE", error: .tryAgain("deadlock")) }
+    let result: Result<Void, wisp.Abort> = Tickets<Door>.new().spend(db, "t") { _, _ in .ok(()) }
+    #expect(result.err()?.status == .some(503))
+}
+
+@Test
+func theChangeOfTheProgramNeverRunsTwice() {
+    let db = dbWithADoor()
+    db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
+    db.expectExec("DELETE", rowsAffected: 1, lastInsertId: nil)
+    db.expectExec("DELETE", rowsAffected: 0, lastInsertId: nil)
+    var runs = 0
+    let result: Result<Void, wisp.Abort> = Tickets<Door>.new().spend(db, "t") { _, _ in
+        runs += 1
+        return Result<Void, sql.SqlError>.err(.tryAgain("deadlock")).orAbort()
+    }
+    #expect(result.err()?.status == .some(503) && runs == 1)
+}
