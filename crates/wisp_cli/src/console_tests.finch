@@ -136,7 +136,7 @@ func someNamesAreRefused(_ name: String) { #expect(isUsage(checkName(name))) }
 
 @Test
 func aManifestQuotesItsPath() {
-    #expect(checkName("my_birds2").isOk && manifest("a", "/x\"y").contains("wisp = { path = \"/x\\\"y/crates/wisp\" }"))
+    #expect(checkName("my_birds2").isOk && manifest("a", .some("/x\"y")).contains("wisp = { path = \"/x\\\"y/crates/wisp\" }"))
 }
 
 func kernel(_ site: Site) -> Result<wisp.Kernel, wisp.RouteError> {

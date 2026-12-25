@@ -14,7 +14,20 @@ finch run -- migrate
 finch run -- serve          # http://127.0.0.1:8080/
 ```
 
-The project has a page with a form, a table, a migration, a job that runs after each entry, one that runs every morning, and tests. The tests visit it as a browser would, with [`wisp_testing`](../wisp_testing/README.md). It uses SQLite. Its `finch.toml` names the checkout by its full path, so change that if you move it.
+The project has a page with a form, a table, a migration, a job that runs after each entry, one that runs every morning, and tests. The tests visit it as a browser would, with [`wisp_testing`](../wisp_testing/README.md). It uses SQLite. Its `finch.toml` names the checkout by its full path, so it builds on your machine only.
+
+**For a project that others build too**, give the address of a repository that has `wisp`:
+
+```sh
+finch run -p wisp_cli --bin wisp -- new ../birds --git https://example.org/wisps
+```
+
+The project then uses the newest commit there, by its exact hash. Commit `finch.toml` and `finch.lock`. `finch update wisps` takes a newer one. The files of the project still come from your checkout, so bring that up to date first. To work on `wisp` and the project together, write a `finch.local.toml` beside `finch.toml` and keep it out of git:
+
+```toml
+[sources.wisps]
+path = "../wisps"
+```
 
 It is a copy of [`starter`](starter/src/lib.finch), which is tested here with everything else.
 

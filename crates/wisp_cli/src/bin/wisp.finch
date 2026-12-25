@@ -10,7 +10,8 @@ func spec() -> cli.Command {
         .about("Make a project with a page, a form, a database and a queue")
         .arg(cli.Arg.required("folder", help: "Where to make it. Its last part is the name"))
         .option(cli.Opt.string("name", valueName: "NAME", help: "Another name than that of the folder"))
-        .option(cli.Opt.string("framework", default: ".", valueName: "DIR", help: "The checkout of wisp to use"))
+        .option(cli.Opt.string("framework", default: ".", valueName: "DIR", help: "The checkout of wisp to copy from"))
+        .option(cli.Opt.string("git", valueName: "ADDRESS", help: "Use wisp from this repository instead of the checkout, so that others can build the project"))
 }
 
 func main() -> Result<Void, wisp_cli.Failure> {
@@ -30,7 +31,7 @@ func main() -> Result<Void, wisp_cli.Failure> {
     }
     let folder = given.arg("folder")
     let name = given.optString("name") ?? path.split(path.normalize(folder)).last ?? ""
-    for file in wisp_cli.start(name, in: folder, framework: given.string("framework"))? { print("  " + file) }
+    for file in wisp_cli.start(name, in: folder, framework: given.string("framework"), git: given.optString("git") ?? "")? { print("  " + file) }
     print(f"\nNow try:\n  cd {folder}\n  finch test\n  finch run -- migrate\n  finch run -- serve")
     return .ok(())
 }

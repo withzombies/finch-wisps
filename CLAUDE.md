@@ -293,7 +293,7 @@ Bugs in Finch itself, each with a program that shows it, are in `finch-issues/RE
 - `cli` has `strings` and `ints` for an option that may be repeated, as `--peer` is. `string` and `int` give the last one.
 - `websocket` refuses a `tlsConfig` for `ws://`.
 - Module-level `let` accepts only constants, `Atomic` and `Service`. A `tasks.Scoped` key has to live in a value.
-- Defaults, `static let` and module-level `let` must be compile-time constants. Lists, dictionaries, structs and enum cases of constants are accepted. A call such as `Key.of(…)` is not, so the columns of a model are `static let` and its `key()` is a function.
+- Defaults, `static let` and module-level `let` must be compile-time constants. Lists, dictionaries, structs and enum cases of constants are accepted, except a list or dictionary in a module-level `let`, which has to be a function. A call such as `Key.of(…)` is not, so the columns of a model are `static let` and its `key()` is a function.
 - Name the parts of a tuple where it is unwrapped: `guard let (name, value) = strings.splitOnce(…)`.
 - Every step of an optional chain needs its own `?.`, as in `reply.ok()?.headers?.get("X")`.
 

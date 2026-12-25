@@ -26,3 +26,21 @@ func aProjectIsMadeOnce() {
     }
     #expect(used.isOk)
 }
+
+@Test
+func othersCanBuildAProjectFromARepository() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let place = folder.path() + "/finches"
+        let wrong = wisp_cli.start("finches", in: place, framework: checkout(), git: "file://" + folder.path() + "/nothing")
+        #expect(wrong.isErr && !fs.exists(place))
+        // Somebody may have the files without the repository.
+        if !fs.exists(checkout() + "/.git") { return .ok(()) }
+        let address = "file://" + fs.canonicalize(checkout())?
+        #expect(wisp_cli.start("finches", in: place, framework: checkout(), git: address).map { files in files.contains("finch.lock") } == .ok(true))
+        let manifest = fs.readString(place + "/finch.toml")?
+        #expect(manifest.contains("wisp = { from = \"wisps\" }") && manifest.contains("wisp_testing = { from") && manifest.contains(address))
+        #expect(!manifest.contains("path = ") && fs.exists(place + "/finch.lock"))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
