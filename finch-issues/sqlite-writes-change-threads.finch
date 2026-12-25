@@ -1,0 +1,45 @@
+// A small write to SQLite takes about 60% longer once its worker has another task, even one that
+// only waits: each statement then goes to a thread of its own and back.
+// With finch-lang 2b3af194 on an M5 Max: 7 us for each statement alone, 11 to 12 us beside others.
+//   finchc run --release sqlite-writes-change-threads.finch
+
+import fs
+import sql
+import sqlite
+import tasks
+import tempfile
+import time
+
+func write(_ db: sqlite.SqlitePool) -> Int {
+    let began = time.elapsed()
+    for _ in 0..<2000 {
+        let done = sql.withTransaction(db, body: { tx in
+            for _ in 0..<5 { _ = sql.exec(tx, "UPDATE counts SET n = n + 1 WHERE id = 1")? }
+            return .ok(())
+        })
+        precondition(done.isOk)
+    }
+    return (time.elapsed().asMilliseconds() - began.asMilliseconds()) / 10
+}
+
+func main() {
+    let done: Result<Void, fs.FsError> = tempfile.withTempDir { dir in
+        let db = sqlite.SqlitePool.open(path: dir.path() + "/a.sqlite", maxConnections: 1).ok()!
+        _ = sql.exec(db, "CREATE TABLE counts (id INTEGER PRIMARY KEY, n INTEGER)")
+        _ = sql.exec(db, "INSERT INTO counts VALUES (1, 0)")
+        for round in 1...3 {
+            let alone = write(db)
+            var beside = 0
+            let isOver = Atomic(0)
+            withScope { scope in
+                for _ in 0..<100 { scope.spawn { while isOver.read() == 0 { tasks.sleep(time.Duration.milliseconds(200)) } } }
+                tasks.sleep(time.Duration.milliseconds(20))
+                beside = write(db)
+                _ = isOver.add(1)
+            }
+            print(f"round {round}: {alone} us for each statement alone, {beside} us beside 100 tasks that wait")
+        }
+        return .ok(())
+    }
+    precondition(done.isOk)
+}

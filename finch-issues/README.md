@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and a part each of 17 and 20 are fixed**, the last of them in the toolchain of 2026-12-24 (finch-lang `24703b7e`). 5 is as intended, 10 was added on 2026-12-22, 11 to 17 on 2026-12-23, and 18 to 20 on 2026-12-24. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 22 and a part each of 17 and 20 are fixed**, the last of them in the toolchain of 2026-12-24 (finch-lang `24703b7e`). 5 is as intended, 10 was added on 2026-12-22, 11 to 17 on 2026-12-23, 18 to 20 on 2026-12-24, and 22 on 2026-12-25. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -25,6 +25,7 @@ Found while building this repository. Each has a small program here that shows i
 | 19 | Fixed. The row of the task that succeeded was there in 24 of 24 runs |
 | 20 | Three of the four are fixed. A Rust path may still leave the package, which matters once packages come from elsewhere |
 | 21 | Fixed. `wisp_orm` no longer works around it |
+| 22 | Open |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -48,6 +49,7 @@ Found while building this repository. Each has a small program here that shows i
 | 19 | Two savepoints at once in one SQLite transaction lose a row that was reported as saved | Bug, wrong data without an error | `savepoints-of-two-tasks.finch` |
 | 20 | Dependencies and Rust parts: two packages with `[rust.native]` do not link, a Rust path may leave the package, `version` and `features` mean nothing, and a changed Rust part compiles all Finch code again | Three bugs, one slow build | `rust-parts/` |
 | 21 | SQLite answers a second `BEGIN` with `.syntax`, not `.transaction` | Bug, small | `sqlite-second-begin.finch` |
+| 22 | Every small write to SQLite changes threads twice while its worker has other tasks | Performance | `sqlite-writes-change-threads.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -350,3 +352,25 @@ A pool does the same. So a function that begins a transaction only if there is n
 **Suggested fix:** SQLite's `beginTransaction` asks `inTransaction()` first, as the other drivers do.
 
 **Here:** `together` in `wisp_orm` took both answers until this was fixed.
+
+## 22. Every small write to SQLite changes threads twice
+
+Since finch-lang `9d4f3d1d`, a statement that writes runs on a thread of its own if its worker has other tasks, so that a slow one does not hold them up. A server always has other tasks, and most of its writes take microseconds. `sqlite-writes-change-threads.finch` prints this with finch-lang `2b3af194`:
+
+```text
+round 1: 7 us for each statement alone, 11 us beside 100 tasks that wait
+```
+
+`folio` writes one edit with several statements in one transaction, and only one transaction at a time may run. So the switches make everybody wait. Edits a second of `load.mjs`, the median of 6 runs in turns on an M1 with nothing else to do:
+
+| | 8 documents, 5 pages each | 40 documents, 5 pages each |
+| --- | --- | --- |
+| `folio` and Finch of 2026-12-22 (`2459896`, `f9e504a3`) | 4,191 | 4,255 |
+| Now (`79e8d29`, `2b3af194`) | 3,907 | 3,981 |
+| Now, but `sqlite_place::run` always stays on the worker | 4,794 | 4,954 |
+
+The runs of one row differ by less than 3%, and those of different rows never overlap.
+
+**Suggested fix:** the reason for the move is good, so not simply without it. Perhaps a whole transaction could stay on the other thread, which makes it two switches instead of two for each statement. Or only a connection whose writes have been slow lately moves. Neither was tried.
+
+**Here:** nothing works around it.
