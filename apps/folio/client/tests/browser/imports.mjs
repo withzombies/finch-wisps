@@ -235,7 +235,11 @@ export const commentsComeBackFromWord = async (world) => {
   const ada = await writer(world);
   await give(ada, [fullDocument()]);
   await until("the file", async () => (await ada.text()).includes("Copyright us"));
-  await until("the comments", async () => (await ada.run(`document.querySelectorAll(".anchor").length`)) > 1);
+  // The server makes the file, and the comments reach it after the text: five, one of them resolved.
+  await until("the comments on the server", async () => {
+    const kinds = await ada.run(`fetch("/api/documents/" + location.pathname.split("/")[2] + "/activity").then((reply) => reply.json()).then((all) => all.map((each) => each.kind))`);
+    return kinds.includes("resolved") && kinds.filter((each) => each === "commented").length === 5;
+  });
   const file = await download(ada, "docx");
   const bare = await download(ada, "docx?comments=no");
   const again = await writer(world, "cy", "Cy Twombly");
