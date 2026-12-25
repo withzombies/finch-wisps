@@ -25,7 +25,7 @@ Found while building this repository. Each has a small program here that shows i
 | 19 | Fixed. The row of the task that succeeded was there in 24 of 24 runs |
 | 20 | Three of the four are fixed. A Rust path may still leave the package, which matters once packages come from elsewhere |
 | 21 | Fixed. `wisp_orm` no longer works around it |
-| 22 | Fixed. A statement takes 11 us beside other tasks, as alone, and `folio` saves 35% more edits a second. See the end of 22 |
+| 22 | Fixed. A statement takes 11 us beside other tasks, as alone, and `folio` saves about 30% more edits a second. See the end of 22 |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -379,5 +379,7 @@ The runs of one row differ by less than 3%, and those of different rows never ov
 | --- | --- | --- |
 | Finch `a480bbb0` | 4,036 | 3,955 |
 | Finch `956f866b` | 5,512 | 5,353 |
+
+**Use `48ec8901` or later.** In `956f866b` and the versions from 24 December on, a `COMMIT` on a slow disk could answer with an error although it was stored. Since the repair a commit changes threads again, so that a slow disk holds nobody up. Measured in the same way against `956f866b`, that takes 5% with 8 documents (5,532 to 5,250) and 4% with 40 (5,345 to 5,132).
 
 **Here:** nothing worked around it.
