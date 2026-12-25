@@ -78,7 +78,7 @@ impl Decode for NumericDate {
     static func decode<D: Decoder>(from decoder: D) -> Result<NumericDate, DecodeError> {
         if let whole = decoder.integer().ok() { return .ok(NumericDate(seconds: whole)) }
         let exact = Float64.decode(from: decoder)?
-        if !exact.isFinite() { return .err(.invalidValue("NumericDate")) }
+        if !exact.isFinite { return .err(.invalidValue("NumericDate")) }
         // Converting a number that does not fit in `Int` would trap.
         let bounded = math.clampFloat(exact, min: -9.0e18, max: 9.0e18)
         return .ok(NumericDate(seconds: Int(math.ceil(bounded))))
