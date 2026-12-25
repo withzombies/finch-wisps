@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 22 and a part each of 17 and 20 are fixed**, the last of them in the toolchain of 2026-12-24 (finch-lang `24703b7e`). 5 is as intended, 10 was added on 2026-12-22, 11 to 17 on 2026-12-23, 18 to 20 on 2026-12-24, and 22 on 2026-12-25. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and a part each of 17 and 20 are fixed**, the last of them in the toolchain of 2026-12-25 (finch-lang `956f866b`). 5 is as intended, 10 was added on 2026-12-22, 11 to 17 on 2026-12-23, 18 to 20 on 2026-12-24, and 22 on 2026-12-25. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -25,7 +25,7 @@ Found while building this repository. Each has a small program here that shows i
 | 19 | Fixed. The row of the task that succeeded was there in 24 of 24 runs |
 | 20 | Three of the four are fixed. A Rust path may still leave the package, which matters once packages come from elsewhere |
 | 21 | Fixed. `wisp_orm` no longer works around it |
-| 22 | Open |
+| 22 | Fixed. A statement takes 11 us beside other tasks, as alone, and `folio` saves 35% more edits a second. See the end of 22 |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -373,4 +373,11 @@ The runs of one row differ by less than 3%, and those of different rows never ov
 
 **Suggested fix:** the reason for the move is good, so not simply without it. Perhaps a whole transaction could stay on the other thread, which makes it two switches instead of two for each statement. Or only a connection whose writes have been slow lately moves. Neither was tried.
 
-**Here:** nothing works around it.
+**Fixed in `956f866b`:** short writes in a transaction stay on their thread. The same `folio` (`bd9000d`) built with both, on the same M1, the median of 6 runs in turns:
+
+| | 8 documents, 5 pages each | 40 documents, 5 pages each |
+| --- | --- | --- |
+| Finch `a480bbb0` | 4,036 | 3,955 |
+| Finch `956f866b` | 5,512 | 5,353 |
+
+**Here:** nothing worked around it.
