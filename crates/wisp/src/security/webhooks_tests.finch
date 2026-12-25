@@ -12,9 +12,11 @@ func hook(_ body: String, _ headers: [(String, String)]) -> wisp.Request {
     return wisp.Request.from(req)
 }
 
+// No secret of anybody: the README and the tests of github.com/standard-webhooks/standard-webhooks
+// have it. Scanners report it as one of Stripe, whose secrets begin the same way.
 let WHSEC = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
 
-// The example of the specification.
+// The example in the tests of their libraries.
 @Test
 func standardWebhooksAreChecked() {
     let hooks = Webhooks.standard(secrets: [WHSEC])
