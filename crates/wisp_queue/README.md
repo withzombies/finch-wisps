@@ -81,7 +81,7 @@ timetable.run(db, shift, until: stop)      // on every server
 
 ## Watching it
 
-- **`queue.tracing(current)`** keeps the trace of the request with each job, so all lines of a job have the id of the request that queued it. Pass the key that the kernel has, and a logger with it: `Shift.new(log: JobLines.to(observe.tracedLogger(logger, by: current)))`. All parts of a program that queue or do jobs need it. Without it the id is lost, and nothing says so.
+- **`queue.tracing(current)`** keeps the trace of the request with each job, so all lines of a job have the id of the request that queued it. Pass the key that the kernel has, and a logger that reads it: `JobLines.to(logger.withAttrs(from: { trace.traceAttrs(current.value()) }))`. All parts of a program that queue or do jobs need it. Without it the id is lost, and nothing says so.
 - **`queue.families(db, prefix: "mail")`** gives the numbers for a page of `wisp_metrics`: how many jobs there are in each state, `mail_jobs_behind_seconds` and `mail_jobs_longest_seconds`. **Set an alarm on the first of these two.** It grows when nobody does the jobs, when there are too few workers and when they hang. A job for next week does not raise it. Every server says the same, so take the greatest and not the sum. Do not use it for `/readyz`, or all servers would be taken out of service together.
 - **`queue.tally(db)`** has the same numbers, and `JobEvent`, `Stuck` and `Failure` name the kind of a job, but nothing that is in it.
 

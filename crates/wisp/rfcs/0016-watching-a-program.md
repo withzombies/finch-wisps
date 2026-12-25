@@ -264,7 +264,7 @@ Each step can land alone.
 
 Steps 1 to 4, and all five questions as recommended. Otherwise than above:
 
-- **The loggers and the client are in `wisp.observe` for now**, as `tracedLogger(logger, by: current)` and `tracedClient(client, by: current)`. `Logger.withTrace` and `Client.withTrace` are asked for in Finch and will replace them. Until then a stored `log.TextLogger` changes its type with the key, so `ConsoleMailLog` does not have it yet.
+- **Loggers and clients take a closure, and Wisp has nothing of its own for them.** Finch has `logger.withAttrs(from: { trace.traceAttrs(current.value()) })` and `client.withDefaultHeader("traceparent", from: …)` in place of the two `withTrace` above, because `log` cannot import `trace`. The logger keeps its type.
 - **`AccessLog` writes `trace_id` itself**, so it has the id with any logger, and a logger with the key does not add it twice.
 - **An answer in pieces has the key as well**, while its pieces are made. So has a refusal of the server's own, such as 431.
 - **A job without a request gets its id when it is queued**, so all attempts share one.

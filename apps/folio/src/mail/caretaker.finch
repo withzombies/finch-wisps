@@ -6,7 +6,7 @@ import folio.storage
 import log
 import tasks
 import time
-import wisp.observe
+import trace
 import wisp_mail
 import wisp_queue
 
@@ -25,7 +25,10 @@ impl Caretaker {
     pub func run(until stop: tasks.Cancellation) { self.run(until: stop, pollMs: 500) }
 
     pub func run(until stop: tasks.Cancellation, pollMs: Int) {
-        let shift = wisp_queue.Shift.new(log: wisp_queue.JobLines.to(observe.tracedLogger(log.consoleLogger(target: "chores"), by: self.store.current)))
+        let current = self.store.current
+        let logger = log.consoleLogger(target: "chores")
+            .withAttrs(from: { trace.traceAttrs(current.value()) })
+        let shift = wisp_queue.Shift.new(log: wisp_queue.JobLines.to(logger))
             .workers(2)
             .polling(everyMs: pollMs)
             .grace(ms: 5000)

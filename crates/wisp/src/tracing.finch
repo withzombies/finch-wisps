@@ -4,7 +4,10 @@
 //
 // ```finch,ignore
 // let current = tasks.Scoped<trace.SpanContext?>(default: nil)
-// let logger = observe.tracedLogger(log.consoleLogger(target: "birds"), by: current)
+// let logger = log.consoleLogger(target: "birds").withAttrs(from: { trace.traceAttrs(current.value()) })
+// // Shows an id of yours to whoever is asked, so use it for your own servers.
+// let client = http.defaultClient()
+//     .withDefaultHeader("traceparent", from: { current.value().map { span in span.toTraceparent() } })
 // let kernel = (wisp.Kernel.new(routes)?).tracing(current)
 // ```
 //

@@ -16,6 +16,10 @@ let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 
 func seen(_ current: Current) -> String { current.value().map { span in span.traceId.toHex() } ?? "none" }
 
+func following<T: http.HttpTransport>(_ client: http.Client<T>, _ current: Current) -> http.Client<http.HeaderSourceTransport<T>> {
+    client.withDefaultHeader("traceparent", from: { current.value().map { span in span.toTraceparent() } })
+}
+
 func telling(_ current: Current) -> wisp.Kernel {
     kernelOf(wisp.Routes.new().get("/") { req in wisp.text(req.id + " " + seen(current)) })
 }
@@ -67,14 +71,14 @@ func manyRequestsKeepTheirIds() {
 // Everything below one server that asks itself.
 struct Follow {
     let current: Current
-    let logger: log.Logger<observe.TracedSink<log.MemorySink>>
+    let logger: log.Logger<log.MemorySink>
 }
 
 impl Follow {
     func kernel(_ port: Int) -> wisp.Kernel {
         let current = self.current
         let logger = self.logger
-        let client = observe.tracedClient(http.defaultClient(), by: current)
+        let client = following(http.defaultClient(), current)
         let routes = wisp.Routes.new()
             .get("/other") { req in
                 logger.info("the other server")
@@ -111,7 +115,9 @@ func oneIdFollowsARequestEverywhere() {
     let (plain, sink) = log.memoryLogger(target: "app")
     let server = anyPort()
     let root = f"127.0.0.1:{server.localPort()}"
-    let kernel = Follow(current: current, logger: observe.tracedLogger(plain.withAttr(log.Attr.str("app", "birds")), by: current)).kernel(server.localPort())
+    let logger = plain.withAttr(log.Attr.str("app", "birds"))
+        .withAttrs(from: { trace.traceAttrs(current.value()) })
+    let kernel = Follow(current: current, logger: logger).kernel(server.localPort())
     let stop = tasks.Cancellation()
     withScope { scope in
         scope.spawn { _ = server.serve(kernel, until: stop) }
@@ -145,7 +151,7 @@ impl http.HttpTransport for Mirror {
 @Test
 func aClientKeepsATraceThatIsThere() {
     let current: Current = tasks.Scoped(default: nil)
-    let client = observe.tracedClient(http.clientWithTransport(Mirror()), by: current)
+    let client = following(http.clientWithTransport(Mirror()), current)
     let ask = { (request: http.Request) in client.send(request).ok()!.text().unwrapOr("") }
     #expect(ask(http.Request.get("http://a.test/")) == "none")
     current.withValue(trace.SpanContext.parseTraceparent(parent).ok()) {
