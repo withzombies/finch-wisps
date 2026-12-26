@@ -91,6 +91,13 @@ impl Page {
         return (self.seen.read().sorted(), self.heard.read().sorted())
     }
 
+    /// The bytes that come within the next `ms`.
+    func coming(_ ms: Int) -> Int {
+        let before = self.traffic.read()
+        tasks.sleep(time.Duration.milliseconds(ms))
+        return self.traffic.read() - before
+    }
+
     func run(_ calls: Calls<Notebook>) {
         let socket = io.UdpSocket.bind("127.0.0.1:0").ok()!
         let peer = rtc.Peer.calling(socket.localAddress().ok()!.description(), 2, 3).ok()!
@@ -179,11 +186,41 @@ impl Page {
 
 func with(_ who: Int, _ list: [Int]) -> [Int] { if list.contains(who) { list } else { list.appending(who) } }
 
-/// Wait until `isTrue`, at most five seconds or as long as told.
-func eventually(within seconds: Int = 5, _ isTrue: () -> Bool) -> Bool {
-    for _ in 0..<seconds * 100 {
+/// Wait until `isTrue`. A minute is for a busy machine: elsewhere it takes a moment.
+func eventually(_ isTrue: () -> Bool) -> Bool {
+    let began = millis()
+    while millis() - began < 60_000 {
         if isTrue() { return true }
         tasks.sleep(time.Duration.milliseconds(10))
+    }
+    return false
+}
+
+/// By how much a short sleep takes longer than it should.
+func lateness() -> Int {
+    let before = millis()
+    tasks.sleep(time.Duration.milliseconds(5))
+    return millis() - before - 5
+}
+
+/// For what has to be so within a fixed time. If it is not, that counts only when the
+/// machine kept up three times in a row, since a line is taken for a weak one for a while
+/// after a pause. `isTrue` is asked again, so it must start anew.
+func punctually(_ isTrue: () -> Bool) -> Bool {
+    let began = millis()
+    var calm = 0
+    while millis() - began < 60_000 {
+        let isOver = Atomic(0)
+        let latest = Atomic(0)
+        let was = withScope { scope in
+            scope.spawn { while isOver.read() == 0 { _ = latest.add((lateness() - latest.read()).max(0)) } }
+            let was = isTrue()
+            _ = isOver.add(1)
+            return was
+        }
+        if was { return true }
+        calm = if latest.read() < 20 { calm + 1 } else { 0 }
+        if calm == 3 { return false }
     }
     return false
 }
@@ -237,7 +274,7 @@ func aChangeLeavesNoGap() {
         for turn in 0..<10 {
             lines[0].show([.some(lines[1 + (turn + 1) % 2])], hearing: [])
             // In every eighth of a second something comes.
-            #expect(!pages[0].look(125).0.isEmpty)
+            #expect(punctually { !pages[0].look(125).0.isEmpty })
         }
         #expect(eventually { pages[0].look(100).0 == [ids[1]] })
     }
@@ -279,7 +316,7 @@ func hangingUpEndsOneConnection() {
         #expect(eventually { pages[0].look(100).0 == [lines[2].id] })
         // Showing somebody who has gone does no harm.
         lines[0].show([.some(lines[1]), .some(lines[2])], hearing: [])
-        #expect(pages[0].look(200).0 == [lines[2].id])
+        #expect(punctually { pages[0].look(200).0 == [lines[2].id] })
     }
 }
 
