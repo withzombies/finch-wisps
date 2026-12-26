@@ -2,10 +2,7 @@
 // form of `pinned`, or the library's own version refuses.
 @Test
 func theQueueCanUseATransaction() {
-    guard let store = Store.open(":memory:").ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(Store.open(":memory:").ok())
     let db = store.turns()
     let kept: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
         _ = chores().push(tx, .tidy)?
@@ -35,10 +32,7 @@ func theQueueCanUseATransaction() {
 
 @Test
 func rowsCanBeReadOneByOne() {
-    guard let store = Store.open(":memory:").ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(Store.open(":memory:").ok())
     for key in ["a", "b", "c"] { #expect(store.setFact("color", key, .some("red")).isOk) }
     let read: Result<Int, sql.SqlError> = store.turns().withRows("SELECT key FROM facts WHERE kind = ?", params: [.text("color")]) { rows in
         var count = 0

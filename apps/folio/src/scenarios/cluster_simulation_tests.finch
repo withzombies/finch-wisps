@@ -16,17 +16,11 @@ func keepsWhatItShows(_ store: storage.Store, _ document: live.Document, _ name:
 }
 
 func agree(_ simulation: Simulation) {
-    guard let first = simulation.document(at: 0) else {
-        #expect(false)
-        return
-    }
+    let first = #require(simulation.document(at: 0))
     let store = simulation.machines[0].store
     #expect(keepsWhatItShows(store, first, simulation.name))
     for index in 1..<simulation.machines.count {
-        guard let other = simulation.document(at: index) else {
-            #expect(false)
-            return
-        }
+        let other = #require(simulation.document(at: index))
         let there = simulation.machines[index].store
         #expect(keepsWhatItShows(there, other, simulation.name))
         #expect(other.contents() == first.contents())
@@ -90,9 +84,6 @@ func serversThatNeverMeetAgreeThroughAnother(_ seed: Int) {
 
 @Test(arguments: [101, 102, 103, 104, 105, 106, 107, 108])
 func serversAgreeWhateverTheirClocksSay(_ seed: Int) {
-    guard let simulation = run(seed, skews: [0, 4000, -3000], steps: 300) else {
-        #expect(false)
-        return
-    }
+    let simulation = #require(run(seed, skews: [0, 4000, -3000], steps: 300))
     agree(simulation)
 }

@@ -44,10 +44,7 @@ func visitor(_ kernel: wisp.Kernel, _ name: String) -> Browser {
 
 @Test
 func strangersSeeNothing() {
-    guard let kernel = site() else {
-        #expect(false)
-        return
-    }
+    let kernel = #require(site())
     let ada = visitor(kernel, "ada")
     let lin = visitor(kernel, "lin")
     let made: Result<web.Created, JsonError> = json.decode(ada.post("/api/documents", #"{"title":"Plan"}"#).text().unwrapOr(""))
@@ -77,10 +74,7 @@ func strangersSeeNothing() {
 
 @Test
 func signingInIsLimitedAndEnds() {
-    guard let kernel = site() else {
-        #expect(false)
-        return
-    }
+    let kernel = #require(site())
     let ada = visitor(kernel, "ada")
     #expect(ada.get("/api/me").status == 200)
     #expect(ada.post("/api/logout", "").status == 204)
@@ -97,15 +91,9 @@ func signingInIsLimitedAndEnds() {
 
 @Test
 func everyReplyIsProtected() {
-    guard let store = storage.Store.open(":memory:").ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(storage.Store.open(":memory:").ok())
     let assets = folio.Assets(page: "page", script: "x".repeating(5000), editor: "", style: "")
-    guard let kernel = folio.app(live.Library.over(store), store: store, assets: assets, at: wisp_cli.Site.at("https://folio.example.com")).ok() else {
-        #expect(false)
-        return
-    }
+    let kernel = #require(folio.app(live.Library.over(store), store: store, assets: assets, at: wisp_cli.Site.at("https://folio.example.com")).ok())
     for path in ["/", "/missing", "/api/me"] {
         #expect(kernel.handle(http.Request.get(path)).headers.get("X-Content-Type-Options") == .some("nosniff"))
     }

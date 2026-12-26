@@ -15,9 +15,10 @@ impl Request {
     /// Say who opened the connection, as `192.0.2.7` or `192.0.2.7:4711`, for a
     /// server or a test that knows. Text that is no address clears it.
     pub func withPeer(_ address: String) -> Request {
+        let trail = self.trail
         let tracked = self.withLocal(peerKey, address)
         let known = tracked.clientIp()
-        self.trail?.note { facts in facts.copy(clientIp: known) }
+        trail?.note { facts in facts.copy(clientIp: known) }
         return tracked
     }
 

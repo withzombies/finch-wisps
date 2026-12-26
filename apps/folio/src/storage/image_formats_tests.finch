@@ -40,10 +40,7 @@ func refusesEverythingElse() {
 
 @Test
 func picturesAreKeptByContent() {
-    guard let images = Images.inMemory().ok() else {
-        #expect(false)
-        return
-    }
+    let images = #require(Images.inMemory().ok())
     let first = images.write(png(4, 4))
     #expect(first.isOk && first == images.write(png(4, 4)))
     let hash = first.map { image in image.hash }.unwrapOr("")

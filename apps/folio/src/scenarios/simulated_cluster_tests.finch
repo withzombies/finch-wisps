@@ -168,10 +168,7 @@ impl Simulation {
         let store = self.machines[machine].store
         let fresh = store.newIdentity(for: tab.person).unwrapOr(model.Identity(site: "", key: ""))
         let identity = tab.identity ?? fresh
-        guard store.owns(identity, tab.person) else {
-            #expect(false)
-            return
-        }
+        #require(store.owns(identity, tab.person))
         let left = self.handOver(tab, document)
         self.observe(machine)
         let peer = live.Peer(identity: identity, person: tab.person, outbox: sockets.Outbox<live.ServerMessage>.new(limit: 10_000), connection: live.connections.add(1))
@@ -284,10 +281,7 @@ impl Simulation {
 
     func crash(_ index: Int) {
         let old = self.machines[index]
-        guard let fresh = machine(old.pool, old.clock) else {
-            #expect(false)
-            return
-        }
+        let fresh = #require(machine(old.pool, old.clock))
         self.machines[index] = fresh
         self.tabs = self.tabs.map { tab in if tab.at == index { tab.copy(peer: nil) } else { tab } }
     }

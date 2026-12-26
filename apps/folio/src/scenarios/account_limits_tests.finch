@@ -80,10 +80,7 @@ func openDocumentsCloseWithTheSessions() {
     Site.open { site in
         let ada = site.confirmed("ada", "ada@example.com")
         let id = newDocument(ada, "x")
-        guard let document = site.library.document(id).ok() else {
-            #expect(false)
-            return
-        }
+        let document = #require(site.library.document(id).ok())
         let token = resetToken(site, "ada@example.com", letters: 2)
         var browser = ada
         let steps = [
@@ -91,10 +88,7 @@ func openDocumentsCloseWithTheSessions() {
             { (b: Browser) in b.post("/api/account/password", form(["current": "correct horse", "password": "a new password"])) },
         ]
         for step in steps {
-            guard let peer = seat(site, "ada", in: document) else {
-                #expect(false)
-                return
-            }
+            let peer = #require(seat(site, "ada", in: document))
             let reply = step(browser)
             #expect(reply.status == 200 && document.role(of: peer).isNone)
             browser = Browser(kernel: site.kernel, cookie: cookieOf(reply))
@@ -148,10 +142,7 @@ func lettersAndLinksAreLimitedForEachClient() {
 
 @Test
 func aDocumentHasAFixedNumberOfOpenInvitations() {
-    guard let store = storage.Store.open(":memory:").ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(storage.Store.open(":memory:").ok())
     let ada = person(store, "ada")
     let id = store.createDocument(title: "x", owner: ada).unwrapOr("")
     let registrar = mail.Registrar.over(store)

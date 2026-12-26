@@ -123,7 +123,8 @@ impl<M: Model> Query<M> {
     // each step is a query of its own, for which an index finds the start.
     func selectPart(_ dialect: sql.SqlDialect, _ names: [String], _ shape: Shape, _ last: [sql.SqlValue]?, _ limit: Int) -> Result<Statement, sql.SqlError> {
         guard let last else { return .ok((self.select(dialect, names, shape)?).add(f" LIMIT {limit}")) }
-        let steps = following(self.plan.orders, last, keyNames<M>(), dialect)
+        let orders = self.plan.orders
+        let steps = following(orders, last, keyNames<M>(), dialect)
         if steps.count == 1 {
             let only = self.narrowed(.every(steps[0])).select(dialect, names, shape)?
             return .ok(only.add(f" LIMIT {limit}"))
@@ -135,7 +136,7 @@ impl<M: Model> Query<M> {
             statement.add(some.text()).add(f" LIMIT {limit}) AS part{index}")
             statement.params = statement.params.appending(contentsOf: some.params)
         }
-        for (index, order) in self.plan.orders.enumerated() {
+        for (index, order) in orders.enumerated() {
             statement.add(if index == 0 { " ORDER BY " } else { ", " })
                 .name(order.ref.name)
                 .add(if order.isDescending { " DESC" } else { "" })

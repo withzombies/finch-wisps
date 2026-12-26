@@ -1,5 +1,6 @@
 // A conversation needs a real connection, so this one goes over the loopback.
 
+import testing
 import tasks
 import websocket
 
@@ -27,9 +28,9 @@ impl Relay {
 impl Browser {
     /// Talk to the socket at `path`. The connection ends with `body`.
     pub func talk<T>(_ path: String, _ body: (websocket.Connection) -> T) -> T {
-        guard let at = self.site.resolveHttp(path), at.host == self.site.host else { return fail(f"'{path}' is no address here") }
+        guard let at = self.site.resolveHttp(path), at.host == self.site.host else { testing.fail(f"'{path}' is no address here") }
         guard let server = http.Server.bind("127.0.0.1:0", maxInFlight: 16)
-            .ok() else { return fail("no port is free") }
+            .ok() else { testing.fail("no port is free") }
         let stop = tasks.Cancellation()
         let relay = Relay(browser: self, at: at)
         par let running = server.serve(relay, until: stop)
@@ -37,7 +38,7 @@ impl Browser {
         guard let line = opened.ok() else {
             stop.cancel()
             _ = running
-            return fail(f"no socket at {path}: {opened.err().map { e in e.debugDescription() } ?? ""}")
+            testing.fail(f"no socket at {path}: {opened.err().map { e in e.debugDescription() } ?? ""}")
         }
         let result = line.use(body)
         stop.cancel()
@@ -47,7 +48,7 @@ impl Browser {
 
     /// What the program answers instead of opening the socket at `path`, or nil if it opens.
     pub func refusal(ofSocket path: String) -> Page? {
-        guard let at = self.site.resolveHttp(path) else { return fail(f"'{path}' is no address") }
+        guard let at = self.site.resolveHttp(path) else { testing.fail(f"'{path}' is no address") }
         let request = self.dressed(http.Request.get(path)
                 .withHeader("Connection", "Upgrade")
                 .withHeader("Upgrade", "websocket")
@@ -55,7 +56,7 @@ impl Browser {
         match self.kernel.upgrade(request) {
             case .some(.switching(_, _)) => { return nil }
             case let .some(.refused(response)) => { return .some(Page(browser: self.keeping(response, from: at), address: at, request: request, response: response)) }
-            case nil => { return fail(f"{at.path} is no socket") }
+            case nil => { testing.fail(f"{at.path} is no socket") }
         }
     }
 }

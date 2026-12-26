@@ -273,10 +273,7 @@ struct Nest: Decode {
 ])
 func aProblemInJsonNamesItsPlace(_ body: String, _ field: String, _ expected: String) {
     let read: Result<Nest, Abort> = Request.from(http.Request.post("/").withText(body)).json()
-    guard let abort = read.err() else {
-        #expect(false)
-        return
-    }
+    let abort = #require(read.err())
     #expect(abort.status == 422 && abort.fields.map { each in each.field } == (if field.isEmpty {
         []
     } else {

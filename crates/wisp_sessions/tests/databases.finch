@@ -2,6 +2,7 @@
 // database. How to start PostgreSQL and MySQL is written in
 // crates/wisp_orm/tests/databases.finch.
 
+import testing
 import datetime
 import fs
 import http
@@ -128,7 +129,7 @@ func onSqlite() {
 
 @Test
 func onPostgres() {
-    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
     let pool = postgres.PostgresPool.create(config, maxConnections: 12)
     #expect(inDatabase(pool) == .ok(()))
@@ -137,7 +138,7 @@ func onPostgres() {
 
 @Test
 func onMySql() {
-    guard let port = port("WISP_MYSQL_PORT") else { return }
+    guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
     let pool = mysql.MySqlPool.create(config, maxConnections: 12)
     #expect(inDatabase(pool) == .ok(()))

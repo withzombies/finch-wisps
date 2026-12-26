@@ -69,10 +69,7 @@ func answersOnlyForItsHosts(_ host: String, _ status: Int) {
             .use(layer)
             .get("/") { _ in wisp.noContent() }.build()
     }
-    guard let router = built.ok()?.ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(built.ok()?.ok())
     #expect(router.handle(http.Request.get("/").withHeader("Host", host)).status == status)
     let twice = http.Request.get("/")
         .addingHeader("Host", host)

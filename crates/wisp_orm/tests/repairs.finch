@@ -1,6 +1,7 @@
 // What went wrong once, on every database. How to start PostgreSQL and MySQL is written in
 // databases.finch.
 
+import testing
 import datetime
 import fs
 import mysql
@@ -346,7 +347,7 @@ func onOneConnection() {
 
 @Test(arguments: ["times", "forgotten", "together", "old rows", "exactly", "kinds of time", "early years"])
 func onPostgres(_ what: String) {
-    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
     let pool = postgres.PostgresPool.create(config, maxConnections: 12)
     #expect(contract(pool, what) == .ok(()))
@@ -355,7 +356,7 @@ func onPostgres(_ what: String) {
 
 @Test(arguments: ["times", "forgotten", "together", "old rows", "exactly", "kinds of time", "early years"])
 func onMySql(_ what: String) {
-    guard let port = port("WISP_MYSQL_PORT") else { return }
+    guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
     let pool = mysql.MySqlPool.create(config, maxConnections: 12)
     #expect(contract(pool, what) == .ok(()))

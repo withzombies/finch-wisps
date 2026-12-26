@@ -48,10 +48,7 @@ func namingAVersionIsNotAComment() {
 
 @Test
 func unsentEditsAreHandedOver() {
-    guard let store = storage.Store.open(":memory:").ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(storage.Store.open(":memory:").ok())
     let owner = person(store, "ada")
     let guest = person(store, "lin")
     let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")

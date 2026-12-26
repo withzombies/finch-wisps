@@ -171,16 +171,10 @@ func proposalsAndVoidEditsLookAsTheyDid() {
 
 @Test
 func aHistorianStartsAgainWhenAVerdictChanges() {
-    guard let store = storage.Store.open(":memory:").ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(storage.Store.open(":memory:").ok())
     let owner = person(store, "ada")
     let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")
-    guard let document = live.Library.over(store).document(id).ok() else {
-        #expect(false)
-        return
-    }
+    let document = #require(live.Library.over(store).document(id).ok())
     let ada = enter(document, store, owner)
     #expect(document.edit([typed(ada, "words")], from: ada).isOk)
     let before = document.history()

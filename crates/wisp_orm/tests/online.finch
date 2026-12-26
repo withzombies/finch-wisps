@@ -4,6 +4,7 @@
 // The tests of one database run one after another, in `alongside`, since all use one table of
 // migrations.
 
+import testing
 import mysql
 import postgres
 import process
@@ -276,14 +277,14 @@ func alongside<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlErro
 
 @Test
 func besidePeopleOnPostgres() {
-    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
     #expect(alongside(postgres.PostgresPool.create(config, maxConnections: 8)) == .ok(()))
 }
 
 @Test
 func besidePeopleOnMySql() {
-    guard let port = port("WISP_MYSQL_PORT") else { return }
+    guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
     #expect(alongside(mysql.MySqlPool.create(config, maxConnections: 8)) == .ok(()))
 }

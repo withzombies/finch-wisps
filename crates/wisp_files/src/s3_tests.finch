@@ -1,3 +1,4 @@
+import testing
 import datetime
 import fs
 import hash
@@ -62,7 +63,7 @@ func whatS3SaysReachesTheLog() {
 //     WISP_S3_PORT=59000 finch test -p wisp_files
 @Test
 func aRealServerTakesAndGivesFiles() {
-    guard let port = process.envVar("WISP_S3_PORT") else { return }
+    guard let port = process.envVar("WISP_S3_PORT") else { testing.skip("needs WISP_S3_PORT") }
     let store = s3(bucket: "birds", at: "http://127.0.0.1:" + port, region: "us-east-1", keys: S3Keys.new(id: "wisp", secret: "wisp-secret"))
     // It is there already after the first run.
     let bucket = store.signer().signed(http.Request.put(store.home), payload: hash.sha256Hex([]))

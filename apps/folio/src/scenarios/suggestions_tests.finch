@@ -147,10 +147,7 @@ impl Room {
 
 @Test
 func aCommenterMaySuggestAndWithdraw() {
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     let first = desk.proposes(" and")
     #expect(desk.shape() == ["one", " and[suggest-insert]", " two three"])
     #expect(desk.sends(desk.lin, [desk.over(desk.ada, 5, 7, desk.named(desk.lin, "delete"), .some("8"))]).isOk)
@@ -168,10 +165,7 @@ func aCommenterMaySuggestAndWithdraw() {
 
 @Test
 func textMustArriveWithItsMark() {
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     let n = desk.next()
     let mine = desk.named(desk.lin, "insert")
     let after: wisp_crdt.CharId? = .some(desk.at(desk.ada, 3))
@@ -209,10 +203,7 @@ func textMustArriveWithItsMark() {
 
 @Test
 func aSuggestionBelongsToItsAuthor() {
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     let n = desk.next()
     let word = insertion("abc", after: .some(desk.at(desk.ada, 3)))
     // In Ada's name.
@@ -241,10 +232,7 @@ func aSuggestionBelongsToItsAuthor() {
 
 @Test
 func aSuggestionInsideAnotherStaysSeparate() {
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     let n = desk.next()
     #expect(desk.sends(desk.ada, [insertion("abcd", after: .some(desk.at(desk.ada, 3))), desk.over(desk.ada, n, n + 3, desk.named(desk.ada, "insert"), .some("1"))]).isOk)
     let inside = desk.next()
@@ -263,10 +251,7 @@ func aSuggestionInsideAnotherStaysSeparate() {
 
 @Test
 func acceptedTextIsOutOfReach() {
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     let first = desk.proposes("abcd")
     let mine = desk.named(desk.lin, "insert")
     #expect(desk.refuses([desk.over(desk.lin, first, first + 3, mine, nil)]))
@@ -291,10 +276,7 @@ func acceptedTextIsOutOfReach() {
 
 @Test
 func acceptingCannotCoverWordsNobodySaw() {
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     let first = desk.proposes("ac")
     // Lin adds a letter in the middle while Ada accepts what she sees. Ada's
     // clock is ahead, so in place and in age her mark covers the letter.
@@ -306,10 +288,7 @@ func acceptingCannotCoverWordsNobodySaw() {
 
 @Test
 func otherPeoplesTextIsOutOfReach() {
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     let n = desk.next()
     #expect(desk.refuses([desk.cut(desk.ada, 1, 3)]))
     #expect(desk.refuses([.delete([wisp_crdt.Span(start: desk.at(desk.ada, 1), length: 1)])]))
@@ -334,10 +313,7 @@ func otherPeoplesTextIsOutOfReach() {
 
 @Test
 func hugeNumbersAreRefusedBeforeAnyArithmetic() {
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     let most = 9_223_372_036_854_775_807
     #expect(desk.sends(desk.lin, [desk.cut(desk.lin, 1, most)]).isErr)
     #expect(desk.sends(desk.lin, [desk.cut(desk.lin, most, 1)]).isErr)
@@ -350,10 +326,7 @@ func hugeNumbersAreRefusedBeforeAnyArithmetic() {
 @Test
 func aDemotedEditorKeepsNoHoldOnTheirText() {
     // Lin wrote this text while an editor, so it was never a proposal.
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     let n = desk.next()
     let operations = desk.numbered(desk.lin, [insertion("mine", after: nil)])
     let history = desk.history().appending(contentsOf: operations)
@@ -366,10 +339,7 @@ func aDemotedEditorKeepsNoHoldOnTheirText() {
 
 @Test
 func theVerdictDoesNotDependOnTheOrderOfHistory() {
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     let first = desk.proposes("abcd")
     #expect(desk.accepts(first, first + 1))
     let site = desk.lin.identity.site
@@ -384,10 +354,7 @@ func theVerdictDoesNotDependOnTheOrderOfHistory() {
 
 @Test
 func exportsLeaveProposalsOut() {
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     _ = desk.proposes(" and")
     #expect(desk.sends(desk.lin, [desk.over(desk.ada, 5, 7, desk.named(desk.lin, "delete"), .some("8"))]).isOk)
     let settled = desk.document.shown()
@@ -415,10 +382,7 @@ func manySuggestionsAreCheckedQuickly() {
 
 @Test
 func aCommenterMaySuggestPicturesAndCells() {
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     let first = desk.next()
     let insert = desk.named(desk.lin, "insert")
     let mine = { (name: String, value: String) -> Craft in desk.over(desk.lin, first, first, name, .some(value)) }

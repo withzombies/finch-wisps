@@ -7,6 +7,7 @@
 // ("DELETE /api/rooms/{code}", [401, 404, 204]),
 // ```
 
+import testing
 import http
 import wisp
 
@@ -21,7 +22,7 @@ impl Scene {
     /// The people in the order of the table, all at one program. They come in this order, so
     /// put whoever may change or delete things last.
     pub static func new(_ callers: [(String, Browser)]) -> Scene {
-        if callers.isEmpty { return fail("nobody visits") }
+        if callers.isEmpty { testing.fail("nobody visits") }
         return Scene(callers: callers)
     }
 
@@ -112,7 +113,7 @@ impl Scene {
             bare.withHeader("Content-Type", "application/json").withText("{}")
         }
         // Not `handle`, which would wait for the end of an answer that has none.
-        guard case let .answer(answer) = browser.kernel.begin(browser.dressed(request, browser.resolved(path))) else { return fail("the request was not whole") }
+        guard case let .answer(answer) = browser.kernel.begin(browser.dressed(request, browser.resolved(path))) else { testing.fail("the request was not whole") }
         return self.plain(answer.status, answer.headers.get("X-Request-Id"), answer.whole().map { whole in whole.text().unwrapOr("") } ?? "")
     }
 

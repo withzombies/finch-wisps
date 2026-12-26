@@ -1,6 +1,7 @@
 // Signing in with accounts in a table, on every database. How to start PostgreSQL and
 // MySQL is written in crates/wisp_orm/tests/databases.finch.
 
+import testing
 import crypto
 import http
 import mem
@@ -156,7 +157,7 @@ func signsInOnSqlite() { #expect(sqlite.openPool(":memory:", maxConnections: 1).
 
 @Test
 func signsInOnPostgres() {
-    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
     let pool = postgres.PostgresPool.create(config, maxConnections: 4)
     #expect(inDatabase(pool) == .ok(()))
@@ -165,7 +166,7 @@ func signsInOnPostgres() {
 
 @Test
 func signsInOnMySql() {
-    guard let port = port("WISP_MYSQL_PORT") else { return }
+    guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
     let pool = mysql.MySqlPool.create(config, maxConnections: 4)
     #expect(inDatabase(pool) == .ok(()))

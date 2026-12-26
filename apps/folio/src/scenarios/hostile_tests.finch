@@ -106,10 +106,7 @@ func meanwhile(_ desk: Room, _ dice: Dice) {
 func nothingACommenterSendsChangesAcceptedText() {
     var allowed = 0
     for seed in 1..<40 {
-        guard let desk = desk() else {
-            #expect(false)
-            return
-        }
+        let desk = #require(desk())
         let dice = Dice(state: seed * 7_919)
         for _ in 0..<60 {
             let first = desk.next()
@@ -149,10 +146,7 @@ func proposedTextNeverTravelsWithoutItsMark() {
 
 @Test
 func aRevisionBetweenTextAndItsMarkStillShowsAProposal() {
-    guard let desk = desk() else {
-        #expect(false)
-        return
-    }
+    let desk = #require(desk())
     _ = desk.proposes(" and")
     // Anyone can ask for any version, not only those in the list of revisions.
     let names = desk.drawn(at: desk.history().count - 1).runs.map { run in run.attributes.keys() }

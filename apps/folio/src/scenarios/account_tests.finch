@@ -52,10 +52,7 @@ impl Site {
 
     // A site whose mail is being delivered while `body` runs.
     static func open(proxies: security.TrustedProxies? = nil, _ body: (Site) -> Void) {
-        guard let site = Site.new(proxies: proxies) else {
-            #expect(false)
-            return
-        }
+        let site = #require(Site.new(proxies: proxies))
         let stop = tasks.Cancellation()
         par let running = site.caretaker.run(until: stop, pollMs: 2)
         body(site)
@@ -189,10 +186,7 @@ func onePersonCanChangeTheirAccount() {
 @Test
 func aSessionStartedWithAnOldPasswordIsWorthless() {
     // Another server may accept the old password until it hears of the new one.
-    guard let store = storage.Store.open(":memory:").ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(storage.Store.open(":memory:").ok())
     let ada = person(store, "ada")
     let proven = store.provenLogin(name: "ada", password: "correct horse")
     guard let hash = crypto.hashPassword("a new password").ok(), let seal = proven.ok()?.1 else {

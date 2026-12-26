@@ -31,16 +31,16 @@ func allOrNone() {
 func givesBackOnceAndNeverMoreThanWasLeft() {
     let clock = testClock()
     let a = Allowance.new("a", 2, per: secs(20)).withClock(clock)
-    guard let first = a.spend("x").ok() else { #expect(false); return }
+    let first = #require(a.spend("x").ok())
     #expect(a.spend("x").isOk && a.spend("x").isErr)
     first.giveBack()
     first.giveBack()
     #expect(a.spend("x").isOk && a.spend("x").isErr)
     // After this time the bucket is full, so there is nothing to give.
-    guard let old = Allowance.new("b", 2, per: secs(20))
-        .withClock(clock)
-        .spend("x")
-        .ok() else { #expect(false); return }
+    let old = #require(Allowance.new("b", 2, per: secs(20))
+            .withClock(clock)
+            .spend("x")
+            .ok())
     clock.advance(time.Duration.milliseconds(60_000))
     #expect(a.spend("x").isOk && a.spend("x").isOk)
     first.giveBack()

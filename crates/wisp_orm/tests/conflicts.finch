@@ -1,6 +1,7 @@
 // Transactions that get in each other's way, with real deadlocks on PostgreSQL and MySQL. How
 // to start both is written in databases.finch. SQLite has one writer at a time and no deadlocks.
 
+import testing
 import mysql
 import postgres
 import process
@@ -149,7 +150,7 @@ func all<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
 
 @Test
 func conflictsOnPostgres() {
-    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
     let pool = postgres.PostgresPool.create(config, maxConnections: 4)
     #expect(all(pool) == .ok(()))
@@ -158,7 +159,7 @@ func conflictsOnPostgres() {
 
 @Test
 func conflictsOnMySql() {
-    guard let port = port("WISP_MYSQL_PORT") else { return }
+    guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
     let pool = mysql.MySqlPool.create(config, maxConnections: 4)
     #expect(all(pool) == .ok(()))

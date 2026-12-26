@@ -9,10 +9,7 @@ func person(_ store: Store, _ name: String) -> model.Person {
 
 @Test
 func accountsSignInAndOut() {
-    guard let store = Store.open(":memory:").ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(Store.open(":memory:").ok())
     let ada = person(store, "ada")
     #expect(ada.display == "ada")
     #expect(store.signUp(name: "ada", display: "", password: "another password") == .err(.nameTaken))
@@ -30,10 +27,7 @@ func accountsSignInAndOut() {
 
 @Test
 func sharingGrantsAndRevokes() {
-    guard let store = Store.open(":memory:").ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(Store.open(":memory:").ok())
     let ada = person(store, "ada")
     let lin = person(store, "lin")
     let id = store.createDocument(title: "Plan", owner: ada).unwrapOr("")

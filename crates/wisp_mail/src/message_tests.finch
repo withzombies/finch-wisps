@@ -106,10 +106,7 @@ func aStampedMessageRendersTheSameTwice() {
         .withHtml(html.raw("<p>x</p>"))
         .sentByProgram()
     #expect(message.render() != message.render())
-    guard let once = message.stamped().ok() else {
-        #expect(false)
-        return
-    }
+    let once = #require(message.stamped().ok())
     #expect(once.render() == once.render() && headerOf(once).contains("Auto-Submitted: auto-generated"))
     #expect(message.copy(to: []).render().isErr)
 }

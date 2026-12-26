@@ -9,6 +9,7 @@
 // Nothing of the program is replaced: its layers, sessions and database are its own. A step
 // that cannot go on, such as a form that is not there, says why and ends the test.
 
+import testing
 import datetime
 import http
 import ip
@@ -35,7 +36,7 @@ impl Browser {
     /// has to get the same one.
     pub static func new(_ kernel: wisp.Kernel, at address: String = "https://site.test") -> Browser {
         guard let site = uri.parse(address)
-            .ok(), site.isHttp() else { return fail(f"'{address}' is no address of a site") }
+            .ok(), site.isHttp() else { testing.fail(f"'{address}' is no address of a site") }
         // Every address that `parse` gets here is one.
         let peer = ip.IpAddress.parse("192.0.2.1").ok()!
         return Browser(kernel: kernel, site: site, jar: Jar(), peer: peer, clock: wisp.systemClock())
@@ -48,7 +49,7 @@ impl Browser {
     /// with `withHeader`, so that `TrustedProxies` really runs.
     pub func from(_ address: String) -> Browser {
         guard let known = ip.IpAddress.parse(address)
-            .ok() else { return fail(f"'{address}' is no IP address") }
+            .ok() else { testing.fail(f"'{address}' is no IP address") }
         return self.copy(peer: known)
     }
 
@@ -74,7 +75,7 @@ impl Browser {
     pub func fetch<T: Encode>(_ method: http.Method, _ path: String, _ value: T) -> Page {
         guard let request = http.Request.new(method, path)
             .withJson(value)
-            .ok() else { return fail("the value cannot be written as JSON") }
+            .ok() else { testing.fail("the value cannot be written as JSON") }
         return self.send(request.withHeader("Accept", "application/json"))
     }
 
@@ -102,17 +103,17 @@ impl Browser {
         match sessions.signIn(request, login, on: wisp.noContent()) {
             case let .ok(answer) => {
                 let next = self.keeping(answer.whole() ?? http.Response.statusOnly(204))
-                if next.cookie(sessions.cookieName()).isNone { return fail("the browser refused the cookie of the session") }
+                if next.cookie(sessions.cookieName()).isNone { testing.fail("the browser refused the cookie of the session") }
                 return next
             }
-            case let .err(abort) => { return fail(f"signing in failed: {abort.reason}") }
+            case let .err(abort) => { testing.fail(f"signing in failed: {abort.reason}") }
         }
     }
 
     // Takes no address of another site for one of the program.
     func resolved(_ address: String) -> uri.Uri {
-        guard let at = self.site.resolveHttp(address) else { return fail(f"'{address}' is no address") }
-        if at.host != self.site.host { return fail(f"{at.toString()} is outside of {self.site.origin()}") }
+        guard let at = self.site.resolveHttp(address) else { testing.fail(f"'{address}' is no address") }
+        if at.host != self.site.host { testing.fail(f"{at.toString()} is outside of {self.site.origin()}") }
         return at
     }
 

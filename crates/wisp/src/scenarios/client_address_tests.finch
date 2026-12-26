@@ -32,20 +32,14 @@ func addressesInOneSixtyFourShareAKey() {
 
 @Test
 func anUnknownClientIsNotMistakenForTheProxy() {
-    guard let layer = security.TrustedProxies.networks(["10.0.0.0/8"]).ok() else {
-        #expect(false)
-        return
-    }
+    let layer = #require(security.TrustedProxies.networks(["10.0.0.0/8"]).ok())
     let limited = traffic.RateLimit.new([traffic.Allowance.new("visitors", 1, per: time.Duration.minutes(1)).by(traffic.ByClientAddress.new())])
     let router = wisp.Routes.new()
         .use(PeerStub(address: "10.0.0.1"))
         .use(layer)
         .use(limited)
         .get("/") { req in wisp.text(req.clientIp() ?? "?") }.build()
-    guard let router = router.ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(router.ok())
     let asked = { (chain: String) in
         router.handle(http.Request.get("/").withHeader("X-Forwarded-For", chain)).status
     }

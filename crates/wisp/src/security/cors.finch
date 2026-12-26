@@ -78,8 +78,8 @@ impl Cors {
         if policy.maxAgeSeconds < 0 {
             return .err(SecurityConfigError(setting: "maxAgeSeconds", problem: "cannot be negative"))
         }
-        for name in policy.headers.appending(contentsOf: policy.exposed) {
-            if !http.isToken(name) {
+        for names in [policy.headers, policy.exposed] {
+            if let name = names.first(where: { name in !http.isToken(name) }) {
                 return .err(SecurityConfigError(setting: "headers", problem: f"'{name}' is not a header name"))
             }
         }

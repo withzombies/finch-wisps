@@ -51,10 +51,7 @@ func opening(_ path: String) -> http.Request {
 
 @Test
 func globalMiddlewareWrapsEverything() {
-    guard let kernel = testKernel() else {
-        #expect(false)
-        return
-    }
+    let kernel = #require(testKernel())
     #expect(kernel.handle(http.Request.get("/seen")).text() == .ok("yes"))
     let missing = kernel.handle(http.Request.get("/nowhere"))
     #expect(missing.status == 404 && missing.headers.get("X-Outer") == .some("404"))
@@ -71,10 +68,7 @@ func globalMiddlewareWrapsEverything() {
 
 @Test
 func failuresAreRenderedOnceWithTheRequestId() {
-    guard let kernel = testKernel() else {
-        #expect(false)
-        return
-    }
+    let kernel = #require(testKernel())
     let request = http.Request.get("/broken")
         .withHeader("X-Request-Id", "4bf92f3577b34da6a3ce929d0e0e4736")
     let body = kernel.handle(request).text().unwrapOr("")
@@ -88,10 +82,7 @@ func failuresAreRenderedOnceWithTheRequestId() {
 
 @Test
 func socketsPassThroughGlobalMiddleware() {
-    guard let kernel = testKernel() else {
-        #expect(false)
-        return
-    }
+    let kernel = #require(testKernel())
     let request = opening("/private/live/a").withHeader("X-Request-Id", "4bf92f3577b34da6a3ce929d0e0e4736")
     guard case let .some(.refused(refused)) = kernel.upgrade(request) else {
         #expect(false)

@@ -48,10 +48,7 @@ func handlersMayDiffer() {
 
 @Test
 func noncesAreFreshAndReachTheHandler() {
-    guard let layer = SecurityHeaders.new().withPolicy(ContentSecurityPolicy.strict()).ok() else {
-        #expect(false)
-        return
-    }
+    let layer = #require(SecurityHeaders.new().withPolicy(ContentSecurityPolicy.strict()).ok())
     let first = secured(layer)
     let nonce = first.text().unwrapOr("")
     #expect(nonce.utf8.count == 32)

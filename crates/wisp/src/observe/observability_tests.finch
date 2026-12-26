@@ -19,10 +19,7 @@ func watched() -> wisp.Routes {
 @Test
 func logsWhatInnerLayersFound() {
     let (logger, sink) = log.memoryLogger(target: "http")
-    guard let bare = wisp.Kernel.new(watched()).ok() else {
-        #expect(false)
-        return
-    }
+    let bare = #require(wisp.Kernel.new(watched()).ok())
     let kernel = bare.use(AccessLog.to(logger).skipping(["/birds/quiet"]))
         .tracing(tasks.Scoped<trace.SpanContext?>(default: nil), acceptingIncoming: true)
     let secret = http.Request.get("/birds/7?token=hunter2")
@@ -51,10 +48,7 @@ func logsWhatInnerLayersFound() {
 @Test
 func pathsCanBeHidden() {
     let (logger, sink) = log.memoryLogger(target: "http")
-    guard let kernel = wisp.Kernel.new(watched()).ok()?.use(AccessLog.to(logger).hidingPaths()) else {
-        #expect(false)
-        return
-    }
+    let kernel = #require(wisp.Kernel.new(watched()).ok()?.use(AccessLog.to(logger).hidingPaths()))
     _ = kernel.handle(http.Request.get("/birds/7"))
     _ = kernel.handle(http.Request.get("/secret"))
     let lines = sink.formatAll(using: log.TextFormatter.compact())
@@ -105,10 +99,7 @@ func readinessNeedsEveryCheck() {
             return .ok(())
         }
         .withTimeout(ms: 20)
-    guard let router = bad.attached(to: wisp.Routes.new()).build().ok() else {
-        #expect(false)
-        return
-    }
+    let router = #require(bad.attached(to: wisp.Routes.new()).build().ok())
     #expect(router.handle(http.Request.get("/livez")).status == 200)
     let reply = router.handle(http.Request.get("/readyz"))
     #expect(reply.status == 503 && !reply.text().unwrapOr("").contains("internal"))

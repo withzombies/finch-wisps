@@ -49,7 +49,8 @@ impl<S> Console<S> {
     pub func database<DB: sql.SqlExecutor, E: Display>(
         _ migrator: wisp_orm.Migrator, expecting models: [any wisp_orm.Expecting] = [], _ open: (S) -> Result<DB, E>
     ) -> Console<S> {
-        self
+        let name = self.name
+        return self
             .adding("migrate", about: "Bring the tables up to date") { reading, _ in
                 let made = migrator.run(open(reading.value).orClosed()?).orFail()?
                 print(if made.isEmpty {
@@ -95,7 +96,7 @@ impl<S> Console<S> {
                     // Those that the program does not know are fine: during a release the old
                     // version sees the tables of the new one.
                     case let .ok(states) => states.filter { each in each.1 == .waiting }
-                        .map { each in Finding.stop("migrations", f"{each.0} is not made. Run {self.name} migrate") }
+                        .map { each in Finding.stop("migrations", f"{each.0} is not made. Run {name} migrate") }
                     case let .err(why) => [Finding.stop("migrations", why.description())]
                 }
             }

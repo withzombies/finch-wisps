@@ -40,10 +40,7 @@ func aFieldThatIsAUuidNeedsNoListOfColumns() {
 
 @Test
 func newOnesDifferAndGrow() {
-    guard let first = Uuid.fresh().ok() else {
-        #expect(false)
-        return
-    }
+    let first = #require(Uuid.fresh().ok())
     tasks.sleep(time.Duration.milliseconds(3))
     #expect(Uuid.fresh().map { next in f"{next}" > f"{first}" } == .ok(true))
 }

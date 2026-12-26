@@ -24,18 +24,12 @@ func typed(_ peer: live.Peer, _ text: String) -> wisp_crdt.Operation {
 @Test
 func editsReachOtherEditorsAndSurviveReopening() {
     let path = f"{fs.tempDir().unwrapOr("/tmp")}/folio-test-{crypto.randomHex(6).unwrapOr("x")}.sqlite"
-    guard let store = storage.Store.open(path).ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(storage.Store.open(path).ok())
     let owner = person(store, "ada")
     let guest = person(store, "lin")
     let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")
     #expect(store.share(id, with: guest, as: .some(.editor)).isOk)
-    guard let document = live.Library.over(store).document(id).ok() else {
-        #expect(false)
-        return
-    }
+    let document = #require(live.Library.over(store).document(id).ok())
     let ada = enter(document, store, owner)
     let lin = enter(document, store, guest)
     _ = lin.outbox.next()
@@ -57,16 +51,10 @@ func editsReachOtherEditorsAndSurviveReopening() {
 
 @Test
 func aBatchWithOneBadEditChangesNothing() {
-    guard let store = storage.Store.open(":memory:").ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(storage.Store.open(":memory:").ok())
     let owner = person(store, "ada")
     let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")
-    guard let document = live.Library.over(store).document(id).ok() else {
-        #expect(false)
-        return
-    }
+    let document = #require(live.Library.over(store).document(id).ok())
     let ada = enter(document, store, owner)
     let good = typed(ada, "a")
     #expect(document.edit([good, good.copy(seq: 9)], from: ada).isErr)
@@ -76,18 +64,12 @@ func aBatchWithOneBadEditChangesNothing() {
 
 @Test
 func lostAccessTakesEffectAtOnce() {
-    guard let store = storage.Store.open(":memory:").ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(storage.Store.open(":memory:").ok())
     let owner = person(store, "ada")
     let guest = person(store, "lin")
     let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")
     #expect(store.share(id, with: guest, as: .some(.editor)).isOk)
-    guard let document = live.Library.over(store).document(id).ok() else {
-        #expect(false)
-        return
-    }
+    let document = #require(live.Library.over(store).document(id).ok())
     let lin = enter(document, store, guest)
     #expect(store.share(id, with: guest, as: .some(.viewer)).isOk)
     document.recheck()

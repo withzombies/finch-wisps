@@ -42,10 +42,7 @@ func plainTextSmuggledPastStartTlsIsRefused() {
 
 @Test(arguments: [SmtpSecurity.implicit, SmtpSecurity.startTls])
 func strangeCertificatesAreRefused(_ security: SmtpSecurity) {
-    guard let other = tls.SelfSignedIdentity.generate(["localhost"]).ok() else {
-        #expect(false)
-        return
-    }
+    let other = #require(tls.SelfSignedIdentity.generate(["localhost"]).ok())
     for change in [{ (s: SmtpServer) in s.trustingOnly(rootCaPem: other.certPem) }, { (s: SmtpServer) in s.copy(trust: tls.TlsClientConfig.defaultWebpki()) }] {
         let (result, lines) = exchange(.none, security, change)
         guard case .err(.tls(_)) = result else {

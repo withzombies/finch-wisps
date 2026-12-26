@@ -96,10 +96,7 @@ c
 @Test
 func markdownWithPicturesIsAnArchive() {
     let made = export(draft([[birdRun("a [bird]\nhere")]], pictures: birdPicture()), as: .markdown)
-    guard case let .ok(file) = made else {
-        #expect(false)
-        return
-    }
+    let file = #require(made)
     #expect(file.name == "A b & c.zip")
     let files = pieces(file.data)
     #expect(files["A b & c.md"] == .some("![a \\[bird\\] here](images/0123456789abcdef.png)\n"))
@@ -125,10 +122,7 @@ func wordFilesHaveEveryPart() {
         [run("one"), run("\n", ["block": "number"]), run("x\n"), run("again"), run("\n", ["block": "number"])],
         cell("x", "r1", "c1", ["head": "on"]), [birdRun("a \"bird\"")],
     ], pictures: birdPicture()), as: .docx)
-    guard case let .ok(file) = made else {
-        #expect(false)
-        return
-    }
+    let file = #require(made)
     #expect(file.name == "A b & c.docx")
     let files = pieces(file.data)
     let body = files["word/document.xml"] ?? ""

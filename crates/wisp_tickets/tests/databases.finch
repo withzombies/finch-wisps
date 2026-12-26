@@ -1,6 +1,7 @@
 // What a link has to do on every database. How to start PostgreSQL and MySQL is written in
 // crates/wisp_orm/tests/databases.finch.
 
+import testing
 import datetime
 import fs
 import mem
@@ -150,7 +151,7 @@ func onFile() {
 
 @Test
 func onPostgres() {
-    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let pool = postgres.PostgresPool.create(postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp"), maxConnections: 6)
     #expect(all(pool) == .ok(()))
     pool.close()
@@ -158,7 +159,7 @@ func onPostgres() {
 
 @Test
 func onMySql() {
-    guard let port = port("WISP_MYSQL_PORT") else { return }
+    guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let pool = mysql.MySqlPool.create(mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp"), maxConnections: 6)
     #expect(all(pool) == .ok(()))
     pool.close()

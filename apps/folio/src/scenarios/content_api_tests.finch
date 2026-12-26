@@ -14,10 +14,7 @@ import wisp_cli
 
 @Test
 func picturesAreForReadersOfTheirDocument() {
-    guard let kernel = site() else {
-        #expect(false)
-        return
-    }
+    let kernel = #require(site())
     let ada = visitor(kernel, "ada")
     let lin = visitor(kernel, "lin")
     let id = made(ada)
@@ -61,10 +58,7 @@ func picturesAreForReadersOfTheirDocument() {
 
 @Test
 func downloadsNeedPermission() {
-    guard let kernel = site() else {
-        #expect(false)
-        return
-    }
+    let kernel = #require(site())
     let ada = visitor(kernel, "ada")
     let lin = visitor(kernel, "lin")
     let id = made(ada)
@@ -104,26 +98,17 @@ func marksThatNoFileShowsCostNothing() {
 
 @Test
 func picturesAndDownloadsAreLimited() {
-    guard let store = storage.Store.open(":memory:").ok() else {
-        #expect(false)
-        return
-    }
+    let store = #require(storage.Store.open(":memory:").ok())
     // The same picture counts each time it is shown.
     let large = store.images.write(storage.png(4, 4).appending(contentsOf: storage.words("x".repeating(9_000_000))))
-    guard case let .ok(picture) = large else {
-        #expect(false)
-        return
-    }
+    let picture = #require(large)
     let show = { (times: Int) -> [model.Block] in exports.shown([[exports.run(model.imageScalar.repeating(times), ["image": picture.hash + "-4x4"])]]) }
     #expect(exports.picturesIn(show(7), allowed: [picture.hash], from: store.images).isOk)
     #expect(exports.picturesIn(show(8), allowed: [picture.hash], from: store.images) == .err(.tooLarge))
     // One that belongs to another document is left out.
     #expect(exports.picturesIn(show(8), allowed: [], from: store.images) == .ok([:]))
 
-    guard let kernel = site() else {
-        #expect(false)
-        return
-    }
+    let kernel = #require(site())
     let ada = visitor(kernel, "ada")
     let id = made(ada)
     for _ in 0..<120 { #expect(ada.get(f"/api/documents/{id}/export/text").status == 200) }

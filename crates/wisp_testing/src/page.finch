@@ -1,5 +1,6 @@
 // What a browser shows, and what a person can do with it.
 
+import testing
 import encoding
 import http
 import json
@@ -39,7 +40,7 @@ impl Page {
         let read: Result<T, JsonError> = json.decode(self.body(), ignoringUnknownKeys: true)
         match read {
             case let .ok(value) => { return value }
-            case let .err(e) => { return fail(f"{self.address.path} answered {self.status()} with something else: {e}\n{self.body()}") }
+            case let .err(e) => { testing.fail(f"{self.address.path} answered {self.status()} with something else: {e}\n{self.body()}") }
         }
     }
 
@@ -47,7 +48,7 @@ impl Page {
     /// answer on the way can be looked at.
     pub func follow() -> Page {
         guard self.response.isRedirect(), let target = self.header("Location"), let next = self.address.resolveHttp(target) else {
-            return fail(f"{self.address.path} answered {self.status()}, which leads nowhere\n{self.text()}")
+            testing.fail(f"{self.address.path} answered {self.status()}, which leads nowhere\n{self.text()}")
         }
         if self.status() == 307 || self.status() == 308 {
             let headers = self.request.headers.removing("Cookie")
@@ -66,8 +67,8 @@ impl Page {
             guard case let .open(tag) = piece, tag.name == "a", let href = tag.get("href") else { continue }
             if inside(found, from: index, "a", readable: true) == words && !targets.contains(href) { targets = targets.appending(href) }
         }
-        if targets.count != 1 { return fail(f"{targets.count} links say '{words}' on {self.address.path}\n{self.text()}") }
-        guard let next = self.address.resolveHttp(targets[0]) else { return fail(f"'{targets[0]}' leads nowhere") }
+        if targets.count != 1 { testing.fail(f"{targets.count} links say '{words}' on {self.address.path}\n{self.text()}") }
+        guard let next = self.address.resolveHttp(targets[0]) else { testing.fail(f"'{targets[0]}' leads nowhere") }
         return self.browser.get(next.toString())
     }
 
@@ -88,7 +89,7 @@ impl Page {
         for (name, value) in values { given[name] = [value] }
         let filled = match form.filled(given, files) {
             case let .ok(filled) => filled
-            case let .err(why) => { return fail(why) }
+            case let .err(why) => { testing.fail(why) }
         }
         // Enter presses the first button.
         let button = if words.isEmpty {
@@ -106,11 +107,11 @@ impl Page {
         } else {
             self.address.resolveHttp(address)
         }
-        guard let target = resolved else { return fail(f"'{address}' is no address") }
+        guard let target = resolved else { testing.fail(f"'{address}' is no address") }
         if form.method != "post" { return self.browser.get(target.copy(query: .some(encoding.encodeFormQuery(plainly(sent)))).toString()) }
         let request = http.Request.post(target.toString()).withHeader("Accept", "text/html")
         if form.encoding == "multipart/form-data" { return self.browser.send(inParts(request, sent)) }
-        if !files.isEmpty { return fail("this form would send the names of its files only, since it has no enctype=\"multipart/form-data\"") }
+        if !files.isEmpty { testing.fail("this form would send the names of its files only, since it has no enctype=\"multipart/form-data\"") }
         return self.browser.send(request.withForm(plainly(sent)))
     }
 
@@ -119,6 +120,6 @@ impl Page {
         let fitting = all.filter { form in (action.isEmpty || form.action == action) && (words.isEmpty || form.buttons.contains(where: { each in each.words == words })) }
         if fitting.count == 1 { return fitting[0] }
         let list = all.map { form in f"  {form.action}: {form.names()} [{form.buttons.map { each in each.words }.join(", ")}]" }.join("\n")
-        return fail(f"{fitting.count} forms fit on {self.address.path}, which answered {self.status()} and has {all.count}\n{list}\n{self.text()}")
+        testing.fail(f"{fitting.count} forms fit on {self.address.path}, which answered {self.status()} and has {all.count}\n{list}\n{self.text()}")
     }
 }

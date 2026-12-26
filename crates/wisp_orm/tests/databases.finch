@@ -5,6 +5,7 @@
 //   docker run -d -e MYSQL_ROOT_PASSWORD=wisp -e MYSQL_DATABASE=wisp -p 127.0.0.1:53306:3306 mysql:8.4
 //   WISP_POSTGRES_PORT=55432 WISP_MYSQL_PORT=53306 finch test -p wisp_orm
 
+import testing
 import fs
 import mysql
 import postgres
@@ -492,7 +493,7 @@ func onSqlite() {
 
 @Test
 func onPostgres() {
-    guard let port = port("WISP_POSTGRES_PORT") else { return }
+    guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
     let pool = postgres.PostgresPool.create(config, maxConnections: 4)
     #expect(contract(pool) == .ok(()))
@@ -501,7 +502,7 @@ func onPostgres() {
 
 @Test
 func onMySql() {
-    guard let port = port("WISP_MYSQL_PORT") else { return }
+    guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
     let pool = mysql.MySqlPool.create(config, maxConnections: 4)
     #expect(contract(pool) == .ok(()))
