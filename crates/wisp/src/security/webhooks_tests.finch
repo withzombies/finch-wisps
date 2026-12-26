@@ -58,7 +58,7 @@ func gitHubsExampleIsRight() {
 func slacksExampleIsRight() {
     let hooks = Webhooks.signedAs(secrets: ["8f742231b10e8888abcd99yyyzzz85a5".utf8.toArray()]) { req in
         let time = req.header("X-Slack-Request-Timestamp") ?? ""
-        guard let sent = strings.parseInt(time)
+        guard let sent = Int.parse(time)
             .ok(), let tag = encoding.decodeHex((req.header("X-Slack-Signature") ?? "").dropFirst(3))
             .ok() else { return nil }
         return .some(WebhookClaim(signed: f"v0:{time}:".utf8.toArray().appending(contentsOf: req.raw.body), tags: [tag], sentAt: .some(sent), id: nil))
@@ -78,7 +78,7 @@ func stripeClaim(_ req: wisp.Request) -> WebhookClaim? {
         if name == "t" { time = value }
         if name == "v1", let tag = encoding.decodeHex(value).ok() { tags = tags.appending(tag) }
     }
-    guard let sent = strings.parseInt(time).ok() else { return nil }
+    guard let sent = Int.parse(time).ok() else { return nil }
     return .some(WebhookClaim(signed: f"{time}.".utf8.toArray().appending(contentsOf: req.raw.body), tags: tags, sentAt: .some(sent), id: nil))
 }
 

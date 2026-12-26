@@ -82,7 +82,7 @@ func rows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let all = Flock.query()
         .sorted(by: Flock.id.ascending())
         .fetchAll(db)?
-    #expect(all.count == 4 && !all.contains(where: { flock in flock.id == .unset }) && all.contains(Flock(id: own, name: "east")))
+    #require(all.count == 4 && !all.contains(where: { flock in flock.id == .unset }) && all.contains(Flock(id: own, name: "east")))
     // Every database sorts them as text.
     #expect(all.map { flock in f"{flock.id}" } == all.map { flock in f"{flock.id}" }.sorted())
     #expect((Flock.query().filter(Flock.id.among([north.id, own])).count(db)?) == 2 && (Flock.query().filter(Flock.id.above(all[1].id)).count(db)?) == 2)
@@ -164,7 +164,7 @@ func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError
 
 func port(_ name: String) -> Int? {
     guard let text = process.envVar(name) else { return nil }
-    return strings.parseInt(text).ok()
+    return Int.parse(text).ok()
 }
 
 @Test

@@ -36,7 +36,7 @@ pub func remarksIn(_ text: wisp_crdt.Text, _ people: [String: Person]) -> [Remar
         let parts = entry.key.split(separator: "/")
         if parts.count != 4 { continue }
         let read: Result<RemarkBody, JsonError> = json.decode(entry.value)
-        guard let number = strings.parseInt(parts[3]).ok(), let body = read.ok() else { continue }
+        guard let number = Int.parse(parts[3]).ok(), let body = read.ok() else { continue }
         let (thread, site) = (parts[1], parts[2])
         if found[thread].isNone { threads = threads.appending(thread) }
         found[thread] = (found[thread] ?? []).appending((number, site, Said(by: author(site, people).display, at: body.at, text: body.text)))

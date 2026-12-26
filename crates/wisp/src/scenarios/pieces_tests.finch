@@ -197,7 +197,7 @@ func follow(_ sightings: Sightings, after last: Int, _ events: http.EventWriter)
 
 func eventRoutes(_ sightings: Sightings) -> wisp.Routes {
     wisp.Routes.new().get("/sightings") { req in
-        let last = strings.parseInt(req.header("Last-Event-ID") ?? "").unwrapOr(0)
+        let last = Int.parse(req.header("Last-Event-ID") ?? "").unwrapOr(0)
         return .ok(http.Answer.events { events in
             match tasks.withTimeout(time.Duration.milliseconds(100), { follow(sightings, after: last, events) }) {
                 case let .err(.operation(error)) => .err(error)

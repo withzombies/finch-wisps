@@ -396,7 +396,7 @@ func aQueueShowsHowFarItIsBehind() {
             .filter(Entry.leasedUntil.above(0))
             .update(db, [Entry.begunAt.to(.some(jobs().now() - 7000))])?
         #expect((jobs().tally(db)?).longestMs >= 7000 && page.render().contains("test_jobs_longest_seconds 7"))
-        _ = sql.exec(db, "DROP TABLE wisp_jobs")?
+        _ = db.execute("DROP TABLE wisp_jobs")?
         #expect(page.render() == "")
         return .ok(())
     }

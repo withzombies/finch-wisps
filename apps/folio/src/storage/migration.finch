@@ -25,9 +25,9 @@ func isOld(_ db: sqlite.SqlitePool) -> Result<Bool, sql.SqlError> {
 
 /// Move the old tables aside, before the new ones are created.
 func setAside(_ db: sqlite.SqlitePool) -> Result<Void, sql.SqlError> {
-    for table in oldTables { _ = sql.exec(db, f"ALTER TABLE {table} RENAME TO old_{table}")? }
+    for table in oldTables { _ = db.execute(f"ALTER TABLE {table} RENAME TO old_{table}")? }
     for column in ["stamp INTEGER NOT NULL DEFAULT 0", "node TEXT NOT NULL DEFAULT ''", "author TEXT NOT NULL DEFAULT ''"] {
-        _ = sql.exec(db, f"ALTER TABLE operations ADD COLUMN {column}")?
+        _ = db.execute(f"ALTER TABLE operations ADD COLUMN {column}")?
     }
     return .ok(())
 }
@@ -70,8 +70,7 @@ func importOld(_ db: sqlite.SqlitePool, _ clock: wisp_cluster.Clock, _ node: Str
     var last = early
     for edit in edits {
         last = wisp_cluster.stamp(ofMillis: edit.at).max(last + 1)
-        _ = sql.exec(
-            db,
+        _ = db.execute(
             "UPDATE operations SET stamp = ?, node = ?, author = ? WHERE position = ?",
             params: [.int(last), .text(node), .text(edit.author), .int(edit.position)]
         )?
@@ -110,7 +109,7 @@ func importPresent(
     for fact in facts { note(fact.kind, fact.key, fact.value, clock.tick())? }
     for table in oldTables.appending("sites").appending("events") {
         // Set aside or empty of purpose. Every row was copied above.
-        _ = sql.exec(db, f"DROP TABLE {if oldTables.contains(table) { "old_" + table } else { table }}")?
+        _ = db.execute(f"DROP TABLE {if oldTables.contains(table) { "old_" + table } else { table }}")?
     }
     return .ok(())
 }

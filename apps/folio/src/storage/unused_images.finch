@@ -23,7 +23,7 @@ impl Images {
         var marked: [String: Int] = [:]
         for name in names {
             if !name.hasSuffix(".unused") { continue }
-            if let since = strings.parseInt(self.root.readString(name)?)
+            if let since = Int.parse(self.root.readString(name)?)
                 .ok() { marked[name.dropLast(7)] = since }
         }
         return .ok(names.filter { name in model.isHash(name) }.map { name in (name, marked[name]) })

@@ -43,7 +43,7 @@ pub func preferences(_ headers: http.Headers, _ name: String) -> [Preference] {
 func parseWeight(_ text: String) -> Int? {
     let (whole, fraction) = strings.splitOnce(text, separator: ".") ?? (text, "")
     if (whole != "0" && whole != "1") || fraction.utf8.count > 3 || !isDigits(fraction + "0") { return nil }
-    let thousandths = strings.parseInt(fraction + "0".repeating(3 - fraction.utf8.count))
+    let thousandths = Int.parse(fraction + "0".repeating(3 - fraction.utf8.count))
         .unwrapOr(0)
     let weight = (if whole == "1" { 1000 } else { 0 }) + thousandths
     if weight > 1000 { return nil }

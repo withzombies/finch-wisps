@@ -64,8 +64,7 @@ func projectAccount(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.S
     let previous = sql.queryOptional(db, "SELECT claim FROM accounts WHERE id = ?", params: [.text(fact.key)]) { row in row.text("claim") }?
     // Without a password nobody can sign in, so it does not matter which of the
     // two facts comes first.
-    _ = sql.exec(
-        db,
+    _ = db.execute(
         "INSERT INTO accounts (id, name, claim, display, password, named) VALUES ($1, $2, $2, $3, COALESCE((SELECT value FROM facts WHERE kind = $5 AND key = $1), ''), $4) ON CONFLICT (id) DO UPDATE SET claim = excluded.claim, display = excluded.display, named = excluded.named",
         params: [.text(fact.key), .text(account.name), .text(account.display), .int(account.named), .text(passwordKind)]
     )?
@@ -75,7 +74,7 @@ func projectAccount(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.S
 }
 
 func projectPassword(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.SqlError> {
-    _ = sql.exec(db, "UPDATE accounts SET password = ? WHERE id = ?", params: [.text(fact.value ?? ""), .text(fact.key)])?
+    _ = db.execute("UPDATE accounts SET password = ? WHERE id = ?", params: [.text(fact.value ?? ""), .text(fact.key)])?
     return .ok(())
 }
 
@@ -84,8 +83,7 @@ func projectPassword(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.
 /// added, which no one can sign up with. Everything else refers to accounts by
 /// id, so documents and access stay with the person they belong to.
 func settleName(_ db: sqlite.SqlitePool, _ claim: String) -> Result<Void, sql.SqlError> {
-    _ = sql.exec(
-        db,
+    _ = db.execute(
         "UPDATE accounts SET name = CASE WHEN id = (SELECT id FROM accounts WHERE claim = $1 ORDER BY named, id LIMIT 1) THEN claim ELSE claim || '~' || substr(id, 1, 8) END WHERE claim = $1",
         params: [.text(claim)]
     )?
@@ -94,8 +92,7 @@ func settleName(_ db: sqlite.SqlitePool, _ claim: String) -> Result<Void, sql.Sq
 
 func projectSession(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.SqlError> {
     let session: SessionRecord = record(fact)?
-    _ = sql.exec(
-        db,
+    _ = db.execute(
         "INSERT INTO sessions (token, account, expires, seal, ended) VALUES (?, ?, ?, ?, ?) ON CONFLICT (token) DO UPDATE SET account = excluded.account, expires = excluded.expires, seal = excluded.seal, ended = excluded.ended",
         params: [.text(fact.key), .text(session.account), .int(session.expires), .text(session.seal), .int(if session.ended {
             1
@@ -108,8 +105,7 @@ func projectSession(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.S
 
 func projectDocument(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.SqlError> {
     let document: DocumentRecord = record(fact)?
-    _ = sql.exec(
-        db,
+    _ = db.execute(
         "INSERT OR IGNORE INTO documents (id, title, owner, link, changed) VALUES (?, ?, ?, NULL, ?)",
         params: [.text(fact.key), .text(document.title), .text(document.owner), .int(document.created)]
     )?
@@ -123,13 +119,12 @@ func projectAccess(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Void, sql.Sq
     if parts[1] == anyone { return projectLink(db, parts[0]) }
     let params: [sql.SqlValue] = [.text(parts[0]), .text(parts[1])]
     if let role = newestRole(db, parts[0], parts[1])? {
-        _ = sql.exec(
-            db,
+        _ = db.execute(
             "INSERT INTO grants (document, account, role) VALUES (?, ?, ?) ON CONFLICT (document, account) DO UPDATE SET role = excluded.role",
             params: params.appending(.text(role))
         )?
     } else {
-        _ = sql.exec(db, "DELETE FROM grants WHERE document = ? AND account = ?", params: params)?
+        _ = db.execute("DELETE FROM grants WHERE document = ? AND account = ?", params: params)?
     }
     return .ok(())
 }
@@ -140,7 +135,7 @@ func projectLink(_ db: sqlite.SqlitePool, _ document: String) -> Result<Void, sq
     } else {
         .nullValue
     }
-    _ = sql.exec(db, "UPDATE documents SET link = ? WHERE id = ?", params: [value, .text(document)])?
+    _ = db.execute("UPDATE documents SET link = ? WHERE id = ?", params: [value, .text(document)])?
     return .ok(())
 }
 

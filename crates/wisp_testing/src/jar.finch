@@ -52,7 +52,7 @@ impl Jar {
                 case "domain" => { domain = setting.trimmed().lowercased() }
                 case "secure" => { secure = true }
                 case "max-age" => {
-                    if let age = strings.parseInt(setting.trimmed()).ok() {
+                    if let age = Int.parse(setting.trimmed()).ok() {
                         ends = .some(now.saturatingAdd(age))
                         hasAge = true
                     }

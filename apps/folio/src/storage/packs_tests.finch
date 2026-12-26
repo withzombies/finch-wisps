@@ -92,7 +92,7 @@ func aPackThatCannotBeReadIsMadeAgain() {
     for change in ["body = x'0102'", "form = 99"] {
         let full = filled(2 * packSize)
         #expect(full.store.pack(full.document) == .ok(2))
-        #expect(sql.exec(full.store.pool, "UPDATE packs SET " + change + " WHERE id = 1").isOk)
+        #expect(full.store.pool.execute("UPDATE packs SET " + change + " WHERE id = 1").isOk)
         #expect(full.isRight())
         #expect(full.store.pack(full.document) == .ok(2) && full.packs() == 2)
         #expect(full.isRight())

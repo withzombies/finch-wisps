@@ -111,7 +111,7 @@ func cookieExpiry(_ cookie: wisp.Cookie, now: Int) -> Int {
 }
 
 func stillFresh(_ expires: String, now: Int) -> Bool {
-    guard let limit = strings.parseInt(expires).ok() else { return false }
+    guard let limit = Int.parse(expires).ok() else { return false }
     return limit == 0 || now < limit
 }
 

@@ -116,7 +116,7 @@ func chosen(_ given: cli.Matches) -> Result<wisp_queue.Which, Failure> {
     if given.bool("all") { return .ok(.all) }
     var ids: [Int] = []
     for text in texts {
-        guard let id = strings.parseInt(text)
+        guard let id = Int.parse(text)
             .ok() else { return .err(.usage(f"'{text}' is not the number of a job")) }
         ids = ids.appending(id)
     }

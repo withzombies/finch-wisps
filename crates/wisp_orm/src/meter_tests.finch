@@ -102,7 +102,7 @@ func aRefusalRollsTheTransactionBack() {
 func tasksCountTogether() {
     let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
         let counted = sqlite.openPool(folder.path() + "/birds.sqlite", maxConnections: 4).andThen { pool in
-            _ = sql.exec(pool, birdTable)?
+            _ = pool.execute(birdTable)?
             let meter = Meter<sqlite.SqlitePool>.over(pool)
             _ = flock(20).parMap(limit: 8) { bird in bird.insert(meter).isOk }
             let kept = sql.withTransaction(meter) { tx in Bird.query().count(tx) }?

@@ -199,7 +199,7 @@ func accessRemovedRestoredAndRemovedAgain() {
 
 /// A copy of a server's database, as a backup makes it.
 func copied(_ from: Machine, to path: String) -> sqlite.SqlitePool {
-    #expect(sql.exec(from.pool, "VACUUM INTO ?", params: [.text(path)]).isOk)
+    #expect(from.pool.execute("VACUUM INTO ?", params: [.text(path)]).isOk)
     return must(sqlite.openPool(path, maxConnections: 1).ok())
 }
 

@@ -80,7 +80,7 @@ impl Request {
     /// malformed one is a 400.
     pub func queryInt(_ name: String, default fallback: Int) -> Result<Int, Abort> {
         guard let text = self.query(name) else { return .ok(fallback) }
-        return strings.parseInt(text).mapError { _ in
+        return Int.parse(text).mapError { _ in
             Abort.badRequest(f"query parameter '{name}' must be an integer")
         }
     }

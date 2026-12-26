@@ -13,7 +13,7 @@ func theListNamesBrowsersAndEndsThem() -> Result<Void, wisp.Abort> {
     let there = visit("10.0.0.2", cookiesOf(sessions.withClock(sessionClock(9_000)).signIn(visit("10.0.0.2"), wrenLogin(), on: wisp.noContent())))
     let owl = visit("10.0.0.3", cookiesOf(sessions.signIn(visit("10.0.0.3"), owlLogin(), on: wisp.noContent())))
     let all = sessions.all(here)?
-    #expect(all.count == 2 && all[0].isThisOne && !all[1].isThisOne && all[1].browser == "Firefox on Linux")
+    #require(all.count == 2 && all[0].isThisOne && !all[1].isThisOne && all[1].browser == "Firefox on Linux")
     #expect(all.map { each in each.seenAt } == [10_000, 9_000])
     // Not by somebody else, and not by a stranger.
     #expect(!(sessions.end(all[1].id, owl)?) && (sessions.current(there)?).isSome)

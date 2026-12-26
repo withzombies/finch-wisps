@@ -33,7 +33,7 @@ func parseByteRange(_ header: String, size: Int) -> ByteRange {
 // A number too large to represent is still a valid offset, just past any end.
 func parseOffset(_ text: String) -> Int? {
     if !isDigits(text) { return nil }
-    return .some(strings.parseInt(text).unwrapOr(Int.max))
+    return .some(Int.parse(text).unwrapOr(Int.max))
 }
 
 @Test(arguments: [

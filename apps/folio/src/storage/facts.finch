@@ -91,8 +91,7 @@ func readFact(_ row: sql.SqlRow) -> Result<Fact, sql.SqlError> {
 /// Save a fact unless a newer one is here. Returns whether it was news.
 func keep(_ db: sqlite.SqlitePool, _ fact: Fact) -> Result<Bool, sql.SqlError> {
     let content: sql.SqlValue = if let value = fact.value { .text(value) } else { .nullValue }
-    let outcome = sql.exec(
-        db,
+    let outcome = db.execute(
         "INSERT INTO facts (kind, key, value, stamp, node) VALUES (?, ?, ?, ?, ?) ON CONFLICT (kind, key) DO UPDATE SET value = excluded.value, stamp = excluded.stamp, node = excluded.node WHERE excluded.stamp > facts.stamp OR (excluded.stamp = facts.stamp AND excluded.node > facts.node)",
         params: [.text(fact.kind), .text(fact.key), content, .int(fact.stamp), .text(fact.node)]
     )?

@@ -83,7 +83,7 @@ The first answers 304 and the second 412 (for an old `If-Match`) without running
 
 ```finch,ignore
 .get("/sightings") { req in
-    var last = strings.parseInt(req.header("Last-Event-ID") ?? "").unwrapOr(0)
+    var last = Int.parse(req.header("Last-Event-ID") ?? "").unwrapOr(0)
     return .ok(http.Answer.events { events in
         while true {
             for sighting in sightings.after(last) {

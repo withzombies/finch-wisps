@@ -8,11 +8,11 @@ import time
 
 func main() -> Result<Void, sql.SqlError> {
     let db = sqlite.inMemory()?
-    _ = sql.exec(db, "CREATE TABLE t (n INTEGER)")?
+    _ = db.execute("CREATE TABLE t (n INTEGER)")?
     sql.withTransaction(db) { tx in
         let results = [1, 2].parMapOrdered(limit: 2) { n in
             tx.withSavepoint("a") { inner in
-                _ = sql.exec(inner, f"INSERT INTO t VALUES ({n})")?
+                _ = inner.execute(f"INSERT INTO t VALUES ({n})")?
                 tasks.sleep(time.Duration.milliseconds(20 * n))
                 return if n == 1 { .err(.closed) } else { .ok(n) }
             }

@@ -35,7 +35,7 @@ impl Item {
         self.read(
             from.max(0).min(to), .whole,
             { raw in if case let .whole(number) = raw { .some(number) } else { nil } },
-            { text in strings.parseInt(text).ok() },
+            { text in Int.parse(text).ok() },
             { number in if number >= from && number <= to { .ok(number) } else { .err(outside(
                 if from == lowest { nil } else { .some(.whole(from)) }, if to == highest { nil } else { .some(.whole(to)) }
             )) } }
@@ -52,7 +52,7 @@ impl Item {
                     case _ => nil
                 }
             },
-            { text in strings.parseFloat64(text) },
+            { text in Float64.parse(text).ok() },
             // What is no number at all is neither above nor below anything.
             { number in if number >= from && number <= to { .ok(number) } else { .err(outside(
                 if from == -largest { nil } else { .some(.real(from)) }, if to == largest { nil } else { .some(.real(to)) }

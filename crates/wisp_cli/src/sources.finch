@@ -121,7 +121,7 @@ impl Given {
     func whole() -> Int? {
         match self {
             case let .whole(number) => .some(number)
-            case let .text(text) => strings.parseInt(text).ok()
+            case let .text(text) => Int.parse(text).ok()
             case _ => nil
         }
     }

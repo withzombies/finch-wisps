@@ -51,7 +51,7 @@ impl wisp_queue.JobLog for Notes {
 }
 
 func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
-    for table in ["wisp_jobs", "wisp_beats", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
+    for table in ["wisp_jobs", "wisp_beats", "wisp_migrations"] { _ = db.execute("DROP TABLE IF EXISTS " + table)? }
     _ = wisp_orm.Migrator.new(wisp_queue.migrations()).run(db)?
     #expect(wisp_orm.differences(db, wisp_queue.tables()) == .ok([]))
     let queue = wisp_queue.JobQueue<Work>.new("shared")
@@ -130,7 +130,7 @@ func times<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
 
 func port(_ name: String) -> Int? {
     guard let text = process.envVar(name) else { return nil }
-    return strings.parseInt(text).ok()
+    return Int.parse(text).ok()
 }
 
 @Test

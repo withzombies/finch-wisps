@@ -76,7 +76,7 @@ func birds() -> wisp_orm.Expected<Bird> { Bird.expected().secret(Bird.ringHash).
 func of(_ name: String, _ kind: wisp_orm.Kind) -> wisp_orm.NewColumn { wisp_orm.NewColumn.of(name, kind) }
 
 func fresh<DB: sql.SqlExecutor>(_ db: DB, _ tables: [wisp_orm.Table]) -> Result<Void, sql.SqlError> {
-    for table in ["chk_pairs", "chk_nests", "chk_eggs", "chk_birds", "chk_others", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
+    for table in ["chk_pairs", "chk_nests", "chk_eggs", "chk_birds", "chk_others", "wisp_migrations"] { _ = db.execute("DROP TABLE IF EXISTS " + table)? }
     return wisp_orm.Migrator.new([wisp_orm.Migration.new("1", tables.map { table in wisp_orm.Step.create(table) })])
         .run(db).map { _ in () }
 }
@@ -173,11 +173,11 @@ func wrong<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     #expect((lines(db, [nests()])?) == unindexed.appending("chk_nests.bird_id points at chk_others"))
     #expect((lines(db, [pairs()])?) == ["no unique index of chk_pairs is on exactly bird, nest"])
     #expect((lines(db, [Egg.expected()])?).contains("columns() leaves out the field color"))
-    _ = sql.exec(db, "DROP TABLE chk_pairs")?
+    _ = db.execute("DROP TABLE chk_pairs")?
     #expect((lines(db, [pairs()])?) == ["there is no table chk_pairs"])
     // An index that does not cover every row or whole columns cannot stop a second row.
     let half = match db.dialect() { case .mysql => "chk_birds (name(5))" case _ => "chk_birds (name) WHERE size > 0" }
-    _ = sql.exec(db, "CREATE UNIQUE INDEX half ON " + half)?
+    _ = db.execute("CREATE UNIQUE INDEX half ON " + half)?
     #expect((lines(db, [birds()])?) == bad)
     return .ok(())
 }
@@ -197,7 +197,7 @@ func starts<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     for n in 0..<3000 { some = some.appending(Bird(name: f"bird {n}")) }
     for name in ["Wren", "WREN tit", "wren_a", "wrenxa", "100% wild", "Éider", "éider duck"] { some = some.appending(Bird(name: name)) }
     // Without the hash, so the column has to go.
-    _ = sql.exec(db, "ALTER TABLE chk_birds DROP COLUMN ring_hash")?
+    _ = db.execute("ALTER TABLE chk_birds DROP COLUMN ring_hash")?
     _ = wisp_orm.insertAll(db, some)?
     let found = { (text: String) -> Result<[String], sql.SqlError> in
         Bird.query()
@@ -209,7 +209,7 @@ func starts<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     for text in texts { before = before.appending(found(text)?) }
     let query = Bird.query().filter(Bird.name.startsWith("wren"))
     let usesIndex = { (plan: String) -> Bool in plan.contains("chk_birds_name_start") }
-    if db.dialect() == .postgres { _ = sql.exec(db, "ANALYZE chk_birds")? }
+    if db.dialect() == .postgres { _ = db.execute("ANALYZE chk_birds")? }
     #expect(!usesIndex(plan(db, query, "wren%")?))
     let add = wisp_orm.Migration.new("start", [.addIndex("chk_birds", index)])
     let migrator = wisp_orm.Migrator.new([wisp_orm.Migration.new("1", [.create(aviary())]), add])
@@ -239,7 +239,7 @@ func contract<DB: sql.SqlExecutor>(_ db: DB, _ what: String) -> Result<Void, sql
 
 func port(_ name: String) -> Int? {
     guard let text = process.envVar(name) else { return nil }
-    return strings.parseInt(text).ok()
+    return Int.parse(text).ok()
 }
 
 @Test(arguments: ["right", "wrong", "starts"])

@@ -94,7 +94,7 @@ impl Store {
 // Take the lock of the file before reading anything. A transaction that reads
 // first fails if another program, such as `folio jobs:retry`, writes in between.
 func lock(_ db: sqlite.SqlitePool) -> Result<Void, sql.SqlError> {
-    sql.exec(db, "UPDATE settings SET value = value WHERE name = 'node'").map { _ in () }
+    db.execute("UPDATE settings SET value = value WHERE name = 'node'").map { _ in () }
 }
 
 pub func seenBy(_ db: sqlite.SqlitePool) -> Result<wisp_cluster.Version, sql.SqlError> {
@@ -105,8 +105,7 @@ pub func seenBy(_ db: sqlite.SqlitePool) -> Result<wisp_cluster.Version, sql.Sql
 }
 
 pub func saw(_ db: sqlite.SqlitePool, _ node: String, _ stamp: Int) -> Result<Void, sql.SqlError> {
-    _ = sql.exec(
-        db,
+    _ = db.execute(
         "INSERT INTO seen (node, stamp) VALUES (?, ?) ON CONFLICT (node) DO UPDATE SET stamp = MAX(stamp, excluded.stamp)",
         params: [.text(node), .int(stamp)]
     )?

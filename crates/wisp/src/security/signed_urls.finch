@@ -61,7 +61,7 @@ impl SignedUrls {
             if !signed { continue }
             // The last `expires` is the one `sign` added.
             guard let tail = strings.splitLast(url, separator: "expires=") else { return false }
-            guard let limit = strings.parseInt(tail.1).ok() else { return false }
+            guard let limit = Int.parse(tail.1).ok() else { return false }
             return wisp.epochSeconds(self.clock) < limit
         }
         return false

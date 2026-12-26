@@ -65,7 +65,7 @@ func edits(_ db: sqlite.SqlitePool, of document: String, after position: Int) ->
 
 /// Packs of a document that can no longer be right.
 func dropPacks(_ db: sqlite.SqlitePool, of document: String) -> Result<Void, sql.SqlError> {
-    sql.exec(db, "DELETE FROM packs WHERE document = ?", params: [.text(document)]).map { _ in () }
+    db.execute("DELETE FROM packs WHERE document = ?", params: [.text(document)]).map { _ in () }
 }
 
 impl Store {
@@ -120,10 +120,9 @@ impl Store {
             // The rows were read outside of the turn to write.
             if made.isEmpty || self.journal.replaced.read() != replaced { return .ok(0) }
             // Those that could not be read.
-            _ = sql.exec(db, "DELETE FROM packs WHERE document = ? AND until > ?", params: [.text(document), .int(until)])?
+            _ = db.execute("DELETE FROM packs WHERE document = ? AND until > ?", params: [.text(document), .int(until)])?
             for (last, body) in made {
-                _ = sql.exec(
-                    db,
+                _ = db.execute(
                     "INSERT INTO packs (document, until, form, body) VALUES (?, ?, ?, ?)",
                     params: [.text(document), .int(last), .int(wisp_crdt.packing), .blob(body)]
                 )?

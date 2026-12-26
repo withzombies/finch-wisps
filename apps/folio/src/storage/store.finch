@@ -73,12 +73,12 @@ impl Store {
             if old { setAside(db)? }
             _ = db.execBatch(schema + packSchema + projectionSchema + factSchema + journalSchema)?
             if part.renamed {
-                _ = sql.exec(db, "DELETE FROM settings WHERE name = 'node'")?
+                _ = db.execute("DELETE FROM settings WHERE name = 'node'")?
                 // The server this was copied from sends those letters.
-                _ = sql.exec(db, "DELETE FROM wisp_jobs")?
+                _ = db.execute("DELETE FROM wisp_jobs")?
             }
             for (key, value) in [("secret", secret), ("node", name)] {
-                _ = sql.exec(db, "INSERT OR IGNORE INTO settings (name, value) VALUES (?, ?)", params: [.text(key), .text(value)])?
+                _ = db.execute("INSERT OR IGNORE INTO settings (name, value) VALUES (?, ?)", params: [.text(key), .text(value)])?
             }
             let read = { (key: String) -> Result<String, sql.SqlError> in
                 sql.queryOne(db, "SELECT value FROM settings WHERE name = ?", params: [.text(key)]) { row in row.text("value") }
@@ -193,8 +193,7 @@ func readSaved(_ row: sql.SqlRow) -> Result<model.Saved, sql.SqlError> {
 /// first of those everywhere.
 func keepEdit(_ db: sqlite.SqlitePool, _ saved: model.Saved, in document: String) -> Result<Void, sql.SqlError> {
     let op = saved.operation
-    _ = sql.exec(
-        db,
+    _ = db.execute(
         "INSERT INTO operations (document, site, seq, body, at, stamp, node, author) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (document, site, seq) DO UPDATE SET body = excluded.body, at = excluded.at, stamp = excluded.stamp, node = excluded.node, author = excluded.author WHERE excluded.stamp < operations.stamp OR (excluded.stamp = operations.stamp AND excluded.node < operations.node)",
         params: [.text(document), .text(op.site), .int(op.seq), .text(encoded(op)?), .int(saved.at), .int(saved.stamp), .text(saved.node), .text(saved.author)]
     )?
@@ -203,8 +202,7 @@ func keepEdit(_ db: sqlite.SqlitePool, _ saved: model.Saved, in document: String
 
 func listChange(_ db: sqlite.SqlitePool, _ document: String, title: String?, at: Int) -> Result<Void, sql.SqlError> {
     let value: sql.SqlValue = if let title { .text(title) } else { .nullValue }
-    return sql.exec(
-        db,
+    return db.execute(
         "UPDATE documents SET changed = MAX(changed, ?), title = COALESCE(?, title) WHERE id = ?",
         params: [.int(at), value, .text(document)]
     ).map { _ in () }

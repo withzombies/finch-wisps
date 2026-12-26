@@ -19,7 +19,7 @@ func ms(_ count: Int) -> time.Duration { time.Duration.milliseconds(count) }
 
 func port(_ name: String) -> Int? {
     guard let text = process.envVar(name) else { return nil }
-    return strings.parseInt(text).ok()
+    return Int.parse(text).ok()
 }
 
 func birds() -> wisp_orm.Migration {

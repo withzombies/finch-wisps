@@ -100,7 +100,7 @@ func signsIn<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, wisp.Abort> {
     let people = People(db: db)
     let cheap = crypto.Argon2Params.fastForTesting
     let old = crypto.hashPassword("correct horse battery", params: cheap).unwrapOr("")
-    _ = sql.exec(db, "INSERT INTO sign_in_people (id, name, password) VALUES (?, ?, ?)", params: [.text("7"), .text("admin"), .text(old)])
+    _ = db.execute("INSERT INTO sign_in_people (id, name, password) VALUES (?, ?, ?)", params: [.text("7"), .text("admin"), .text(old)])
         .orAbort()?
     let passwords = auth.PasswordLogin.new(cost: crypto.Argon2Params(mCostKib: 2048, tCost: 1, pCost: 1)) { name in people.named(name) }.ok()!
         .replacing([cheap], save: { renewal in people.renew(renewal) }).ok()!
@@ -127,7 +127,7 @@ func signsIn<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, wisp.Abort> {
 }
 
 func inDatabase<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
-    for table in ["sign_in_people", "wisp_sessions", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
+    for table in ["sign_in_people", "wisp_sessions", "wisp_migrations"] { _ = db.execute("DROP TABLE IF EXISTS " + table)? }
     let table = wisp_orm.Table.new("sign_in_people")
         .column("id", .string(40))
         .column("name", .string(40))
@@ -148,7 +148,7 @@ func inDatabase<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlErr
 
 func port(_ name: String) -> Int? {
     guard let text = process.envVar(name) else { return nil }
-    return strings.parseInt(text).ok()
+    return Int.parse(text).ok()
 }
 
 @Test

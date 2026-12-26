@@ -139,7 +139,7 @@ func migrator() -> wisp_orm.Migrator {
 
 func clear<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     for table in ["wisp_sightings", "wisp_nests", "wisp_people", "wisp_persons", "wisp_birds", "wisp_rings", "wisp_grants", "wisp_migrations"] {
-        _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)?
+        _ = db.execute("DROP TABLE IF EXISTS " + table)?
     }
     return .ok(())
 }
@@ -477,7 +477,7 @@ func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError
 
 func port(_ name: String) -> Int? {
     guard let text = process.envVar(name) else { return nil }
-    return strings.parseInt(text).ok()
+    return Int.parse(text).ok()
 }
 
 @Test

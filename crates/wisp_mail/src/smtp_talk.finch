@@ -117,7 +117,7 @@ func extraMs(_ text: String) -> Int { ((text.utf8.count - pieceBytes) / 32).max(
 // RFC 1870. Zero means that there is no fixed limit.
 func sizeLimit(_ offers: [String]) -> Int? {
     guard let line = offers.first(where: { line in line.hasPrefix("SIZE ") }) else { return nil }
-    guard let limit = strings.parseInt(line.dropFirst(5)).ok(), limit > 0 else { return nil }
+    guard let limit = Int.parse(line.dropFirst(5)).ok(), limit > 0 else { return nil }
     return .some(limit)
 }
 

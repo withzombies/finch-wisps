@@ -158,7 +158,7 @@ impl Decoder for PathReader {
     func record(_ name: String) -> Result<PathReader, DecodeError> { .ok(self) }
     func integer() -> Result<Int, DecodeError> {
         let text = self.string()?
-        guard let number = strings.parseInt(text)
+        guard let number = Int.parse(text)
             .ok(), f"{number}" == text else { return .err(.invalidValue("Int")) }
         return .ok(number)
     }

@@ -30,10 +30,10 @@ func oldDatabase() -> sqlite.SqlitePool {
         f"INSERT INTO facts VALUES ('theme', 'a1', 'dark', {at + 5}, 'north')",
         f"INSERT INTO events VALUES ('d1', 'a1', 'shared', 'bob', {at + 9})"
     ])
-    for statement in statements { #expect(sql.exec(db, statement).isOk) }
+    for statement in statements { #expect(db.execute(statement).isOk) }
     for (n, body) in bodies.enumerated() {
         let params: [sql.SqlValue] = [.text(f"s{n + 1}"), .text(body), .int(at + n * 10)]
-        #expect(sql.exec(db, "INSERT INTO operations (document, site, seq, body, at) VALUES ('d1', ?, 1, ?, ?)", params: params).isOk)
+        #expect(db.execute("INSERT INTO operations (document, site, seq, body, at) VALUES ('d1', ?, 1, ?, ?)", params: params).isOk)
     }
     return db
 }

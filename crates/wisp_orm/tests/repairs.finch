@@ -81,7 +81,7 @@ impl wisp_orm.Model for Post {
 func marked() -> wisp_orm.ManyToMany<Post, Tag> { wisp_orm.ManyToMany<Post, Tag>.through("wisp_marked", "post_id", "mark_id") }
 
 func tables<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
-    for table in ["wisp_openings", "wisp_marked", "wisp_marks", "wisp_posts", "wisp_seen", "wisp_migrations"] { _ = sql.exec(db, "DROP TABLE IF EXISTS " + table)? }
+    for table in ["wisp_openings", "wisp_marked", "wisp_marks", "wisp_posts", "wisp_seen", "wisp_migrations"] { _ = db.execute("DROP TABLE IF EXISTS " + table)? }
     let of = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.NewColumn in wisp_orm.NewColumn.of(name, kind) }
     return wisp_orm.Migrator.new([wisp_orm.Migration.new("1", [
         .create(wisp_orm.Table.new("wisp_openings").id(.uuid).column(of("since", .instant)).column(of("day", .civilDate)).column(of("opens", .civilTime))
@@ -143,9 +143,9 @@ func times<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 func oldRows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     let old = ["2026-12-24T10:00:00Z", "2026-12-24T10:00:00.5Z", "2026-12-24T10:00:00.123456789Z", "2026-12-24T10:00:00.25Z"]
     for (n, text) in old.enumerated() {
-        _ = sql.exec(db, f"INSERT INTO wisp_seen (id, size, seen, note) VALUES ('00000000-0000-0000-0000-00000000000{n}', 'small', '{text}', '')")?
+        _ = db.execute(f"INSERT INTO wisp_seen (id, size, seen, note) VALUES ('00000000-0000-0000-0000-00000000000{n}', 'small', '{text}', '')")?
     }
-    _ = sql.exec(db, "UPDATE wisp_seen SET seen = CONCAT(SUBSTR(seen, 1, 19), '.', SUBSTR(CONCAT(REPLACE(SUBSTR(seen, 21), 'Z', ''), '000000000'), 1, 9), 'Z') WHERE LENGTH(seen) < 30")?
+    _ = db.execute("UPDATE wisp_seen SET seen = CONCAT(SUBSTR(seen, 1, 19), '.', SUBSTR(CONCAT(REPLACE(SUBSTR(seen, 21), 'Z', ''), '000000000'), 1, 9), 'Z') WHERE LENGTH(seen) < 30")?
     let order = [0, 2, 3, 1].map { n in datetime.Instant.parseRfc3339(old[n]).ok()! }
     #expect((Sighting.query().sorted(by: Sighting.seen.ascending()).fetchAll(db)?).map { row in row.seen } == order)
     for time in order { #expect((Sighting.query().filter(Sighting.seen.equals(time)).count(db)?) == 1) }
@@ -323,7 +323,7 @@ func contract<DB: sql.SqlExecutor & Send>(_ db: DB, _ what: String) -> Result<Vo
 
 func port(_ name: String) -> Int? {
     guard let text = process.envVar(name) else { return nil }
-    return strings.parseInt(text).ok()
+    return Int.parse(text).ok()
 }
 
 @Test(arguments: ["times", "forgotten", "together", "old rows", "exactly", "kinds of time", "early years"])

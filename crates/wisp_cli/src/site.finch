@@ -54,7 +54,7 @@ impl Site {
 
 func readSite(_ s: Settings) -> Site {
     let listen = s.text("listen", .always("127.0.0.1:8080"), { text in
-        let port = strings.splitLast(text, separator: ":").andThen { parts in strings.parseInt(parts.1).ok() } ?? -1
+        let port = strings.splitLast(text, separator: ":").andThen { parts in Int.parse(parts.1).ok() } ?? -1
         return if port >= 0 && port <= 65_535 {
             .ok(text)
         } else {

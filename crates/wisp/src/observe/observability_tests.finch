@@ -37,7 +37,7 @@ func logsWhatInnerLayersFound() {
     _ = kernel.handle(http.Request.get("/x\n\u{1b}[31m\u{202e}y"))
     _ = kernel.handle(http.Request.get("http://ada:hunter2@bird.test/birds/8"))
     let lines = sink.formatAll(using: log.TextFormatter.compact())
-    #expect(lines.count == 6)
+    #require(lines.count == 6)
     #expect(!lines.join("|").contains("hunter2"))
     #expect(lines[0].hasPrefix("INFO [http] request method=GET path=/birds/7 status=200 duration_ms="))
     #expect(lines[0].hasSuffix("trace_id=4bf92f3577b34da6a3ce929d0e0e4736"))

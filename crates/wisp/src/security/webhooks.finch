@@ -116,7 +116,7 @@ func standardSecrets(_ texts: [String]) -> Result<[[UInt8]], SecurityConfigError
 
 func standardClaim(_ req: wisp.Request) -> WebhookClaim? {
     guard let id = req.header("webhook-id"), let time = req.header("webhook-timestamp") else { return nil }
-    guard let sent = strings.parseInt(time).ok() else { return nil }
+    guard let sent = Int.parse(time).ok() else { return nil }
     if id.contains(".") { return nil }
     var tags: [[UInt8]] = []
     for part in (req.header("webhook-signature") ?? "").split(separator: " ") {

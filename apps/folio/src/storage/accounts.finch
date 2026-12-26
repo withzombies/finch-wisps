@@ -96,8 +96,8 @@ impl Store {
         let session = SessionRecord(account: person.id, expires: now + sessionSeconds * 1000, seal: seal)
         self.write { db in
             // Every server can tell that these are over, so none needs telling.
-            _ = sql.exec(db, "DELETE FROM facts WHERE kind = 'session' AND key IN (SELECT token FROM sessions WHERE expires <= ?)", params: [.int(now)])?
-            _ = sql.exec(db, "DELETE FROM sessions WHERE expires <= ?", params: [.int(now)])?
+            _ = db.execute("DELETE FROM facts WHERE kind = 'session' AND key IN (SELECT token FROM sessions WHERE expires <= ?)", params: [.int(now)])?
+            _ = db.execute("DELETE FROM sessions WHERE expires <= ?", params: [.int(now)])?
             return self.put(db, "session", tokenHash(token), .some(encoded(session)?))
         }?
         return .ok(token)

@@ -137,7 +137,7 @@ func undoes<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> 
 
 func port(_ name: String) -> Int? {
     guard let text = process.envVar(name) else { return nil }
-    return strings.parseInt(text).ok()
+    return Int.parse(text).ok()
 }
 
 func all<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {

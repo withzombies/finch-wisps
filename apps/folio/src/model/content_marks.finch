@@ -108,7 +108,7 @@ func isTableName(_ text: String) -> Bool {
 // Digits only, and few enough that the number cannot overflow anything.
 pub func small(_ text: String) -> Int? {
     if text.isEmpty || text.utf8.count > 5 || !strings.isAsciiDigits(text) { return nil }
-    return strings.parseInt(text).ok()
+    return Int.parse(text).ok()
 }
 
 /// Attributes the editor understands. Others are refused.

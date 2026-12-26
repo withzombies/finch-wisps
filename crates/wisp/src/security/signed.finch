@@ -64,7 +64,7 @@ impl<T: Encode & Decode> Signed<T> {
     pub func read(_ text: String) -> Result<T, SignedError> {
         guard let (body, tag) = strings.splitLast(text, separator: ".") else { return .err(.notOurs) }
         if !self.keys.contains(where: { key in macMatches(key, body, tag) }) { return .err(.notOurs) }
-        guard let (end, encoded) = strings.splitOnce(body, separator: "."), let ends = strings.parseInt(end)
+        guard let (end, encoded) = strings.splitOnce(body, separator: "."), let ends = Int.parse(end)
             .ok() else { return .err(.notOurs) }
         if wisp.epochSeconds(self.clock) >= ends { return .err(.expired) }
         guard let bytes = encoding.decodeBase64UrlNoPad(encoded)

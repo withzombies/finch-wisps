@@ -96,7 +96,7 @@ func writtenAt(_ name: String) -> Int? {
     let names = parts[0].split(separator: "-")
     if names.count != 2 || names[1].utf8.count != 8 || !names[1].utf8.toArray()
         .allSatisfy({ byte in isHexDigit(byte) }) { return nil }
-    return strings.parseInt(names[0]).ok()
+    return Int.parse(names[0]).ok()
 }
 
 func isHexDigit(_ byte: UInt8) -> Bool { (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102) }
