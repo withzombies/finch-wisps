@@ -106,7 +106,7 @@ impl<S: log.LogSink> AccessLog<S> {
             let sink = Listening(out: out, failed: { isGone = true })
             let made = write(http.BodyWriter.over(sink, flush: { sink.flush() }))
             if case let .err(error) = made {
-                var attrs = [log.Attr.str("reason", printable(io.errorMessage(error)))]
+                var attrs = [log.Attr.str("reason", printable(error.description()))]
                 if !id.isEmpty { attrs = attrs.appending(log.Attr.str("trace_id", printable(id))) }
                 logger.log(if isGone { .info } else { .error }, if isGone { "client left" } else { "reply broke off" }, attrs: attrs)
             }

@@ -81,19 +81,9 @@ impl<DB: sql.SqlExecutor> Meter<DB> {
 impl<DB: sql.SqlExecutor> sql.SqlExecutor for Meter<DB> {
     func dialect() -> sql.SqlDialect { self.db.dialect() }
 
-    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        self.pass(sqlText, params)?
-        return self.db.execute(sqlText, params: params)
-    }
-
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         self.pass(sqlText, params)?
         return self.db.query(sqlText, params: params)
-    }
-
-    // A pool has its own way for each of these.
-    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Meter<DB>) -> Result<T, E>) -> Result<T, E> {
-        self.db.pinned(mapError: mapError) { inner in body(Meter(db: inner, repeats: self.repeats, tally: self.tally)) }
     }
 
     func withRows<T, E>(
@@ -102,6 +92,21 @@ impl<DB: sql.SqlExecutor> sql.SqlExecutor for Meter<DB> {
     ) -> Result<T, E> {
         if let refused = self.pass(sqlText, params).err() { return .err(mapError(refused)) }
         return self.db.withRows(sqlText, params: params, mapError: mapError, body)
+    }
+
+    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
+        self.pass(sqlText, params)?
+        return self.db.execute(sqlText, params: params)
+    }
+
+    func executeReturning(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.pass(sqlText, params)?
+        return self.db.executeReturning(sqlText, params: params)
+    }
+
+    // A pool has its own way for each of these.
+    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Meter<DB>) -> Result<T, E>) -> Result<T, E> {
+        self.db.pinned(mapError: mapError) { inner in body(Meter(db: inner, repeats: self.repeats, tally: self.tally)) }
     }
 
     func transactionDepth() -> Int { self.db.transactionDepth() }

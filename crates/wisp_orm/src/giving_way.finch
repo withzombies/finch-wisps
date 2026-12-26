@@ -30,9 +30,9 @@ impl Patience {
             case .mysql => ("SELECT CONCAT(@@SESSION.lock_wait_timeout)", "SET SESSION lock_wait_timeout = ", f"{millis.map { each in (each + 999) / 1_000 } ?? 31_536_000}")
         }
         let before = (db.query(read, params: [])?).rows[0].textAt(0)?
-        _ = db.query(set + value, params: [])?
+        _ = db.execute(set + value, params: [])?
         let result = body()
-        let back = db.query(set + (if db.dialect() == .postgres { "'" + before + "'" } else { before }), params: [])
+        let back = db.execute(set + (if db.dialect() == .postgres { "'" + before + "'" } else { before }), params: [])
         if result.isOk, let error = back.err() { return .err(error) }
         return result
     }

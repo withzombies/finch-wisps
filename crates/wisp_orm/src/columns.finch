@@ -16,13 +16,13 @@
 import sql
 
 /// A column of `M` whose field is a `V`.
-pub struct Column<M, V: Encode & Decode>: Equatable, Debug {
+pub struct Column<M, V: Encode & Decode>: Debug {
     /// The one in the database, such as `common_name`.
     pub let name: String
 }
 
 /// A column of `M` whose field is a `V?`.
-pub struct OptionalColumn<M, V: Encode & Decode>: Equatable, Debug {
+pub struct OptionalColumn<M, V: Encode & Decode>: Debug {
     /// The one in the database, such as `common_name`.
     pub let name: String
 }

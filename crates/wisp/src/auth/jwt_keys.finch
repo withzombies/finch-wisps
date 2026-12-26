@@ -64,7 +64,7 @@ impl JwtKey {
                 // The library reports a failure as an empty tag.
                 return if tag.count == 32 { .ok(tag) } else { .err(.cannotSign) }
             }
-            case let .signing(key) => { return crypto.signWith(message, using: key).mapError { _ in JwtError.cannotSign } }
+            case let .signing(key) => { return key.sign(message).mapError { _ in JwtError.cannotSign } }
             case .verifying(_) => { return .err(.cannotSign) }
         }
     }
@@ -72,8 +72,8 @@ impl JwtKey {
     func matches(message: [UInt8], signature: [UInt8]) -> Bool {
         match self.material {
             case let .shared(secret) => hash.verifyHmacSha256(key: secret, data: message, expectedTag: signature)
-            case let .signing(key) => crypto.verifyWith(message: message, signature: signature, using: key.publicKey())
-            case let .verifying(key) => crypto.verifyWith(message: message, signature: signature, using: key)
+            case let .signing(key) => key.publicKey().verify(message: message, signature: signature)
+            case let .verifying(key) => key.verify(message: message, signature: signature)
         }
     }
 }

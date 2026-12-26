@@ -135,7 +135,7 @@ impl Mailer for SmtpMailer {
     }
 }
 
-func connectionError(_ error: IOError) -> MailError { .connection(io.errorMessage(error)) }
+func connectionError(_ error: IOError) -> MailError { .connection(error.description()) }
 
 func secureError(_ error: TimeoutError<tls.TlsError>) -> MailError {
     match error {

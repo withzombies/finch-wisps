@@ -45,17 +45,8 @@ impl<DB: sql.SqlExecutor> Timed<DB> {
 impl<DB: sql.SqlExecutor> sql.SqlExecutor for Timed<DB> {
     func dialect() -> sql.SqlDialect { self.db.dialect() }
 
-    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        self.timed(sqlText) { self.db.execute(sqlText, params: params) }
-    }
-
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         self.timed(sqlText) { self.db.query(sqlText, params: params) }
-    }
-
-    // A pool has its own way for each of these.
-    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Timed<DB>) -> Result<T, E>) -> Result<T, E> {
-        self.db.pinned(mapError: mapError) { inner in body(Timed(db: inner, tell: self.tell)) }
     }
 
     func withRows<T, E>(
@@ -63,6 +54,19 @@ impl<DB: sql.SqlExecutor> sql.SqlExecutor for Timed<DB> {
         _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
     ) -> Result<T, E> {
         self.timed(sqlText) { self.db.withRows(sqlText, params: params, mapError: mapError, body) }
+    }
+
+    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
+        self.timed(sqlText) { self.db.execute(sqlText, params: params) }
+    }
+
+    func executeReturning(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.timed(sqlText) { self.db.executeReturning(sqlText, params: params) }
+    }
+
+    // A pool has its own way for each of these.
+    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Timed<DB>) -> Result<T, E>) -> Result<T, E> {
+        self.db.pinned(mapError: mapError) { inner in body(Timed(db: inner, tell: self.tell)) }
     }
 
     func transactionDepth() -> Int { self.db.transactionDepth() }

@@ -46,7 +46,7 @@ func byName() -> wisp_orm.Migration { wisp_orm.Migration.online("4_name", .addIn
 
 func after() -> wisp_orm.Migration { wisp_orm.Migration.new("5_after", [.create(wisp_orm.Table.new("onl_after").id(.counted))]) }
 
-func run<DB: sql.SqlExecutor>(_ db: DB, _ text: String) -> Result<Void, sql.SqlError> { db.query(text, params: []).map { _ in () } }
+func run<DB: sql.SqlExecutor>(_ db: DB, _ text: String) -> Result<Void, sql.SqlError> { db.execute(text, params: []).map { _ in () } }
 
 func number<DB: sql.SqlExecutor>(_ db: DB, _ text: String) -> Result<Int, sql.SqlError> { (db.query(text, params: [])?).rows[0].intAt(0) }
 

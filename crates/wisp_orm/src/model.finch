@@ -198,7 +198,7 @@ func insertOne<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ record: M, _ own: [Cha
     let name = M.key().refs[0].name
     let key: sql.SqlValue = if db.dialect() == .postgres {
         statement.add(" RETURNING ").name(name)
-        let result = statement.query(db)?
+        let result = db.executeReturning(statement.text(), params: statement.params)?
         guard let first = result.rows.first else { return .err(.unexpectedRowCount(0)) }
         first.values[0]
     } else {

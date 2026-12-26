@@ -8,7 +8,6 @@
 // read it.
 
 import crypto
-import io
 import json
 import tasks
 import time
@@ -56,7 +55,7 @@ impl Tunnel {
                 let plain = crypto.decrypt(key: self.receiving, sealed: sealed, aad: numbered(self.received))
                     .mapError { _ in LinkError.refused("a message was changed on its way") }?
                 self.received += 1
-                let decoded: Result<T, JsonError> = json.decode(io.decodeUtf8(plain) ?? "")
+                let decoded: Result<T, JsonError> = json.decode(String.fromUtf8(plain) ?? "")
                 return decoded.mapError { _ in LinkError.refused("it sent something unreadable") }
             }
             case .text(_) => { return .err(.refused("it sent something that is not encrypted")) }

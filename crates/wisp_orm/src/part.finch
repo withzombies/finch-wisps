@@ -67,7 +67,7 @@ impl<M: Model> Query<M> {
     // What `seal` made, unless it was for something else.
     func open(_ token: String) -> [sql.SqlValue]? {
         guard let bytes = encoding.decodeBase64UrlNoPad(token).ok() else { return nil }
-        guard let text = sql.decodeUtf8(bytes) else { return nil }
+        guard let text = String.fromUtf8(bytes) else { return nil }
         let read: Result<Place, JsonError> = json.decode(text)
         guard let place = read.ok() else { return nil }
         if place.order != orderMark(self.plan) || place.at.count != self.plan.orders.count { return nil }

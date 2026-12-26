@@ -1,7 +1,7 @@
-import bytes
 import folio.model
 import folio.storage
 import wisp_crdt
+import io
 import zip
 
 func inlineRun(_ text: String, _ names: [String]) -> wisp_crdt.Run {
@@ -18,7 +18,7 @@ func draft(_ runs: [[wisp_crdt.Run]], pictures: [String: Picture]) -> Draft {
 
 func pieces(_ data: [UInt8]) -> [String: String] {
     var files: [String: String] = [:]
-    guard let archive = zip.reader(bytes.ByteReader.fromBytes(data)).ok() else { return files }
+    guard let archive = zip.reader(io.MemoryFile(bytes: data)).ok() else { return files }
     while let entry = archive.next().ok() ?? nil {
         var content: [UInt8] = []
         while let chunk = archive.read(65_536)

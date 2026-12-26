@@ -25,26 +25,27 @@ impl Turns {
 impl sql.SqlExecutor for Turns {
     func dialect() -> sql.SqlDialect { self.db.dialect() }
 
-    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        self.inTurn { self.db.execute(sqlText, params: params) }
-    }
-
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        // An INSERT can answer with rows too.
-        if sqlText.hasPrefix("SELECT ") { return self.db.query(sqlText, params: params) }
-        return self.inTurn { self.db.query(sqlText, params: params) }
-    }
-
-    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Turns) -> Result<T, E>) -> Result<T, E> {
-        self.inTurn { self.db.pinned(mapError: mapError) { conn in body(self.copy(db: conn, hasTurn: true)) } }
+        self.db.query(sqlText, params: params)
     }
 
     func withRows<T, E>(
         _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
         _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
     ) -> Result<T, E> {
-        if sqlText.hasPrefix("SELECT ") { return self.db.withRows(sqlText, params: params, mapError: mapError, body) }
-        return self.inTurn { self.db.withRows(sqlText, params: params, mapError: mapError, body) }
+        self.db.withRows(sqlText, params: params, mapError: mapError, body)
+    }
+
+    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
+        self.inTurn { self.db.execute(sqlText, params: params) }
+    }
+
+    func executeReturning(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.inTurn { self.db.executeReturning(sqlText, params: params) }
+    }
+
+    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Turns) -> Result<T, E>) -> Result<T, E> {
+        self.inTurn { self.db.pinned(mapError: mapError) { conn in body(self.copy(db: conn, hasTurn: true)) } }
     }
 
     // Only the connection of `pinned` begins one, and it has the turn.
