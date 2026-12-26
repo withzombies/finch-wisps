@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and a part each of 17 and 20 are fixed**, the last of them in the toolchain of 2026-12-25 (finch-lang `956f866b`). 5 is as intended, 10 was added on 2026-12-22, 11 to 17 on 2026-12-23, 18 to 20 on 2026-12-24, and 22 on 2026-12-25. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and a part each of 8 and 17 are fixed.** 5 is as intended, 10 was added on 2026-12-22, 11 to 17 on 2026-12-23, 18 to 20 on 2026-12-24, and 22 on 2026-12-25. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -23,7 +23,7 @@ Found while building this repository. Each has a small program here that shows i
 | 17 | Fixed for the program here: 2.9 s one by one, and 3.2 to 3.4 s at once. `roost` spreads its connections since finch-lang `35024243`, but `wisp_rtc` keeps its workaround for slow machines. See the end of 17 |
 | 18 | Fixed. The test fails and shows the error |
 | 19 | Fixed. The row of the task that succeeded was there in 24 of 24 runs |
-| 20 | Three of the four are fixed. A Rust path may still leave the package, which matters once packages come from elsewhere |
+| 20 | Fixed. A Rust path may still leave a package of your own, but a fetched library with such a path is refused, and so is publishing one (tried with finch-lang `cd8e5eee`) |
 | 21 | Fixed. `wisp_orm` no longer works around it |
 | 22 | Fixed. A statement takes 11 us beside other tasks, as alone, and `folio` saves about 30% more edits a second. See the end of 22 |
 
