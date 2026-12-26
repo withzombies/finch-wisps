@@ -216,3 +216,11 @@ func aRebuildCannotDeleteWhatPointsAtTheTable() {
     }
     #expect(done == .ok(()))
 }
+
+@Test
+func ofSeveralUnknownMigrationsTheFirstIsNamed() {
+    let error = Migrator.new([])
+        .wayBack(["9-nests": 2, "3-eggs": 2, "5-owls": 2, "1-birds": 1])
+        .err()
+    #expect(error == .some(sql.SqlError.syntax("3-eggs is not a migration of this program")))
+}

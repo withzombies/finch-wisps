@@ -102,7 +102,7 @@ impl MemorySessionStore {
         for (key, session) in self.sessions {
             ranked = ranked.appending((if session.userId.isSome { 1 } else { 0 }, session.expiresAt, key))
         }
-        ranked = ranked.sorted { a, b in if a.0 != b.0 { a.0 < b.0 } else { a.1 < b.1 } }
+        ranked = ranked.sorted { a, b in if a.0 != b.0 { a.0 < b.0 } else if a.1 != b.1 { a.1 < b.1 } else { a.2 < b.2 } }
         // Dropping a batch spreads the cost of sorting over many new sessions.
         for (_, _, key) in ranked.prefix(self.limit / 16 + 1) {
             self.drop(key)
@@ -146,7 +146,7 @@ impl SessionStore for MemorySessionStore {
         for (key, session) in self.sessions {
             if session.userId == .some(userId) && session.expiresAt > now { found = found.appending(StoredSession(key: key, session: session)) }
         }
-        return .ok(found.sorted { a, b in a.session.seenAt > b.session.seenAt }.prefix(mostListed))
+        return .ok(found.sorted { a, b in if a.session.seenAt == b.session.seenAt { a.key < b.key } else { a.session.seenAt > b.session.seenAt } }.prefix(mostListed))
     }
 
     func delete(_ key: String) -> Result<Void, wisp.Abort> {

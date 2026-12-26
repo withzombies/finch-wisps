@@ -168,11 +168,13 @@ impl Room {
             .first(where: { each in each.id == id }).map { each in each.account }
     }
 
-    /// Every page of this account that waits comes in, or is sent away.
+    /// Every page of this account that waits comes in, or is sent away. If there is not room
+    /// for all, those come in that have waited longest.
     func admit(_ account: String, isWelcome: Bool) {
         if isWelcome { self.barred = self.barred.removing(account) }
-        for (id, guest) in self.knocking {
-            if guest.account != account { continue }
+        let waiting = self.knocking.values().filter { each in each.account == account }
+        for guest in waiting.sorted(by: { a, b in a.visit < b.visit }) {
+            let id = guest.person.id
             if !isWelcome {
                 self.sendAway(id, guest, "the host did not let you in")
             } else if self.guests.count >= MOST_PEOPLE {

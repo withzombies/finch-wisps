@@ -146,6 +146,17 @@ func aFullStoreDropsVisitorsFirst() {
 }
 
 @Test
+func sessionsOfTheSameMomentHaveAnOrder() {
+    let names = ["f", "b", "e", "a", "d", "c"]
+    let store = MemorySessionStore.new(limit: 6)
+    for name in names { stock(store, name, .some("7"), 20) }
+    #expect(store.list(userId: "7", now: 10).map { all in all.map { each in each.key } } == .ok(["a", "b", "c", "d", "e", "f"]))
+    // The one that has to go is the same each time.
+    stock(store, "g", .some("7"), 20)
+    #expect(store.list(userId: "7", now: 10).map { all in all.map { each in each.key } } == .ok(["b", "c", "d", "e", "f", "g"]))
+}
+
+@Test
 func lateWritesDoNotReviveASession() {
     let store = MemorySessionStore.new()
     #expect(store.change("gone", { _ in .ok(["a": "1"]) }) == .ok(false))

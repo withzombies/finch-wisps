@@ -201,7 +201,7 @@ impl Migrator {
     // What to do to take back the latest run.
     func wayBack(_ states: [String: Int]) -> Result<[Migration], sql.SqlError> {
         let batch = latest(states)
-        for name in states.keys() {
+        for name in states.keys().sorted() {
             if states[name] == .some(batch) && !self.migrations.contains(where: { each in each.name == name }) {
                 return .err(.syntax(f"{name} is not a migration of this program"))
             }

@@ -66,13 +66,14 @@ impl Stage {
 
     /// The newest speaker who has spoken for long enough. Two who talk at the same
     /// time do not alternate: only somebody who began later than the one who is
-    /// shown can take the place while that one still speaks.
+    /// shown can take the place while that one still speaks. Of two who began at the same
+    /// moment, it is the one who came first.
     func choosing(at now: Int) -> Stage {
         let current = self.recent.first
         var best: (Int, Int)? = nil
         for (id, since) in self.speaking {
             if now - since < COUGH || self.recent.first == .some(id) { continue }
-            if let (_, other) = best, other >= since { continue }
+            if let (first, other) = best, other > since || (other == since && first < id) { continue }
             best = .some((id, since))
         }
         guard let (id, since) = best else { return self }
@@ -157,6 +158,14 @@ func twoWhoTalkAtOnceDoNotAlternate() {
         stage = next
     }
     #expect(changes == 1 && stage.recent == [2, 1])
+}
+
+@Test
+func ofTwoWhoBeginTogetherTheFirstIsShown() {
+    for others in [[2, 3, 4, 5], [5, 4, 3, 2]] {
+        let talking = others.reduce(room(5)) { stage, id in stage.heard(id, at: 0) }
+        #expect(talking.quiet(1, at: 300).recent == [2])
+    }
 }
 
 @Test

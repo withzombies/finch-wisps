@@ -22,6 +22,8 @@ func whatNobodyCanFillInIsRefused() {
     #expect(why(["twice": ["a"]]) == "2 fields are called 'twice'")
     let file = ChosenFile.new("a", [1])
     #expect(why([:], ["bird": [file]]).contains("takes no file") && why([:], ["photo": [file, file]]) == "'photo' takes one file")
+    // Of several mistakes always the same one.
+    #expect(why(["z": [], "y": [], "x": [], "w": []]).contains("'w'") && why([:], ["z": [], "y": [], "x": []]).contains("'x'"))
     #expect(why(["bird": [""], "box": [""], "sex": [""]], ["photo": [file]]) == "")
 }
 

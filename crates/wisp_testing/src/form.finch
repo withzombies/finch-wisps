@@ -134,8 +134,9 @@ impl Form {
     func names() -> String { Set.from(self.fields.filter { each in each.kind != "hidden" }.map { each in each.name }).toArray().sorted().join(", ") }
 
     func filled(_ given: [String: [String]], _ files: [String: [ChosenFile]]) -> Result<[Sent], String> {
-        for (name, values) in given { self.check(name, values)? }
-        for (name, chosen) in files {
+        for name in given.keys().sorted() { self.check(name, given[name] ?? [])? }
+        for name in files.keys().sorted() {
+            let chosen = files[name] ?? []
             guard let field = self.fields.first(where: { each in each.name == name && each.kind == "file" }) else { return .err(f"the form takes no file '{name}', only {self.names()}") }
             if chosen.count > 1 && !field.isMany { return .err(f"'{name}' takes one file") }
         }

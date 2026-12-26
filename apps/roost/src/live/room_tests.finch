@@ -214,6 +214,17 @@ func whoeverIsLetInNeedsRoom() {
 }
 
 @Test
+func whoeverWaitedLongestGetsTheLastPlace() {
+    let room = Room.new()
+    for n in 1..<MOST_PEOPLE { _ = guest(room, f"{n}") }
+    let tabs = (0..<MOST_TABS).stream().toArray().map { _ in news() }
+    for (n, tab) in tabs.enumerated() { _ = room.enter(caller("Eve", .stranger).copy(page: f"{n}"), microphone: true, camera: true, news: tab) }
+    room.admit("Eve", isWelcome: true)
+    #expect(room.size() == MOST_PEOPLE && room.knocks().isEmpty)
+    #expect(tabs.map { tab in tab.why().isNone } == [true, false, false, false, false])
+}
+
+@Test
 func aPagesNameWorksOnlyForItsAccount() {
     let room = Room.new()
     _ = guest(room, "Bob")
