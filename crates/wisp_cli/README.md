@@ -22,7 +22,7 @@ The project has a page with a form, a table, a migration, a job that runs after 
 finch run -p wisp_cli --bin wisp -- new ../birds --git https://example.org/wisps
 ```
 
-The project then uses the newest commit there, by its exact hash. Commit `finch.toml` and `finch.lock`. `finch update wisps` takes a newer one. The files of the project come with the program `wisp`, so `target/release/wisp new` works without a checkout. To work on `wisp` and the project together, write a `finch.local.toml` beside `finch.toml` and keep it out of git:
+The project then uses the newest release there, which is a tag such as `v0.1.0`. A repository without one gives its newest commit, by its exact hash. Commit `finch.toml` and `finch.lock`. `finch update wisps` takes a newer one, but no release with another first number. The files of the project come with the program `wisp`, so `target/release/wisp new` works without a checkout. To work on `wisp` and the project together, write a `finch.local.toml` beside `finch.toml` and keep it out of git:
 
 ```toml
 [sources.wisps]

@@ -1,4 +1,6 @@
 [workspace]
+# Every package names the same. A release is a tag such as v0.1.0 on a commit that says so here.
+version = "0.1.0"
 members = [
     "crates/wisp",
     "crates/wisp_crdt",
