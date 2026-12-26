@@ -4,6 +4,7 @@ import datetime
 import html
 import http
 import strings
+import time
 import websocket
 import wisp
 import wisp.auth
@@ -76,7 +77,7 @@ func anotherSiteCannotSendIt() {
 
 @Test
 func sessionsEndWithTheClock() {
-    let clock = wisp_testing.MovingClock.new(at: datetime.Instant.fromEpochSeconds(1_800_000_000))
+    let clock = datetime.ManualClock.at(datetime.Instant.fromEpochSeconds(1_800_000_000))
     let sessions = memory().withClock(clock)
     let nobody = wisp_testing.Browser.new(site(sessions)).withClock(clock)
     let ada = nobody.signedIn(sessions, as: login("ada"))
@@ -85,9 +86,9 @@ func sessionsEndWithTheClock() {
         return person.name
     }
     #expect(who(ada) == "ada" && who(nobody) == "nobody")
-    clock.advance(seconds: 30 * 86_400)
+    clock.advance(time.Duration.seconds(30 * 86_400))
     #expect(who(ada) == "nobody")
-    clock.advance(seconds: 365 * 86_400)
+    clock.advance(time.Duration.seconds(365 * 86_400))
     #expect(ada.cookie(sessions.cookieName()).isNone)
 }
 

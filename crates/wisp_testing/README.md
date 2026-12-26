@@ -101,7 +101,7 @@ DELETE /api/rooms/{code}: bob can tell that it exists, by a 404 that differs fro
 
 ## Time, letters and jobs
 
-Give one `MovingClock` to the browser and to what the program builds, with `withClock`. `clock.advance(seconds: 3601)` moves it for all of them. `queue.withClock(clock)` makes jobs due that way, and `queue.drain(…)` does them when the test wants it. `wisp_mail.MemoryMailer` keeps the letters.
+Give one `datetime.ManualClock` to the browser and to what the program builds, with `withClock`. `clock.advance(time.Duration.seconds(3601))` moves it for all of them. `queue.withClock(clock)` makes jobs due that way, and `queue.drain(…)` does them when the test wants it. `wisp_mail.MemoryMailer` keeps the letters.
 
 ## What is not as in a browser
 

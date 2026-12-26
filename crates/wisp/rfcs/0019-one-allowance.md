@@ -123,7 +123,7 @@ pub func hold<T>(_ key: String, _ body: () -> T) -> Result<T, Full>
 It is the one `RateLimit` has now. One number is kept for each key, the time at which its allowance will be full again. A use moves it by `per / most`, and is refused if it would be more than `per` ahead. **In any time as long as `per`, at most twice `most` get through**, as with a fixed window. The difference is that after a refusal one waits for one use and not for the end of the window.
 
 - A refusal costs nothing. It is still saved, so that the caller is not forgotten.
-- All time comes from a `datetime.Clock`, as elsewhere in `wisp`, so the `MovingClock` of [RFC 0005](0005-testing.md) moves it. If the machine's clock is set back, nobody waits longer than `per`.
+- All time comes from a `datetime.Clock`, as elsewhere in `wisp`, so a `datetime.ManualClock` moves it in a test. If the machine's clock is set back, nobody waits longer than `per`.
 - A cost above `most` is always refused, and one below 0 counts as 0. A request must not be able to stop the program with a number.
 
 **All or none:** `spend` takes from one after another. If one refuses, it gives back to those before it. So for a moment an allowance can look emptier than it is, and somebody else is refused who need not have been. It lets nobody through who should have been refused, except in the rare case below. A single step would need one lock around all counts, or an order of locks.

@@ -9,7 +9,7 @@ func secs(_ n: Int) -> time.Duration { time.Duration.seconds(n) }
 func aKnockingCallerIsRemembered() {
     let a = Allowance.new("a", 1, per: secs(3600))
         .remembering(atMost: 100)
-        .withClock(TestClock())
+        .withClock(testClock())
     #expect(a.spend("eve").isOk)
     for n in 0..<10_000 {
         #expect(a.spend(f"k{n}").isOk && a.spend("eve").isErr)
@@ -19,7 +19,7 @@ func aKnockingCallerIsRemembered() {
 
 @Test
 func allOrNone() {
-    let clock = TestClock()
+    let clock = testClock()
     let mine = Allowance.new("mine", 3, per: secs(60)).withClock(clock)
     let toBob = Allowance.new("to", 1, per: secs(60)).withClock(clock)
     #expect(spend([mine.of("ada"), toBob.of("bob")]).isOk)
@@ -29,7 +29,7 @@ func allOrNone() {
 
 @Test
 func givesBackOnceAndNeverMoreThanWasLeft() {
-    let clock = TestClock()
+    let clock = testClock()
     let a = Allowance.new("a", 2, per: secs(20)).withClock(clock)
     guard let first = a.spend("x").ok() else { #expect(false); return }
     #expect(a.spend("x").isOk && a.spend("x").isErr)
@@ -41,7 +41,7 @@ func givesBackOnceAndNeverMoreThanWasLeft() {
         .withClock(clock)
         .spend("x")
         .ok() else { #expect(false); return }
-    clock.advance(milliseconds: 60_000)
+    clock.advance(time.Duration.milliseconds(60_000))
     #expect(a.spend("x").isOk && a.spend("x").isOk)
     first.giveBack()
     old.giveBack()
@@ -57,12 +57,12 @@ func randomReturnsNeverAllowMoreThanIfTheyHadNotHappened() {
         for seed in 0..<300 {
             let rng = random.SmallRng.seeded(UInt64(seed))
             let below = { (n: Int) -> Int in rng.int(in: 0..<n).unwrapOr(0) }
-            let clock = TestClock()
+            let clock = testClock()
             let a = Allowance.new("a", 5, per: secs(5)).withClock(clock)
             var open: [(Spent, Int)] = []
-            var kept: [(Int, Bool)] = []
+            var kept: [(datetime.Instant, Bool)] = []
             for _ in 0..<60 {
-                clock.advance(milliseconds: below(900))
+                clock.advance(time.Duration.milliseconds(below(900)))
                 if below(3) == 0 && !open.isEmpty && open.count >= returning {
                     let (spent, at) = open[0]
                     open = open.removingFirst()
@@ -70,15 +70,15 @@ func randomReturnsNeverAllowMoreThanIfTheyHadNotHappened() {
                     kept[at] = (kept[at].0, false)
                 } else if let spent = a.spend("x").ok() {
                     open = open.appending(contentsOf: [(spent, kept.count)].prefix(below(2)))
-                    kept = kept.appending((clock.millis.read(), true))
+                    kept = kept.appending((clock.nowInstant(), true))
                 }
             }
             // Play what counts again. A refusal here means the real one was looser.
-            let again = TestClock()
+            let again = testClock()
             let b = Allowance.new("b", 5, per: secs(5)).withClock(again)
             for (at, counts) in kept {
                 if !counts { continue }
-                again.advance(milliseconds: at - again.millis.read())
+                again.advance(at.durationSince(again.nowInstant()).ok()!)
                 if b.spend("x").isErr { looser += 1 }
             }
         }
@@ -90,7 +90,7 @@ func randomReturnsNeverAllowMoreThanIfTheyHadNotHappened() {
 
 @Test
 func costs() {
-    let a = Allowance.new("bytes", 1000, per: secs(10)).withClock(TestClock())
+    let a = Allowance.new("bytes", 1000, per: secs(10)).withClock(testClock())
     #expect(a.spend("x", cost: 900).isOk)
     #expect(a.spend("x", cost: 200).err()?.wait == .some(secs(1)))
     #expect(a.spend("x", cost: 100).isOk && a.spend("x", cost: 0).isOk)
@@ -99,7 +99,7 @@ func costs() {
 
 @Test
 func onlySomeAnswersCounted() {
-    let a = Allowance.new("misses", 2, per: secs(60)).withClock(TestClock())
+    let a = Allowance.new("misses", 2, per: secs(60)).withClock(testClock())
     let layer = RateLimit.new([a.by(Everyone.new())]).givingBack { reply in reply.err()?.status != .some(404) }
     let run = { (isThere: Bool) -> Int in
         layer.handle(wisp.Request.from(http.Request.get("/")), next: wisp.Next.reaching { _ in if isThere { wisp.text("ok") } else { .err(wisp.Abort.notFound()) } })
@@ -112,7 +112,7 @@ func onlySomeAnswersCounted() {
 @Test
 func addressesOfOneNetworkCountTogether() {
     let rule = Allowance.new("door", 1, per: secs(60))
-        .withClock(TestClock())
+        .withClock(testClock())
         .by(ByClientAddress.new())
     let from = { (address: String) -> Bool in spend([rule.of(wisp.Request.from(http.Request.get("/")).withPeer(address))]).isOk }
     #expect(from("2001:db8:1:2::1") && !from("2001:db8:1:2:ffff::9") && from("2001:db8:1:3::1"))
@@ -124,8 +124,8 @@ func addressesOfOneNetworkCountTogether() {
 
 @Test
 func neverMoreThanAllowedAtOnce() {
-    let a = Allowance.new("a", 100, per: secs(3600)).withClock(TestClock())
-    let b = Allowance.new("b", 50, per: secs(3600)).withClock(TestClock())
+    let a = Allowance.new("a", 100, per: secs(3600)).withClock(testClock())
+    let b = Allowance.new("b", 50, per: secs(3600)).withClock(testClock())
     let ok = Counted()
     let tries = { () in
         for _ in 0..<50 { if spend([a.of("k"), b.of("k")]).isOk { _ = ok.count.add(1) } }
@@ -144,11 +144,12 @@ func partsOfAKeyStayApart() { #expect(keyOf(["ab", "c"]) != keyOf(["a", "bc"]) &
 
 @Test
 func aClockSetBackLocksNobodyOut() {
-    let clock = TestClock()
-    let a = Allowance.new("a", 2, per: secs(2)).withClock(clock)
-    #expect(a.spend("x").isOk)
-    clock.advance(milliseconds: -1_000_000)
+    let before = Allowance.new("a", 2, per: secs(2)).withClock(testClock())
+    #expect(before.spend("x").isOk)
+    // The same uses, by a clock that shows a quarter of an hour less.
+    let clock = datetime.ManualClock.at(testClock().nowInstant().checkedSubDuration(secs(1000)).ok()!)
+    let a = before.withClock(clock)
     #expect(a.spend("x").err()?.wait == .some(secs(1)))
-    clock.advance(milliseconds: 1000)
+    clock.advance(secs(1))
     #expect(a.spend("x").isOk)
 }

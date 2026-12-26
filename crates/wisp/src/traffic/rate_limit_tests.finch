@@ -4,18 +4,7 @@ import datetime
 import http
 import wisp
 
-class TestClock {
-    let millis: Atomic<Int> = Atomic(1_800_000_000_000)
-}
-
-impl TestClock {
-    func advance(milliseconds: Int) { _ = self.millis.add(milliseconds) }
-}
-
-impl datetime.Clock for TestClock {
-    func nowInstant() -> datetime.Instant { datetime.Instant.fromEpochMillis(self.millis.read()) }
-    func timeZone() -> datetime.TimeZone { datetime.TimeZone.utc() }
-}
+func testClock() -> datetime.ManualClock { datetime.ManualClock.at(datetime.Instant.fromEpochSeconds(1_800_000_000)) }
 
 // A counter handlers can capture.
 class Counted {
@@ -35,19 +24,19 @@ func routerWith<M: wisp.Middleware>(_ layer: M, _ handler: (wisp.Request) -> wis
 
 @Test
 func anAllowanceIsUsedUpAtOnceAndRefillsEvenly() {
-    let clock = TestClock()
+    let clock = testClock()
     let a = Allowance.new("a", 3, per: secs(3)).withClock(clock)
     #expect(a.spend("x").isOk && a.spend("x").isOk && a.spend("x").isOk)
     #expect(a.spend("x").err()?.wait == .some(secs(1)))
-    clock.advance(milliseconds: 999)
+    clock.advance(time.Duration.milliseconds(999))
     #expect(a.spend("x").isErr)
-    clock.advance(milliseconds: 1)
+    clock.advance(time.Duration.milliseconds(1))
     #expect(a.spend("x").isOk && a.spend("x").isErr)
 }
 
 @Test
 func eachCallerHasAnAllowanceAndSeesWhatIsLeft() {
-    let clock = TestClock()
+    let clock = testClock()
     let api = Allowance.new("api", 2, per: secs(10)).withClock(clock)
     let router = routerWith(RateLimit.new([api.by(ByHeader.new("X-Key"))])) { _ in wisp.text("ok") }
     let ada = http.Request.get("/x").withHeader("X-Key", "ada")
@@ -61,7 +50,7 @@ func eachCallerHasAnAllowanceAndSeesWhatIsLeft() {
     #expect(refused.headers.get("Retry-After") == .some("5"))
     #expect(refused.headers.get("RateLimit") == .some("\"api\";a=0;w=5"))
     #expect(router.handle(ada.withHeader("X-Key", "bob")).status == 200)
-    clock.advance(milliseconds: 5000)
+    clock.advance(time.Duration.milliseconds(5000))
     #expect(router.handle(ada).status == 200 && router.handle(ada).status == 429)
 }
 
@@ -74,7 +63,7 @@ func callersWithoutAKeyShareOneAllowance() {
 @Test
 func failuresSayWhatIsLeftAndRedirectsDoNot() {
     let rule = Allowance.new("a", 5, per: secs(5))
-        .withClock(TestClock())
+        .withClock(testClock())
         .by(Everyone.new())
     let failing = routerWith(RateLimit.new([rule])) { _ in .err(wisp.Abort.notFound()) }
     let reply = failing.handle(http.Request.get("/x"))
@@ -85,7 +74,7 @@ func failuresSayWhatIsLeftAndRedirectsDoNot() {
 
 @Test
 func severalAllowancesReportTogether() {
-    let clock = TestClock()
+    let clock = testClock()
     let burst = Allowance.new("burst", 1, per: secs(10))
         .withClock(clock)
         .by(Everyone.new())
@@ -103,10 +92,10 @@ func severalAllowancesReportTogether() {
 @Test
 func nestedLimitsBothReportOnFailures() {
     let outer = Allowance.new("outer", 5, per: secs(5))
-        .withClock(TestClock())
+        .withClock(testClock())
         .by(Everyone.new())
     let inner = Allowance.new("inner", 1, per: secs(60))
-        .withClock(TestClock())
+        .withClock(testClock())
         .by(Everyone.new())
     let router = wisp.Routes.new()
         .use(RateLimit.new([outer]))

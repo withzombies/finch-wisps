@@ -144,32 +144,23 @@ func aLongJobKeepsItsPlace() {
     }
 }
 
-class Watch {
-    let millis: Atomic<Int>
-}
-
-impl datetime.Clock for Watch {
-    func nowInstant() -> datetime.Instant { datetime.Instant.fromEpochMillis(self.millis.read()) }
-    func timeZone() -> datetime.TimeZone { datetime.TimeZone.utc() }
-}
-
 // Nothing waits for a real minute.
 @Test
 func aTestCanMoveTheTime() {
     office { db in
-        let watch = Watch(millis: Atomic(1_800_000_000_000))
+        let watch = datetime.ManualClock.at(datetime.Instant.fromEpochSeconds(1_800_000_000))
         let jobs = JobQueue<Work>.new("test").withClock(watch)
         _ = jobs.push(db, .failing, Terms.after(milliseconds: 60_000))?
         #expect((jobs.drain(db, crew(), quiet())?) == 0)
-        _ = watch.millis.add(60_000)
+        watch.advance(time.Duration.milliseconds(60_000))
         #expect((jobs.drain(db, crew(), quiet())?) == 1 && (jobs.drain(db, crew(), quiet())?) == 0)
         // The next attempt is due after the pause.
-        _ = watch.millis.add(20_000)
+        watch.advance(time.Duration.milliseconds(20_000))
         #expect((jobs.drain(db, crew(), quiet())?) == 1)
         let table = Timetable.new(jobs, in: datetime.TimeZone.utc())
             .add("tidy", .hourly(minute: 0), .add(1))
         #expect((table.tick(db)?).isEmpty)
-        _ = watch.millis.add(3_600_000)
+        watch.advance(time.Duration.milliseconds(3_600_000))
         #expect((table.tick(db)?).count == 1)
         return .ok(())
     }
@@ -199,7 +190,7 @@ func stoppingFinishesWhatItCan() {
 @Test
 func anUnreadableJobWaitsForAProgramThatKnowsIt() {
     office { db in
-        let watch = Watch(millis: Atomic(1_800_000_000_000))
+        let watch = datetime.ManualClock.at(datetime.Instant.fromEpochSeconds(1_800_000_000))
         let (logger, sink) = log.memoryLogger(target: "jobs")
         let shift = Shift.new(log: JobLines.to(logger))
         let old = JobQueue<Work>.new("test").withClock(watch)
@@ -208,7 +199,7 @@ func anUnreadableJobWaitsForAProgramThatKnowsIt() {
         // However often it is asked, it is no attempt.
         for _ in 0..<20 {
             #expect((old.drain(db, crew(), shift)?) == 1)
-            _ = watch.millis.add(60_000)
+            watch.advance(time.Duration.milliseconds(60_000))
         }
         #expect((old.tally(db)?) == Tally(waiting: 1, unreadable: 1) && sink.formatAll(using: log.TextFormatter.compact()).count == 1)
         guard let entry = newer.take(db)? else { return .err(.closed) }
@@ -481,12 +472,12 @@ func everyDateHasEachTimeOnce(_ name: String) {
 @Test
 func aPlanSaysWhatComes() {
     office { db in
-        let watch = Watch(millis: Atomic(at("2026-03-28T12:00:00Z")))
+        let watch = datetime.ManualClock.at(datetime.Instant.fromEpochMillis(at("2026-03-28T12:00:00Z")))
         let table = Timetable<Work>.new(jobs().withClock(watch), in: berlin())
             .add("tidy", .daily(hour: 2, minute: 30), .add(1))
         #expect((table.plan(db)?).map { each in each.last } == [nil])
         _ = table.tick(db)?
-        _ = watch.millis.add(86_400_000)
+        watch.advance(time.Duration.milliseconds(86_400_000))
         #expect((table.tick(db)?) == ["test/tidy"])
         let plan = table.plan(db)?
         #expect(plan == [Scheduled(name: "tidy", last: datetime.Instant.parseRfc3339("2026-03-29T01:30:00Z").ok(), next: datetime.Instant.parseRfc3339("2026-03-30T00:30:00Z").ok()!)])

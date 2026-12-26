@@ -263,6 +263,7 @@ Only the first three are worth asking for now. The jar here can move there if so
 - **`refusal(ofSocket:)` is nil only if the socket opens.** An address without a socket gives the 404.
 - **Folio keeps its own `Browser`.** Its scenarios stand in `src` and share helpers, and a helper there cannot name a development dependency. Each file in `tests/` is a program of its own, so moving them would copy the helpers. That is a wish for Finch: code in `*_tests.finch` should count as test code.
 - **The reader of HTML got random input**, 3,000 pages of loose marks, and everything that `html.Form` writes comes back, also when it looks like markup. A table of odd pages found two mistakes: `</textareas>` ended a `<textarea>`, and an `<option>` without an end tag took the words of the next.
+- **`MovingClock` is gone.** Finch has the same as `datetime.ManualClock` by now.
 - A test that returns `.err` fails by now, and `precondition` still takes no message.
 
 The four questions were built as recommended.

@@ -104,12 +104,12 @@ func cancelledRequestsReleaseTheKey() {
 @Test
 func keysExpire() {
     let orders = Counted()
-    let clock = TestClock()
+    let clock = testClock()
     let router = shop(Idempotency.new().keeping(seconds: 60).withClock(clock), orders, counted)
     #expect(router.handle(order("k")).text() == .ok("order 1"))
-    clock.advance(milliseconds: 59_000)
+    clock.advance(time.Duration.milliseconds(59_000))
     #expect(router.handle(order("k")).text() == .ok("order 1"))
-    clock.advance(milliseconds: 1000)
+    clock.advance(time.Duration.milliseconds(1000))
     #expect(router.handle(order("k")).text() == .ok("order 2"))
 }
 

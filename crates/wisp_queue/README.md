@@ -94,6 +94,6 @@ timetable.run(db, shift, until: stop)      // on every server
 | Wait first | `queue.push(db, job, Terms.after(milliseconds: 60_000))` |
 | Have only one waiting | `queue.push(db, job, Terms.now().once("rebuild-search"))` |
 | Do what is due and stop | `queue.drain(db, crew, shift)`, for tests |
-| Move the time in a test | `queue.withClock(clock)`, with the `MovingClock` of `wisp_testing` |
+| Move the time in a test | `queue.withClock(clock)`, with a `datetime.ManualClock` |
 
 The clocks of the servers must agree much better than the takeover time. The tests have run on SQLite, PostgreSQL 17 and MySQL 8.4.
