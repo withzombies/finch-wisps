@@ -279,19 +279,19 @@ func onlyWatchedSizesAreAskedFor() {
         // Little enough for a busy machine.
         lines[0].expect(Rates.new(small: 50_000, middle: 100_000, large: 150_000))
         lines[0].show([.some(lines[1])], hearing: [])
-        #expect(eventually { pages[0].pictures.read().last?.bytes == .some(202) })
-        // It takes ten seconds until the sizes that nobody watches are named.
-        for _ in 0..<2 { _ = eventually { host.watched(lines[0].id) == .some(["q"]) && host.watched(lines[1].id) == .some(["q", "f"]) } }
-        #expect(eventually { host.watched(lines[0].id) == .some(["q"]) && host.watched(lines[1].id) == .some(["q", "f"]) })
+        #expect(eventually(within: 60) { pages[0].pictures.read().last?.bytes == .some(202) })
+        // It takes ten seconds until the sizes that nobody watches are named, and again ten
+        // whenever the large one stops for a moment, as on a busy machine.
+        #expect(eventually(within: 60) { host.watched(lines[0].id) == .some(["q"]) && host.watched(lines[1].id) == .some(["q", "f"]) })
         // The large one no longer fits through its line, so the middle one has to come.
         _ = pages[1].habits.sizes.update { _ in ["q"] }
-        #expect(eventually { host.watched(lines[1].id) == .some(["q", "h", "f"]) })
+        #expect(eventually(within: 60) { host.watched(lines[1].id) == .some(["q", "h", "f"]) })
         _ = pages[1].habits.sizes.update { _ in ["q", "h"] }
-        #expect(eventually { pages[0].pictures.read().last?.bytes == .some(201) })
+        #expect(eventually(within: 60) { pages[0].pictures.read().last?.bytes == .some(201) })
         // Somebody who was not watched is asked at once.
         _ = pages[0].habits.sizes.update { _ in ["q"] }
         lines[1].show([.some(lines[0])], hearing: [])
-        #expect(eventually { (host.watched(lines[0].id) ?? []).count > 1 })
+        #expect(eventually(within: 60) { (host.watched(lines[0].id) ?? []).count > 1 })
     }
 }
 

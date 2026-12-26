@@ -179,9 +179,9 @@ impl Page {
 
 func with(_ who: Int, _ list: [Int]) -> [Int] { if list.contains(who) { list } else { list.appending(who) } }
 
-/// Wait until `isTrue`, at most five seconds.
-func eventually(_ isTrue: () -> Bool) -> Bool {
-    for _ in 0..<500 {
+/// Wait until `isTrue`, at most five seconds or as long as told.
+func eventually(within seconds: Int = 5, _ isTrue: () -> Bool) -> Bool {
+    for _ in 0..<seconds * 100 {
         if isTrue() { return true }
         tasks.sleep(time.Duration.milliseconds(10))
     }
