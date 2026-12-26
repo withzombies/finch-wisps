@@ -144,11 +144,10 @@ func partsOfAKeyStayApart() { #expect(keyOf(["ab", "c"]) != keyOf(["a", "bc"]) &
 
 @Test
 func aClockSetBackLocksNobodyOut() {
-    let before = Allowance.new("a", 2, per: secs(2)).withClock(testClock())
-    #expect(before.spend("x").isOk)
-    // The same uses, by a clock that shows a quarter of an hour less.
-    let clock = datetime.ManualClock.at(testClock().nowInstant().checkedSubDuration(secs(1000)).ok()!)
-    let a = before.withClock(clock)
+    let clock = testClock()
+    let a = Allowance.new("a", 2, per: secs(2)).withClock(clock)
+    #expect(a.spend("x").isOk)
+    clock.set(to: clock.nowInstant().checkedSubDuration(secs(1000)).ok()!)
     #expect(a.spend("x").err()?.wait == .some(secs(1)))
     clock.advance(secs(1))
     #expect(a.spend("x").isOk)

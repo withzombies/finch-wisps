@@ -250,7 +250,7 @@ pub func hold<In: Decode, Out: Encode & Send>(
     )
     let say = wire.say
     let end = wire.end
-    let every = terms.lookEveryMs
+    let every = terms.lookEveryMs.max(1)
     withScope { scope in
         scope.spawn { write(outbox, say, end, over, cut) }
         if case let .err(why) = stillAllowed() {
@@ -324,7 +324,7 @@ func look<Out: Send>(
 // False if `stop` came first.
 func waited(_ milliseconds: Int, unless stop: tasks.Cancellation) -> Bool {
     let slept: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
-        tasks.sleep(time.Duration.milliseconds(milliseconds))
+        tasks.sleep(time.Duration.milliseconds(milliseconds.max(0)))
         return .ok(())
     }
     return slept.isOk

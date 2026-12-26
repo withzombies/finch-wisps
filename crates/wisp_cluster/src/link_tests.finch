@@ -304,3 +304,16 @@ func whatIsSaidOnALinkCannotBeReadOrChanged() {
     }
     #expect(ran.read() == 1)
 }
+
+@Test
+func timesOfNothingAreRefused() {
+    let clock = Clock.manual(at: 1_000_000_000)
+    let made = { (settings: Settings) -> String? in
+        Cluster.new(member("north"), Ledger.new(node: "north", clock: clock), clock: clock, roster: Roster.new(Beacon.new()), settings: settings)
+            .err()
+    }
+    #expect(made(Settings()).isNone)
+    #expect(made(Settings(heartbeatMs: 0)) == .some("heartbeatMs is 0, and has to be at least 1"))
+    #expect(made(Settings(timeoutMs: -5)) == .some("timeoutMs is -5, and has to be at least 1"))
+    #expect(made(Settings(maxPauseMs: 0)).isSome)
+}

@@ -121,3 +121,6 @@ func badAddressesAreReported() {
         return
     }
 }
+
+@Test
+func aTimeThatIsOverIsNoSleep() { #expect(!wisp.rest(-1000, unless: tasks.Cancellation())) }

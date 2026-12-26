@@ -315,10 +315,10 @@ func waitForSecond(_ stop: tasks.Cancellation, _ over: tasks.Cancellation, _ act
 }
 
 /// Sleep for `ms`, or until `stop` is cancelled. True if it was. So an hour is one sleep,
-/// and stopping takes no time.
+/// and stopping takes no time. A time that is over already, less than zero, is no sleep.
 pub func rest(_ ms: Int, unless stop: tasks.Cancellation) -> Bool {
     let slept: Result<Void, tasks.CancellationError<Never>> = tasks.withCancellation(stop) {
-        tasks.sleep(time.Duration.milliseconds(ms))
+        tasks.sleep(time.Duration.milliseconds(ms.max(0)))
         return .ok(())
     }
     return slept.isErr

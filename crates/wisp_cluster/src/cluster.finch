@@ -62,6 +62,9 @@ impl Cluster {
         settings: Settings
     ) -> Result<Cluster, String> {
         for address in settings.peers { _ = dialable(address)? }
+        for (name, ms) in [("heartbeatMs", settings.heartbeatMs), ("timeoutMs", settings.timeoutMs), ("maxPauseMs", settings.maxPauseMs)] {
+            if ms < 1 { return .err(f"{name} is {ms}, and has to be at least 1") }
+        }
         let boxed: any Replica & Send = replica
         return .ok(Cluster(
             membership: membership,
