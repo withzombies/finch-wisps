@@ -1,10 +1,13 @@
 // The server as a browser sees it, without a network and without media.
 
+import fs
 import http
 import roost
+import roost.client
 import roost.live
 import roost.storage
 import roost.web
+import tempfile
 import wisp
 import wisp_cli
 import wisp_testing
@@ -18,7 +21,22 @@ struct Site {
 func site(at address: String = "http://roost.example") -> Site {
     let store = storage.Store.open(":memory:").ok()!
     let hall = live.Hall.open("127.0.0.1:0", keeping: store).ok()!
-    return Site(kernel: roost.kernel(store, hall, at: wisp_cli.Site.at(address)).ok()!, store: store, address: address)
+    let kernel = withFiles { folder in roost.kernel(store, hall, files: .some(folder), at: wisp_cli.Site.at(address)) }
+    return Site(kernel: kernel.ok()!, store: store, address: address)
+}
+
+// The files of the page as they are in git. `elm.js` is built, and these tests never run
+// it, so a stand-in does and nobody has to build the client first.
+func withFiles<T>(_ body: (String) -> T) -> T {
+    let answer = tempfile.withTempDir { made in
+        let folder = made.path()
+        for name in ["index.html", "roost.css", "call.js", "roost.js"] {
+            #expect(fs.writeString(folder + "/" + name, client.root().readString(name).ok()!).isOk)
+        }
+        #expect(fs.writeString(folder + "/elm.js", "// built").isOk)
+        return .ok(body(folder))
+    }
+    return answer.ok()!
 }
 
 impl Site {
