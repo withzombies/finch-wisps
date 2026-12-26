@@ -71,6 +71,7 @@ func eachEndHasItsCode() {
     }
     _ = played { page in
         page.say(.hello(name: "ada"))
+        page.readSlowly()
         page.say(.flood(count: 1000))
         #expect(page.ended() == (1013, "this page fell behind"))
     }

@@ -10,6 +10,8 @@ class Post {
     let toPage: Mutex<[String]>
     let ending: Mutex<(Int, String)?>
     let waiting: Mutex<[Heard]>
+    /// How long the page takes for each message.
+    let pauseMs: Atomic<Int>
 }
 
 pub struct Page<In: Encode, Out: Decode> {
@@ -21,6 +23,9 @@ impl<In: Encode, Out: Decode> Page<In, Out> {
 
     /// Something that no page of ours would send.
     pub func send(_ text: String) { _ = self.post.toServer.push(.text(text)) }
+
+    /// From now on it takes a while for each message, as on a bad line.
+    pub func readSlowly() { _ = self.post.pauseMs.add(2) }
 
     pub func leave() { self.post.toServer.close() }
 
@@ -52,7 +57,7 @@ pub func rehearse<In: Encode & Decode & Send, Out: Encode & Decode & Send>(
     _ talk: ((Talk<In, Out>) -> Result<Void, wisp.Abort>) & Send,
     _ test: (Page<In, Out>) -> Void
 ) -> wisp.Closing {
-    let post = Post(toServer: Outbox<Heard>.new(limit: 10_000), toPage: Mutex([]), ending: Mutex(nil), waiting: Mutex([]))
+    let post = Post(toServer: Outbox<Heard>.new(limit: 10_000), toPage: Mutex([]), ending: Mutex(nil), waiting: Mutex([]), pauseMs: Atomic(0))
     let page = Page<In, Out>(post: post)
     par let closing = play(terms, stillAllowed, talk, post)
     test(page)
@@ -72,6 +77,8 @@ func play<In: Decode, Out: Encode & Send>(
             return post.waiting.withLock { now in (now.dropFirst(1), now.first ?? .gone) }
         },
         say: { text in
+            let pause = post.pauseMs.read()
+            if pause > 0 { tasks.sleep(time.Duration.milliseconds(pause)) }
             _ = post.toPage.update { now in now.appending(text) }
             return .sent
         },
