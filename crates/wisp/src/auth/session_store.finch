@@ -80,20 +80,9 @@ impl MemorySessionStore {
     /// Sessions held now, including expired ones not yet dropped.
     pub func count() -> Int { self.sessions.count }
 
-    // Writing through the field copies the whole dictionary. Taking it out first
-    // leaves one owner, and the write happens in place.
-    func put(_ key: String, _ session: Session) {
-        var held = self.sessions
-        self.sessions = [:]
-        held[key] = session
-        self.sessions = held
-    }
+    func put(_ key: String, _ session: Session) { self.sessions[key] = session }
 
-    func drop(_ key: String) {
-        let held = self.sessions
-        self.sessions = [:]
-        self.sessions = held.removing(key)
-    }
+    func drop(_ key: String) { self.sessions = self.sessions.removing(key) }
 
     func makeRoom(_ now: Int) {
         self.sessions = self.sessions.filter { _, session in session.expiresAt > now }

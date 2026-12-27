@@ -35,9 +35,6 @@ struct Place {
     let offset: Int
 }
 
-// The entries of a shelf that is being made. A class, so that adding one copies nothing.
-class Entries { var all: [(Int, Int)] = [] }
-
 // A page with more blocks is cut in two. Measured with 16 to 256: larger pages make typing in very
 // long documents faster and deleting much at once slower.
 let fullPage = 64
@@ -53,18 +50,14 @@ impl Pages {
         let size = fullPage / 2
         let count = (blocks.count + size - 1) / size
         var list: [Page] = []
-        var sites: [String: Entries] = [:]
+        var sites: [String: [(Int, Int)]] = [:]
         for n in 0..<count {
             let part = blocks.slice((n * size)..<((n + 1) * size).min(blocks.count))
             list = list.appending(Page(blocks: part, next: if n + 1 < count { n + 1 } else { -1 }))
-            for block in part {
-                let own = sites[block.start.site] ?? Entries()
-                own.all = own.all.appending((block.start.counter, n))
-                sites[block.start.site] = own
-            }
+            for block in part { sites[block.start.site] = (sites[block.start.site] ?? []).appending((block.start.counter, n)) }
         }
         let shelves = sites.mapValues { own in
-            let sorted = own.all.sorted(by: { a, b in a.0 < b.0 })
+            let sorted = own.sorted(by: { a, b in a.0 < b.0 })
             return Shelf(starts: sorted.map { entry in entry.0 }, pages: sorted.map { entry in entry.1 })
         }
         return Pages(list: list, shelves: shelves)

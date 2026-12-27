@@ -147,12 +147,7 @@ class HtmlWriter {
 }
 
 impl HtmlWriter {
-    // One at a time: only a single `appending` to a field adds in place, and
-    // this may be a very long document.
-    func add(_ part: html.Html) {
-        self.parts = self.parts.appending(part)
-        self.parts = self.parts.appending(html.text(lineEnd))
-    }
+    func add(_ part: html.Html) { self.parts = self.parts.appending(part).appending(html.text(lineEnd)) }
 
     func addCode(_ line: html.Html) {
         if !self.code.isEmpty { self.code = self.code.appending(html.text(lineEnd)) }
