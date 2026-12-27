@@ -23,6 +23,7 @@ pub struct JobQueue<J: Encode & Decode> {
     let leaseMs: Int = 60_000
     let current: tasks.Scoped<trace.SpanContext?>? = nil
     let clock: (any datetime.Clock & Send)? = nil
+    let waking: Waking? = nil
 }
 
 /// When and how to queue a job.
@@ -103,9 +104,16 @@ impl<J: Encode & Decode> JobQueue<J> {
     pub func push<DB: sql.SqlExecutor>(_ db: DB, _ job: J, _ terms: Terms) -> Result<Bool, sql.SqlError> {
         let body = json.encode(job).mapError { e in sql.SqlError.decode(f"cannot write the job: {e}") }?
         let entry = Entry(queue: self.name, body: body, kind: kindOf(body), dueAt: self.now() + terms.afterMs, trace: self.current.map { key in (key.value() ?? freshSpan()).toTraceparent() })
-        guard let key = terms.onlyOne else { return entry.insert(db).map { _ in true } }
-        return entry.copy(onlyOne: .some(self.name + "/" + key))
-            .insertUnlessTaken(db, conflict: Entry.byOnlyOne())
+        if let key = terms.onlyOne {
+            let isNew = entry.copy(onlyOne: .some(self.name + "/" + key))
+                .insertUnlessTaken(db, conflict: Entry.byOnlyOne())?
+            if !isNew { return .ok(false) }
+        } else {
+            _ = entry.insert(db)?
+        }
+        // Whoever sleeps looks again before a job for much later is due.
+        if terms.afterMs < longestSleepMs { self.announce(db) }
+        return .ok(true)
     }
 
     pub func push<DB: sql.SqlExecutor>(_ db: DB, _ job: J) -> Result<Bool, sql.SqlError> { self.push(db, job, Terms.now()) }
@@ -136,12 +144,14 @@ impl<J: Encode & Decode> JobQueue<J> {
 
     /// Try jobs again that were given up. Answers with how many.
     pub func revive<DB: sql.SqlExecutor>(_ db: DB, _ which: Which) -> Result<Int, sql.SqlError> {
-        these(self.given(), which).update(db, [
+        let count = these(self.given(), which).update(db, [
             Entry.failedAt.to(nil),
             Entry.attempts.to(0),
             Entry.dueAt.to(self.now()),
             Entry.leasedUntil.to(0)
-        ])
+        ])?
+        if count > 0 { self.announce(db) }
+        return .ok(count)
     }
 
     /// Take back jobs that are not done yet. Those that somebody is doing are stopped at the next
@@ -171,7 +181,7 @@ impl<J: Encode & Decode> JobQueue<J> {
     func given() -> wisp_orm.Query<Entry> { self.all().filter(Entry.failedAt.isPresent()) }
 
     // The job that is due longest, if any, now belonging to the caller.
-    func take<DB: sql.SqlExecutor>(_ db: DB) -> Result<Entry?, sql.SqlError> {
+    func take<DB: sql.SqlExecutor>(_ db: DB, _ bell: Bell) -> Result<Entry?, sql.SqlError> {
         let at = self.now()
         // More than one, because others may take the first ones meanwhile.
         let due = self.waiting()
@@ -191,7 +201,9 @@ impl<J: Encode & Decode> JobQueue<J> {
                 Entry.attempts.plus(1),
                 Entry.begunAt.to(.some(at))
             ])?
-            if mine == 1 { return .ok(.some(entry.copy(attempts: entry.attempts + 1, token: token, leasedUntil: at + self.leaseMs, begunAt: .some(at)))) }
+            guard mine == 1 else { continue }
+            if due.count > 1 { bell.ring() }
+            return .ok(.some(entry.copy(attempts: entry.attempts + 1, token: token, leasedUntil: at + self.leaseMs, begunAt: .some(at))))
         }
         return .ok(nil)
     }
@@ -240,7 +252,15 @@ impl<J: Encode & Decode> JobQueue<J> {
             ])?
             case .lost | .cancelled => 1
         }
-        return if count > 0 { .ok(()) } else { .err(.unexpectedRowCount(0)) }
+        if count == 0 { return .err(.unexpectedRowCount(0)) }
+        match outcome {
+            // For another server, since this one stops.
+            case .interrupted => self.announce(db)
+            // This worker may be busy by then.
+            case let .willRetry(_, pause) if pause < longestSleepMs => self.announce(db)
+            case _ => {}
+        }
+        return .ok(())
     }
 
     // The pause before the next attempt. A little of it depends on the job, so

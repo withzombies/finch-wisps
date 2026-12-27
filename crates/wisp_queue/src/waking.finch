@@ -1,0 +1,141 @@
+// Workers that sleep until there is something to do, instead of asking every second.
+//
+// PostgreSQL tells them that a job was queued. That is only a hint to look, and the table
+// has the truth. A hint can get lost, so nobody sleeps longer than `longestSleepMs`, and
+// everybody looks when the connection for listening is new. While there is none, the workers
+// ask as often as `Shift.polling` says.
+
+import hash
+import postgres
+import pubsub
+import sql
+import tasks
+
+let longestSleepMs = 30_000
+
+struct Waking { let hear: ((String, Bell) -> Result<Void, pubsub.PubSubError>) & Send }
+
+struct Sleepers {
+    // Rises with each hint, so that one between looking and falling asleep is not missed.
+    let hints: Int = 0
+    let isHearing: Bool = false
+    let asleep: [tasks.Cancellation] = []
+}
+
+// Shared by the workers of one `run`.
+class Bell { let sleepers: Mutex<Sleepers> = Mutex(Sleepers()) }
+
+impl Bell {
+    func hints() -> Int { self.sleepers.withLock { s in (s, s.hints) } }
+    func isHearing() -> Bool { self.sleepers.withLock { s in (s, s.isHearing) } }
+
+    // Wakes one worker. If that finds more than one job, it wakes the next, so a single job
+    // does not wake everybody. It is the one that looked longest ago, so whoever knows of a job
+    // for later sleeps on until the others are busy.
+    func ring() {
+        let one = self.sleepers.withLock { s in (s.copy(hints: s.hints + 1, asleep: s.asleep.dropFirst(1)), s.asleep.first) }
+        one?.cancel()
+    }
+
+    // Hints may be missing up to here, and from here on they arrive or do not.
+    func turn(hearing: Bool) {
+        let all = self.sleepers.withLock { s in (Sleepers(hints: s.hints + 1, isHearing: hearing), s.asleep) }
+        for each in all { each.cancel() }
+    }
+
+    // Sleeps unless there was a hint since `hints` was read.
+    func sleep(_ ms: Int, since hints: Int, unless stop: tasks.Cancellation) {
+        let own = tasks.Cancellation()
+        let mayRest = self.sleepers.withLock { s in if s.hints == hints { (s.copy(asleep: s.asleep.appending(own)), true) } else { (s, false) } }
+        if !mayRest { return }
+        let _: Result<Void, tasks.CancellationError<Never>> = tasks.withCancellation(stop) {
+            rest(ms, unless: own)
+            return .ok(())
+        }
+        // If the time ran out, it is still in the list.
+        own.cancel()
+        self.sleepers.withLock { s in (s.copy(asleep: s.asleep.filter { each in !each.isCancelled() }), ()) }
+    }
+}
+
+impl<J: Encode & Decode> JobQueue<J> {
+    /// Let PostgreSQL tell the workers when a job was queued. It then begins within
+    /// milliseconds and not within a second, and workers with nothing to do leave the database
+    /// alone. Give this to the queue wherever it is used, since `push` sends the hint and `run`
+    /// listens for it:
+    ///
+    /// ```finch,ignore
+    /// let queue = wisp_queue.JobQueue<Work>.new("default").waking(through: pool)
+    /// ```
+    ///
+    /// The hint goes out with the commit. If one gets lost, or somebody queued a job without
+    /// this, the job begins within half a minute. Listening takes one connection more for each
+    /// pool.
+    pub func waking(through pool: postgres.PostgresPool) -> JobQueue<J> { self.waking(by: pool) }
+
+    func waking<M: pubsub.MessageSource>(by source: M) -> JobQueue<J> {
+        self.copy(waking: .some(Waking(hear: { channel, bell in
+            source.withMessages(from: channel) { events in
+                for event in events {
+                    match event? {
+                        case .refresh(_) => bell.turn(hearing: true)
+                        case .message(_) => bell.ring()
+                    }
+                }
+                return .ok(())
+            }
+        })))
+    }
+
+    // A name has at most 63 bytes.
+    func channel() -> String {
+        let name = "wisp_queue:" + self.name
+        return if name.utf8.count > 63 {
+            "wisp_queue:" + hash.sha256Hex(self.name.utf8.toArray()).prefix(40)
+        } else {
+            name
+        }
+    }
+
+    // In a transaction, this goes out with the commit, and once for any number of jobs. Outside
+    // one the job is saved by now, so an error here must not look as if it was not. Inside, the
+    // commit reports it.
+    func announce<DB: sql.SqlExecutor>(_ db: DB) {
+        if self.waking.isSome && db.dialect() == .postgres { _ = postgres.notify(db, channel: self.channel(), "") }
+    }
+
+    // Listens until `stop`. After a failure the workers ask for jobs themselves.
+    func listen(_ shift: Shift, _ bell: Bell, _ stop: tasks.Cancellation) {
+        guard let waking = self.waking else { return }
+        var isTold = false
+        while !stop.isCancelled() {
+            let ended = tasks.withCancellation(stop) { waking.hear(self.channel(), bell) }
+            // Tell of it once, and not every time that it still does not work.
+            if case let .err(.operation(why)) = ended, bell.isHearing() || !isTold {
+                shift.log.cannotListen(self.name, f"{why}")
+                isTold = true
+            }
+            bell.turn(hearing: false)
+            rest(10_000, unless: stop)
+        }
+    }
+
+    // Until a job is due, or a lease ends because its server died. `looked` is when the caller
+    // last found nothing, so what became due since then counts. Only what is due soon is read:
+    // the index finds it, however many jobs wait for later.
+    func quiet<DB: sql.SqlExecutor>(_ db: DB, _ shift: Shift, _ bell: Bell, looked: Int) -> Int {
+        if !bell.isHearing() { return shift.pollMs }
+        let due = self.waiting()
+            .filter(Entry.dueAt.above(looked))
+            .filter(Entry.dueAt.atMost(looked + longestSleepMs))
+            .least(db, Entry.dueAt)
+        // Whatever somebody is doing was due before.
+        let free = self.waiting()
+            .filter(Entry.dueAt.atMost(looked))
+            .filter(Entry.leasedUntil.above(looked))
+            .least(db, Entry.leasedUntil)
+        guard case let .ok(due) = due, case let .ok(free) = free else { return shift.pollMs }
+        let latest = looked + longestSleepMs
+        return ((due ?? latest).min(free ?? latest) - self.now()).max(10).min(longestSleepMs)
+    }
+}

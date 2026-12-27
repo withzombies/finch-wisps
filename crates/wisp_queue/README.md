@@ -64,6 +64,22 @@ During a release, old and new servers work on one queue. An old one puts back wh
 
 A job that no program can read any more is counted as `unreadable`. Take it back by its kind. If it was queued with `once`, its key stays taken until then.
 
+## Starting at once
+
+Workers with nothing to do ask the database every second, so a job waits half a second on average. On PostgreSQL they can sleep instead, and be told:
+
+```finch,ignore
+let queue = wisp_queue.JobQueue<Work>.new("default").waking(through: pool)
+```
+
+- **Give it to the queue everywhere**, in what queues jobs as well as in what does them. `push` sends the hint and `run` listens for it.
+- **A job then begins within milliseconds of the commit**, and idle workers leave the database alone. Two idle servers sent 80 statements in ten seconds before, and none after.
+- **A hint is only a hint.** Jobs for later begin in time without one. If one gets lost, or a program without `waking` queued the job, it begins within half a minute.
+- **If listening does not work**, for example through PgBouncer, the log says so and the workers ask as often as `Shift.polling` says. `PostgresPool.listening(with:)` takes the direct address.
+- **It costs** one connection for each pool, and a second statement for each `push`. With nothing else in the transaction, 30 to 45 percent fewer jobs can be queued in a second (6,000 instead of 10,000 from 16 tasks, on a busy laptop). PostgreSQL also lets transactions that send hints commit only one after another.
+
+SQLite and MySQL cannot tell anybody, so there it changes nothing.
+
 ## Set times
 
 ```finch,ignore

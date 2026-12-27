@@ -34,6 +34,7 @@ pub func tables() -> [any wisp_orm.Expecting] {
 
 /// To use another database, return a `postgres.PostgresPool` or a
 /// `mysql.MySqlPool` here. Nothing else has to change.
+/// With PostgreSQL, `waking(through:)` on the queue lets jobs begin at once.
 pub func open(_ settings: Settings) -> Result<sqlite.SqlitePool, sql.SqlError> { sqlite.openPool(settings.database, maxConnections: 8) }
 
 /// The site and the work that this process does beside it.

@@ -51,11 +51,12 @@ impl wisp_queue.JobLog for Notes {
     }
 }
 
-func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> { contract(db, wisp_queue.JobQueue<Work>.new("shared"), everyMs: 5) }
+
+func contract<DB: sql.SqlExecutor & Send>(_ db: DB, _ queue: wisp_queue.JobQueue<Work>, everyMs: Int) -> Result<Void, sql.SqlError> {
     for table in ["wisp_jobs", "wisp_beats", "wisp_migrations"] { _ = db.execute("DROP TABLE IF EXISTS " + table)? }
     _ = wisp_orm.Migrator.new(wisp_queue.migrations()).run(db)?
     #expect(wisp_orm.differences(db, wisp_queue.tables()) == .ok([]))
-    let queue = wisp_queue.JobQueue<Work>.new("shared")
     sql.withTransaction(db) { tx in
         for n in 1...300 { _ = queue.push(tx, .add(n))? }
         return .ok(())
@@ -65,7 +66,7 @@ func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError
     let crew = Crew(sum: Atomic(0), begun: Atomic(0))
     let notes = Notes(troubles: Atomic(0))
     let stop = tasks.Cancellation()
-    let shift = wisp_queue.Shift.new(log: notes).polling(everyMs: 5)
+    let shift = wisp_queue.Shift.new(log: notes).polling(everyMs: everyMs)
     withScope { scope in
         for _ in 0..<3 { scope.spawn { queue.run(db, crew, shift, until: stop) } }
         for _ in 0..<600 {
@@ -112,6 +113,7 @@ impl wisp_queue.Performer for Waiter {
     func limit(_ work: Later) -> wisp_queue.Limit { .within(time.Duration.minutes(1)) }
 
     func perform(_ work: Later, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> {
+        _ = self.begun.add(1)
         tasks.sleep(time.Duration.seconds(50))
         return .ok(())
     }
@@ -149,7 +151,79 @@ func onPostgres() {
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
     let pool = postgres.PostgresPool.create(config, maxConnections: 12)
     #expect(contract(pool) == .ok(()))
+    // The same with workers that ask once an hour, so only hints and due times wake them.
+    #expect(contract(pool, wisp_queue.JobQueue<Work>.new("woken").waking(through: pool), everyMs: 3_600_000) == .ok(()))
+    #expect(woken(pool) == .ok(()))
+    #expect(triedAgain(pool) == .ok(()))
     pool.close()
+}
+
+// Somebody else tried a job and failed, so only a hint says when it is due again.
+func triedAgain(_ pool: postgres.PostgresPool) -> Result<Void, sql.SqlError> {
+    let silent = wisp_queue.JobQueue<Work>.new("again").trying(times: 5, firstPauseMs: 300)
+    let queue = silent.waking(through: pool)
+    let shift = wisp_queue.Shift.new(log: Notes(troubles: Atomic(0))).polling(everyMs: 3_600_000)
+    let crew = Crew(sum: Atomic(0), begun: Atomic(0))
+    let stop = tasks.Cancellation()
+    var result: Result<Bool, sql.SqlError> = .ok(false)
+    withScope { scope in
+        scope.spawn { queue.run(pool, crew, shift, until: stop) }
+        tasks.sleep(time.Duration.milliseconds(300))
+        result = silent.push(pool, .add(7))
+        #expect(queue.drain(pool, Failing(), shift) == .ok(1))
+        #expect(isSoon { crew.sum.read() == 7 })
+        stop.cancel()
+    }
+    return result.map { _ in () }
+}
+
+struct Failing {}
+
+impl wisp_queue.Performer for Failing {
+    func limit(_ work: Work) -> wisp_queue.Limit { .unlimited }
+    func perform(_ work: Work, _ turn: wisp_queue.Turn) -> Result<Void, wisp_queue.Setback> { .err(.again("no")) }
+}
+
+func isSoon(_ isSo: () -> Bool) -> Bool {
+    for _ in 0..<1000 {
+        if isSo() { return true }
+        tasks.sleep(time.Duration.milliseconds(5))
+    }
+    return false
+}
+
+// Workers of two servers, asleep.
+func woken(_ pool: postgres.PostgresPool) -> Result<Void, sql.SqlError> {
+    let queue = wisp_queue.JobQueue<Later>.new("naps").waking(through: pool)
+    let shift = wisp_queue.Shift.new(log: Notes(troubles: Atomic(0)))
+        .polling(everyMs: 3_600_000)
+        .grace(ms: 0)
+    let first = Waiter(begun: Atomic(0))
+    let second = Waiter(begun: Atomic(0))
+    let stopFirst = tasks.Cancellation()
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        scope.spawn { queue.run(pool, first, shift, until: stopFirst) }
+        tasks.sleep(time.Duration.milliseconds(300))
+        // The connection for listening breaks, and Finch opens another.
+        #expect(sql.queryOne(pool, "SELECT count(pg_terminate_backend(pid)) AS n FROM pg_stat_activity WHERE query LIKE 'LISTEN%wisp_queue:naps%'", params: []) { row in row.int("n") } == .ok(1))
+        // What is rolled back wakes nobody.
+        let undone: Result<Void, sql.SqlError> = sql.withTransaction(pool) { tx in
+            _ = queue.push(tx, .wait)?
+            return .err(.syntax("undone"))
+        }
+        #expect(undone.isErr && queue.push(pool, .wait) == .ok(true))
+        #expect(isSoon { first.begun.read() == 1 })
+        // This one stops in the middle, and the other goes on with it at once.
+        scope.spawn { queue.run(pool, second, shift, until: stop) }
+        tasks.sleep(time.Duration.milliseconds(300))
+        stopFirst.cancel()
+        #expect(isSoon { second.begun.read() == 1 })
+        #expect(queue.cancel(pool, .all).isOk)
+        stop.cancel()
+    }
+    #expect(first.begun.read() == 1)
+    return .ok(())
 }
 
 @Test

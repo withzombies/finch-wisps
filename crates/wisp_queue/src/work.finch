@@ -88,6 +88,9 @@ pub trait JobLog: Send {
     func stuck(_ event: Stuck)
     /// The database failed. The queue goes on trying.
     func trouble(_ queue: String, _ error: sql.SqlError)
+    /// The queue is `waking`, but cannot listen. Until it can, it asks for jobs as often as
+    /// `Shift.polling` says.
+    func cannotListen(_ queue: String, _ why: String) {}
 }
 
 /// A line for each attempt. A logger that adds the trace, given to it with `to`, adds the
@@ -129,6 +132,10 @@ impl<S: log.LogSink> JobLog for JobLines<S> {
     func trouble(_ queue: String, _ error: sql.SqlError) {
         self.logger.error("the queue cannot use the database", attrs: [log.Attr.str("queue", queue), log.Attr.str("reason", f"{error}")])
     }
+
+    func cannotListen(_ queue: String, _ why: String) {
+        self.logger.warn("the queue cannot listen for new jobs and asks for them instead", attrs: [log.Attr.str("queue", queue), log.Attr.str("reason", why)])
+    }
 }
 
 /// How a server works on a queue.
@@ -140,7 +147,8 @@ pub struct Shift {
 }
 
 impl Shift {
-    /// Four jobs at a time, asking for more every second when there are none.
+    /// Four jobs at a time, asking for more every second when there are none, unless the queue
+    /// is `waking`.
     pub static func new() -> Shift { Shift.new(log: JobLines.new()) }
 
     pub static func new<L: JobLog>(log: L) -> Shift {
@@ -162,9 +170,11 @@ impl<J: Encode & Decode> JobQueue<J> {
     pub func run<DB: sql.SqlExecutor & Send, P: Performer>(_ db: DB, _ performer: P, _ shift: Shift, until stop: tasks.Cancellation) where P.Job == J {
         let force = tasks.Cancellation()
         let finished = tasks.Cancellation()
+        let bell = Bell()
         withScope { scope in
+            scope.spawn { self.listen(shift, bell, stop) }
             scope.spawn {
-                self.staff(db, performer, shift, stop, force)
+                self.staff(db, performer, shift, bell, stop, force)
                 finished.cancel()
             }
             // Give those in progress their time once it is over.
@@ -179,7 +189,7 @@ impl<J: Encode & Decode> JobQueue<J> {
     pub func drain<DB: sql.SqlExecutor & Send, P: Performer>(_ db: DB, _ performer: P, _ shift: Shift) -> Result<Int, sql.SqlError> where P.Job == J {
         let never = tasks.Cancellation()
         var count = 0
-        while let entry = self.take(db)? {
+        while let entry = self.take(db, Bell())? {
             self.attempt(db, performer, shift, entry, never)
             count += 1
         }
@@ -188,20 +198,22 @@ impl<J: Encode & Decode> JobQueue<J> {
 
     // Runs all the workers, and returns when the last has stopped.
     func staff<DB: sql.SqlExecutor & Send, P: Performer>(
-        _ db: DB, _ performer: P, _ shift: Shift, _ stop: tasks.Cancellation, _ force: tasks.Cancellation
+        _ db: DB, _ performer: P, _ shift: Shift, _ bell: Bell, _ stop: tasks.Cancellation, _ force: tasks.Cancellation
     ) where P.Job == J {
         withScope { scope in
-            for _ in 0..<shift.workers { scope.spawn { self.work(db, performer, shift, stop, force) } }
+            for _ in 0..<shift.workers { scope.spawn { self.work(db, performer, shift, bell, stop, force) } }
         }
     }
 
     func work<DB: sql.SqlExecutor & Send, P: Performer>(
-        _ db: DB, _ performer: P, _ shift: Shift, _ stop: tasks.Cancellation, _ force: tasks.Cancellation
+        _ db: DB, _ performer: P, _ shift: Shift, _ bell: Bell, _ stop: tasks.Cancellation, _ force: tasks.Cancellation
     ) where P.Job == J {
         while !stop.isCancelled() {
-            match self.take(db) {
+            let hints = bell.hints()
+            let looked = self.now()
+            match self.take(db, bell) {
                 case let .ok(.some(entry)) => self.attempt(db, performer, shift, entry, force)
-                case .ok(nil) => rest(shift.pollMs, unless: stop)
+                case .ok(nil) => bell.sleep(self.quiet(db, shift, bell, looked: looked), since: hints, unless: stop)
                 case let .err(error) => {
                     shift.log.trouble(self.name, error)
                     rest(shift.pollMs.max(1000), unless: stop)

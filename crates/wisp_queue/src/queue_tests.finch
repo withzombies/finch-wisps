@@ -107,11 +107,11 @@ func anotherServerTakesOverFromADeadOne() {
     office { db in
         let queue = jobs().takingOver(afterMs: 100)
         _ = queue.push(db, .add(5))?
-        guard let lost = queue.take(db)? else { return .err(.closed) }
-        #expect((queue.take(db)?).isNone)
+        guard let lost = queue.take(db, Bell())? else { return .err(.closed) }
+        #expect((queue.take(db, Bell())?).isNone)
         tasks.sleep(time.Duration.milliseconds(150))
         let crew = crew()
-        guard let mine = queue.take(db)? else { return .err(.closed) }
+        guard let mine = queue.take(db, Bell())? else { return .err(.closed) }
         #expect(mine.attempts == 2)
         // The first one was only slow, and must not touch it any more.
         #expect(!(queue.renew(db, lost)?) && queue.settle(db, lost, .done).isErr && queue.settle(db, lost, .failed("x")).isErr)
@@ -119,7 +119,7 @@ func anotherServerTakesOverFromADeadOne() {
         // A job that kills its server each time is not tried for ever.
         _ = queue.push(db, .add(5))?
         for _ in 0..<3 {
-            #expect((queue.take(db)?).isSome)
+            #expect((queue.take(db, Bell())?).isSome)
             tasks.sleep(time.Duration.milliseconds(120))
         }
         #expect((queue.drain(db, crew, quiet())?) == 1 && crew.begun.read() == 0 && (queue.tally(db)?).failed == 1)
@@ -181,7 +181,7 @@ func stoppingFinishesWhatItCan() {
         }
         #expect(jobs().now() - began < 5000 && crew.sum.read() == 1)
         // The other is as it was before, and can be taken at once.
-        #expect((jobs().take(db)?)?.attempts == .some(1))
+        #expect((jobs().take(db, Bell())?)?.attempts == .some(1))
         return .ok(())
     }
 }
@@ -202,7 +202,7 @@ func anUnreadableJobWaitsForAProgramThatKnowsIt() {
             watch.advance(time.Duration.milliseconds(60_000))
         }
         #expect((old.tally(db)?) == Tally(waiting: 1, unreadable: 1) && sink.formatAll(using: log.TextFormatter.compact()).count == 1)
-        guard let entry = newer.take(db)? else { return .err(.closed) }
+        guard let entry = newer.take(db, Bell())? else { return .err(.closed) }
         #expect(entry.attempts == 1 && entry.kind == "greet" && (newer.tally(db)?) == Tally(waiting: 1, running: 1))
         newer.settle(db, entry, .willRetry("later", afterMs: 0))?
         #expect((newer.tally(db)?).unreadable == 0)
@@ -390,7 +390,7 @@ func aQueueShowsHowFarItIsBehind() {
         let behind = (jobs().tally(db)?).behindMs
         #expect(behind >= 90_000 && behind < 100_000)
         #expect(page.render().contains("test_jobs{state=\"waiting\"} 2\ntest_jobs{state=\"running\"} 0\ntest_jobs{state=\"unreadable\"} 0\ntest_jobs{state=\"failed\"} 1\n"))
-        _ = jobs().take(db)?
+        _ = jobs().take(db, Bell())?
         #expect((jobs().tally(db)?).behindMs == 0)
         _ = Entry.query()
             .filter(Entry.leasedUntil.above(0))

@@ -1,0 +1,122 @@
+// Workers that would ask only once an hour, so whatever they do in time, a hint or a due time
+// has told them.
+
+import pubsub
+
+class Told {
+    let deaf: Atomic<Int>
+}
+
+impl JobLog for Told {
+    func note(_ event: JobEvent) {}
+    func stuck(_ event: Stuck) {}
+    func trouble(_ queue: String, _ error: sql.SqlError) { print(f"trouble in {queue}: {error}") }
+    func cannotListen(_ queue: String, _ why: String) { _ = self.deaf.add(1) }
+}
+
+struct Refusing {}
+
+impl pubsub.MessageSource for Refusing {
+    func withMessages<T, E>(
+        from channel: String, mapError: ((pubsub.PubSubError) -> E) & Send, _ body: (pubsub.Messages<E>) -> Result<T, E>
+    ) -> Result<T, E> { .err(mapError(.unsupported("a pooler"))) }
+}
+
+func until(_ what: String, _ isSo: () -> Bool) {
+    for _ in 0..<1000 {
+        if isSo() { return }
+        tasks.sleep(time.Duration.milliseconds(5))
+    }
+    #expect(what == "")
+}
+
+// Workers that are asleep, while `body` runs.
+func asleep<M: pubsub.MessageSource>(_ source: M, _ shift: Shift, _ body: (sqlite.SqlitePool, JobQueue<Work>, Crew) -> Result<Void, sql.SqlError>) {
+    office { db in
+        let queue = jobs().waking(by: source)
+        let crew = crew()
+        let stop = tasks.Cancellation()
+        var result: Result<Void, sql.SqlError> = .ok(())
+        withScope { scope in
+            scope.spawn { queue.run(db, crew, shift, until: stop) }
+            tasks.sleep(time.Duration.milliseconds(100))
+            result = body(db, queue, crew)
+            stop.cancel()
+        }
+        return result
+    }
+}
+
+func hourly() -> Shift { Shift.new(log: Quiet()).polling(everyMs: 3_600_000) }
+
+@Test
+func aHintWakesAsManyAsThereAreJobs() {
+    let channels = pubsub.InMemoryChannels()
+    asleep(channels, hourly()) { db, queue, crew in
+        for _ in 0..<4 { _ = queue.push(db, .slow(ms: 300))? }
+        tasks.sleep(time.Duration.milliseconds(50))
+        // SQLite sends no hint, so nobody knows of them yet.
+        #expect(crew.begun.read() == 0)
+        channels.publish(queue.channel(), "")
+        // All four at once, though one hint wakes one worker.
+        until("all have begun") { crew.begun.read() == 4 }
+        #expect(crew.sum.read() == 0)
+        until("all are done") { crew.sum.read() == 4 }
+        return .ok(())
+    }
+}
+
+@Test
+func aLostHintIsMadeUpFor() {
+    let channels = pubsub.InMemoryChannels()
+    asleep(channels, hourly()) { db, queue, crew in
+        _ = queue.push(db, .add(1))?
+        channels.interrupt()
+        until("it is done") { crew.sum.read() == 1 }
+        return .ok(())
+    }
+}
+
+@Test
+func aJobForLaterIsDoneInTime() {
+    let channels = pubsub.InMemoryChannels()
+    asleep(channels, hourly()) { db, queue, crew in
+        _ = queue.push(db, .add(1), Terms.after(milliseconds: 400))?
+        channels.publish(queue.channel(), "")
+        tasks.sleep(time.Duration.milliseconds(200))
+        #expect(crew.sum.read() == 0)
+        until("it is done") { crew.sum.read() == 1 }
+        return .ok(())
+    }
+}
+
+@Test
+func whoCannotListenAsksAsBefore() {
+    let told = Told(deaf: Atomic(0))
+    asleep(Refusing(), Shift.new(log: told).polling(everyMs: 5)) { db, queue, crew in
+        _ = queue.push(db, .add(1))?
+        until("it is done") { crew.sum.read() == 1 }
+        #expect(told.deaf.read() == 1)
+        return .ok(())
+    }
+}
+
+@Test
+func aHintBeforeFallingAsleepIsNotMissed() {
+    let bell = Bell()
+    let hints = bell.hints()
+    bell.ring()
+    let began = log.Instant.now()
+    bell.sleep(60_000, since: hints, unless: tasks.Cancellation())
+    #expect(log.Instant.now().elapsedMicros(since: began) < 5_000_000)
+    // Whoever woke by themselves is not counted among those who sleep.
+    bell.sleep(1, since: bell.hints(), unless: tasks.Cancellation())
+    #expect(bell.sleepers.withLock { s in (s, s.asleep.isEmpty) })
+}
+
+@Test
+func theNameOfAChannelFitsPostgres() {
+    #expect(JobQueue<Work>.new("mail").channel() == "wisp_queue:mail")
+    let long = JobQueue<Work>.new("é".repeating(80)).channel()
+    #expect(long.utf8.count <= 63 && long != JobQueue<Work>.new("é".repeating(81)).channel())
+}
