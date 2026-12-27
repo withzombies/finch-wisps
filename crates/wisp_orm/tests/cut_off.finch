@@ -1,0 +1,105 @@
+// What a database holds after a transaction was cut off in the middle, as it is when a
+// request takes too long or its client goes away: all of it or nothing, and the connection
+// can still be used. How to run this on PostgreSQL and MySQL is at the top of `databases.finch`.
+
+import mysql
+import postgres
+import process
+import sql
+import sqlite
+import tasks
+import tempfile
+import testing
+import time
+import wisp_orm
+
+struct Egg: Encode, Decode, Equatable, Debug {
+    let clutch: Int
+    let place: Int
+}
+
+impl wisp_orm.Model for Egg {
+    static func table() -> String { "wisp_eggs" }
+    static func key() -> wisp_orm.Key<Egg, (Int, Int)> { wisp_orm.Key.of(Egg.clutch, Egg.place) }
+}
+
+impl Egg {
+    static let clutch = wisp_orm.Column<Egg, Int>(name: "clutch")
+    static let place = wisp_orm.Column<Egg, Int>(name: "place")
+}
+
+/// Lay `size` eggs in one transaction, unless the time runs out before, and say what is wrong
+/// with those that are stored. nil if nothing is.
+func laid<DB: sql.SqlExecutor & Send>(_ db: DB, _ clutch: Int, size: Int, withinMs: Int, _ cut: Atomic<Int>) -> String? {
+    var said: Result<Void, sql.SqlError>? = nil
+    let ended = tasks.withTimeout(time.Duration.milliseconds(withinMs)) { () -> Result<Void, sql.SqlError> in
+        let made = sql.withTransaction(db) { tx in
+            for place in 0..<size { _ = Egg(clutch: clutch, place: place).insert(tx)? }
+            return .ok(())
+        }
+        said = .some(made)
+        return made
+    }
+    if ended.isErr { _ = cut.add(1) }
+    let stored = match Egg.query().filter(Egg.clutch.equals(clutch)).count(db) {
+        case let .ok(n) => n
+        case let .err(why) => { return .some(f"after clutch {clutch}: {why.description()}") }
+    }
+    // When the time runs out just after the end of the transaction, all are stored though nobody
+    // was told so.
+    let isRight = match said {
+        case .some(.ok(_)) => stored == size
+        case .some(.err(_)) | nil => stored == 0 || stored == size
+    }
+    return if isRight {
+        nil
+    } else {
+        .some(f"clutch {clutch}: {stored} of {size}, and it said {said!r}")
+    }
+}
+
+func isWholeOrNothing<DB: sql.SqlExecutor & Send>(_ db: DB, workers: Int, size: Int) -> Result<Void, sql.SqlError> {
+    _ = db.execute("DROP TABLE IF EXISTS wisp_eggs")?
+    _ = db.execute("CREATE TABLE wisp_eggs (clutch INTEGER NOT NULL, place INTEGER NOT NULL, PRIMARY KEY (clutch, place))")?
+    let cut = Atomic(0)
+    let wrong = (0..<workers).stream().toArray().parMap(limit: workers) { worker in
+        (0..<100).stream().toArray().compactMap { n in
+            laid(db, worker * 1000 + n, size: 1 + n * 7919 % size, withinMs: 1 + n % 4, cut)
+        }
+    }
+    #expect(wrong.flatMap { each in each } == [])
+    // Or nothing of this was tested.
+    #expect(cut.read() > 0 && cut.read() < workers * 100)
+    _ = db.execute("DROP TABLE wisp_eggs")?
+    return .ok(())
+}
+
+@Test
+func aCutOffTransactionLeavesNothingOnSqlite() -> Result<Void, sql.SqlError> {
+    isWholeOrNothing(sqlite.SqliteDb.openInMemory()?, workers: 1, size: 400)?
+    let made = tempfile.withTempDir { dir in .ok(sqlite.openPool(dir.path() + "/eggs.sqlite", maxConnections: 4).andThen { db in isWholeOrNothing(db, workers: 4, size: 200) }) }
+    return #require(made)
+}
+
+func port(_ name: String) -> Int? {
+    guard let text = process.envVar(name) else { return nil }
+    return Int.parse(text).ok()
+}
+
+@Test
+func aCutOffTransactionLeavesNothingOnPostgres() {
+    guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
+    let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
+    let pool = postgres.PostgresPool.create(config, maxConnections: 4)
+    #expect(isWholeOrNothing(pool, workers: 4, size: 12) == .ok(()))
+    pool.close()
+}
+
+@Test
+func aCutOffTransactionLeavesNothingOnMySql() {
+    guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
+    let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
+    let pool = mysql.MySqlPool.create(config, maxConnections: 4)
+    #expect(isWholeOrNothing(pool, workers: 4, size: 12) == .ok(()))
+    pool.close()
+}
