@@ -30,6 +30,12 @@ The following were written on 24 December 2026, after [the comparison with seven
 | [0019 One allowance](0019-one-allowance.md) | One limit for middleware and handlers, instead of two. **Done** |
 | [0020 Localization](0020-localization.md) | Dates, numbers, plurals and checked texts in each language. **Moved to Finch, proposed there** |
 
+Later ones:
+
+| RFC | In one sentence |
+| --- | --- |
+| [0021 Done once](0021-done-once.md) | A request can be sent again any number of times, because its key is saved together with its work. A crate `wisp_once`. **Proposed** on 27 December 2026 |
+
 And those of other packages:
 
 | RFC | In one sentence |
