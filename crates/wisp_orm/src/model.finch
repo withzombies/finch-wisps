@@ -100,6 +100,7 @@ let maxValues = 30_000
 
 /// Save many new rows with few statements, all of them or none. Answers with how many.
 /// Those that have a key already go first, so that the database does not give theirs away.
+/// PostgreSQL gets more than 500 with `COPY`, which is about twice as fast.
 pub func insertAll<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M]) -> Result<Int, sql.SqlError> {
     let labels = Labels()
     var named: [[Cell]] = []
@@ -113,7 +114,34 @@ pub func insertAll<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M]) -> R
             blank = blank.appending(sent)
         }
     }
-    return insertRows(db, M.table(), [named, blank], plainly)
+    let groups = [named, blank]
+    if db.dialect() == .postgres && records.count > maxRows {
+        let copied = copyRows(db, M.table(), groups)
+        if !isNoCopy(copied) { return copied }
+    }
+    return insertRows(db, M.table(), groups, plainly)
+}
+
+// Undone as a whole, also inside a transaction, so the rows can be sent in another way.
+func copyRows<DB: sql.SqlExecutor>(_ db: DB, _ table: String, _ groups: [[[Cell]]]) -> Result<Int, sql.SqlError> {
+    let runs = groups.flatMap { rows in inRuns(rows, most: { _ in Int.max }) }
+    return sql.withTransaction(db) { tx in
+        var total = 0
+        for rows in runs {
+            let columns = rows[0].map { cell in cell.column }
+            total += tx.insertRows(rows, into: table, columns: columns) { row in .ok(row.map { cell in cell.value }) }?
+        }
+        return .ok(total)
+    }
+}
+
+// A table whose policies say who may see which rows takes no COPY.
+func isNoCopy(_ result: Result<Int, sql.SqlError>) -> Bool {
+    if case let .err(.server(why)) = result {
+        why.contains("SQLSTATE 0A000")
+    } else {
+        false
+    }
 }
 
 func plainly(_ statement: Statement, _ columns: [String]) {}
@@ -139,17 +167,28 @@ func insertRows<DB: sql.SqlExecutor>(
 
 // The rows that go into one statement each, which has one list of columns.
 func inStatements(_ rows: [[Cell]]) -> [[[Cell]]] {
+    inRuns(rows, most: { columns in maxRows.min((maxValues / columns.max(1)).max(1)) })
+}
+
+// Neighbours with the same columns, and not more than `most` says for their number of columns.
+func inRuns(_ rows: [[Cell]], most: (Int) -> Int) -> [[[Cell]]] {
     var batches: [[[Cell]]] = []
     var from = 0
     while from < rows.count {
         let columns = rows[from].map { cell in cell.column }
-        let limit = maxRows.min((maxValues / columns.count.max(1)).max(1))
+        let limit = most(columns.count)
         var to = from
-        while to < rows.count && to - from < limit && rows[to].map({ cell in cell.column }) == columns { to += 1 }
+        while to < rows.count && to - from < limit && hasColumns(rows[to], columns) { to += 1 }
         batches = batches.appending(rows.slice(from..<to))
         from = to
     }
     return batches
+}
+
+func hasColumns(_ row: [Cell], _ columns: [String]) -> Bool {
+    if row.count != columns.count { return false }
+    for (at, cell) in row.enumerated() { if cell.column != columns[at] { return false } }
+    return true
 }
 
 // Gives a new row its UUID, if it should have one and has none. Unlike a number, it

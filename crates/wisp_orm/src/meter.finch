@@ -104,6 +104,16 @@ impl<DB: sql.SqlExecutor> sql.SqlExecutor for Meter<DB> {
         return self.db.executeReturning(sqlText, params: params)
     }
 
+    // Counted once, however many rows there are.
+    func insertRows<S: Iterable & Send, E>(
+        _ items: S, into table: String, schema: String = "", columns: [String], mapError: ((sql.SqlError) -> E) & Send,
+        _ row: (S.Item) -> Result<[sql.SqlValue], E>
+    ) -> Result<Int, E> {
+        if let refused = self.pass(f"insertRows into {table}", [])
+            .err() { return .err(mapError(refused)) }
+        return self.db.insertRows(items, into: table, schema: schema, columns: columns, mapError: mapError, row)
+    }
+
     // A pool has its own way for each of these.
     func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Meter<DB>) -> Result<T, E>) -> Result<T, E> {
         self.db.pinned(mapError: mapError) { inner in body(Meter(db: inner, repeats: self.repeats, tally: self.tally)) }

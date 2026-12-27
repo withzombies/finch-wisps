@@ -1,0 +1,111 @@
+// More records than fit into one statement, which PostgreSQL gets with COPY. How to start the
+// servers is written in databases.finch.
+
+import mysql
+import postgres
+import process
+import sql
+import sqlite
+import testing
+import wisp_orm
+
+struct Note: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let words: String
+    let more: String? = nil
+    let isOld: Bool = false
+    let size: Float64 = 0.5
+}
+
+impl wisp_orm.Model for Note {
+    static func table() -> String { "wisp_copied" }
+    static func key() -> wisp_orm.Key<Note, Int> { wisp_orm.Key.generated(Note.id) }
+}
+
+impl Note {
+    static let id = wisp_orm.Column<Note, Int>(name: "id")
+}
+
+// What COPY gives a meaning of its own, in turn.
+let strange = ["\\N", "a\tb", "a\nb\r\n", "\\.", "\\", "", "NULL", "\"q\", 'r'", "é 🐦"]
+
+func notes(_ count: Int) -> [Note] {
+    (0..<count).stream().toArray().map { n in
+        let words = strange[n % strange.count]
+        return Note(words: words, more: if n % 2 == 0 { .some(words) } else { nil }, isOld: n % 3 == 0, size: Float64(n) + 0.25)
+    }
+}
+
+func make<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for table in ["wisp_copied", "wisp_migrations"] { _ = db.execute("DROP TABLE IF EXISTS " + table)? }
+    let column = { (name: String, kind: wisp_orm.Kind) -> wisp_orm.NewColumn in wisp_orm.NewColumn.of(name, kind) }
+    let table = wisp_orm.Table.new("wisp_copied")
+        .id(.counted)
+        .column(column("words", .text))
+        .column(column("more", .text).optional())
+        .column(column("is_old", .boolean))
+        .column(column("size", .real))
+    return wisp_orm.Migrator.new([wisp_orm.Migration.new("copied_1", [.create(table)])])
+        .run(db).map { _ in () }
+}
+
+func contract<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    make(db)?
+    // Some have a key already, and those go first.
+    let given = Note(id: 5000, words: "mine")
+    let sent = notes(1200)
+    let meter = wisp_orm.Meter.over(db)
+    #expect(wisp_orm.insertAll(meter, sent.prefix(600).appending(given).appending(contentsOf: sent.slice(600..<1200))) == .ok(1201))
+    #expect(meter.count() == if db.dialect() == .postgres { 2 } else { 4 })
+    #expect(Note.find(db, 5000) == .ok(.some(given)))
+    let read = Note.query()
+        .filter(Note.id.differs(5000))
+        .sorted(by: Note.id.ascending())
+        .fetchAll(db)?
+    #expect(read.map({ note in note.copy(id: 0) }) == sent)
+    return .ok(())
+}
+
+@Test
+func onSqlite() { #expect(sqlite.SqliteDb.openInMemory().andThen { db in contract(db) } == .ok(())) }
+
+@Test
+func onMySql() {
+    guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
+    let pool = mysql.MySqlPool.create(mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp"), maxConnections: 2)
+    #expect(contract(pool) == .ok(()))
+    pool.close()
+}
+
+@Test
+func onPostgres() {
+    guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
+    let pool = postgres.PostgresPool.create(postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp"), maxConnections: 2)
+    #expect(contract(pool) == .ok(()))
+    #expect(withPolicies(pool) == .ok(()))
+    pool.close()
+}
+
+// PostgreSQL refuses COPY where policies say who may see which rows.
+func withPolicies(_ pool: postgres.PostgresPool) -> Result<Void, sql.SqlError> {
+    make(pool)?
+    _ = pool.execute("ALTER TABLE wisp_copied ENABLE ROW LEVEL SECURITY")?
+    _ = pool.execute("CREATE POLICY everybody ON wisp_copied USING (true)")?
+    // Gone after the transaction, with the role.
+    let done: Result<Void, sql.SqlError> = sql.withRollback(pool) { tx in
+        _ = tx.execute("CREATE ROLE wisp_plain")?
+        _ = tx.execute("GRANT ALL ON wisp_copied TO wisp_plain")?
+        _ = tx.execute("SET LOCAL ROLE wisp_plain")?
+        let meter = wisp_orm.Meter.over(tx)
+        #expect(wisp_orm.insertAll(meter, notes(700)) == .ok(700))
+        #expect(meter.count() == 3)
+        #expect(Note.query().count(tx) == .ok(700))
+        return .ok(())
+    }
+    return done
+}
+
+func port(_ name: String) -> Int? {
+    guard let text = process.envVar(name) else { return nil }
+    return Int.parse(text).ok()
+}

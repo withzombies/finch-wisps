@@ -338,7 +338,7 @@ The same text sent an eleventh time is an error that names it. Without `repeats`
 
 **On SQLite, `meter.scans()` names the statements that read a whole table** to choose or to sort rows. A few rows are enough, or none, so it fits in the test of a page: `#expect(meter.scans() == .ok([]))`. `fetchAll` without a filter wants the whole table and is not named. PostgreSQL and MySQL decide by the number of rows, so there it is an error. The indexes are the same on all three, except that MySQL needs none of its own for `startsWith`.
 
-`load`, `count`, `insertAll`, `upsertAll`, `attach` and `detach` take one statement for every 500 records, and `ManyToMany.load` two. `src/meter_tests.finch` checks these and the others.
+`load`, `count`, `insertAll`, `upsertAll`, `attach` and `detach` take one statement for every 500 records, and `ManyToMany.load` two. On PostgreSQL, `insertAll` sends more than 500 records with one `COPY`, which was one and a half times as fast for 2,000 and two and a half times for 100,000. A table with row-level security takes no `COPY`, so there it goes on with `INSERT`. `src/meter_tests.finch` checks these and the others.
 
 ## Migrations
 

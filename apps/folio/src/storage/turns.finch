@@ -44,6 +44,13 @@ impl sql.SqlExecutor for Turns {
         self.inTurn { self.db.executeReturning(sqlText, params: params) }
     }
 
+    func insertRows<S: Iterable & Send, E>(
+        _ items: S, into table: String, schema: String = "", columns: [String], mapError: ((sql.SqlError) -> E) & Send,
+        _ row: (S.Item) -> Result<[sql.SqlValue], E>
+    ) -> Result<Int, E> {
+        self.inTurn { self.db.insertRows(items, into: table, schema: schema, columns: columns, mapError: mapError, row) }
+    }
+
     func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Turns) -> Result<T, E>) -> Result<T, E> {
         self.inTurn { self.db.pinned(mapError: mapError) { conn in body(self.copy(db: conn, hasTurn: true)) } }
     }

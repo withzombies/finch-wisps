@@ -64,6 +64,13 @@ impl<DB: sql.SqlExecutor> sql.SqlExecutor for Timed<DB> {
         self.timed(sqlText) { self.db.executeReturning(sqlText, params: params) }
     }
 
+    func insertRows<S: Iterable & Send, E>(
+        _ items: S, into table: String, schema: String = "", columns: [String], mapError: ((sql.SqlError) -> E) & Send,
+        _ row: (S.Item) -> Result<[sql.SqlValue], E>
+    ) -> Result<Int, E> {
+        self.timed(f"insertRows into {table}") { self.db.insertRows(items, into: table, schema: schema, columns: columns, mapError: mapError, row) }
+    }
+
     // A pool has its own way for each of these.
     func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (Timed<DB>) -> Result<T, E>) -> Result<T, E> {
         self.db.pinned(mapError: mapError) { inner in body(Timed(db: inner, tell: self.tell)) }
