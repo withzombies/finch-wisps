@@ -27,12 +27,14 @@ class FolioEditor extends HTMLElement {
     this.spoiled = new Set();
     this.scrambled = false;
     this.leaving = false;
+    // Whether the text has the focus within the page, also while the window has not.
+    this.inside = false;
     this.picked = [];
     this.uploads = new Uploads(this);
     this.spoken = document.createElement("div");
     this.spoken.className = "hidden";
     this.spoken.setAttribute("aria-live", "polite");
-    for (const name of ["beforeinput", "keydown", "compositionstart", "compositionend", "paste", "copy", "cut", "click", "focus", "dragstart", "dragover", "drop"]) {
+    for (const name of ["beforeinput", "keydown", "compositionstart", "compositionend", "paste", "copy", "cut", "click", "focus", "blur", "dragstart", "dragover", "drop"]) {
       this.root.addEventListener(name, (event) => this[`on${name}`](event));
     }
     this.onselection = () => this.readSelection();
@@ -124,6 +126,7 @@ class FolioEditor extends HTMLElement {
     // Without the focus nobody is choosing anything here. When what is selected
     // gets drawn again, WebKit moves the selection by itself.
     if (!this.shown || this.composing || document.activeElement !== this.root) return;
+    this.inside = true;
     const selection = getSelection();
     if (!selection.rangeCount || !this.root.contains(selection.anchorNode) || !this.root.contains(selection.focusNode)) return;
     const anchor = positionOf(this.root, this.shown, selection.anchorNode, selection.anchorOffset);
@@ -147,7 +150,7 @@ class FolioEditor extends HTMLElement {
 
   goTo(position) {
     this.selection = { anchor: position, head: position };
-    this.focusText();
+    if (document.activeElement === this.root) this.placeSelection(); else this.focusText();
     this.markPicked();
     this.keepInView();
     this.report();
@@ -228,16 +231,27 @@ class FolioEditor extends HTMLElement {
     else if (box.bottom > bottom) scrollBy(0, box.bottom - bottom);
   }
 
+  // Back to where the caret was. In a text that has the focus already, that is where it is
+  // now, and it may have moved since we last heard of it.
   focusText() {
+    if (document.activeElement === this.root && this.root.contains(getSelection().focusNode)) return this.readSelection();
+    // Without the focus of the window, no blur told us that the text lost its own.
+    this.inside = false;
     this.root.focus({ preventScroll: true });
     this.placeSelection();
   }
 
   onfocus() {
+    // Only the window came back, which leaves the caret alone. It may have moved
+    // since we last heard of it.
+    if (this.inside) return this.readSelection();
     // Coming back by keyboard or button returns to where the caret was. A
     // click sets its own place just after this.
+    this.inside = true;
     if (this.selection && this.shown) this.placeSelection();
   }
+
+  onblur() { this.inside = document.activeElement === this.root; }
 
   // --- Intents
 

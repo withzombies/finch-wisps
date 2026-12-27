@@ -60,7 +60,7 @@ export const strangeTables = async (world) => {
   await sleep(200);
   const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 1e9));
   let state = seed;
-  const pick = (count) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor((state / 2147483648) * count); };
+  const pick = (count) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return Math.floor((state / 2147483648) * count); };
   // Short tables first, then one that is wider than the page will show.
   const breaks = (index) => index < 100 && pick(12) === 0;
   const lines = Array.from({ length: 300 }, (_, index) => ({ words: pick(3) ? "" : `w${index}`, cell: !breaks(index) ? `${["t", "u"][Number(breaks(index))]}/r${pick(9)}/${pick(2) ? `c${pick(4)}` : `x${pick(300)}`}` : null, head: pick(6) === 0 }));

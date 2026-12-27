@@ -27,6 +27,28 @@ export const typingAndDeletingByKeys = async (world) => {
   await becomes(ada, "x");
 };
 
+export const theCaretWhenTheTextGetsTheFocus = async (world) => {
+  const ada = await writer(world);
+  await ada.type("one two");
+  await ada.select(3);
+  // From elsewhere on the page, it is where it was.
+  await ada.run(`{ document.querySelector("#mode, button").focus(); document.querySelector(".text").focus(); }`);
+  await until("the caret where it was", async () => (await ada.caret()) === 3);
+  // The caret can have moved just before, so that the page has not heard of it: when the window
+  // gets the focus, and when a choice in the toolbar gives it back to the text.
+  for (const [n, focus] of [`root.dispatchEvent(new FocusEvent("focus"))`, `root.parentElement.focusText()`].entries()) {
+    await ada.select(1);
+    await ada.run(`{
+      const root = document.querySelector(".text");
+      getSelection().selectAllChildren(root.firstElementChild);
+      getSelection().collapseToEnd();
+      ${focus};
+    }`);
+    await ada.type("!");
+    await becomes(ada, "one two" + "!".repeat(n + 1));
+  }
+};
+
 export const headingsAndLists = async (world) => {
   const ada = await writer(world);
   await ada.type("Title");

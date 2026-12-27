@@ -243,7 +243,7 @@ export const strangeNotes = async (world) => {
   await sleep(200);
   const seed = Number(process.env.SEED ?? Date.now() % 100000);
   let state = seed;
-  const pick = (count) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor((state / 2147483648) * count); };
+  const pick = (count) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return Math.floor((state / 2147483648) * count); };
   const parts = Array.from({ length: 400 }, () => (pick(2) ? { text: ["x", "yz", "\n", " w", "😀", "\u2028"][pick(6)] } : { text: "\ufffc", note: `${["a", "b"][pick(2)]}/${["open", "end", "close", "close"][pick(4)]}` }));
   await ada.run(`(async () => {
     const parts = ${JSON.stringify(parts)};
