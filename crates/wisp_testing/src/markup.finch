@@ -158,7 +158,7 @@ func plain(_ text: String) -> String {
             continue
         }
         let digits = if name.hasPrefix("#x") || name.hasPrefix("#X") {
-            strings.parseInt(name.dropFirst(2), radix: 16).ok()
+            Int.parse(name.dropFirst(2), radix: 16).ok()
         } else if name.hasPrefix("#") {
             Int.parse(name.dropFirst(1)).ok()
         } else {
