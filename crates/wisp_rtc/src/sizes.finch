@@ -30,6 +30,16 @@ impl Rates {
     func needs(_ places: Int) -> Int { VOICES * 50_000 + self.middle + (places - 1).max(0) * self.small }
 }
 
+/// After a line has turned out too weak for the better sizes, it counts as such for this
+/// long, and for so much longer each time, but never longer than the second number. A
+/// line on which they stayed for that long is a good one again.
+let WEAK_FOR = 15_000
+let WEAK_AT_MOST = 60_000
+
+/// How long a line that is too weak now counts as such, from how long it did the last
+/// time and how long the better sizes have stayed since. Both in milliseconds.
+func waitAfter(_ last: Int, held: Int) -> Int { if held >= WEAK_AT_MOST { WEAK_FOR } else { (last + WEAK_FOR).min(WEAK_AT_MOST) } }
+
 /// One small picture stays until the line is worse than this. Without any picture the
 /// estimate has little to go by, so giving up the last one too early costs more than
 /// it saves. But three voices take 180 with everything around them, and on a line of
@@ -77,6 +87,13 @@ func triesOneStepMore() {
     #expect(divided(oneBetter(["q", "q"], usual), 2, usual) == ["h", "q"])
     #expect(divided(oneBetter(["h", "q"], usual), 2, usual) == ["f", "q"])
     #expect(oneBetter(["f", "q"], usual) == 0 && oneBetter([], usual) == 0)
+}
+
+@Test
+func aWeakLineIsTriedAgainEveryMinuteAtTheLeast() {
+    let waits = [1, 2, 3, 4, 5, 6].reduce([0]) { all, _ in all.appending(waitAfter(all.last ?? 0, held: 5_000)) }
+    #expect(waits == [0, 15_000, 30_000, 45_000, 60_000, 60_000, 60_000])
+    #expect(waitAfter(60_000, held: 59_999) == 60_000 && waitAfter(60_000, held: 60_000) == 15_000)
 }
 
 @Test

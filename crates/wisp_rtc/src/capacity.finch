@@ -7,10 +7,6 @@
 let ROUND = 20_000
 let TRYING = 5_000
 
-/// After a line has turned out too weak for the better sizes, it counts as such for this
-/// long, and longer each time.
-let WEAK_FOR = 15_000
-
 /// After somebody else or another size is to be seen, the picture may take a moment to
 /// begin. For this long filling takes its place, or the estimate would sink so far that
 /// the picture no longer fits.
@@ -79,10 +75,12 @@ impl<H: Host & Send> Connection<H> {
         let needs = better.needs(places)
         let now = millis()
         if self.fits && self.estimate < needs {
+            self.weakFor = waitAfter(self.weakFor, held: now - self.fitsAt)
             self.weakAt = now
-            self.weakTimes += 1
-        } else if self.fits || self.estimate * 4 / 5 < needs || (self.weakTimes > 0 && now - self.weakAt < WEAK_FOR * self.weakTimes) {
+        } else if self.fits || self.estimate * 4 / 5 < needs || now - self.weakAt < self.weakFor {
             return
+        } else {
+            self.fitsAt = now
         }
         self.fits = !self.fits
         self.host.fits(self.line, self.fits)

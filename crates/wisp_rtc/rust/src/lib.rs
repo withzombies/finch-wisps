@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
@@ -29,6 +29,9 @@ pub struct Peer {
     frame: Option<Frame>,
     asked: i64,
     estimate: i64,
+    /// What the page could use, and when the estimate last moved.
+    desired: i64,
+    moved: Instant,
     until: Instant,
     is_broken: bool,
     // Only of a caller in a test.
@@ -36,6 +39,11 @@ pub struct Peer {
     offer: String,
     pending: Option<SdpPendingOffer>,
 }
+
+/// An estimate that has not moved for this long, though the page could use more, is stuck.
+/// `str0m` then takes the last thing it measured for all that the line can carry, and
+/// measures nothing more for a minute, even on the best of lines. See `look_again`.
+const STUCK: Duration = Duration::from_secs(5);
 
 /// Where the page shows or plays what somebody else sends.
 struct Place {
@@ -93,7 +101,7 @@ impl Peer {
             .enable_bwe(Some(Bitrate::kbps(1500)))
             .build(now);
         rtc.add_local_candidate(Candidate::host(here, "udp").map_err(text)?);
-        Ok(Peer { rtc, here, camera: None, pictures: vec![], voices: vec![], early: HashMap::new(), packet: vec![], destination: String::new(), frame: None, asked: 0, estimate: 0, until: now, is_broken: false, microphone: None, offer: String::new(), pending: None })
+        Ok(Peer { rtc, here, camera: None, pictures: vec![], voices: vec![], early: HashMap::new(), packet: vec![], destination: String::new(), frame: None, asked: 0, estimate: 0, desired: 0, moved: now, until: now, is_broken: false, microphone: None, offer: String::new(), pending: None })
     }
 
     /// The other side, as a browser would be: one that sends sound and a camera in
@@ -170,7 +178,20 @@ impl Peer {
     }
 
     pub fn tick(&mut self) -> Result<(), String> {
-        self.careful(|me| me.rtc.handle_input(Input::Timeout(Instant::now())).map_err(text))
+        let now = Instant::now();
+        self.careful(|me| {
+            me.look_again(now);
+            me.rtc.handle_input(Input::Timeout(now)).map_err(text)
+        })
+    }
+
+    /// Begin the estimate again from where it is if it is stuck. The library then tries
+    /// at once whether the line can carry more.
+    fn look_again(&mut self, now: Instant) {
+        let is_stuck = self.estimate > 0 && self.estimate < self.desired && now.saturating_duration_since(self.moved) >= STUCK;
+        if !is_stuck { return }
+        self.moved = now;
+        self.rtc.bwe().reset((self.estimate as u64).into());
     }
 
     /// 0: nothing until `wait_ms`, 1: send `packet`, 2: take `frame`, 3: the place
@@ -205,7 +226,11 @@ impl Peer {
                         if self.microphone.is_some() { self.asked = 0; return Ok(3) }
                         if let Some(n) = self.pictures.iter().position(|p| p.mid == r.mid) { self.asked = n as i64; return Ok(3) }
                     }
-                    Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => { self.estimate = estimate.as_u64() as i64; return Ok(6) }
+                    Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
+                        self.estimate = estimate.as_u64() as i64;
+                        self.moved = Instant::now();
+                        return Ok(6);
+                    }
                     Event::Connected => return Ok(4),
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) => return Ok(5),
                     _ => {}
@@ -225,6 +250,7 @@ impl Peer {
     /// What this page needs at the least and what it could use, in bits a second. The
     /// library tries whether the line can take more only up to `desired`.
     pub fn set_rates(&mut self, least: i64, desired: i64) {
+        self.desired = desired;
         self.rtc.bwe().set_bitrate((least as u64).into(), (desired as u64).into());
     }
 
@@ -299,7 +325,6 @@ impl Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn a_panic_ends_one_connection_only() {
@@ -308,6 +333,23 @@ mod tests {
         assert!(peer.careful::<()>(|_| panic!("on purpose")).is_err());
         assert!(peer.next().is_err() && peer.tick().is_err() && peer.receive("127.0.0.1:1", &[1]).is_err());
         assert!(Peer::open("127.0.0.1:5000").unwrap().next().is_ok());
+    }
+
+    #[test]
+    fn a_stuck_estimate_begins_again_only_if_more_is_wanted() {
+        let mut peer = Peer::open("127.0.0.1:5000").unwrap();
+        let begins_again = |peer: &mut Peer, estimate: i64, still: Duration| {
+            peer.estimate = estimate;
+            let now = peer.moved + still;
+            peer.look_again(now);
+            peer.moved == now
+        };
+        peer.set_rates(0, 5_000_000);
+        assert!(!begins_again(&mut peer, 4_000_000, STUCK - Duration::from_millis(1)));
+        assert!(begins_again(&mut peer, 4_000_000, STUCK));
+        assert!(!begins_again(&mut peer, 5_000_000, STUCK) && !begins_again(&mut peer, 0, STUCK));
+        peer.set_rates(0, 0);
+        assert!(!begins_again(&mut peer, 4_000_000, STUCK));
     }
 
     fn pass_on(from: &mut Peer, address: &str, to: &mut Peer) {

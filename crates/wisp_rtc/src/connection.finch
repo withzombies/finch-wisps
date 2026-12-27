@@ -77,10 +77,12 @@ class Connection<H: Host & Send> {
     var estimate: Int = 1_500_000
     var rates: Rates = Rates.usual()
     var better: Rates? = nil
-    // Whether the line can carry the better ones, and when and how often it could not.
+    // Whether the line can carry the better ones and since when, and when it last could
+    // not and how long that counts.
     var fits: Bool = false
+    var fitsAt: Int = 0
     var weakAt: Int = 0
-    var weakTimes: Int = 0
+    var weakFor: Int = 0
     // Since when no picture fits, and whether filling is sent.
     var bareSince: Int = 0
     var isBare: Bool = false
