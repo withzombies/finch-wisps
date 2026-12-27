@@ -163,6 +163,8 @@ impl AbortError for sql.SqlError {
             case .closed => Abort.unavailable("the database is closed")
             // Somebody else was in the way, so the same request may work in a moment.
             case .tryAgain(_) | .lockTimeout(_) => Abort.unavailable("the database is busy, please try again")
+            // It is stored or may be. A 503 would invite the client to send it a second time.
+            case .stored(_) | .mayBeStored(_) => Abort.internal(f"database: {self}")
             case _ => Abort.internal(f"database: {self}")
         }
     }
@@ -308,6 +310,7 @@ func databaseErrorsDoNotLeak() {
     for error in [sql.SqlError.tryAgain("deadlock on birds"), sql.SqlError.lockTimeout("birds is locked")] {
         #expect(error.abort() == Abort.unavailable("the database is busy, please try again"))
     }
+    for error in [sql.SqlError.stored("a row cannot be read"), sql.SqlError.mayBeStored("connection reset")] { #expect(error.abort().status == 500) }
     let wrong: Result<Int, sql.SqlError> = .err(.syntax("near x"))
     #expect(wrong.orAbort().err()?.isServerFault() == .some(true))
 }
