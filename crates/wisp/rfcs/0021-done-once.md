@@ -4,7 +4,7 @@
 
 ## Summary
 
-A client that got no answer has to send its request again. That should be harmless, however often it happens. `traffic.Idempotency` cannot promise it, because it remembers in the memory of one server what was done in a database. This proposes a crate `wisp_once` on top of `wisp_orm`, which **saves the key and the result in the same transaction as the work**. Either both are there or neither is.
+A client that got no answer has to send its request again. That should be harmless, however often it happens. `traffic.Idempotency` cannot promise it, because it remembers in the memory of one server what was done in a database. This proposes a crate `wisp_once` on top of `wisp_orm`, which **saves the key and the result in the same transaction as the work**. Either both are there or neither is. `traffic.Idempotency` goes away.
 
 ```finch,ignore
 let order = orders.run(db, wisp_once.Key.sent(req, by: me.id)?) { tx in
@@ -119,7 +119,7 @@ The table `wisp_once` has `id` (SHA-256 of name, `by` and key, as the primary ke
 
 **The insert decides, never the look.** After a lost connection the database may still be busy with the old `COMMIT`. Whoever looks then sees nothing and does the work twice. Whoever inserts waits for it.
 
-**Step 5 closes the gap that `isMaybeDone` only marks.** Such an error of `work` itself is passed on and not repeated here.
+**Step 5 is only for an error of the transaction itself.** `run` sees those apart from the errors of `work`, which it passes on. So `Abort.maybeDone()` is no longer needed.
 
 ### Waiting has an end
 
@@ -151,19 +151,27 @@ Microseconds for one small insert, one after another, best of five rounds of 1,5
 
 These are five more statements: the look, two for the limit on waiting, the insert and the result. M5 Max with a load of about 10, databases in containers, so read them as proportions.
 
-### `Idempotency` stays
+### `Idempotency` goes away
 
-For programs without a database, and in front of routes whose handlers do not take part. Its documentation then begins with the table under Motivation and points here.
+Ryan asked on 27 December 2026 that it is either repaired or removed. **It cannot be repaired.** What only one process remembers is gone after a restart and unknown to other servers. If it saved its replies in the database, but not in the transaction of the work, a crash between the two would still leave the question open. If it saved them in that transaction, it would be `Once`.
+
+It is also the more tempting of the two: one line in front of all routes, and it works in every test. No program here uses it.
+
+- `idempotency.finch`, its tests and `recent_map.finch`, which nothing else needs, are deleted: 474 lines. So are `Abort.maybeDone()` and `isMaybeDone`, which only it reads. A lost `COMMIT` stays a 500.
+- **A program without a database** has nothing here that could be done twice, unless it calls another service. Then it passes the client's key on to that service.
+- A small program uses `Once` with SQLite, in the file it has anyway.
+- It goes in the same step in which `Once` comes, so that there is always one of them.
 
 ## Drawbacks
 
 - **A handler has to take part.** Nothing notices a route that forgot. A layer cannot do it, see below.
 - The work is one transaction. Long work holds its locks for as long.
-- There are two tools for one word. The names should help: `Idempotency` replays replies, `Once` does work once.
+- One line in front of all routes is no longer enough. It never was.
 - It covers one database. Servers that keep apart, as those of folio do, need ids that the client makes. Folio's edits have them already.
 
 ## Rationale and alternatives
 
+- **Keep `Idempotency` beside it, with a warning.** The first version of this text said so. Then there are two tools for one need, and the one that is easier to use is wrong in the moments that count.
 - **Do nothing.** Today's 409 is honest, but it hands the question to a person, and the other four rows do it twice without a word.
 - **A store in the database for the middleware**, saved before and after the handler. Survives a restart, but it is a second transaction. If the server dies between the two, nobody knows whether the work was done.
 - **A layer that opens the transaction** and hands `tx` on in the request. Then a handler that uses its own `db` is not covered, and nothing says so. With `run`, that is an error. A transaction would also be open while the body is read and the page is drawn.
@@ -180,7 +188,7 @@ For programs without a database, and in front of routes whose handlers do not ta
 | **[The same, with keys](https://brandur.org/idempotency-keys)** | Steps with "recovery points" around calls to others, and a key for them made from our own row | The rule for payments above. Suggests keeping keys for about 72 hours, so that a bug of a Friday can be repaired |
 | **[`acidic_job`](https://github.com/fractaledmind/acidic_job)** for Rails | Jobs in steps. A step and its mark share a transaction only if asked | Ours has no weaker way to choose |
 | **[Stripe's webhooks](https://docs.stripe.com/webhooks)** | May send an event more than once, and says to log the ids | `Key.of` |
-| **[The draft of the IETF](https://www.ietf.org/archive/id/draft-ietf-httpapi-idempotency-key-header-09.html)**, version 9 of November 2026 | 400 without a key, 409 while the first runs, 422 for another request | We follow all three. It wants the key in quotation marks. `Idempotency` takes the header as it is, and so would this |
+| **[The draft of the IETF](https://www.ietf.org/archive/id/draft-ietf-httpapi-idempotency-key-header-09.html)**, version 9 of November 2026 | 400 without a key, 409 while the first runs, 422 for another request | We follow all three. It wants the key in quotation marks. We take the header as it is, as `Idempotency` does today |
 
 ## Verification
 
@@ -192,8 +200,8 @@ For programs without a database, and in front of routes whose handlers do not ta
 
 ## Plan
 
-1. `Once`, `Key.sent`, `Key.of`, the table and `sweep`, with the storm on three databases.
-2. `Key.given`, and the flows. The documentation of `Idempotency` and of `webhooks.finch` points here.
+1. `Once`, `Key.sent`, `Key.of`, the table and `sweep`, with the storm on three databases. `Idempotency`, `RecentMap` and `maybeDone` go in the same change.
+2. `Key.given`, and the flows. The documentation of `webhooks.finch` points here.
 3. The starter of `wisp_cli` uses it if it has a form that makes something.
 
 ## Unresolved questions
@@ -201,8 +209,7 @@ For programs without a database, and in front of routes whose handlers do not ta
 1. **Keep the result or the whole reply?** Recommended: the result, for the reasons above. The price is that a repeat after a release can look different from the first answer.
 2. **How long, unless told otherwise?** Recommended: a week. Services repeat messages for days, and a row is small.
 3. **Should a repeat wait for the first, instead of a 409?** Recommended: no. The draft asks for 409, and those who wait hold connections.
-4. **Should `Idempotency` go away?** Recommended: no, but it should say first what it cannot do.
-5. **The name.** `wisp_once` is short and says it. But `wisp_queue` has `once` as well, for "only one waiting".
+4. **The name.** `wisp_once` is short and says it. But `wisp_queue` has `once` as well, for "only one waiting".
 
 ## What was checked
 
