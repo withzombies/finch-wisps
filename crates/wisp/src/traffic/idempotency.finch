@@ -22,6 +22,11 @@ import wisp
 /// - The same key with a different method, target or body gets a 422.
 /// - A failure (an `Abort`, or a reply of 500 and up) is not stored, and the key
 ///   can be used again. So a handler should change either everything or nothing.
+/// - After an `Abort` that `isMaybeDone`, such as when the database was lost while it
+///   saved, a repeat gets a 409 that says so. Whoever sent it has to look first, and
+///   then use a new key.
+/// - A request that was cut off, by `Timeout` or because its client left, gives its key
+///   back too. Rarely it had just finished saving, and then a repeat does it again.
 ///
 /// Replies are kept in this process for a day, within 64 MiB in all; past that
 /// the oldest go first. With several servers, a repeat must reach the same one.
@@ -73,7 +78,11 @@ impl Idempotency {
         scoped {
             let reply = next.call(req)
             var kept: http.Response? = nil
-            if case let .ok(answer) = reply, answer.status < 500 { kept = .some(self.keepable(answer)) }
+            match reply {
+                case let .ok(answer) if answer.status < 500 => { kept = .some(self.keepable(answer)) }
+                case let .err(abort) if abort.isMaybeDone => { kept = .some(http.Response.text(409, "this request failed, but it may have been carried out all the same. Check that before you send it again with a new key")) }
+                case _ => ()
+            }
             self.memory.finish(key, claim, kept, expires: self.now().saturatingAdd(self.keepSeconds))
             return reply
         } onExit: { _ = claim.ended.add(1) }

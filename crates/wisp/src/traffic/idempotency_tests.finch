@@ -1,6 +1,7 @@
 // Tests for replaying, refusing and forgetting repeated writes.
 
 import http
+import sql
 import tasks
 import time
 import wisp
@@ -83,6 +84,29 @@ func failuresReleaseTheKey() {
     #expect(router.handle(order("k")).status == 500)
     #expect(router.handle(order("k")).text() == .ok("order 3"))
     #expect(router.handle(order("k")).text() == .ok("order 3"))
+}
+
+@Test
+func whatMayHaveBeenSavedIsNotDoneAgain() {
+    let orders = Counted()
+    let router = shop(Idempotency.new(), orders) { n in
+        let lost: Result<Int, sql.SqlError> = match n {
+            case 1 => .err(.connection("refused"))
+            case 2 => .err(.mayBeStored("connection reset"))
+            case _ => .ok(n)
+        }
+        return counted(lost.orAbort()?)
+    }
+    // Nothing was saved, so it may run again.
+    #expect(router.handle(order("k")).status == 503)
+    #expect(router.handle(order("k")).status == 500)
+    for _ in 0..<2 {
+        let repeated = router.handle(order("k"))
+        #expect(repeated.status == 409 && repeated.text().unwrapOr("").contains("may have been carried out"))
+    }
+    #expect(orders.count.read() == 2)
+    #expect(router.handle(order("k", "coffee")).status == 422)
+    #expect(router.handle(order("k2")).text() == .ok("order 3"))
 }
 
 @Test
