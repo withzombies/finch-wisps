@@ -345,7 +345,7 @@ func onOneConnection() {
     } == .ok(()))
 }
 
-@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly", "kinds of time", "early years"], alone: true)
+@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly", "kinds of time", "early years"], sharing: "postgres")
 func onPostgres(_ what: String) {
     guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
@@ -354,7 +354,7 @@ func onPostgres(_ what: String) {
     pool.close()
 }
 
-@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly", "kinds of time", "early years"], alone: true)
+@Test(arguments: ["times", "forgotten", "together", "old rows", "exactly", "kinds of time", "early years"], sharing: "mysql")
 func onMySql(_ what: String) {
     guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
