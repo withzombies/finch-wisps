@@ -1,0 +1,39 @@
+// Packing on operations that nobody thought of, and reading bytes that nobody packed.
+
+import testing
+
+func someId(_ draw: testing.Draw) -> CharId {
+    CharId(counter: draw.int(in: 0...9_007_199_254_740_991), site: draw.pick(["ada", "bo", "", "\u{1F426}"]))
+}
+
+func maybe<T>(_ draw: testing.Draw, _ make: () -> T) -> T? { if draw.bool() { .some(make()) } else { nil } }
+
+func someEdge(_ draw: testing.Draw) -> Edge {
+    match draw.int(in: 0...2) {
+        case 0 => .end
+        case 1 => .before(id: someId(draw))
+        case _ => .after(id: someId(draw))
+    }
+}
+
+func someOperation(_ draw: testing.Draw) -> Operation {
+    let words = { () -> String in draw.text(upTo: 9) }
+    let change: Change = match draw.int(in: 0...3) {
+        case 0 => .insert(id: someId(draw), after: maybe(draw) { someId(draw) }, text: words())
+        case 1 => .delete(spans: draw.list(upTo: 4) { Span(start: someId(draw), length: draw.int(in: -3...600)) })
+        case 2 => .mark(id: someId(draw), from: someEdge(draw), to: someEdge(draw), name: words(), value: maybe(draw) { words() })
+        case _ => .put(id: someId(draw), key: words(), value: maybe(draw) { words() })
+    }
+    return Operation(site: draw.pick(["ada", "bo", ""]), seq: draw.int(in: 0...100_000), change: change, void: draw.bool())
+}
+
+@Test
+func anyLogComesBackFromItsBytes(_ draw: testing.Draw) {
+    let log = draw.list(upTo: 8) { someOperation(draw) }
+    #expect(unpacked(packed(log)) == .ok(log))
+}
+
+@Test
+func anyBytesAreALogOrAnError(_ draw: testing.Draw) {
+    if case let .ok(log) = unpacked(draw.bytes(upTo: 80)) { #expect(unpacked(packed(log)) == .ok(log)) }
+}

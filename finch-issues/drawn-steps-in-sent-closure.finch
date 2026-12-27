@@ -1,0 +1,14 @@
+// `finchc test` refuses this with E0421 at the name of the test. With `for index in
+// 0..<draw.int(in: 0...3)` it passes, though `index` is an `Int` in both.
+
+import testing
+
+func keep(_ make: (() -> Int) & Send) -> Int { make() }
+
+@Test
+func numbers(_ draw: testing.Draw) {
+    for index in draw.steps(upTo: 3) {
+        let twice = { () -> Int in index * 2 }
+        #expect(keep { twice() } == index * 2)
+    }
+}

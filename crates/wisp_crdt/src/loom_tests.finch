@@ -2,6 +2,7 @@
 // random histories that also hold edits no honest editor would send.
 
 import tasks
+import testing
 import time
 
 func plainly(_ log: [Operation]) -> (Text, [Operation]) {
@@ -32,16 +33,11 @@ func characters(_ doc: Text) -> [String] {
 }
 
 // Three people who hear from each other now and then, and a few bad edits.
-func history(_ seed: Int, _ steps: Int) -> [Operation] {
-    var dice = Dice(state: seed * 7919 + 1)
-    let roll = { (sides: Int) -> Int in
-        let (next, value) = dice.roll(sides)
-        dice = next
-        return value
-    }
+func history(_ draw: testing.Draw) -> [Operation] {
+    let roll = { (sides: Int) -> Int in draw.int(in: 0...(sides - 1)) }
     var people = ["ada", "bo", "cy"].map { name in Text.empty(site: name) }
     var log: [Operation] = []
-    for step in 0..<steps {
+    for step in draw.steps(upTo: 140) {
         let who = roll(3)
         if roll(3) == 0 { people[who] = people[who].apply(all: log) }
         let doc = people[who]
@@ -67,22 +63,20 @@ func history(_ seed: Int, _ steps: Int) -> [Operation] {
     return log
 }
 
-@Test(arguments: [0, 1, 2, 3, 4, 5, 6, 7])
-func weavesWhatPlainApplicationGives(_ part: Int) {
-    for seed in (part * 40)..<(part * 40 + 40) {
-        let log = history(seed, 20 + seed % 120)
-        let (plain, expected) = plainly(log)
-        let (woven, applied) = Text.replay(log, site: "server")
-        #expect(applied == expected)
-        #expect(characters(woven) == characters(plain))
-        #expect(woven.rendered() == plain.rendered())
-        #expect(woven.entries() == plain.entries())
-        #expect(woven.version == plain.version)
-        #expect(woven.clock == plain.clock && woven.issued == plain.issued)
-        // It goes on the same way as well.
-        let (_, next) = plain.copy(site: "dee").insert("on", at: seed % (plain.count() + 1))
-        #expect(characters(woven.apply(next)) == characters(plain.apply(next)))
-    }
+@Test
+func weavesWhatPlainApplicationGives(_ draw: testing.Draw) {
+    let log = history(draw)
+    let (plain, expected) = plainly(log)
+    let (woven, applied) = Text.replay(log, site: "server")
+    #expect(applied == expected)
+    #expect(characters(woven) == characters(plain))
+    #expect(woven.rendered() == plain.rendered())
+    #expect(woven.entries() == plain.entries())
+    #expect(woven.version == plain.version)
+    #expect(woven.clock == plain.clock && woven.issued == plain.issued)
+    // It goes on the same way as well.
+    let (_, next) = plain.copy(site: "dee").insert("on", at: draw.int(in: 0...plain.count()))
+    #expect(characters(woven.apply(next)) == characters(plain.apply(next)))
 }
 
 @Test

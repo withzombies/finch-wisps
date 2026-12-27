@@ -1,0 +1,89 @@
+// Any text at all has to arrive as it was, in lines that every server takes. The readers here
+// follow RFC 2047 and 2045 and share nothing with the code that writes.
+
+import testing
+
+// Without so many bytes at both ends.
+func within(_ text: String, _ from: Int, _ end: Int) -> String { text.slice(utf8: from..<(text.utf8.count - end)) ?? "(cut)" }
+
+func isMail(_ text: String, atMost: Int) -> Bool {
+    text.replacing("\r\n", with: "\n")
+        .split(separator: "\n").allSatisfy { line in line.utf8.count <= atMost && isPlainAscii(line) }
+}
+
+// Joins folded lines, and reads each encoded word. White space between two of them is nothing.
+func read(_ header: String) -> String {
+    var text = ""
+    var wasEncoded = false
+    for (index, word) in header.replacing("\r\n ", with: " ").split(separator: " ").enumerated() {
+        if word.hasPrefix("=?UTF-8?B?") && word.hasSuffix("?=") {
+            let inner = within(word, 10, 2)
+            let decoded = encoding.decodeBase64(inner)
+                .ok().andThen { data in String.fromUtf8(data) } ?? "(damaged)"
+            text += if index == 0 || wasEncoded { decoded } else { " " + decoded }
+            wasEncoded = true
+        } else {
+            text += if index == 0 { word } else { " " + word }
+            wasEncoded = false
+        }
+    }
+    return text
+}
+
+func hex(_ digit: UInt8) -> Int { Int(digit) - (if digit >= 65 { 55 } else { 48 }) }
+
+func unquoted(_ text: String) -> String {
+    let data = text.replacing("=\r\n", with: "").utf8.toArray()
+    var out: [UInt8] = []
+    var at = 0
+    while at < data.count {
+        if data[at] == 61 {
+            out = out.appending(UInt8(hex(data[at + 1]) * 16 + hex(data[at + 2])))
+            at += 3
+        } else {
+            out = out.appending(data[at])
+            at += 1
+        }
+    }
+    return String.fromUtf8Lossy(out)
+}
+
+let pieces: [String] = ["a", " ", "=?", "?=", "=?UTF-8?B?YQ==?=", "\"", "\\", "=", "ü", "\u{1F426}", "abcdefghijklmnopqrstuvwxyz", "<", ",", "\r\n", "\u{200d}"]
+
+func someText(_ draw: testing.Draw) -> String { if draw.bool() { draw.text(upTo: 60, of: pieces) } else { draw.text(upTo: 60) } }
+
+@Test
+func anySubjectComesBack(_ draw: testing.Draw) {
+    let subject = oneLine(someText(draw), maxScalars: 200)
+    let header = headerText(subject)
+    #expect(isMail(header, atMost: 76))
+    #expect(read(header) == subject)
+}
+
+@Test
+func anyNameComesBack(_ draw: testing.Draw) {
+    let name = oneLine(someText(draw), maxScalars: 120)
+    let header = quotedName(name)
+    #expect(isMail(header, atMost: 130))
+    let quoted = header.hasPrefix("\"")
+    #expect((if quoted { within(header, 1, 1).replacing("\\\"", with: "\"").replacing("\\\\", with: "\\") } else { read(header) }) == name)
+}
+
+@Test
+func anyLineComesBack(_ draw: testing.Draw) {
+    let line = draw.text(upTo: 90)
+        .replacing("\r", with: "")
+        .replacing("\n", with: "")
+    let sent = quotedPrintable(line)
+    #expect(isMail(sent, atMost: 76) && !sent.hasSuffix(" "))
+    #expect(unquoted(sent) == line)
+}
+
+@Test
+func anAddressCannotEndItsLine(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 12, of: ["a", "@", ".", "-", " ", "<", ">", "\r\n", "\"", "ü", "b.example", "\u{0}", ","])
+    guard case let .ok(address) = Address.new(text, name: draw.text(upTo: 9)) else { return }
+    #expect(address.address() == text && isPlainAscii(text))
+    for bad in [" ", "<", ">", "\"", ","] { #expect(!text.contains(bad)) }
+    #expect(isMail(address.rendered(), atMost: 300))
+}

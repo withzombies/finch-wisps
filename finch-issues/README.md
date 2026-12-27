@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and a part each of 8 and 17 are fixed.** 5 is as intended, 10 was added on 2026-12-22, 11 to 17 on 2026-12-23, 18 to 20 on 2026-12-24, and 22 on 2026-12-25. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 23 and a part each of 8 and 17 are fixed.** 5 is as intended, 10 was added on 2026-12-22, 11 to 17 on 2026-12-23, 18 to 20 on 2026-12-24, 22 on 2026-12-25, and 23 on 2026-12-27. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -26,6 +26,7 @@ Found while building this repository. Each has a small program here that shows i
 | 20 | Fixed. A Rust path may still leave a package of your own, but a fetched library with such a path is refused, and so is publishing one (tried with finch-lang `cd8e5eee`) |
 | 21 | Fixed. `wisp_orm` no longer works around it |
 | 22 | Fixed. A statement takes 11 us beside other tasks, as alone, and `folio` saves about 30% more edits a second. See the end of 22 |
+| 23 | Open |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -50,6 +51,7 @@ Found while building this repository. Each has a small program here that shows i
 | 20 | Dependencies and Rust parts: two packages with `[rust.native]` do not link, a Rust path may leave the package, `version` and `features` mean nothing, and a changed Rust part compiles all Finch code again | Three bugs, one slow build | `rust-parts/` |
 | 21 | SQLite answers a second `BEGIN` with `.syntax`, not `.transaction` | Bug, small | `sqlite-second-begin.finch` |
 | 22 | Every small write to SQLite changes threads twice while its worker has other tasks | Performance | `sqlite-writes-change-threads.finch` |
+| 23 | The number of a round of `draw.steps` cannot be used in a closure for another task | Bug | `drawn-steps-in-sent-closure.finch` |
 
 ## 1. A SQLite pool connection can silently stop checking foreign keys
 
@@ -383,3 +385,7 @@ The runs of one row differ by less than 3%, and those of different rows never ov
 **Use `48ec8901` or later.** In `956f866b` and the versions from 24 December on, a `COMMIT` on a slow disk could answer with an error although it was stored. Since the repair a commit changes threads again, so that a slow disk holds nobody up. Measured in the same way against `956f866b`, that takes 5% with 8 documents (5,532 to 5,250) and 4% with 40 (5,345 to 5,132).
 
 **Here:** nothing worked around it.
+
+## 23. The round of `draw.steps` in a closure for another task
+
+`for index in draw.steps(upTo: 3)` gives an `Int`, but a closure that is `& Send` and calls another closure with `index` in it is refused: `E0421: cannot share value with unknown closure environment across tasks`. The error stands at the name of the test and not at the closure. An ordinary range is accepted. Seen with finch-lang `e9ca2c32`. Run it with `finchc test`. `signpost_tests.finch` in `wisp` uses a range instead.

@@ -1,0 +1,26 @@
+// Whatever text a person writes, a browser has to read exactly that, and never a tag.
+
+import testing
+
+// As a browser reads text and attributes that hold no tag.
+func asRead(_ markup: String) -> String {
+    markup.replacing("&lt;", with: "<")
+        .replacing("&gt;", with: ">")
+        .replacing("&quot;", with: "\"")
+        .replacing("&#39;", with: "'")
+        .replacing("&amp;", with: "&")
+}
+
+@Test
+func anyTextStaysText(_ draw: testing.Draw) {
+    let words = if draw.bool() {
+        draw.text(upTo: 20)
+    } else {
+        draw.text(upTo: 9, of: ["<", ">", "&", "\"", "'", "&lt;", "&amp;", "amp;", "script", "/", " ", "#39;"])
+    }
+    let shown = escaped(words)
+    for bad in ["<", ">", "\"", "'"] { #expect(!shown.contains(bad)) }
+    #expect(asRead(shown) == words)
+    #expect(p(words).render() == "<p>" + shown + "</p>")
+    #expect(div("").title(words).render() == "<div title=\"" + shown + "\"></div>")
+}

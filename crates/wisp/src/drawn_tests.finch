@@ -1,0 +1,18 @@
+// What strangers choose, in the places where a mistake would let them out of it.
+
+import testing
+import uri
+
+@Test
+func aRedirectStaysOnThisSite(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 9, of: ["/", "\\", "\t", "\n", "a", "..", ".", "?", "#", "@", ":", "evil.test", "https:", "%2f", " "])
+    guard let target = localTarget(text) else { return }
+    let page = #require(uri.parse("https://bird.test/a/b"))
+    // It may be no address at all, but never one of another site.
+    if case let .ok(found) = page.resolve(target) { #expect(found.origin() == "https://bird.test") }
+    // Browsers read it like this.
+    let read = target.replacing("\\", with: "/")
+        .replacing("\t", with: "")
+        .replacing("\n", with: "")
+    #expect(read.hasPrefix("/") && !read.hasPrefix("//"))
+}
