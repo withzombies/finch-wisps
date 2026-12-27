@@ -76,7 +76,7 @@ let queue = wisp_queue.JobQueue<Work>.new("default").waking(through: pool)
 - **A job then begins within milliseconds of the commit**, and idle workers leave the database alone. Two idle servers sent 80 statements in ten seconds before, and none after.
 - **A hint is only a hint.** Jobs for later begin in time without one. If one gets lost, or a program without `waking` queued the job, it begins within half a minute.
 - **If listening does not work**, for example through PgBouncer, the log says so and the workers ask as often as `Shift.polling` says. `PostgresPool.listening(with:)` takes the direct address.
-- **It costs** one connection for each pool, and a second statement for each `push`. With nothing else in the transaction, 30 to 45 percent fewer jobs can be queued in a second (6,000 instead of 10,000 from 16 tasks, on a busy laptop). PostgreSQL also lets transactions that send hints commit only one after another.
+- **It costs** one connection for each pool, and a second statement for each `push`. With nothing else in the transaction, 30 to 45 percent fewer jobs can be queued in a second (6,000 instead of 10,000 from 16 tasks, on a busy laptop). PostgreSQL also lets transactions that send hints commit only one after another. A `push` inside a transaction therefore limits how many of those a server commits: about 3,700 a second here, against 19,000 without hints, and fewer on a slow disk. A program that needs more leaves `waking` out.
 
 SQLite and MySQL cannot tell anybody, so there it changes nothing.
 
