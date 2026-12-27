@@ -31,6 +31,7 @@ finch run -p wisp_cli --bin wisp -- new ../birds
 | [`wisp_testing`](crates/wisp_testing/README.md) | A browser for tests, without a network |
 | [`wisp_metrics`](crates/wisp_metrics/README.md) | Counters, times and the page for Prometheus |
 | [`wisp_queue`](crates/wisp_queue/README.md) | Jobs that are done later and tried again |
+| [`wisp_once`](crates/wisp_once/README.md) | Work that is done once, however often it is asked for |
 | [`wisp_cli`](crates/wisp_cli/README.md) | Commands for a program, and new projects |
 | `wisp_mail` | Writing and sending mail |
 | `wisp_crdt` | Text that several people edit at once |
