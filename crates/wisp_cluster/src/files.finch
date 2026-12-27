@@ -105,7 +105,7 @@ func oneLinkFetchesAFileInPieces() {
     #expect(errand.next(["a"], now: 0) == .some(Wanted(name: "a", from: 0)))
     #expect(other.next(["a"], now: 0).isNone)
     #expect(errand.took(.some(piece(of: .some(file), Wanted(name: "a", from: 0))), now: 0).isNone)
-    guard let rest = errand.next(["a"], now: 0) else { return #expect(false) }
+    let rest = #require(errand.next(["a"], now: 0))
     #expect(rest.from == pieceBytes)
     #expect(errand.took(.some(piece(of: .some(file), rest)), now: 0).map { pair in pair.1.count } == .some(file.count))
     #expect(other.next(["a"], now: 0).isSome)

@@ -450,7 +450,7 @@ func aDayWithoutThatTimeHasItLater() {
 // Lord Howe moves by half an hour, and Santiago at midnight.
 @Test(arguments: ["UTC", "Europe/Berlin", "America/New_York", "Australia/Lord_Howe", "America/Santiago", "Pacific/Apia"])
 func everyDateHasEachTimeOnce(_ name: String) {
-    guard let zone = datetime.TimeZone.iana(name).ok() else { return #expect(false) }
+    let zone = #require(datetime.TimeZone.iana(name).ok())
     let start = at("2026-01-01T00:00:00Z")
     for every in [Every.daily(hour: 0, minute: 0), .daily(hour: 2, minute: 30), .daily(hour: 23, minute: 59)] {
         var moment = every.latest(start, zone)

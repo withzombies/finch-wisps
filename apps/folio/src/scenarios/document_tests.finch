@@ -111,12 +111,12 @@ func longHistoriesArriveInParts() {
 // not fill its outbox before it has read any.
 @Test
 func answersToABurstDoNotPileUp() {
-    guard let store = storage.Store.open(":memory:").ok() else { return #expect(false) }
+    let store = #require(storage.Store.open(":memory:").ok())
     let owner = person(store, "ada")
     let id = store.createDocument(title: "Notes", owner: owner).unwrapOr("")
-    guard let document = live.Library.over(store)
-        .document(id)
-        .ok() else { return #expect(false) }
+    let document = #require(live.Library.over(store)
+            .document(id)
+            .ok())
     let ada = enter(document, store, owner)
     _ = ada.outbox.next()
     var text = wisp_crdt.Text.empty(site: ada.identity.site)
