@@ -2,6 +2,7 @@
 // accepted, judging again when access changed elsewhere, telling editors which
 // of their edits every server has, and showing who is connected to the others.
 
+import collections
 import folio.model
 import json
 import wisp
@@ -457,7 +458,7 @@ func merged(_ log: [model.Saved], _ fresh: [model.Saved]) -> [model.Saved] {
     guard let first = fresh.first else { return log }
     var end = log.count
     while end > 0 && first.isBefore(log[end - 1]) { end -= 1 }
-    var rest = log.dropFirst(end)
+    var rest = collections.Deque<model.Saved>.from(items: log.dropFirst(end))
     var result = log.prefix(end)
     for saved in fresh {
         while let next = rest.first, next.isBefore(saved) {
