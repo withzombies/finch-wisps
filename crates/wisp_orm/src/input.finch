@@ -150,6 +150,8 @@ impl RecordDecoder for NotingReader {
         if read.isErr { self.noted.failed = name }
         return read
     }
+
+    func keys() -> [String] { self.row.keys() }
 }
 
 // One field, if it can be read as a `V`.

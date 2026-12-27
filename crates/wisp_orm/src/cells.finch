@@ -238,6 +238,8 @@ impl RecordDecoder for RowReader {
         if self.isPatient { return .ok(.missing) }
         return .err(.invalidValue(f"column {columnName(name)} from {value.typeName()}"))
     }
+
+    func keys() -> [String] { self.places.columns }
 }
 
 // What `cell` made.
@@ -309,6 +311,8 @@ impl RecordDecoder for CaseReader {
         let value: T = T.decode(from: CellReader(value: .text(self.name)))?
         return .ok(.present(value))
     }
+
+    func keys() -> [String] { ["case"] }
 }
 
 // The fields of a struct, in their order.

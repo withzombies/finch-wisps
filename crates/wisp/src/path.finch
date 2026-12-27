@@ -176,6 +176,8 @@ impl RecordDecoder for PathReader {
         let value: T = T.decode(from: PathReader(params: [], single: .some(text)))?
         return .ok(.present(value))
     }
+
+    func keys() -> [String] { self.params.map { each in each.key } }
 }
 
 class FieldNames {
