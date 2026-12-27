@@ -44,7 +44,6 @@ export PATH="$HOME/.cargo/bin:$PATH"
 finch check --workspace        # type-check and isolation checks, fastest loop
 finch test --workspace
 finch test -p wisp             # one package
-finch test -p folio --jobs 6    # a process for each test, much faster for folio
 finch test -p wisp splitsPath  # tests whose name contains a substring
 finch fmt --workspace          # add --check to verify only
 finch lint --workspace         # -D warnings to fail on warnings
@@ -85,6 +84,8 @@ node apps/folio/client/tests/load.mjs                 # up to 200 pages at once,
 ```
 
 The scenarios run in other browsers too, with `BROWSER=firefox`, `BROWSER=webkit` (`npx playwright-core install webkit` gets a matching build) or `BROWSER=safari` (after `sudo safaridriver --enable`, once). A step that a browser gives tests no way to take throws `Unsupported`, and its scenario is reported as skipped. `finch run -p folio --release --bin bench` times a long history, and with `--overlaps 1000` one paragraph under that many nested comments and suggestions.
+
+Each test runs in a process of its own, one for each core at the same time, for at most 60 seconds. **Tests that share a table or measure time say `@Test(alone: true)`**, and so does a test with `arguments:` whose cases use one database. Only a failed test shows what it printed.
 
 If the toolchain is missing or stale, install it from `../finch-lang`:
 

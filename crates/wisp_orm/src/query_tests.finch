@@ -237,12 +237,12 @@ func eachDatabaseGetsItsOwnWords() {
 @Test
 func postgresAndMySqlInserts() {
     let postgres = sql.MockSqlDb.create(dialect: .postgres)
-    postgres.expectQuery("RETURNING \"id\"", columns: ["id"], rows: [[.int(41)]])
+    postgres.inTurn("RETURNING \"id\"", [.rows(columns: ["id"], [[.int(41)]])])
     #expect(Bird(commonName: "Emu").insert(postgres).map { bird in bird.id } == .ok(41))
     let mysql = sql.MockSqlDb.create(dialect: .mysql)
-    mysql.expectExec("INSERT INTO `birds` (`common_name`", rowsAffected: 1, lastInsertId: .some(42))
+    mysql.inTurn("INSERT INTO `birds` (`common_name`", [.exec(rowsAffected: 1, lastInsertId: .some(42))])
     #expect(Bird(commonName: "Emu").insert(mysql).map { bird in bird.id } == .ok(42))
-    mysql.expectExec("ON DUPLICATE KEY UPDATE `common_name` = IF(`common_name` = VALUES(`common_name`), `common_name`, IF(EXP(710 + (`common_name` IS NULL)) > 0, `common_name`, `common_name`)), `is_wild` = VALUES(`is_wild`)", rowsAffected: 2, lastInsertId: nil)
+    mysql.inTurn("ON DUPLICATE KEY UPDATE `common_name` = IF(`common_name` = VALUES(`common_name`), `common_name`, IF(EXP(710 + (`common_name` IS NULL)) > 0, `common_name`, `common_name`)), `is_wild` = VALUES(`is_wild`)", [.exec(rowsAffected: 2, lastInsertId: nil)])
     #expect(Bird(commonName: "Emu").upsert(mysql, conflict: Bird.byName()).isOk)
 }
 
@@ -281,8 +281,8 @@ func mixedKeysNeedTwoStatements() {
         #expect((insertAll(db, birds)?) == 6)
         #expect((Bird.query().count(db)?) == 9 && (Bird.find(db, 5)?)?.commonName == .some("b1"))
         let mock = sql.MockSqlDb.create(dialect: .sqlite)
-        mock.stub("INSERT", reply: .exec(sql.ExecOutcome(rowsAffected: 3, lastInsertId: nil)))
-        #expect(insertAll(mock, birds) == .ok(6) && mock.calls().filter({ call in call.sql.hasPrefix("INSERT") }).count == 2)
+        mock.always("INSERT", .exec(rowsAffected: 3, lastInsertId: nil))
+        #expect(insertAll(mock, birds) == .ok(6) && mock.asked().filter({ call in call.sql.hasPrefix("INSERT") }).count == 2)
         return .ok(())
     }
 }
@@ -309,7 +309,7 @@ func columnsAreFoundInAnyOrder() {
 @Test
 func mySqlSaysWhenAnotherIndexWasInTheWay() {
     let mysql = sql.MockSqlDb.create(dialect: .mysql)
-    mysql.stub("INSERT", reply: .failure(.syntax("DOUBLE value is out of range in 'exp((710 + (`w`.`birds`.`common_name` is null)))'")))
+    mysql.always("INSERT", .failure(.syntax("DOUBLE value is out of range in 'exp((710 + (`w`.`birds`.`common_name` is null)))'")))
     let kite = Bird(commonName: "Kite")
     #expect(match kite.upsert(mysql, conflict: Bird.byName()) {
         case .err(.constraint(_)) => true

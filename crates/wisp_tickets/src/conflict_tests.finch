@@ -14,20 +14,18 @@ impl Ticket for Door {
 
 func dbWithADoor() -> sql.MockSqlDb {
     let db = sql.MockSqlDb.create()
-    db.expectQuery("SELECT", columns: ["id", "token", "purpose", "owner", "seal", "body", "expires_at"], rows: [[
+    db.inTurn("SELECT", [.rows(columns: ["id", "token", "purpose", "owner", "seal", "body", "expires_at"], [[
         .text("6f1c1e6e-8d0b-4a55-9b0e-0d8f5a7f3c11"), .text("t"), .text("door"), .text(digest("1")), .text(digest("")),
         .text(#"{"number":7}"#), .int(9_999_999_999)
-    ]])
+    ]])])
     return db
 }
 
 @Test
 func aConflictWhileTakingTheLinkIsTriedAgain() {
     let db = dbWithADoor()
-    db.expectError("UPDATE", error: .tryAgain("deadlock"))
-    db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
-    db.expectExec("DELETE", rowsAffected: 1, lastInsertId: nil)
-    db.expectExec("DELETE", rowsAffected: 0, lastInsertId: nil)
+    db.inTurn("UPDATE", [.failure(.tryAgain("deadlock")), .exec(rowsAffected: 1, lastInsertId: nil)])
+    db.inTurn("DELETE", [.exec(rowsAffected: 1, lastInsertId: nil), .exec(rowsAffected: 0, lastInsertId: nil)])
     var opened: [Int] = []
     let result = Tickets<Door>.new().spend(db, "t") { _, door in
         opened = opened.appending(door.number)
@@ -35,13 +33,13 @@ func aConflictWhileTakingTheLinkIsTriedAgain() {
     }
     #expect(result == .ok(7) && opened == [7])
     #expect(db.executedSql().filter { text in text == "ROLLBACK" }.count == 1)
-    #expect(db.pendingExpectations() == 0)
+    #expect(db.left() == 0)
 }
 
 @Test
 func aConflictThatStaysIsReported() {
     let db = dbWithADoor()
-    for _ in 0..<5 { db.expectError("UPDATE", error: .tryAgain("deadlock")) }
+    for _ in 0..<5 { db.inTurn("UPDATE", [.failure(.tryAgain("deadlock"))]) }
     let result: Result<Void, wisp.Abort> = Tickets<Door>.new().spend(db, "t") { _, _ in .ok(()) }
     #expect(result.err()?.status == .some(503))
 }
@@ -49,9 +47,8 @@ func aConflictThatStaysIsReported() {
 @Test
 func theChangeOfTheProgramNeverRunsTwice() {
     let db = dbWithADoor()
-    db.expectExec("UPDATE", rowsAffected: 1, lastInsertId: nil)
-    db.expectExec("DELETE", rowsAffected: 1, lastInsertId: nil)
-    db.expectExec("DELETE", rowsAffected: 0, lastInsertId: nil)
+    db.inTurn("UPDATE", [.exec(rowsAffected: 1, lastInsertId: nil)])
+    db.inTurn("DELETE", [.exec(rowsAffected: 1, lastInsertId: nil), .exec(rowsAffected: 0, lastInsertId: nil)])
     var runs = 0
     let result: Result<Void, wisp.Abort> = Tickets<Door>.new().spend(db, "t") { _, _ in
         runs += 1

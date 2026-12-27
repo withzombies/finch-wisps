@@ -177,10 +177,10 @@ func sumsHaveTheTypeOfTheirColumn() {
 @Test
 func aSumThatArrivesAsTextIsANumber() {
     let db = sql.MockSqlDb.create(dialect: .postgres)
-    db.expectQuery(#"SELECT SUM("price")"#, columns: ["sum"], rows: [[.text("75")]])
+    db.inTurn(#"SELECT SUM("price")"#, [.rows(columns: ["sum"], [[.text("75")]])])
     #expect(Egg.query().sum(db, Egg.price) == .ok(.some(Cents(value: 75))))
     // Too large for an Int.
-    db.expectQuery(#"SELECT SUM("id")"#, columns: ["sum"], rows: [[.text("9223372036854775808")]])
+    db.inTurn(#"SELECT SUM("id")"#, [.rows(columns: ["sum"], [[.text("9223372036854775808")]])])
     #expect(Egg.query().sum(db, Egg.id) == .err(.typeMismatch("SUM of eggs.id", "an integer")))
 }
 

@@ -132,10 +132,10 @@ func settingSendsOnlyWhatChanges() {
     let db = sql.MockSqlDb.create(dialect: .sqlite)
     // Everyone but the last is there, and one who should not be.
     let there = all.map { person in [sql.SqlValue.int(1), .int(if person.id == few { few + 1 } else { person.id })] }
-    db.expectQuery("SELECT", columns: ["walk_id", "person_id"], rows: there)
-    db.expectExec("DELETE", rowsAffected: 1, lastInsertId: nil)
-    db.expectExec("INSERT", rowsAffected: 1, lastInsertId: nil)
+    db.inTurn("SELECT", [.rows(columns: ["walk_id", "person_id"], there)])
+    db.inTurn("DELETE", [.exec(rowsAffected: 1, lastInsertId: nil)])
+    db.inTurn("INSERT", [.exec(rowsAffected: 1, lastInsertId: nil)])
     #expect(guests().set(db, walk, all).isOk)
-    let calls = db.calls().filter { call in !isControl(call.sql) }
+    let calls = db.asked().filter { call in !isControl(call.sql) }
     #expect(calls.count == 3 && calls[1].params == [.int(1), .int(few + 1)] && calls[2].params == [.int(1), .int(few)])
 }
