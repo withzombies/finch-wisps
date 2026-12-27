@@ -65,16 +65,28 @@ export class World {
     return new Promise((done) => { this.server.once("exit", done); this.server.kill(signal); });
   }
 
+  // Now and then Chrome hangs before it has opened anything, so it gets a second chance.
   async browse() {
-    this.chrome = spawn(chromePath, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${join(this.work, "chrome")}`, "--no-first-run", "--hide-scrollbars", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-    const endpoint = await new Promise((done, fail) => {
-      let log = "";
-      this.chrome.stderr.on("data", (data) => { log += data; const found = log.match(/ws:\/\/\S+/); if (found) done(found[0]); });
-      this.chrome.once("exit", () => fail(new Error("Chrome did not start: " + log)));
-    });
+    const endpoint = await this.launch().catch((error) => { console.log(`        ${error.message}, so it is started again`); return this.launch(); });
     this.wire = new WebSocket(endpoint);
     await new Promise((done) => { this.wire.onopen = done; });
     this.wire.onmessage = ({ data }) => this.heard(JSON.parse(data));
+  }
+
+  // Resolves with the address of the browser's DevTools.
+  async launch(ms = 30000) {
+    const chrome = this.chrome = spawn(chromePath, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${join(this.work, "chrome")}`, "--no-first-run", "--hide-scrollbars", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    let limit;
+    try {
+      return await new Promise((done, fail) => {
+        let log = "";
+        chrome.stderr.on("data", (data) => { log += data; const found = log.match(/ws:\/\/\S+/); if (found) done(found[0]); });
+        chrome.once("exit", () => fail(new Error("Chrome did not start: " + log)));
+        limit = setTimeout(() => { chrome.kill("SIGKILL"); fail(new Error(`Chrome did not start within ${ms / 1000} seconds`)); }, ms);
+      });
+    } finally {
+      clearTimeout(limit);
+    }
   }
 
   heard({ id, method, params, sessionId, result, error }) {
