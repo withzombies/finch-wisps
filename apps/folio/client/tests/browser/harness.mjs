@@ -67,14 +67,14 @@ export class World {
 
   // Now and then Chrome hangs before it has opened anything, so it gets a second chance.
   async browse() {
-    const endpoint = await this.launch().catch((error) => { console.log(`        ${error.message}, so it is started again`); return this.launch(); });
+    const endpoint = await this.openChrome().catch((error) => { console.log(`        ${error.message}, so it is started again`); return this.openChrome(); });
     this.wire = new WebSocket(endpoint);
     await new Promise((done) => { this.wire.onopen = done; });
     this.wire.onmessage = ({ data }) => this.heard(JSON.parse(data));
   }
 
   // Resolves with the address of the browser's DevTools.
-  async launch(ms = 30000) {
+  async openChrome(ms = 30000) {
     const chrome = this.chrome = spawn(chromePath, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${join(this.work, "chrome")}`, "--no-first-run", "--hide-scrollbars", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
     let limit;
     try {
