@@ -1,0 +1,46 @@
+// The table that remembers what was done.
+
+import wisp_orm
+
+struct Row: Encode, Decode, Equatable {
+    // A hash of the name and the key, so nothing that a client chose stands here.
+    let id: String
+    // A hash of the request, or "" if none is to be compared.
+    let print: String
+    // What the work answered with, as JSON.
+    let result: String
+    // Seconds since 1970.
+    let expiresAt: Int
+}
+
+impl wisp_orm.Model for Row {
+    static func table() -> String { "wisp_once" }
+    static func key() -> wisp_orm.Key<Row, String> { wisp_orm.Key.of(Row.id) }
+}
+
+impl Row {
+    static let id = wisp_orm.Column<Row, String>(name: "id")
+    static let result = wisp_orm.Column<Row, String>(name: "result")
+    static let expiresAt = wisp_orm.Column<Row, Int>(name: "expires_at")
+}
+
+/// Makes the table. Take in all of them, since a later version may bring another.
+pub func migrations() -> [wisp_orm.Migration] { [beginnings()] }
+
+/// What this package expects of its table, for a test of all tables of a program.
+///
+/// ```finch,ignore
+/// wisp_orm.differences(db, birds().appending(contentsOf: wisp_once.tables()))
+/// ```
+pub func tables() -> [any wisp_orm.Expecting] { [Row.expected()] }
+
+func beginnings() -> wisp_orm.Migration {
+    let table = wisp_orm.Table.new("wisp_once")
+        .column("id", .string(64))
+        .column("print", .string(64))
+        .column("result", .text)
+        .column("expires_at", .integer)
+        .key(["id"])
+        .index(["expires_at"])
+    return wisp_orm.Migration.new("wisp_once_1", [.create(table)], undo: [.drop("wisp_once")])
+}

@@ -432,7 +432,7 @@ func theModelsFitTheTables() {
 - A column that no field knows is a difference only if every insert would fail for it. A Boolean in a whole-number column is none on SQLite and MySQL.
 - **It does not see** lengths, types that this package never makes, such as `jsonb`, or a `Column` that no list here names. It reads no rows.
 - **Rows that are there already** are not looked at. If an enum loses a case, its rows cannot be read any more. On a copy of the real data, `Bird.query().each(db, size: 500) { _ in .ok(()) }` reads every row and names the first that does not fit. Renaming a case needs an `UPDATE` in a migration.
-- `wisp_queue.tables()`, `wisp_sessions.tables()` and `wisp_tickets.tables()` are for the same list.
+- `wisp_queue.tables()`, `wisp_sessions.tables()`, `wisp_tickets.tables()` and `wisp_once.tables()` are for the same list.
 
 ## When a value is taken
 

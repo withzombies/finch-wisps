@@ -65,7 +65,8 @@ func isWholeOrNothing<DB: sql.SqlExecutor & Send>(_ db: DB, workers: Int, size: 
     let cut = Atomic(0)
     let wrong = (0..<workers).stream().toArray().parMap(limit: workers) { worker in
         (0..<100).stream().toArray().compactMap { n in
-            laid(db, worker * 1000 + n, size: 1 + n * 7919 % size, withinMs: 1 + n % 4, cut)
+            // Every fourth has the time to end, also on a machine with much else to do.
+            laid(db, worker * 1000 + n, size: 1 + n * 7919 % size, withinMs: if n % 4 == 3 { 5_000 } else { 1 + n % 4 }, cut)
         }
     }
     #expect(wrong.flatMap { each in each } == [])

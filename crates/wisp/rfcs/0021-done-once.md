@@ -1,6 +1,15 @@
 # RFC 0021: Send it again, and it is still done once
 
-**Status:** Proposed on 27 December 2026, not implemented. *Today* means `ecb2848` with Finch `50c65d78`. Code marked `ignore` shows the proposal. Its core was built as a prototype and run on three databases, see [What was checked](#what-was-checked).
+**Status:** Accepted on 27 December 2026 with the recommended answers, and **implemented** the same day. How to use it is in the [README of `wisp_once`](../../wisp_once/README.md). *Today* means `ecb2848` with Finch `50c65d78`. Code marked `ignore` shows the proposal.
+
+**Built differently:**
+
+- **No limit of 64 KB.** `wisp_orm` makes `LONGTEXT` on MySQL, so the reason for it was wrong.
+- **`Key.given` was not needed.** For a form, `Key.of` takes the random value and what was typed. With a comparison instead, somebody who goes back, changes the bird and sends again would have got a 422, and in a form with files the change would have been lost without a word.
+- `Key.sent` leaves out what follows the type in `Content-Type`, since a boundary differs in each attempt.
+- `Void` is neither `Encode` nor `Decode`, so work without a result answers with `true`.
+- MySQL cannot limit the wait for a lock in one statement. The limit is set for the connection and put back, also after a deadlock, and a test asks every connection of the pool.
+- The starter uses it for its form.
 
 ## Summary
 

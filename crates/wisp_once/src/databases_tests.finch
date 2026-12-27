@@ -1,0 +1,232 @@
+// What has to hold on every database. How to start PostgreSQL and MySQL is written in
+// crates/wisp_orm/tests/databases.finch.
+
+import datetime
+import http
+import mysql
+import postgres
+import process
+import random
+import sql
+import sqlite
+import strings
+import tasks
+import tempfile
+import testing
+import time
+import wisp
+import wisp_orm
+
+struct Order: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let bird: Int
+}
+
+impl wisp_orm.Model for Order {
+    static func table() -> String { "once_orders" }
+    static func key() -> wisp_orm.Key<Order, Int> { wisp_orm.Key.generated(Order.id) }
+}
+
+impl Order {
+    static let id = wisp_orm.Column<Order, Int>(name: "id")
+    static let bird = wisp_orm.Column<Order, Int>(name: "bird")
+}
+
+func prepare<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    for table in ["wisp_once", "once_orders", "wisp_migrations"] { _ = db.execute("DROP TABLE IF EXISTS " + table)? }
+    let orders = wisp_orm.Table.new("once_orders")
+        .id(.counted)
+        .column("bird", .integer)
+    let all = migrations()
+        .appending(wisp_orm.Migration.new("orders", [.create(orders)], undo: [.drop("once_orders")]))
+    return wisp_orm.Migrator.new(all).run(db).map { _ in () }
+}
+
+func order<DB: sql.SqlExecutor>(_ db: DB, _ bird: Int) -> Result<Order, wisp.Abort> { Order(bird: bird).insert(db).orAbort() }
+
+func count<DB: sql.SqlExecutor>(_ db: DB) -> Int { Order.query().count(db).unwrapOr(-1) }
+
+func sent(_ key: String, _ body: String = "tea") -> wisp.Request { wisp.Request.from(http.Request.post("/orders").withText(body).withHeader("Idempotency-Key", key)) }
+
+func at(secondsFromNow: Int) -> datetime.FixedClock { datetime.FixedClock.utc(datetime.Instant.fromEpochSeconds(wisp.epochSeconds(wisp.systemClock()) + secondsFromNow)) }
+
+func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    prepare(db)?
+    #expect(wisp_orm.differences(db, tables()) == .ok([]))
+    let orders = Once.new("orders")
+    let key = Key.sent(sent("k"), by: "ada").ok()!
+    let first = orders.run(db, key) { tx in order(tx, 1) }
+    #expect(first.isOk && orders.run(db, key) { tx in order(tx, 2) } == first && count(db) == 1)
+    // After a restart, and on another server.
+    #expect(Once.new("orders").run(db, key) { tx in order(tx, 2) } == first && count(db) == 1)
+
+    // Another request, another person and another name.
+    let other = Key.sent(sent("k", "coffee"), by: "ada").ok()!
+    #expect(orders.run(db, other) { tx in order(tx, 3) }.err()?.status == .some(422) && count(db) == 1)
+    #expect(orders.run(db, Key.sent(sent("k"), by: "bob").ok()!) { tx in order(tx, 4) }.isOk && count(db) == 2)
+    #expect(Once.new("refunds").run(db, key) { tx in order(tx, 5) }.isOk && count(db) == 3)
+
+    // What failed left nothing, and may be tried again.
+    let sold = Key.of(["sold"])
+    let refused: Result<Order, wisp.Abort> = orders.run(db, sold) { tx in
+        _ = order(tx, 6)?
+        return .err(wisp.Abort.conflict("sold out"))
+    }
+    #expect(refused.err()?.reason == .some("sold out") && count(db) == 3)
+    #expect(orders.run(db, sold) { tx in order(tx, 6) }.isOk && count(db) == 4)
+
+    // In a transaction of somebody else it could be undone after the answer.
+    let inner: Result<Result<Order, wisp.Abort>, sql.SqlError> = sql.withTransaction(db) { tx in .ok(orders.run(tx, Key.of(["inner"])) { t in order(t, 7) }) }
+    #expect(inner.ok()?.err()?.status == .some(500) && count(db) == 4)
+
+    // A result that a newer program cannot read.
+    let old: Result<Int, wisp.Abort> = orders.run(db, sold) { _ in .ok(1) }
+    #expect(old.err()?.status == .some(409) && old.err()?.headers == .some([]))
+
+    // Large, and with letters that a database might change.
+    let long = "Łä\\'\"\n🐦".repeating(20_000)
+    for _ in 0..<2 {
+        let kept: Result<String, wisp.Abort> = orders.run(db, Key.of(["long"])) { _ in .ok(long) }
+        #expect(kept == .ok(long))
+    }
+
+    // Only what is too old is forgotten.
+    let brief = Key.of(["brief"])
+    #expect(orders.keeping(time.Duration.minutes(1)).withClock(at(secondsFromNow: -61)).run(db, brief) { tx in order(tx, 8) }.isOk)
+    #expect(sweep(db) == .ok(1) && count(db) == 5)
+    #expect(orders.run(db, brief) { tx in order(tx, 9) }.isOk && count(db) == 6)
+    return .ok(())
+}
+
+// Refuses now and then, after it has written.
+func unreliably<DB: sql.SqlExecutor>(_ tx: DB, _ bird: Int) -> Result<Order, wisp.Abort> {
+    let made = order(tx, bird)?
+    if random.int(through: 1...10) == .ok(1) { return .err(wisp.Abort.conflict("sold out")) }
+    return .ok(made)
+}
+
+// Every operation is sent by three at once, who all go on until they have an answer. `clean`
+// reaches the database directly.
+func storm<DB: sql.SqlExecutor & Send>(_ db: DB, _ clean: DB, operations: Int) -> Result<Void, sql.SqlError> {
+    prepare(clean)?
+    let orders = Once.new("storm")
+    // As if on another server, which knows nothing of what runs on the first.
+    let elsewhere = Once.new("storm")
+    let late = Atomic(0)
+    let answers = (0..<(operations * 3)).stream().toArray().parMap(limit: 9) { n in
+        let bird = n / 3
+        for _ in 0..<1000 {
+            let limit = if random.int(through: 1...3) == .ok(1) {
+                random.int(through: 1...10).unwrapOr(1)
+            } else {
+                5_000
+            }
+            let reply = tasks.withTimeout(time.Duration.milliseconds(limit)) { () -> Result<Result<Order, wisp.Abort>, String> in
+                .ok((if n % 3 == 0 { elsewhere } else { orders }).run(db, Key.of([f"{bird}"])) { tx in
+                    unreliably(tx, bird)
+                })
+            }
+            match reply {
+                case let .ok(.ok(made)) => { return (bird, made.id) }
+                case .ok(.err(_)) => ()
+                case .err(_) => { _ = late.add(1) }
+            }
+            tasks.sleep(time.Duration.milliseconds(5))
+        }
+        return (bird, -1)
+    }
+    let rows = sql.queryAll(clean, "SELECT id, bird FROM once_orders", params: []) { row in .ok((row.int("bird")?, row.int("id")?)) }?
+    // Each is there once, and every answer is about that one.
+    #expect(rows.map { row in row.0 }.sorted() == (0..<operations).stream().toArray())
+    var ids: [Int: Int] = [:]
+    for (bird, id) in rows { ids[bird] = id }
+    #expect(answers.filter { answer in ids[answer.0] != .some(answer.1) }.isEmpty)
+    #expect(late.read() > 0)
+    return .ok(())
+}
+
+// Somebody has the key and does not let go, like a server that lost its power. Repeats are
+// refused soon, others go on, and the work still waits for locks as long as the program says.
+func stuck<DB: sql.SqlExecutor & Send>(_ db: DB, wait: String) -> Result<Void, sql.SqlError> {
+    prepare(db)?
+    let key = Key.of(["k"])
+    let has = Atomic(0)
+    let mayEnd = Atomic(0)
+    let here = Once.new("stuck")
+    let before = sql.queryOne(db, wait, params: []) { row in row.textAt(0) }?
+    withScope { scope in
+        scope.spawn {
+            let first = Once.new("stuck").run(db, key) { tx in
+                _ = has.add(1)
+                while mayEnd.read() == 0 { tasks.sleep(time.Duration.milliseconds(5)) }
+                return order(tx, 1)
+            }
+            #expect(first.isOk)
+        }
+        while has.read() == 0 { tasks.sleep(time.Duration.milliseconds(5)) }
+        let began = time.elapsed().asMilliseconds()
+        let refused = here.run(db, key) { tx in order(tx, 2) }.err()
+        let took = time.elapsed().asMilliseconds() - began
+        #expect(refused?.status == .some(409) && refused?.headers?.first?.name == .some("Retry-After"))
+        #expect(took >= 500 && took < 4_000)
+        let inside = here.run(db, Key.of(["other"])) { tx in sql.queryOne(tx, wait, params: []) { row in row.textAt(0) }.orAbort() }
+        #expect(inside == .ok(before))
+        _ = mayEnd.add(1)
+    }
+    #expect(here.run(db, key) { tx in order(tx, 2) }.ok()?.bird == .some(1) && count(db) == 1)
+    return .ok(())
+}
+
+// The next to borrow a connection finds it as it was.
+func isAsBefore(_ pool: mysql.MySqlPool) -> Bool {
+    let waits = (0..<10).stream().toArray().parMap(limit: 10) { _ in
+        sql.queryOne(pool, "SELECT @@SESSION.innodb_lock_wait_timeout, SLEEP(0.1)", params: []) { row in row.intAt(0) }.unwrapOr(-1)
+    }
+    return waits.allSatisfy { wait in wait == 50 }
+}
+
+func port(_ name: String) -> Int? { Int.parse(process.envVar(name) ?? "").ok() }
+
+func onPostgres(_ port: Int) -> postgres.PostgresPool { postgres.PostgresPool.create(postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp"), maxConnections: 10) }
+func onMySql(_ port: Int) -> mysql.MySqlPool { mysql.MySqlPool.create(mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp"), maxConnections: 10) }
+
+@Test
+func inMemory() { #expect(sqlite.inMemory().andThen { db in contract(db) } == .ok(())) }
+
+@Test
+func onFile() {
+    let used = tempfile.withTempDir { folder in .ok(sqlite.openPool(folder.path() + "/db.sqlite", maxConnections: 8).andThen { pool in contract(pool).andThen { _ in storm(pool, pool, operations: 300) } }) }
+    #expect(#require(used) == .ok(()))
+}
+
+@Test
+func postgresKeepsTheContract() {
+    guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
+    let direct = onPostgres(port)
+    #expect(contract(direct) == .ok(()))
+    #expect(stuck(direct, wait: "SELECT current_setting('lock_timeout')") == .ok(()))
+    let cuts = throughACuttingProxy(to: port) { near in
+        let pool = onPostgres(near)
+        #expect(storm(pool, direct, operations: 150) == .ok(()))
+        pool.close()
+    }
+    #expect(cuts > 50)
+    direct.close()
+}
+
+@Test
+func mySqlKeepsTheContract() {
+    guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
+    let direct = onMySql(port)
+    #expect(contract(direct) == .ok(()))
+    #expect(stuck(direct, wait: "SELECT CONCAT(@@SESSION.innodb_lock_wait_timeout)") == .ok(()))
+    // Without cuts, so that every connection lives on.
+    #expect(storm(direct, direct, operations: 150) == .ok(()) && isAsBefore(direct))
+    let cuts = throughACuttingProxy(to: port) { near in
+        let pool = onMySql(near)
+        #expect(storm(pool, direct, operations: 150) == .ok(()))
+        pool.close()
+    }
+    #expect(cuts > 50)
+    direct.close()
+}

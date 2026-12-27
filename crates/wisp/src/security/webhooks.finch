@@ -20,9 +20,8 @@
 // }?
 // ```
 //
-// A service repeats a message when it got no answer, for days in some cases. So save the id
-// in a unique column, in the same transaction as what the message causes. GitHub signs only
-// the body. Anybody who has an old message can change the id in its header and send it again,
+// A service repeats a message when it got no answer, for days in some cases. So do the
+// work with `wisp_once`, whose key is the id of the message. GitHub signs only the body. Anybody who has an old message can change the id in its header and send it again,
 // which is why the example leaves the id out.
 
 import crypto

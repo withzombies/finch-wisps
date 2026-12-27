@@ -12,6 +12,7 @@ members = [
     "crates/wisp_queue",
     "crates/wisp_sessions",
     "crates/wisp_tickets",
+    "crates/wisp_once",
     "crates/wisp_rtc",
     "crates/wisp_metrics",
     "crates/wisp_testing",
@@ -33,6 +34,7 @@ html = { path = "crates/html" }
 wisp_queue = { path = "crates/wisp_queue" }
 wisp_sessions = { path = "crates/wisp_sessions" }
 wisp_tickets = { path = "crates/wisp_tickets" }
+wisp_once = { path = "crates/wisp_once" }
 wisp_files = { path = "crates/wisp_files" }
 wisp_testing = { path = "crates/wisp_testing" }
 wisp_metrics = { path = "crates/wisp_metrics" }

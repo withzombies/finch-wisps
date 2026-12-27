@@ -23,6 +23,7 @@ It is a Finch workspace (`finch.toml`):
 - `crates/wisp_queue`: jobs kept in the program's database, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_sessions`: sessions of `wisp.auth` kept in the program's database, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_tickets`: links that work once, such as for a new password, on top of `wisp_orm`. See its `README.md`.
+- `crates/wisp_once`: work that is done once however often it is asked for, on top of `wisp_orm`. See its `README.md`.
 - `crates/wisp_metrics`: numbers that a program counts, and the page for Prometheus. `wisp`, `wisp_queue` and `wisp_cluster` use it, and it depends on nothing. See its `README.md`.
 - `crates/wisp_testing`: a browser for the tests of a program, without a network. For `[dev-dependencies]`, and used in `tests/` and in `*_tests.finch`. `wisp` itself cannot use it. See its `README.md`.
 - `crates/wisp_files`: files that people send, kept in a folder or in S3, on top of `wisp`. See its `README.md`.
@@ -49,7 +50,7 @@ finch fmt --workspace          # add --check to verify only
 finch lint --workspace         # -D warnings to fail on warnings
 ```
 
-`wisp_orm`, `wisp_queue`, `wisp_sessions` and `wisp_tickets` also run on PostgreSQL and MySQL when `WISP_POSTGRES_PORT` and `WISP_MYSQL_PORT` are set. How to start both is at the top of `crates/wisp_orm/tests/databases.finch`. `wisp_files` tests S3 with `WISP_S3_PORT`, see its `s3_tests.finch`.
+`wisp_orm`, `wisp_queue`, `wisp_sessions`, `wisp_tickets` and `wisp_once` also run on PostgreSQL and MySQL when `WISP_POSTGRES_PORT` and `WISP_MYSQL_PORT` are set. How to start both is at the top of `crates/wisp_orm/tests/databases.finch`. `wisp_files` tests S3 with `WISP_S3_PORT`, see its `s3_tests.finch`.
 
 To run `folio`, build the client first. The program carries it (`[files]` in `finch.toml`), so build the program after the client. `--assets apps/folio/client/public` reads it at startup instead, and so does `--files` for roost.
 
@@ -99,7 +100,7 @@ The core is the module `wisp`, in `crates/wisp/src` itself: errors, requests, re
 
 | Module | Holds |
 | --- | --- |
-| `wisp.traffic` | `Allowance` and `RateLimit`, `Places`, load limits, `Idempotency`, `Maintenance` |
+| `wisp.traffic` | `Allowance` and `RateLimit`, `Places`, load limits, `Maintenance` |
 | `wisp.security` | `SecurityHeaders`, content policy, `SameOrigin`, `Cors`, trusted hosts and proxies, `KeyRing`, signed values, cookies and addresses, `Webhooks` |
 | `wisp.sockets` | `converse`, `Talk`, `Outbox` |
 | `wisp.delivery` | `asDownload`, `Assets`, `StaticFiles`, `CacheControl`, `Compress`, `ETag` |
@@ -111,7 +112,7 @@ The core is the module `wisp`, in `crates/wisp/src` itself: errors, requests, re
 
 Requests and responses are immutable values; layers pass on modified copies.
 
-- **Errors**: handlers and middleware return `Reply`, which is `Result<http.Answer, Abort>`. An `Answer` is whole or comes in pieces (`http.Answer.stream`, `events`, `file`), and a layer that wants the bytes calls `whole()`, which is nil for pieces. A domain error implements `AbortError`, after which `result.orAbort()?` works in any handler. `optional.orNotFound("bird")?` does the same for lookups. `abort.maybeDone()` says that the work may have been done all the same, so that `Idempotency` refuses a repeat. `req.read` and `req.sentForm()?.read` report every wrong field at once, and a `SentForm` can still be refused after it was read. **Their closure runs for wrong input too, with stand-ins, so it may only build the value**, never save or send. `renderAbort` turns an `Abort` into JSON or HTML and hides 5xx reasons unless told otherwise.
+- **Errors**: handlers and middleware return `Reply`, which is `Result<http.Answer, Abort>`. An `Answer` is whole or comes in pieces (`http.Answer.stream`, `events`, `file`), and a layer that wants the bytes calls `whole()`, which is nil for pieces. A domain error implements `AbortError`, after which `result.orAbort()?` works in any handler. `optional.orNotFound("bird")?` does the same for lookups. `req.read` and `req.sentForm()?.read` report every wrong field at once, and a `SentForm` can still be refused after it was read. **Their closure runs for wrong input too, with stand-ins, so it may only build the value**, never save or send. `renderAbort` turns an `Abort` into JSON or HTML and hides 5xx reasons unless told otherwise.
 - **Pipeline**: `Middleware` is a trait, and `use("name") { req, next in ... }` takes a closure instead. `Next` walks an array of `any Middleware & Send` and then calls the handler. **Layers run before the body is read**, so a guard refuses early. A layer that needs the body calls `next.withBody(req)?` and passes the result on. `routes.accepting(bytes:)` sets how large a body may be.
 - **Forms with files**: `routes.upload(path, limits:) { req, form in ... }`. The files wait in a temporary folder that is gone when the handler returns, so memory stays small. `form.fields` is a `SentForm`. A file that is too large is a wrong field of it, and everything else beyond the limits is a 413. No layer before such a route can call `withBody`. `html.Form.post` sees a file field and sets the encoding itself.
 - **Routing**: `Routes` is an immutable list of routes, each with its middleware and its handler. `Signpost` finds the route of a path, with the rules of the standard router: `signpost_tests.finch` compares the two on random tables. `group` scopes both prefix and middleware. `use` affects only routes registered after it.
@@ -134,7 +135,7 @@ Requests and responses are immutable values; layers pass on modified copies.
 
 **A `StoredLogin` is an account as it is stored now.** `PasswordLogin.check` answers with one, `Sessions.signIn` takes that very one, and `Sessions` looks the account up again at each request. The text that `PasswordLogin.hash` makes begins with a random mark, which each session keeps as its seal, so a new password ends every session and nobody has to delete any. Never look an account up a second time between the check and the sign-in. A redirect to an address that a request names goes through `wisp.localTarget`. `signingInNeedsNoPassword` keeps the way open for other ways in.
 
-**What a visitor carries and brings back is signed with `Signed<T>`**, for a named purpose and with an end. A program has one `KeyRing`, from `s.key`, whose keys are written as `wispkey_…` and made with `keys:new`. How to change one is at the top of `keyring.finch`. What must work only once is a ticket of `wisp_tickets` instead. Messages of other services go through `Webhooks.check`, behind `OpenToAll`.
+**What a visitor carries and brings back is signed with `Signed<T>`**, for a named purpose and with an end. A program has one `KeyRing`, from `s.key`, whose keys are written as `wispkey_…` and made with `keys:new`. How to change one is at the top of `keyring.finch`. What must work only once is a ticket of `wisp_tickets` instead. **What can arrive twice goes through `wisp_once`**: requests with an `Idempotency-Key`, messages of other services and jobs that change more than one row. Messages of other services go through `Webhooks.check`, behind `OpenToAll`.
 
 **There is one idea of the client's address**, `req.clientIp()` in `client_address.finch`. It is what `TrustedProxies` accepted, or else the connection's own address, and nil if neither is known. `ByClientAddress` and `AccessLog` use it, so never read `X-Forwarded-For` yourself. Behind a proxy without `TrustedProxies`, everybody has the proxy's address and shares one allowance.
 

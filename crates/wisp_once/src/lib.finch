@@ -1,0 +1,188 @@
+// Work that is done once, however often it is asked for. The README says what a client and a
+// handler have to do.
+//
+// ```finch,ignore
+// let orders = wisp_once.Once.new("orders")       // once, when the program starts
+//
+// let order = orders.run(db, wisp_once.Key.sent(req, by: me.id)?) { tx in
+//     Order(buyer: me.id, bird: wanted).insert(tx).orAbort()
+// }?
+// ```
+//
+// The key and the result are saved in the transaction of the work, so both are there or
+// neither is. **The insert of the key decides, never a look at the table.** After a lost
+// connection the database may still be busy with the old COMMIT. Whoever looks then sees
+// nothing, and whoever inserts waits for it.
+
+import datetime
+import json
+import sql
+import time
+import wisp
+import wisp.traffic
+import wisp_orm
+
+/// Does work once for each key. Make one when the program starts, and share it.
+pub struct Once {
+    let name: String
+    let keepSeconds: Int
+    let clock: any datetime.Clock & Send
+    // Two attempts on this server need not meet in the database, where the second would keep a
+    // connection while it waits.
+    let running: traffic.Places
+}
+
+// How long to wait for another server that has the key.
+let waitSeconds = 1
+let attempts = 5
+
+// Why a transaction ended without a result.
+enum Setback {
+    case work(wisp.Abort)
+    case database(sql.SqlError)
+    case taken
+    case busy
+}
+
+impl Once {
+    /// Keys of two names never meet. Never change a name that was used.
+    pub static func new(_ name: String) -> Once {
+        Once(name: name, keepSeconds: 604_800, clock: wisp.systemClock(), running: traffic.Places.new(name, 1))
+    }
+
+    /// How long a key is remembered, a week unless told otherwise. After that a repeat is a new
+    /// operation, so it must be longer than anybody goes on trying.
+    pub func keeping(_ time: time.Duration) -> Once {
+        precondition(time.asSeconds() > 0)
+        return self.copy(keepSeconds: time.asSeconds())
+    }
+
+    /// Read the time from `clock`, for tests.
+    pub func withClock<C: datetime.Clock>(_ clock: C) -> Once { self.copy(clock: clock) }
+
+    /// Do `work` and save its result, or answer with the result of the first time.
+    ///
+    /// - `work` gets a transaction. **Use only that**, `db` is an error inside.
+    /// - If it answers with an error, nothing happened, and the key can be used again.
+    /// - It can run several times before one run is saved. So send no mail in it and call no
+    ///   other service, but push a job.
+    /// - The result is kept as plain text, so it should hold no secret. Answer with `true` if
+    ///   there is nothing to say.
+    ///
+    /// While another attempt is at it, this is a 409 with `Retry-After`. It cannot be a part of
+    /// another transaction.
+    pub func run<DB: sql.SqlExecutor, R: Encode & Decode>(
+        _ db: DB, _ key: Key, _ work: (DB) -> Result<R, wisp.Abort>
+    ) -> Result<R, wisp.Abort> {
+        let id = digest([self.name].appending(contentsOf: key.parts))
+        if let row = Row.find(db, id).orAbort()? { return remembered(row, key) }
+        return self.running.hold(id) { self.done(db, id, key, work) }.unwrapOr(.err(busy()))
+    }
+
+    func done<DB: sql.SqlExecutor, R: Encode & Decode>(
+        _ db: DB, _ id: String, _ key: Key, _ work: (DB) -> Result<R, wisp.Abort>
+    ) -> Result<R, wisp.Abort> {
+        let row = Row(id: id, print: key.print, result: "", expiresAt: wisp.epochSeconds(self.clock).saturatingAdd(self.keepSeconds))
+        var last = sql.SqlError.tryAgain("the key was taken and given back again and again")
+        for _ in 0..<attempts {
+            match attempt(db, row, work) {
+                case let .ok(value) => { return .ok(value) }
+                case let .err(.work(abort)) => { return .err(abort) }
+                case .err(.busy) => { return .err(busy()) }
+                // It may have been swept since, and then this starts afresh.
+                case .err(.taken) => { if let row = Row.find(db, id).orAbort()? { return remembered(row, key) } }
+                // The next insert finds out whether the last commit was stored.
+                case let .err(.database(error)) => {
+                    if !mayRepeat(error) { return .err(error.abort()) }
+                    last = error
+                }
+            }
+        }
+        return .err(last.abort())
+    }
+}
+
+func attempt<DB: sql.SqlExecutor, R: Encode & Decode>(
+    _ db: DB, _ row: Row, _ work: (DB) -> Result<R, wisp.Abort>
+) -> Result<R, Setback> {
+    // One connection for all of it, since MySQL limits the wait for a connection.
+    db.pinned(mapError: { e in Setback.database(e) }) { conn in
+        let wait = Wait()
+        let result: Result<R, Setback> = sql.withTransaction(conn, outermost: true, mapError: { e in Setback.database(e) }) { tx in
+            wait.shorten(tx).mapError { e in Setback.database(e) }?
+            let isOurs = match row.insertUnlessTaken(tx, conflict: Row.key()) {
+                case let .ok(isOurs) => isOurs
+                // On SQLite somebody else is writing, with any key.
+                case .err(.lockTimeout(_)) if tx.dialect() != .sqlite => { return .err(.busy) }
+                case let .err(error) => { return .err(.database(error)) }
+            }
+            wait.restore(tx).mapError { e in Setback.database(e) }?
+            if !isOurs { return .err(.taken) }
+            let value = work(tx).mapError { abort in Setback.work(abort) }?
+            let text = json.encode(value).mapError { e in Setback.work(wisp.Abort.internal(f"cannot keep the result: {e}")) }?
+            _ = Row.query()
+                .keyed(row.id)
+                .update(tx, [Row.result.to(text)]).mapError { e in Setback.database(e) }?
+            return .ok(value)
+        }
+        // After a conflict the transaction takes no more statements. Without this, others
+        // would get the short wait together with the connection.
+        _ = wait.restore(conn)
+        return result
+    }
+}
+
+// Limits the wait for a key that somebody else has. If their server lost its power, the
+// database can take hours to notice.
+class Wait {
+    var isShort: Bool = false
+}
+
+impl Wait {
+    func shorten<DB: sql.SqlExecutor>(_ tx: DB) -> Result<Void, sql.SqlError> {
+        match tx.dialect() {
+            case .sqlite => { return .ok(()) }
+            // Ends with the transaction.
+            case .postgres => { _ = tx.query(f"SELECT set_config('wisp.wait', current_setting('lock_timeout'), true), set_config('lock_timeout', '{waitSeconds}s', true)", params: [])? }
+            case .mysql => { _ = tx.execute(f"SET @wisp_wait = @@SESSION.innodb_lock_wait_timeout, SESSION innodb_lock_wait_timeout = {waitSeconds}", params: [])? }
+        }
+        self.isShort = true
+        return .ok(())
+    }
+
+    // The work gets the limit that the program has set.
+    func restore<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+        if !self.isShort { return .ok(()) }
+        match db.dialect() {
+            case .sqlite => ()
+            case .postgres => { if db.transactionDepth() > 0 { _ = db.query("SELECT set_config('lock_timeout', current_setting('wisp.wait'), true)", params: [])? } }
+            case .mysql => { _ = db.execute("SET SESSION innodb_lock_wait_timeout = @wisp_wait", params: [])? }
+        }
+        self.isShort = false
+        return .ok(())
+    }
+}
+
+func mayRepeat(_ error: sql.SqlError) -> Bool {
+    match error {
+        case .tryAgain(_) | .mayBeStored(_) | .stored(_) => true
+        case _ => false
+    }
+}
+
+func remembered<R: Decode>(_ row: Row, _ key: Key) -> Result<R, wisp.Abort> {
+    if row.print != key.print { return .err(wisp.Abort.status(422, "this Idempotency-Key was used for a different request")) }
+    let value: Result<R, JsonError> = json.decode(row.result)
+    // Written by an older program, whose result had other fields.
+    return value.mapError { _ in wisp.Abort.conflict("this was done already, but its result cannot be read any more") }
+}
+
+func busy() -> wisp.Abort { wisp.Abort.conflict("this is being done at the moment").withHeader("Retry-After", "1") }
+
+/// Forget keys that are too old, and answer with how many. Call it about once an hour, for
+/// example with the timetable of `wisp_queue`.
+pub func sweep<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, sql.SqlError> {
+    Row.query()
+        .filter(Row.expiresAt.atMost(wisp.epochSeconds(wisp.systemClock())))
+        .delete(db)
+}

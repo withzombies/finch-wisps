@@ -5,6 +5,8 @@ import sql
 import wisp
 import wisp.auth
 import wisp_files
+import wisp_once
+import wisp_orm
 import wisp_queue
 
 /// What the pages need.
@@ -13,6 +15,7 @@ struct Pages<DB: sql.SqlExecutor & Send, F: wisp_files.FileStore & Send> {
     let photos: F
     let sessions: auth.Sessions
     let jobs: wisp_queue.JobQueue<Work>
+    let once: wisp_once.Once
     let css: String
 }
 
@@ -26,9 +29,12 @@ impl<DB: sql.SqlExecutor & Send, F: wisp_files.FileStore & Send> Pages<DB, F> {
 
     func list(_ form: html.Form) -> wisp.Reply {
         let seen = latest(self.db).orAbort()?
+        // Names what this page is about to send, so that a button pressed twice adds one sighting.
+        let once = wisp_orm.Uuid.fresh().orAbort()?
         let body = html.main([
             html.h1("Birds we saw"),
             form.post("/sightings", [
+                html.hidden("once", once.description()),
                 form.field("bird", label: "Bird"),
                 form.field("place", label: "Place"),
                 form.file("photo", label: "Photo", accept: "image/*", hint: "If you have one, up to 10 MB."),
@@ -41,30 +47,33 @@ impl<DB: sql.SqlExecutor & Send, F: wisp_files.FileStore & Send> Pages<DB, F> {
     }
 
     func store(_ req: wisp.Request, _ form: wisp.UploadedForm) -> wisp.Reply {
-        let typed = match form.fields.read(entered) {
-            case let .ok(sighting) => sighting
+        let (once, typed) = match form.fields.read({ f in (f.text("once"), entered(f)) }) {
+            case let .ok(sent) => sent
             case let .err(refused) => { return self.list(sightingForm().refused(values: refused.values, errors: refused.errors())) }
         }
         // The photo first and then the row, so that no row ever names a photo that is missing.
-        let kept: String? = match (form.file("photo")?).map({ photo in self.photos.keep(photo, as: .image) }) {
+        let kept: wisp_files.KeptFile? = match (form.file("photo")?).map({ photo in self.photos.keep(photo, as: .image) }) {
             case nil => nil
-            case let .some(.ok(kept)) => .some(kept.name)
+            case let .some(.ok(kept)) => .some(kept)
             case let .some(.err(.wrongKind(problem))) => {
                 let refused = form.fields.refused("photo", problem)
                 return self.list(sightingForm().refused(values: refused.values, errors: refused.errors()))
             }
             case let .some(.err(e)) => { return .err(e.abort()) }
         }
-        let sighting = typed.copy(photo: kept)
-        // Both are saved, or neither.
-        let saved = sql.withTransaction(self.db) { tx in
-            let saved = sighting.insert(tx)?
-            _ = self.jobs.push(tx, .announce(sighting: saved.id))?
-            return .ok(())
+        // With what was typed, so that going back to add another bird is no repeat.
+        let key = wisp_once.Key.of([once, typed.bird, typed.place, f"{kept?.size ?? 0}"])
+        // The sighting and its job are saved, or neither.
+        let saved = self.once.run(self.db, key) { tx in
+            let saved = typed.copy(photo: kept?.name)
+                .insert(tx)
+                .orAbort()?
+            _ = self.jobs.push(tx, .announce(sighting: saved.id)).orAbort()?
+            return .ok(saved)
         }
-        if saved.isErr, let name = kept { _ = self.photos.delete(name) }
-        saved.orAbort()?
-        return self.sessions.put(req, ["place": sighting.place], on: wisp.redirect(to: "/"))
+        // Not needed after a failure, and not after a repeat, which has the first photo.
+        if let photo = kept, saved.ok()?.photo != .some(photo.name) { _ = self.photos.delete(photo.name) }
+        return self.sessions.put(req, ["place": (saved?).place], on: wisp.redirect(to: "/"))
     }
 }
 

@@ -1,0 +1,74 @@
+// Stands between a program and its database, and cuts connections: before COMMIT is passed
+// on, just after, or when the answer to it comes back.
+
+import io
+import random
+
+func luck(_ percent: Int) -> Bool { random.int(through: 1...100).unwrapOr(100) <= percent }
+
+func holds(_ bytes: [UInt8], _ word: String) -> Bool {
+    let wanted = word.utf8.toArray()
+    if bytes.count < wanted.count { return false }
+    for start in 0...(bytes.count - wanted.count) {
+        if bytes[start] == wanted[0] && bytes.slice(start..<(start + wanted.count)) == wanted { return true }
+    }
+    return false
+}
+
+func passOn(_ client: Socket, _ server: Socket, _ cuts: Atomic<Int>) {
+    let isLast = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            while let data = server.read(65_536)
+                .ok(), !data.isEmpty, isLast.read() == 0 { if client.writeBytes(data).isErr { break } }
+            client.close()
+            server.close()
+        }
+        while let data = client.read(65_536).ok(), !data.isEmpty {
+            let isCommit = holds(data, "COMMIT")
+            if isCommit && luck(20) {
+                _ = cuts.add(1)
+                break
+            }
+            // The answer to this will not be passed on.
+            if isCommit && luck(30) {
+                _ = cuts.add(1)
+                _ = isLast.add(1)
+            }
+            if server.writeBytes(data).isErr { break }
+            if isCommit && luck(20) {
+                _ = cuts.add(1)
+                break
+            }
+        }
+        client.close()
+        server.close()
+    }
+}
+
+func connect(_ client: Socket, to port: Int, _ cuts: Atomic<Int>) {
+    guard let server = Socket.connect(f"127.0.0.1:{port}").ok() else {
+        client.close()
+        return
+    }
+    passOn(client, server, cuts)
+}
+
+func serve(_ listener: Listener, to port: Int, _ cuts: Atomic<Int>) {
+    withScope { scope in
+        while let client = listener.accept()
+            .ok() { scope.spawn { connect(client, to: port, cuts) } }
+    }
+}
+
+/// Runs `body` with the port of a proxy before `port`, and answers with how often it cut.
+func throughACuttingProxy(to port: Int, _ body: (Int) -> Void) -> Int {
+    let listener = Listener.bind("127.0.0.1:0").ok()!
+    let cuts = Atomic(0)
+    withScope { scope in
+        scope.spawn { serve(listener, to: port, cuts) }
+        body(listener.localPort())
+        listener.close()
+    }
+    return cuts.read()
+}

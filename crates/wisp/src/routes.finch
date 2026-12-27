@@ -206,8 +206,8 @@ impl Routes {
     /// Register a POST for a form with files, whose handler also gets the form. The layers of
     /// the route run before anything is read. See upload.finch.
     ///
-    /// The limit is in `limits`, and `accepting` does not count here. A layer that looks at
-    /// the body, such as `Idempotency`, cannot stand before such a route.
+    /// The limit is in `limits`, and `accepting` does not count here. A layer that calls
+    /// `withBody` cannot stand before such a route.
     pub func upload(_ path: String, limits: UploadLimits = UploadLimits(), _ handler: UploadHandler) -> Routes {
         self.copy(maxBody: limits.allBytes)
             .adding(.post, "POST", path, .upload(limits, handler))

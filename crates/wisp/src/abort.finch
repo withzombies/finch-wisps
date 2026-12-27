@@ -20,8 +20,6 @@ pub struct Abort: Equatable, Debug {
     pub let reason: String
     pub let fields: [FieldError] = []
     pub let headers: [http.HeaderField] = []
-    /// What was asked for may have been done all the same. See `maybeDone`.
-    pub let isMaybeDone: Bool = false
 }
 
 impl Abort {
@@ -82,11 +80,6 @@ impl Abort {
     pub func addingHeader(_ name: String, _ value: String) -> Abort {
         self.copy(headers: self.headers.appending(http.HeaderField(name: name, value: value)))
     }
-
-    /// Say that what was asked for may have been done all the same, for example because a
-    /// payment service never answered. `traffic.Idempotency` then refuses a repeat instead of
-    /// doing it a second time. Errors of the database say so by themselves.
-    pub func maybeDone() -> Abort { self.copy(isMaybeDone: true) }
 
     /// Server faults hide their reason from clients outside development.
     pub func isServerFault() -> Bool { self.status >= 500 }
@@ -171,7 +164,7 @@ impl AbortError for sql.SqlError {
             // Somebody else was in the way, so the same request may work in a moment.
             case .tryAgain(_) | .lockTimeout(_) => Abort.unavailable("the database is busy, please try again")
             // It is stored or may be. A 503 would invite the client to send it a second time.
-            case .stored(_) | .mayBeStored(_) => Abort.internal(f"database: {self}").maybeDone()
+            case .stored(_) | .mayBeStored(_) => Abort.internal(f"database: {self}")
             case _ => Abort.internal(f"database: {self}")
         }
     }
@@ -317,10 +310,7 @@ func databaseErrorsDoNotLeak() {
     for error in [sql.SqlError.tryAgain("deadlock on birds"), sql.SqlError.lockTimeout("birds is locked")] {
         #expect(error.abort() == Abort.unavailable("the database is busy, please try again"))
     }
-    for error in [sql.SqlError.stored("a row cannot be read"), sql.SqlError.mayBeStored("connection reset")] {
-        #expect(error.abort().status == 500 && error.abort().isMaybeDone)
-    }
-    #expect(!sql.SqlError.connection("refused").abort().isMaybeDone)
+    for error in [sql.SqlError.stored("a row cannot be read"), sql.SqlError.mayBeStored("connection reset")] { #expect(error.abort().status == 500) }
     let wrong: Result<Int, sql.SqlError> = .err(.syntax("near x"))
     #expect(wrong.orAbort().err()?.isServerFault() == .some(true))
 }

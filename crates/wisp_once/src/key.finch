@@ -1,0 +1,42 @@
+// What makes two attempts the same operation.
+
+import hash
+import wisp
+
+/// Names one operation. Every attempt at it has the same key.
+pub struct Key: Equatable {
+    let parts: [String]
+    let print: String
+}
+
+impl Key {
+    /// The `Idempotency-Key` header of a request. A 400 if there is none. `by` is whose key it
+    /// is, such as the id of the account, so that nobody gets the result of somebody else by
+    /// guessing. The same key with another method, address or body is a 422.
+    ///
+    /// The body of a form with files is not compared, since nobody has read it as a whole. Use
+    /// `of` there.
+    pub static func sent(_ req: wisp.Request, by owner: String) -> Result<Key, wisp.Abort> {
+        let named = req.raw.headers.getAll("Idempotency-Key")
+        guard let given = named.first else { return .err(wisp.Abort.badRequest("an Idempotency-Key header is required")) }
+        if named.count > 1 || given.trimmed().isEmpty || given.utf8.count > 255 {
+            return .err(wisp.Abort.badRequest("Idempotency-Key must be one value of 1 to 255 bytes"))
+        }
+        // Without what follows the type: a boundary is another one in each attempt.
+        let type = (req.header("Content-Type") ?? "").split(separator: ";").first ?? ""
+        let print = digest([req.method().asString(), req.raw.url, type.trimmed().lowercased(), hash.sha256Hex(req.raw.body)])
+        return .ok(Key(parts: ["sent", owner, given.trimmed()], print: print))
+    }
+
+    /// Of parts that the program knows, such as the id of a message or the number of an
+    /// invoice. Nothing is compared: whatever has the same parts is the same operation.
+    ///
+    /// For a form, take a random value that stood in the page, and what was typed. Then a
+    /// second press of the button is a repeat, and going back to send something else is not.
+    pub static func of(_ parts: [String]) -> Key { Key(parts: ["of"].appending(contentsOf: parts), print: "") }
+}
+
+// Lengths keep ("ab", "c") and ("a", "bc") apart.
+func digest(_ parts: [String]) -> String {
+    hash.sha256Hex(parts.map { part in f"{part.utf8.count}:{part}" }.join("").utf8.toArray())
+}

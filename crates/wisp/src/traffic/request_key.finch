@@ -11,7 +11,7 @@ import wisp
 pub trait RequestKey: Send {
     /// Nil means the caller cannot be told apart from others. Rate limits put
     /// all such requests in one shared allowance, so leaving out a header does
-    /// not lift the limit. `Idempotency` does not replay replies for them.
+    /// not lift the limit.
     func key(_ req: wisp.Request) -> String?
 }
 

@@ -4,7 +4,7 @@ import fs
 import process
 
 // What the starter uses, and what it is likely to want next.
-let packages: [String] = ["html", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_tickets"]
+let packages: [String] = ["html", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_once", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_tickets"]
 
 /// Where a new project gets `wisp` from.
 pub enum Framework {
@@ -85,7 +85,7 @@ func checkName(_ name: String) -> Result<Void, Failure> {
         return .err(.usage("a name starts with a small letter, and has only small letters, digits and _"))
     }
     let taken = [
-        "crypto", "fs", "html", "http", "process", "sql", "sqlite", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_testing", "wisp_tickets", "actor", "as", "break",
+        "crypto", "fs", "html", "http", "process", "sql", "sqlite", "wisp", "wisp_cli", "wisp_files", "wisp_input", "wisp_metrics", "wisp_once", "wisp_orm", "wisp_queue", "wisp_sessions", "wisp_testing", "wisp_tickets", "actor", "as", "break",
         "case", "class", "continue", "defer", "else", "enum", "false", "for", "func", "guard", "if", "impl", "import", "in", "init", "is", "let", "match",
         "move", "nil", "par", "pub", "return", "scoped", "self", "static", "struct", "trait", "true", "typealias", "unsafe", "var", "weak",
         "where", "while"

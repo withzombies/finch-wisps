@@ -34,7 +34,7 @@ Later ones:
 
 | RFC | In one sentence |
 | --- | --- |
-| [0021 Done once](0021-done-once.md) | A request can be sent again any number of times, because its key is saved together with its work. A crate `wisp_once`, and `Idempotency` goes away. **Proposed** on 27 December 2026 |
+| [0021 Done once](0021-done-once.md) | A request can be sent again any number of times, because its key is saved together with its work. A crate `wisp_once`, and `Idempotency` goes away. **Implemented** |
 
 And those of other packages:
 

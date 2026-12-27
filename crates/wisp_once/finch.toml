@@ -1,0 +1,13 @@
+[package]
+name = "wisp_once"
+version = "0.1.0"
+
+[dependencies]
+wisp = { path = "../wisp" }
+wisp_orm = { path = "../wisp_orm" }
+
+[dev-dependencies]
+html = { path = "../html" }
+wisp_input = { path = "../wisp_input" }
+wisp_queue = { path = "../wisp_queue" }
+wisp_testing = { path = "../wisp_testing" }

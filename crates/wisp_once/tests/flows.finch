@@ -1,0 +1,175 @@
+// The things that arrive twice, as a program would write them: a request of a client, a form
+// whose button was pressed twice, a message of another service and a job. Copy what you need.
+
+import html
+import http
+import sql
+import sqlite
+import wisp
+import wisp.security
+import wisp_once
+import wisp_orm
+import wisp_queue
+import wisp_testing
+
+struct Order: Encode, Decode, Equatable, Debug {
+    let id: wisp_orm.Uuid = .unset
+    let buyer: String
+    let bird: String
+}
+
+impl wisp_orm.Model for Order {
+    static func table() -> String { "orders" }
+    static func key() -> wisp_orm.Key<Order, wisp_orm.Uuid> { wisp_orm.Key.generated(Order.id) }
+}
+
+impl Order {
+    static let id = wisp_orm.Column<Order, wisp_orm.Uuid>(name: "id")
+}
+
+struct Wanted: Encode, Decode { let bird: String }
+
+struct Paid: Encode, Decode { let bird: String }
+
+enum Work: Encode, Decode, Equatable, Debug { case charge(order: wisp_orm.Uuid) }
+
+struct Shop {
+    let db: sqlite.SqlitePool
+    let once: wisp_once.Once
+    let hooks: security.Webhooks
+}
+
+func queue() -> wisp_queue.JobQueue<Work> { wisp_queue.JobQueue<Work>.new("default") }
+
+impl Shop {
+    // MARK: A request of a client, which names what it wants done
+
+    func order(_ req: wisp.Request) -> wisp.Reply {
+        let me = req.header("X-User") ?? "nobody"
+        let wanted: Wanted = req.json()?
+        let order = self.once.run(self.db, wisp_once.Key.sent(req, by: me)?) { tx in
+            let made = Order(buyer: me, bird: wanted.bird)
+                .insert(tx)
+                .orAbort()?
+            _ = queue().push(tx, .charge(order: made.id)).orAbort()?
+            return .ok(made)
+        }?
+        return wisp.json(order, status: 201)
+    }
+
+    // MARK: A form, which brings a random value back from its page
+
+    func page() -> wisp.Reply {
+        let once = wisp_orm.Uuid.fresh().orAbort()?
+        let form = html.Form.new("order")
+        return wisp.html(html.page(title: "Order", language: "en", body: form.post("/form", [
+            html.hidden("once", once.description()), form.field("bird", label: "Bird"), html.button("Order")
+        ])).render())
+    }
+
+    func sent(_ req: wisp.Request) -> wisp.Reply {
+        let (once, bird) = (req.sentForm()?).read { f in (f.text("once"), f.text("bird")) }.orAbort()?
+        // With what was typed, so that going back and ordering another bird is another order.
+        _ = self.once.run(self.db, wisp_once.Key.of(["form", once, bird])) { tx in Order(buyer: "form", bird: bird).insert(tx).orAbort() }?
+        return wisp.redirect(to: "/")
+    }
+
+    // MARK: A message of another service, which sends it until it hears that it arrived
+
+    func paid(_ req: wisp.Request) -> wisp.Reply {
+        let news = self.hooks.check(req)?
+        let id = news.id.orNotFound("id")?
+        let paid: Paid = req.json()?
+        _ = self.once.run(self.db, wisp_once.Key.of(["billing", id])) { tx in Order(buyer: "billing", bird: paid.bird).insert(tx).orAbort() }?
+        return wisp.text("ok")
+    }
+
+    func kernel() -> wisp.Kernel {
+        wisp.Kernel.new(wisp.Routes.new().get("/") { _ in self.page() }.post("/orders") { req in
+            self.order(req)
+        }.post("/form") { req in
+            self.sent(req)
+        }.post("/paid") { req in
+            self.paid(req)
+        }).ok()!
+    }
+
+    func birds() -> [String] { Order.query().sorted(by: Order.id.ascending()).limit(50).fetch(self.db).ok()!.map { order in order.bird } }
+}
+
+// MARK: A job, which can run again after its server died
+
+struct Till {
+    let db: sqlite.SqlitePool
+    let once: wisp_once.Once
+}
+
+impl Till {
+    // Another service needs a key of its own, made from our row. Here it is a table.
+    func charge(_ order: wisp_orm.Uuid) -> Result<Bool, wisp.Abort> {
+        self.once.run(self.db, wisp_once.Key.of([order.description()])) { tx in
+            _ = tx.execute("UPDATE till SET cents = cents + 900").orAbort()?
+            return .ok(true)
+        }
+    }
+}
+
+let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+
+func shop() -> Shop {
+    let db = sqlite.openPool(":memory:", maxConnections: 1).ok()!
+    let orders = wisp_orm.Table.new("orders")
+        .id(.uuid)
+        .column("buyer", .string(100))
+        .column("bird", .string(100))
+    let all = wisp_queue.migrations()
+        .appending(contentsOf: wisp_once.migrations())
+        .appending(wisp_orm.Migration.new("orders", [.create(orders)], undo: [.drop("orders")]))
+    #expect(wisp_orm.Migrator.new(all).run(db).isOk && db.execute("CREATE TABLE till (cents INTEGER)").isOk && db.execute("INSERT INTO till VALUES (0)").isOk)
+    return Shop(db: db, once: wisp_once.Once.new("orders"), hooks: security.Webhooks.standard(secrets: [secret]).ok()!)
+}
+
+func post(_ path: String, _ body: String) -> http.Request { http.Request.post(path).withText(body).withHeader("Content-Type", "application/json") }
+
+@Test
+func aClientSendsItsOrderUntilItHasAnAnswer() {
+    let shop = shop()
+    let ask = { (key: String) in wisp_testing.Browser.new(shop.kernel()).withHeader("X-User", "ada").send(post("/orders", #"{"bird":"Wren"}"#).withHeader("Idempotency-Key", key)) }
+    let first = ask("a")
+    #expect(first.status() == 201 && ask("a").body() == first.body() && ask("a").status() == 201)
+    #expect(shop.birds() == ["Wren"] && queue().tally(shop.db).ok()?.waiting == .some(1))
+    #expect(ask("b").status() == 201 && shop.birds().count == 2)
+    #expect(wisp_testing.Browser.new(shop.kernel()).send(post("/orders", #"{"bird":"Wren"}"#)).status() == 400)
+}
+
+@Test
+func aButtonPressedTwiceOrdersOnce() {
+    let shop = shop()
+    let page = wisp_testing.Browser.new(shop.kernel()).get("/")
+    for _ in 0..<2 { #expect(page.submit(["bird": "Wren"]).status() == 303) }
+    #expect(shop.birds() == ["Wren"])
+    // Somebody goes back, and wants another one too.
+    #expect(page.submit(["bird": "Robin"]).status() == 303 && shop.birds() == ["Wren", "Robin"])
+    #expect(page.browser.get("/").submit(["bird": "Wren"]).status() == 303 && shop.birds().count == 3)
+}
+
+@Test
+func aMessageThatComesTwiceCountsOnce() {
+    let shop = shop()
+    let body = #"{"bird":"Wren"}"#
+    let sender = security.WebhookSender.new(secrets: [secret]).ok()!
+    for id in ["m1", "m1", "m2"] {
+        var request = post("/paid", body)
+        for (name, value) in sender.headers(id: id, body: body.utf8.toArray()) { request = request.withHeader(name, value) }
+        #expect(shop.kernel().handle(request).status == 200)
+    }
+    #expect(shop.birds() == ["Wren", "Wren"])
+}
+
+@Test
+func aJobThatRunsTwiceChargesOnce() {
+    let till = Till(db: shop().db, once: wisp_once.Once.new("charges"))
+    let order = wisp_orm.Uuid.fresh().ok()!
+    #expect(till.charge(order) == .ok(true) && till.charge(order) == .ok(true))
+    #expect(sql.queryOne(till.db, "SELECT cents FROM till", params: []) { row in row.int("cents") } == .ok(900))
+}

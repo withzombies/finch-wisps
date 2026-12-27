@@ -14,13 +14,14 @@ import wisp.observe
 import wisp.security
 import wisp_cli
 import wisp_files
+import wisp_once
 import wisp_orm
 import wisp_queue
 import wisp_sessions
 
 /// Every migration there has ever been, oldest first. Add new ones at the end
 /// and never change one that was used.
-pub func migrator() -> wisp_orm.Migrator { wisp_orm.Migrator.new([sightings()].appending(contentsOf: wisp_queue.migrations()).appending(contentsOf: wisp_sessions.migrations())) }
+pub func migrator() -> wisp_orm.Migrator { wisp_orm.Migrator.new([sightings()].appending(contentsOf: wisp_queue.migrations()).appending(contentsOf: wisp_sessions.migrations()).appending(contentsOf: wisp_once.migrations())) }
 
 /// What the program expects of its tables. Name every model here, and a test compares them
 /// with what the migrations made.
@@ -28,6 +29,7 @@ pub func tables() -> [any wisp_orm.Expecting] {
     let own: [any wisp_orm.Expecting] = [Sighting.expected()]
     return own.appending(contentsOf: wisp_queue.tables())
         .appending(contentsOf: wisp_sessions.tables())
+        .appending(contentsOf: wisp_once.tables())
 }
 
 /// To use another database, return a `postgres.PostgresPool` or a
@@ -61,7 +63,7 @@ pub func kernel<DB: sql.SqlExecutor & Send, F: wisp_files.FileStore & Send>(
     let kept = auth.Sessions.forVisitors(wisp_sessions.DatabaseSessions.new(db))
     let sessions = if site.overHttps() { kept } else { kept.insecureForLocalWork() }
     let css = files.link("app.css").mapError { e in StartError.files(e) }?
-    let pages = Pages(db: db, photos: photos, sessions: sessions, jobs: queue().tracing(current), css: css)
+    let pages = Pages(db: db, photos: photos, sessions: sessions, jobs: queue().tracing(current), once: wisp_once.Once.new("sightings"), css: css)
     let routes = wisp.Routes.new()
         .get("/") { req in pages.list(pages.lastPlace(req)?) }
         .get("/photos/{name}") { req in photos.answer(req.segment("name")?, for: req) }

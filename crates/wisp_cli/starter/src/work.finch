@@ -7,6 +7,7 @@ import tasks
 import time
 import trace
 import wisp
+import wisp_once
 import wisp_orm
 import wisp_queue
 import wisp_sessions
@@ -14,7 +15,7 @@ import wisp_sessions
 pub enum Work: Encode, Decode, Equatable, Debug {
     case announce(sighting: wisp_orm.Uuid)
     case count
-    case sweepSessions
+    case sweep
 }
 
 pub func queue() -> wisp_queue.JobQueue<Work> { wisp_queue.JobQueue<Work>.new("default") }
@@ -23,7 +24,7 @@ pub func queue() -> wisp_queue.JobQueue<Work> { wisp_queue.JobQueue<Work>.new("d
 pub func timetable() -> wisp_queue.Timetable<Work> {
     wisp_queue.Timetable<Work>.new(queue(), in: datetime.TimeZone.utc())
         .add("count", .daily(hour: 6, minute: 0), .count)
-        .add("sessions", .hourly(minute: 20), .sweepSessions)
+        .add("sweep", .hourly(minute: 20), .sweep)
 }
 
 /// To do the jobs in a process of their own instead, take `beside` out here and add
@@ -59,7 +60,7 @@ impl<DB: sql.SqlExecutor & Send> wisp_queue.Performer for Crew<DB> {
         match work {
             case .announce(_) => .within(time.Duration.minutes(1))
             // These take longer the more there is.
-            case .count | .sweepSessions => .unlimited
+            case .count | .sweep => .unlimited
         }
     }
 
@@ -75,9 +76,10 @@ impl<DB: sql.SqlExecutor & Send> wisp_queue.Performer for Crew<DB> {
                     .count(self.db).mapError { e in wisp_queue.Setback.again(f"{e}") }?
                 print(f"{count} sightings so far.")
             }
-            case .sweepSessions => {
+            case .sweep => {
                 _ = wisp_sessions.DatabaseSessions.new(self.db)
                     .sweep().mapError { e in wisp_queue.Setback.again(f"{e}") }?
+                _ = wisp_once.sweep(self.db).mapError { e in wisp_queue.Setback.again(f"{e}") }?
             }
         }
         return .ok(())

@@ -8,6 +8,7 @@ wisp = { workspace = true }
 wisp_cli = { workspace = true }
 wisp_files = { workspace = true }
 wisp_input = { workspace = true }
+wisp_once = { workspace = true }
 wisp_orm = { workspace = true }
 wisp_queue = { workspace = true }
 wisp_sessions = { workspace = true }

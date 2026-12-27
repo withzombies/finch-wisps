@@ -65,7 +65,18 @@ func thePlaceIsRememberedAcrossARestart() {
     let restarted = office.kernel(at: wisp_cli.Site.here())
     #expect(ada.visiting(restarted).get("/").submit(["bird": "Robin"]).follow().shows("Robin in Bath"))
     #expect(office.visitor().get("/").submit(["bird": "Robin"]).status() == 422)
-    #expect(starter.queue().push(office.db, .sweepSessions).isOk && office.work() == 3)
+    #expect(starter.queue().push(office.db, .sweep).isOk && office.work() == 3)
+}
+
+@Test
+func aButtonPressedTwiceAddsOneSighting() {
+    let office = office()
+    let page = office.visitor().get("/")
+    let photo = ["photo": [wisp_testing.ChosenFile.new("a.gif", "GIF89a".utf8.toArray(), type: "image/gif")]]
+    for _ in 0..<2 { #expect(page.submit(["bird": "Wren", "place": "Bath"], files: photo).status() == 303) }
+    #expect(office.work() == 1 && office.photos.names().count == 1)
+    // Going back to add another bird is no repeat.
+    #expect(page.submit(["bird": "Robin", "place": "Bath"]).follow().shows("Robin in Bath") && office.work() == 1)
 }
 
 @Test
