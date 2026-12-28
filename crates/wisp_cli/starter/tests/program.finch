@@ -1,0 +1,47 @@
+// The whole program with its settings, a database in a file and the work beside it.
+
+import fs
+import http
+import starter
+import tasks
+import tempfile
+import testing
+import wisp_cli
+
+// What the program is told on a machine of its own, where it keeps everything in `folder`.
+func told(_ folder: String, _ more: [String: String] = [:]) -> starter.Settings {
+    let variables = ["STARTER_DATABASE": folder + "/birds.sqlite", "STARTER_PHOTOS": folder + "/photos"].merging(more) { _, new in new }
+    return #require(wisp_cli.read("starter", wisp_cli.Sources.environment(variables), starter.settings)).value
+}
+
+@Test
+func theProgramAnswersAndDoesItsWork() {
+    let folder = #require(tempfile.TempDir.create())
+    let settings = told(folder.path())
+    let db = #require(starter.open(settings))
+    #require(starter.migrator().run(db))
+    #require(starter.queue().push(db, .count))
+    let program = #require(starter.program(settings))
+    let server = #require(http.Server.bind("127.0.0.1:0", maxInFlight: 8))
+    let address = f"http://127.0.0.1:{server.localPort()}"
+    let stop = tasks.Cancellation()
+    par let served = program.serve(server, until: stop)
+    let page = http.get(address + "/").andThen { reply in reply.text() }
+    // Jobs are done beside the server.
+    let isDone = testing.eventually { starter.queue().tally(db).map { each in each.waiting } == .ok(0) }
+    stop.cancel()
+    #expect(served.isOk && isDone && page.map { text in text.contains("None yet.") } == .ok(true))
+    #expect(starter.queue().tally(db).map { each in each.failed } == .ok(0))
+}
+
+@Test
+func publicFilesComeFromTheProgramOrAFolder() {
+    let folder = #require(tempfile.TempDir.create())
+    #require(fs.writeString(folder.path() + "/app.css", "main { color: red }"))
+    let packed = #require(starter.publicFiles(told(folder.path())))
+    let own = #require(starter.publicFiles(told(folder.path(), ["STARTER_FILES": folder.path()])))
+    #expect(packed.link("app.css").isOk && packed.link("app.css") != own.link("app.css"))
+    // A mistake in the settings stops the program at its start.
+    let wrong = starter.program(told(folder.path(), ["STARTER_FILES": folder.path() + "/none"]))
+    #expect(wrong.isErr)
+}

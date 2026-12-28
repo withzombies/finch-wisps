@@ -1,34 +1,117 @@
-func insertion(_ counter: Int, after: CharId?, seq: Int = 2) -> Operation {
-    let id = CharId(counter: counter, site: "a")
-    return Operation(site: "a", seq: seq, change: .insert(id: id, after: after, text: "x"))
+// What a page may send, and what each thing that no honest page sends is answered with.
+
+import testing
+
+func here(_ counter: Int) -> CharId { CharId(counter: counter, site: "a") }
+
+func second(_ change: Change) -> Operation { Operation(site: "a", seq: 2, change: change) }
+
+func typing(_ counter: Int, after: CharId? = nil, _ text: String = "x") -> Operation { second(.insert(id: here(counter), after: after, text: text)) }
+
+func removing(_ counter: Int, _ length: Int) -> Operation { second(.delete(spans: [Span(start: here(counter), length: length)])) }
+
+func marking(_ counter: Int, _ from: Edge, _ to: Edge, _ name: String = "bold", _ value: String? = nil) -> Operation {
+    second(.mark(id: here(counter), from: from, to: to, name: name, value: value))
 }
 
-func removal(_ counter: Int, _ length: Int) -> Operation {
-    let span = Span(start: CharId(counter: counter, site: "a"), length: length)
-    return Operation(site: "a", seq: 2, change: .delete(spans: [span]))
+func putting(_ counter: Int, _ key: String = "title", _ value: String? = nil) -> Operation { second(.put(id: here(counter), key: key, value: value)) }
+
+// A server that has "abc" from site `a`, as its characters 1 to 3.
+func holdingAbc() -> Text {
+    let (_, first) = Text.empty(site: "a").insert("abc", at: 0)
+    return #require(Text.empty(site: "server").admit(first, from: "a"))
 }
 
 @Test
-func hostileOperationsAreRefused() {
+func whatAnHonestPageSendsIsTaken() {
+    let server = holdingAbc()
+    let sent: [(Operation, String)] = [
+        (typing(4), "xabc"), (typing(4, after: .some(here(3)), "d\u{0}"), "abcd\u{0}"), (typing(4, after: .some(here(1))), "axbc"),
+        // The clock of a page may be ahead, as it saw what is not here yet.
+        (typing(3 + maxLead), "xabc"), (removing(2, 2), "a"), (removing(1, 3), ""), (second(.delete(spans: [])), "abc"),
+        (marking(4, .end, .end), "abc"), (marking(4, .before(id: here(1)), .after(id: here(3)), "é".repeating(64), .some("v".repeating(65_536))), "abc"),
+        (putting(4, "k".repeating(128), .some("v".repeating(65_536))), "abc"), (putting(4, "k", .some("")), "abc"),
+    ]
+    for (op, text) in sent {
+        let after = #require(server.admit(op, from: "a"))
+        #expect(after.toString() == text && after.version.seq(of: "a") == 2 && after.pendingCount() == 0)
+        // Sent twice, as after a lost connection, it changes nothing.
+        let again = #require(after.admit(op, from: "a"))
+        #expect(again.toString() == text && again.version == after.version && again.entries() == after.entries())
+    }
+}
+
+@Test
+func whatNoHonestPageSendsIsInvalid() {
+    let refused: [(Operation, String)] = [
+        (typing(3), "id out of range"), (typing(0), "id out of range"), (typing(Int.min), "id out of range"), (typing(4, ""), "empty insert"),
+        (marking(3, .end, .end), "id out of range"), (putting(3), "id out of range"), (putting(-1), "id out of range"),
+        (removing(1, 0), "deletion length out of range"), (removing(1, -1), "deletion length out of range"), (removing(1, Int.min), "deletion length out of range"),
+        (marking(4, .end, .end, ""), "bad name"), (marking(4, .end, .end, "k".repeating(129)), "bad name"), (putting(4, ""), "bad name"),
+        (putting(4, "é".repeating(65)), "bad name"), (marking(4, .end, .end, "bold", .some("v".repeating(65_537))), "value too long"),
+        (putting(4, "title", .some("é".repeating(32_769))), "value too long"), (typing(4).copy(void: true), "an editor cannot void an edit"),
+    ]
+    let server = holdingAbc()
+    for (op, why) in refused { #expect(server.admit(op, from: "a").err() == .some(.invalid(why))) }
+}
+
+// These could be right, if something is still on its way. Each could also be somebody who tries
+// to make a sum overflow.
+@Test
+func whatBuildsOnMissingTextHasToWait() {
+    let (far, stranger) = (here(Int.max), CharId(counter: 2, site: "b"))
+    let early = [
+        typing(4).copy(seq: 3), typing(4).copy(seq: Int.max), typing(4 + maxLead), typing(Int.max), marking(Int.max, .end, .end), putting(Int.max),
+        typing(4, after: .some(far)), typing(4, after: .some(here(4))), typing(4, after: .some(here(0))), typing(4, after: .some(here(Int.min))),
+        // A number that is known, but not of that site.
+        typing(4, after: .some(stranger)), second(.delete(spans: [Span(start: stranger, length: 1)])), marking(4, .before(id: stranger), .end), marking(4, .end, .after(id: stranger)),
+        removing(1, 4), removing(3, 2), removing(1, Int.max), removing(4, 1), removing(0, 1), removing(Int.min, Int.max), removing(Int.max, 1),
+        second(.delete(spans: [Span(start: here(1), length: 1), Span(start: far, length: 1)])),
+        marking(4, .before(id: far), .end), marking(4, .end, .before(id: far)), marking(4, .after(id: far), .end), marking(4, .end, .after(id: here(0))),
+    ]
+    let server = holdingAbc()
+    for op in early { #expect(server.admit(op, from: "a").err() == .some(.outOfOrder)) }
+}
+
+@Test
+func nobodyWritesUnderAnotherName() {
+    let server = holdingAbc()
+    #expect(server.admit(typing(4), from: "b").err() == .some(.wrongSite("a")))
+    // Also not when it was applied already, or with ids of somebody else inside.
+    #expect(server.admit(typing(4).copy(seq: 1), from: "b").err() == .some(.wrongSite("a")))
+    let theirs = CharId(counter: 9, site: "b")
+    let changes: [Change] = [
+        .insert(id: theirs, after: nil, text: "x"), .mark(id: theirs, from: .end, to: .end, name: "bold", value: nil), .put(id: theirs, key: "title", value: nil),
+    ]
+    for change in changes { #expect(server.admit(second(change), from: "a").err() == .some(.wrongSite("b"))) }
+}
+
+// Numbers near every border, in every place. An operation is taken or refused, and never stops
+// the program. What was taken can be drawn, and gives the same when it is replayed.
+@Test
+func anyOperationIsTakenOrRefused(_ draw: testing.Draw) {
+    let number = { () -> Int in draw.pick([Int.min, -1, 0, 1, 2, 3, 4, 5, 6, 7, maxLead + 3, maxLead + 4, Int.max - 1, Int.max]) }
+    let id = { () -> CharId in CharId(counter: number(), site: draw.pick(["a", "a", "a", "b"])) }
+    let edge = { () -> Edge in
+        match draw.int(in: 0...2) { case 0 => .end case 1 => .before(id: id()) case _ => .after(id: id()) }
+    }
     let (_, first) = Text.empty(site: "a").insert("abc", at: 0)
-    let server = Text.empty(site: "server")
-        .admit(first, from: "a")
-        .unwrapOr(Text.empty(site: "none"))
-    #expect(server.toString() == "abc")
-    #expect(server.admit(first, from: "b").isErr)
-    #expect(server.admit(insertion(Int.max, after: nil), from: "a").isErr)
-    #expect(server.admit(insertion(2, after: nil), from: "a").isErr)
-    #expect(server.admit(insertion(4, after: .some(CharId(counter: Int.min, site: "a"))), from: "a").isErr)
-    #expect(server.admit(insertion(4, after: nil, seq: 3), from: "a").isErr)
-    #expect(server.admit(removal(1, Int.max), from: "a").isErr)
-    #expect(server.admit(removal(1, 0), from: "a").isErr)
-    #expect(server.admit(removal(2, 2), from: "a").isOk)
-    #expect(server.admit(insertion(4, after: nil), from: "a").isOk)
-    let bold = Change.mark(id: CharId(counter: 4, site: "a"), from: .end, to: .end, name: "bold", value: nil)
-    #expect(server.admit(Operation(site: "a", seq: 2, change: bold), from: "a").isOk)
-    let reused = Change.put(id: CharId(counter: 3, site: "a"), key: "title", value: nil)
-    #expect(server.admit(Operation(site: "a", seq: 2, change: reused), from: "a").isErr)
-    let far = CharId(counter: Int.max, site: "a")
-    let lost = Change.mark(id: CharId(counter: 4, site: "a"), from: .before(id: far), to: .end, name: "bold", value: nil)
-    #expect(server.admit(Operation(site: "a", seq: 2, change: lost), from: "a").isErr)
+    var log = [first]
+    var server = holdingAbc()
+    for _ in draw.steps(upTo: 12) {
+        let change: Change = match draw.int(in: 0...3) {
+            case 0 => .insert(id: id(), after: if draw.bool() { .some(id()) } else { nil }, text: draw.pick(["", "x", "yz"]))
+            case 1 => .delete(spans: draw.list(upTo: 2) { Span(start: id(), length: number()) })
+            case 2 => .mark(id: id(), from: edge(), to: edge(), name: draw.pick(["", "bold", "comment:1"]), value: .some("on"))
+            case _ => .put(id: id(), key: draw.pick(["", "title"]), value: .some("t"))
+        }
+        let site = draw.pick(["a", "b"])
+        let op = Operation(site: site, seq: server.version.seq(of: site) + draw.pick([1, 1, 1, 0, 2]), change: change, void: draw.int(in: 0...9) == 9)
+        guard let next = server.admit(op, from: site).ok() else { continue }
+        if next.version != server.version { log += [op] }
+        server = next
+    }
+    let (again, applied) = Text.replay(log, site: "server")
+    #expect(applied == log)
+    #expect(again.toString() == server.toString() && again.rendered() == server.rendered() && again.entries() == server.entries())
 }

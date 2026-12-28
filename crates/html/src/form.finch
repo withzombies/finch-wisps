@@ -269,7 +269,11 @@ func found(_ id: String, _ node: Html) -> Html? {
 func choosing(_ node: Html, _ chosen: [String]) -> Html {
     match node {
         case let .group(parts) => .group(parts.map { part in choosing(part, chosen) })
-        case let .element("option", _, _) => node.flag("selected", chosen.contains(node.attribute("value") ?? ""))
+        case let .element("option", attributes, parts) => {
+            // One that the page had selected itself would win over what was typed.
+            let bare = Html.element("option", attributes.filter { each in each.name != "selected" }, parts)
+            return bare.flag("selected", chosen.contains(node.attribute("value") ?? ""))
+        }
         case let .element(name, attributes, parts) => .element(name, attributes, parts.map { part in choosing(part, chosen) })
         case _ => node
     }

@@ -1,0 +1,65 @@
+// Which cookies a browser keeps, and where it sends them. The rules are those of RFC 6265.
+
+let now = 1_800_000_000
+
+func at(_ address: String) -> uri.Uri { #require(uri.parse(address)) }
+
+// The jar after a page at `address` sent these lines.
+func holding(_ address: String, _ lines: [String]) -> Jar { lines.reduce(Jar()) { jar, line in #require(jar.taking(line, from: at(address), now: now)) } }
+
+@Test(arguments: [
+    ("https://site.test/", "s", "it has no name"),
+    ("http://site.test/", "s=1; Secure", "it is Secure, and the page came over http"),
+    ("https://site.test/", "__Secure-s=1; Path=/", "its name asks for Secure"),
+    ("https://site.test/", "__Host-s=1; Path=/", "its name asks for Secure, Path=/ and no Domain"),
+    ("https://site.test/", "__Host-s=1; Secure; Path=/a", "its name asks for Secure, Path=/ and no Domain"),
+    ("https://site.test/", "__Host-s=1; Secure; Path=/; Domain=site.test", "its name asks for Secure, Path=/ and no Domain"),
+    ("https://site.test/", "s=1; Domain=other.test", "its Domain is another site"),
+    ("https://site.test/", "s=1; Domain=a.site.test", "its Domain is another site"),
+    ("https://site.test/", "s=1; Domain=ite.test", "its Domain is another site"),
+])
+func aCookieIsRefusedWithAReason(_ address: String, _ line: String, _ why: String) {
+    #expect(Jar().taking(line, from: at(address), now: now).err() == .some(why))
+}
+
+@Test(arguments: [
+    ("__Secure-s=1; Secure; Path=/", "https://site.test/", "__Secure-s=1"), ("__Host-s=1; Secure; Path=/", "https://site.test/", "__Host-s=1"),
+    // Without a Domain it is for one host only. A dot before the Domain says nothing.
+    ("s=1; Path=/", "https://b.site.test/", ""), ("s=1; Path=/; Domain=site.test", "https://b.site.test/", "s=1"),
+    ("s=1; Path=/; Domain=.SITE.test", "https://b.site.test/", "s=1"), ("s=1; Path=/; Domain=site.test", "https://mysite.test/", ""),
+    ("s=1; Path=/; Secure", "http://site.test/", ""), ("s=1; Path=/", "http://site.test/", "s=1"),
+    // A path ends where a name in it does.
+    ("s=1; Path=/a", "https://site.test/a", "s=1"), ("s=1; Path=/a", "https://site.test/a/b?c", "s=1"), ("s=1; Path=/a", "https://site.test/ab", ""),
+    ("s=1; Path=/a/", "https://site.test/a", ""), ("s=1; Path=/a/", "https://site.test/a/b", "s=1"),
+    // The page was at /x/y, so that is the folder unless the cookie names one.
+    ("s=1", "https://site.test/x/z", "s=1"), ("s=1", "https://site.test/", ""), ("s=1; Path=a", "https://site.test/x", "s=1"),
+    // What nobody understands changes nothing.
+    ("s=1; Path=/; Max-Age=soon", "https://site.test/", "s=1"), ("s=1; Path=/; Expires=soon; Priority=High", "https://site.test/", "s=1"),
+    ("s=1; Path=/; HttpOnly; SameSite=Strict", "https://site.test/", "s=1"), (" s = a=b ; path=/", "https://site.test/", "s=a=b"),
+])
+func aCookieGoesWhereItBelongs(_ line: String, _ to: String, _ sent: String) {
+    #expect(holding("https://site.test/x/y", [line]).sent(to: at(to), now: now) == sent)
+}
+
+@Test
+func aCookieEnds() {
+    let ends = { (line: String) in
+        let jar = holding("https://site.test/", ["s=1; " + line])
+        return [now + 59, now + 60].map { later in jar.value("s", now: later).isSome && jar.sent(to: at("https://site.test/"), now: later) == "s=1" }
+    }
+    #expect(ends("Max-Age=60") == [true, false] && ends("Expires=Fri, 15 Jan 2027 08:01:00 GMT") == [true, false])
+    // Max-Age counts, whichever comes first.
+    #expect(ends("Max-Age=60; Expires=Wed, 21 Oct 2015 07:28:00 GMT") == [true, false] && ends("Expires=Wed, 21 Oct 2015 07:28:00 GMT; Max-Age=60") == [true, false])
+    #expect(ends("") == [true, true] && ends("Max-Age=9223372036854775807") == [true, true])
+}
+
+@Test
+func aNewCookieTakesThePlaceOfTheSameOne() {
+    let kept = ["s=1; Path=/", "s=2; Path=/a", "t=3; Path=/", "s=4; Path=/"]
+    let jar = holding("https://site.test/", kept)
+    // The longest path comes first, since that is the one a program should read.
+    #expect(jar.sent(to: at("https://site.test/a"), now: now) == "s=2; t=3; s=4" && jar.sent(to: at("https://site.test/"), now: now) == "t=3; s=4")
+    // To delete one, its path has to be right.
+    let gone = holding("https://site.test/", kept.appending(contentsOf: ["s=; Path=/; Max-Age=0", "t=; Path=/a; Max-Age=0"]))
+    #expect(gone.sent(to: at("https://site.test/a"), now: now) == "s=2; t=3")
+}

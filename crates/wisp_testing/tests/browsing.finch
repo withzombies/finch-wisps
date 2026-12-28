@@ -1,0 +1,117 @@
+// What a browser does besides forms: values as JSON, redirects, a restart and links.
+
+import http
+import wisp
+import wisp_testing
+
+struct Bird: Encode, Decode, Equatable, Debug { let name: String }
+
+// Every address below `/tell` says how it was asked.
+func telling(_ routes: wisp.Routes) -> wisp.Kernel {
+    let told = { (req: wisp.Request) in
+        let names = ["Host", "Origin", "Cookie", "Accept", "Content-Type", "Authorization"]
+        let named = names.compactMap { name in req.header(name).map { value in f"{name}={value}" } }
+        wisp.text(f"{req.method().asString()} {req.raw.url} {req.raw.bodyText().unwrapOr("")} [{named.join(" ")}]")
+    }
+    return #require(routes.get("/tell/{rest...}", told).post("/tell/{rest...}", told).delete("/tell/{rest...}", told).build())
+}
+
+func shown(_ markup: String) -> wisp_testing.Page { wisp_testing.Browser.new(telling(wisp.Routes.new().get("/a/page") { _ in wisp.html(markup) })).get("/a/page?x=1") }
+
+func browser(_ address: String = "https://site.test") -> wisp_testing.Browser {
+    let routes = wisp.Routes.new()
+        .get("/visit") { _ in wisp.text("").map { reply in reply.withHeader("Set-Cookie", "seen=1; Path=/") } }
+        .post("/moved/{status}") { req in wisp.redirect(to: "../tell/me?b=2", status: req.segment("status")?) }
+    return wisp_testing.Browser.new(telling(routes), at: address)
+}
+
+@Test
+func aScriptAsksWithJson() {
+    let sent = browser().fetch(.post, "/tell/a", Bird(name: "Wren"))
+    #expect(sent.body() == "POST /tell/a {\"name\":\"Wren\"} [Host=site.test Origin=https://site.test Accept=application/json Content-Type=application/json]")
+    #expect(browser().fetch(.delete, "/tell/a").body() == "DELETE /tell/a  [Host=site.test Origin=https://site.test Accept=application/json]")
+    // A page that is opened names no origin.
+    #expect(browser("http://localhost:8080").get("/tell/a").body() == "GET /tell/a  [Host=localhost:8080 Accept=text/html]")
+}
+
+@Test
+func headersCanBeAddedAndLeftOut() {
+    let known = browser()
+        .withHeader("Authorization", "Bearer a")
+        .withHeader("authorization", "Bearer b")
+    #expect(known.get("/tell/a").body() == "GET /tell/a  [Host=site.test Accept=text/html Authorization=Bearer b]")
+    #expect(known.withHeader("Origin", "").withHeader("Authorization", "").fetch(.post, "/tell/a").body() == "POST /tell/a  [Host=site.test Accept=application/json]")
+    // A request that has a header itself keeps it.
+    let own = http.Request.get("/tell/a").withHeader("Authorization", "Basic c")
+    #expect(known.send(own).body() == "GET /tell/a  [Host=site.test Authorization=Basic c]")
+}
+
+@Test
+func aBrowserIsTheSameAfterARestart() {
+    let first = browser()
+    let visited = first.get("/visit").browser
+    #expect(visited.cookie("seen") == .some("1") && first.cookie("seen").isNone)
+    let restarted = visited.visiting(telling(wisp.Routes.new()))
+    #expect(restarted.get("/tell/a").body().contains("Cookie=seen=1") && restarted.get("/visit").status() == 404)
+}
+
+// After 307 and 308 the same is sent again, and after the others the new address is only opened.
+@Test(arguments: [(301, false), (302, false), (303, false), (307, true), (308, true)])
+func aRedirectKeepsTheMethodOrNot(_ status: Int, _ keeps: Bool) {
+    let moved = browser().get("/visit").browser
+        .fetch(.post, f"/moved/{status}", Bird(name: "Wren"))
+    #expect(moved.status() == status)
+    let next = moved.follow()
+    #expect(next.address.path == "/tell/me" && next.address.query == .some("b=2"))
+    let (posted, opened) = ("POST /tell/me?b=2 {\"name\":\"Wren\"} ", "GET /tell/me?b=2  ")
+    #expect(next.body().hasPrefix(if keeps { posted } else { opened }) && next.body().contains("Cookie=seen=1"))
+    #expect(next.body().contains("Origin=https://site.test") == keeps)
+}
+
+@Test
+func aPageShowsWhatAPersonReads() {
+    let page = shown("<p>Two  <b>w</b>rens &amp; an owl</p><script>'robin'</script>")
+    #expect(page.shows("Two wrens & an owl") && !page.shows("robin") && !page.shows("two wrens"))
+    // What is no page is shown as it is.
+    #expect(browser().get("/tell/<b>").text().hasPrefix("GET /tell/<b> "))
+}
+
+@Test
+func linksLeadFromTheirPage() {
+    let page = shown("<a href='../tell/up'>Up</a> <a href='../tell/up'>Up</a> <a href=''>Here</a><a href='#top'>Top</a><a>Up</a><a name=x>None</a> <a href='/tell/&amp;'>And <img alt=x> on</a>")
+    // Twice the same link is one, and an anchor without an address is none.
+    #expect(page.click("Up").address.path == "/tell/up")
+    #expect(page.click("Here").address.query == .some("x=1") && page.click("Top").address.query == .some("x=1") && page.click("And on").address.path == "/tell/&")
+}
+
+@Test
+func eachButtonSendsItself() {
+    let page = shown(
+        "<form method=POST action='../tell/first'><input name=bird value=Wren><button type=button name=a value=1>Help</button><input type=reset name=b value=Clear>" +
+            "<input type=submit name=c value=Save><input type=submit name=d value=Copy formaction='/tell/copy'><button>Plain</button></form>"
+    )
+    let sent = { (page: wisp_testing.Page) in page.body().split(separator: " [")[0] }
+    // Enter presses the first one that sends the form.
+    #expect(sent(page.submit([:])) == "POST /tell/first bird=Wren&c=Save")
+    #expect(sent(page.submit(["bird": "Owl"], pressing: "Copy")) == "POST /tell/copy bird=Owl&d=Copy")
+    #expect(sent(page.submit([:], pressing: "Plain")) == "POST /tell/first bird=Wren")
+}
+
+@Test
+func listsSendWhatIsChosen() {
+    let page = shown(
+        "<form action='/tell/x'><select name=one><option value=a>A<option value=b>B</select>" +
+            "<select name=many multiple><option value=c selected>C<option>D d<option value=e selected>E</select><select name=none multiple><option>f</select></form>"
+    )
+    // A browser chooses the first of a list, unless several can be chosen.
+    #expect(page.submit([:]).address.query == .some("one=a&many=c&many=e"))
+    #expect(page.submit(["one": "b", "none": "f"], choosing: ["many": ["D d"]]).address.query == .some("one=b&many=D+d&none=f"))
+    #expect(page.submit([:], choosing: ["many": []]).address.query == .some("one=a"))
+}
+
+// A form without an address goes to its own page, in place of the query that was there.
+@Test
+func aFormMayLeadToItsOwnPage() {
+    let page = shown("<form><input name=q></form>")
+    #expect(page.submit(["q": "a b"]).address.toString() == "https://site.test/a/page?q=a+b")
+}

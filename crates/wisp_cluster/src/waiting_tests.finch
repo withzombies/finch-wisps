@@ -1,0 +1,165 @@
+// A reader that waits for news, and what ends the wait. The heartbeat is an hour unless a test
+// is about it, so only the thing in question can wake anybody.
+
+import testing
+
+// A member reads from `node`, which runs meanwhile. `body` can also stop it.
+func reading(_ node: North, skew: Int = 0, _ body: (Tunnel, tasks.Cancellation) -> Void) {
+    let server = listener()
+    let (serving, running) = (tasks.Cancellation(), tasks.Cancellation())
+    let south = station("south", [], skew: skew)
+    withScope { scope in
+        scope.spawn { serve(server, Station(ledger: node.ledger, cluster: node.cluster, roster: node.cluster.roster), serving) }
+        scope.spawn { node.cluster.run(until: running) }
+        let done = websocket.connect(f"ws://{addressOf(server)}{path}").map { socket in
+            socket.use { channel in
+                south.cluster.greet(channel).map { pair in body(pair.1, running) }
+            }
+        }
+        #expect(done.ok().isSome)
+        running.cancel()
+        serving.cancel()
+    }
+}
+
+// Asks for whatever comes after what `node` has now.
+func ask(_ tunnel: Tunnel, _ node: North) {
+    #expect(tunnel.say(Pull(version: node.ledger.held(), heard: node.cluster.roster.changes(after: 0)?.1 ?? 0, wants: nil), timeoutMs: 20_000).isOk)
+}
+
+func answerOf(_ tunnel: Tunnel) -> Result<Push, LinkError> { tunnel.hear(timeoutMs: 20_000) }
+
+func waiting(_ tunnel: Tunnel, _ node: North) {
+    ask(tunnel, node)
+    // It has the question once the peer is known to read, and nothing to say to it.
+    #require(eventually { node.cluster.peers.books.read().versions["south"].isSome })
+}
+
+@Test
+func newsEndsTheWait() {
+    let node = north([])
+    reading(node) { tunnel, _ in
+        waiting(tunnel, node)
+        node.cluster.roster.announce("visitor", .some("ada"))
+        #expect(answerOf(tunnel).ok()?.notices == .some([Notice(key: "visitor", value: .some("ada"))]))
+        ask(tunnel, node)
+        let entry = node.ledger.add("x")
+        node.cluster.beacon.ring()
+        #expect(answerOf(tunnel).ok()?.batch?.entries == .some([entry]))
+    }
+}
+
+@Test
+func aLinkWithoutNewsShowsThatItIsAlive() {
+    let node = north([], heartbeatMs: 20)
+    reading(node) { tunnel, _ in
+        for _ in 0..<3 {
+            ask(tunnel, node)
+            let push = #require(answerOf(tunnel))
+            #expect(push.batch.entries.isEmpty && push.notices.isEmpty)
+        }
+    }
+}
+
+@Test
+func aNodeThatStopsLetsItsReadersGo() {
+    let node = north([])
+    reading(node) { tunnel, running in
+        waiting(tunnel, node)
+        running.cancel()
+        guard case .err(.connection(_)) = answerOf(tunnel) else { testing.fail("still waiting") }
+    }
+    // That is no trouble, so the log says nothing.
+    #expect(node.told.read().isEmpty)
+}
+
+@Test
+func aReaderThatLeavesIsInTheLog() {
+    let node = north([], heartbeatMs: 20)
+    reading(node) { tunnel, _ in
+        ask(tunnel, node)
+        #expect(answerOf(tunnel).isOk)
+        _ = tunnel.channel.close()
+        #expect(eventually { node.told.read().contains(where: { line in line.hasPrefix("south stopped reading: the connection failed: ") }) })
+    }
+}
+
+@Test
+func aReaderWithAWrongClockIsTurnedAway() {
+    let node = north([])
+    let server = listener()
+    let stop = tasks.Cancellation()
+    let late = station("late", [], skew: 60_000)
+    withScope { scope in
+        scope.spawn { serve(server, Station(ledger: node.ledger, cluster: node.cluster, roster: node.cluster.roster), stop) }
+        let (error, _) = late.cluster.visit(addressOf(server))
+        // Both ends know why.
+        #expect(error == .refused("its clock is 60 seconds behind this one. Set both by the same time server"))
+        #expect(eventually { node.told.read() == ["warn: turned a node away: refused: its clock is 60 seconds ahead of this one. Set both by the same time server"] })
+        stop.cancel()
+    }
+}
+
+@Test
+func aPeerThatIsAwayIsInTheLog() {
+    // A port that nobody listens on, since it was given back.
+    let server = listener()
+    let place = addressOf(server)
+    server.close()
+    let node = north([place])
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        scope.spawn { node.cluster.run(until: stop) }
+        #expect(eventually { node.told.read().contains(where: { line in line.hasPrefix(f"warn: no link to {place}: the connection failed: ") }) })
+        #expect(node.cluster.isReady())
+        stop.cancel()
+    }
+}
+
+@Test
+func whatCameFromOneNodeGoesOnToTheRest() {
+    let node = north([])
+    let entry = Entry(node: "south", stamp: stamp(ofMillis: noon), body: "x")
+    node.cluster.beacon.withBell { bell in
+        _ = answering(node) { tunnel in _ = tunnel.say(push([entry], ["south": entry.stamp]), timeoutMs: 20_000) }
+        #expect(node.ledger.all() == [entry] && bell.ringing.read())
+    }
+}
+
+@Test
+func aFileOfALinkThatBrokeIsAskedOfOthers() {
+    let node = north([])
+    node.ledger.put("picture", [])
+    let wanted = Lines()
+    _ = answering(node) { _ in wanted.add(node.cluster.fetching.names.read().join(",")) }
+    #expect(wanted.read() == ["picture"] && node.cluster.fetching.names.read().isEmpty)
+}
+
+// Two nodes meet halfway, by what was said in the greeting and by each message after it.
+@Test
+func aLinkSetsTheClock() {
+    let node = north([])
+    let seen = Lines()
+    _ = ending(node) { channel in
+        guard let tunnel = greeted(channel, hello: same, answer: right, now: noon + 4_000) else { return }
+        for ahead in [4_000, 6_000] {
+            let pull: Result<Pull, LinkError> = tunnel.hear(timeoutMs: 20_000)
+            if pull.isOk { seen.add(f"{node.cluster.clock.now() - noon}") }
+            _ = tunnel.say(push([], [:], now: noon + ahead + 2_000), timeoutMs: 20_000)
+        }
+        _ = channel.receive()
+        seen.add(f"{node.cluster.clock.now() - noon}")
+    }
+    #expect(seen.read() == ["2000", "3000", "4000"])
+}
+
+@Test
+func addressesAreCheckedAtTheStart() {
+    let clock = Clock.manual(at: noon)
+    let made = { (peers: [String]) in
+        Cluster.new(member("north"), Ledger.new(node: "north", clock: clock), clock: clock, roster: Roster.new(Beacon.new()), settings: Settings(peers: peers))
+            .err()
+    }
+    #expect(made(["a:1", "wss://b"]).isNone)
+    #expect(made(["a:1", "https://b/c"]) == .some("a peer is written as host:port, ws://host:port or wss://host, not https://b/c"))
+}

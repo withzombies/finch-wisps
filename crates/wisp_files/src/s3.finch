@@ -133,8 +133,9 @@ func unreached(_ error: http.HttpError) -> FileError { .storage(f"S3: {error}") 
 
 // S3 explains itself in XML, and `<Code>` is the part that helps.
 func told(_ status: Int, _ body: [UInt8]) -> FileError {
-    if status == 404 { return .missing }
     let text = String.fromUtf8(body) ?? ""
     let code = strings.splitOnce(text, separator: "<Code>").andThen { parts in strings.splitOnce(parts.1, separator: "</Code>") }.map { parts in parts.0 }
+    // Without its bucket every file is missing, and that is a mistake in the settings.
+    if status == 404 && code != .some("NoSuchBucket") { return .missing }
     return .storage(f"S3 answered {status} {code ?? ""}")
 }

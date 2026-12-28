@@ -50,3 +50,15 @@ func editsFromAnotherReplicaMayWait() {
     let ready = server.apply(first)
     #expect(ready.admit(second, from: "a").isOk)
 }
+
+// A page never sends one, but an older log can have it, and its number must not be missing.
+@Test
+func anEmptyInsertionCountsAndChangesNothing() {
+    let (one, first) = Text.empty(site: "a").insert("ab", at: 0)
+    let (two, empty) = one.insert("", at: 1)
+    let (three, last) = two.insert("c", at: 2)
+    #expect(two.toString() == "ab" && three.toString() == "abc" && three.version.seq(of: "a") == 3)
+    let (again, applied) = Text.replay([first, empty, last], site: "server")
+    #expect(again.toString() == "abc" && applied == [first, empty, last])
+    #expect(Text.empty(site: "b").apply(all: [last, empty, first]).toString() == "abc")
+}

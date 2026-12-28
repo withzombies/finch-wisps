@@ -1,0 +1,260 @@
+// What a node does about a peer that says something wrong, whoever or whatever it is. Here the
+// peer is written by hand, so that it can do what no `Cluster` would.
+
+import testing
+import io
+
+// Storage that fails at one thing.
+struct Ailing {
+    let ledger: Ledger
+    let fails: String
+}
+
+impl Ailing {
+    func trying<T>(_ what: String, _ work: () -> Result<T, String>) -> Result<T, String> { if what == self.fails { .err("the disk is full") } else { work() } }
+}
+
+impl Replica for Ailing {
+    func version() -> Result<Version, String> { self.trying("version", { self.ledger.version() }) }
+    func missing(from version: Version) -> Result<Batch, String> { self.trying("missing", { self.ledger.missing(from: version) }) }
+    func receive(_ batch: Batch) -> Result<Void, String> { self.trying("receive", { self.ledger.receive(batch) }) }
+    func missingFiles() -> [String] { self.ledger.missingFiles() }
+    func file(_ name: String) -> [UInt8]? { nil }
+    func keepFile(_ name: String, _ data: [UInt8]) {}
+    func backlog(of version: Version) -> Int { self.ledger.backlog(of: version) }
+    func confirmed(_ version: Version, by node: String) { self.ledger.confirmed(version, by: node) }
+    func noticed(_ changes: [Notice], from node: String) { self.ledger.noticed(changes, from: node) }
+    func lost(_ node: String) { self.ledger.lost(node) }
+}
+
+let noon = 1_000_000_000
+
+class Lines { let all: Mutex<[String]> = Mutex([]) }
+
+impl Lines {
+    func add(_ line: String) { _ = self.all.update { all in all.appending(line) } }
+    func read() -> [String] { self.all.read() }
+}
+
+struct North {
+    let ledger: Ledger
+    let cluster: Cluster
+    let told: Lines
+}
+
+func north(_ peers: [String], fails: String = "", heartbeatMs: Int = 3_600_000, tlsConfig: tls.TlsClientConfig? = nil) -> North {
+    let clock = Clock.manual(at: noon)
+    let ledger = Ledger.new(node: "north", clock: clock)
+    let told = Lines()
+    let settings = Settings(peers: peers, heartbeatMs: heartbeatMs, timeoutMs: 20_000, maxPauseMs: 100, tlsConfig: tlsConfig, tell: .some({ level, text in
+        told.add(if level == .warn { "warn: " + text } else { text })
+    }))
+    let cluster = #require(Cluster.new(member("north"), Ailing(ledger: ledger, fails: fails), clock: clock, roster: Roster.new(Beacon.new()), settings: settings))
+    return North(ledger: ledger, cluster: cluster, told: told)
+}
+
+// Why the link of `node` to a peer that behaves like `peer` ended.
+func ending(_ node: North, _ peer: ((websocket.Connection) -> Void) & Send) -> LinkError {
+    let server = listener()
+    let stop = tasks.Cancellation()
+    return withScope { scope in
+        scope.spawn {
+            let router = http.Router.builder().upgrade(path) { route in
+                websocket.accept(route.request) { channel in .ok(peer(channel)) }
+            }.build()
+            if let router = router.ok() { _ = server.serve(router, until: stop) }
+        }
+        let (error, _) = node.cluster.visit(addressOf(server))
+        stop.cancel()
+        return error
+    }
+}
+
+// Answers a greeting as `south`, with the hello and the answer changed.
+func greeted(
+    _ channel: websocket.Connection, hello: (Hello) -> Hello, answer: (Answer) -> Answer, now: Int = noon
+) -> Tunnel? {
+    let south = member("south")
+    let first: Result<Hello, LinkError> = hear(channel, timeoutMs: 20_000)
+    guard let opening = south.open().ok(), let theirs = first.ok() else { return nil }
+    let mine = hello(opening.hello)
+    _ = say(channel, mine, timeoutMs: 20_000)
+    let exchange = Exchange(dialer: theirs, acceptor: mine)
+    let proof: Result<Answer, LinkError> = hear(channel, timeoutMs: 20_000)
+    if proof.isErr { return nil }
+    _ = say(channel, answer(south.prove(.acceptor, exchange, now: now)), timeoutMs: 20_000)
+    return south.keys(opening, with: theirs, exchange)
+        .ok().map { keys in keys.tunnel(channel, as: .acceptor) }
+}
+
+func same(_ hello: Hello) -> Hello { hello }
+func right(_ answer: Answer) -> Answer { answer }
+
+@Test
+func aGreetingThatIsWrongEndsTheLink() {
+    let nobody = { (hello: Hello) in hello.copy(key: "0".repeating(64)) }
+    let own = "it has this node's own name. Either this node is among its own peers, or one database was copied to two nodes"
+    let greetings: [(((Hello) -> Hello) & Send, String)] = [
+        ({ hello in hello.copy(protocol: 1, key: "") }, "it speaks version 1 of the protocol"),
+        ({ hello in hello.copy(node: "north") }, own), ({ hello in hello.copy(node: "") }, "malformed greeting"),
+        ({ hello in hello.copy(node: "south\nnorth") }, "malformed greeting"), ({ hello in hello.copy(nonce: "ab") }, "malformed greeting"),
+        ({ hello in hello.copy(nonce: "xy".repeating(32)) }, "malformed greeting"), ({ hello in hello.copy(key: "") }, "malformed greeting"),
+        // A key with which everybody could work out the same secret, from a node that is a member.
+        (nobody, "malformed greeting"),
+    ]
+    for (change, why) in greetings {
+        let node = north([])
+        #expect(ending(node, { channel in _ = greeted(channel, hello: change, answer: right) }) == .refused(why))
+        #expect(node.told.read().isEmpty)
+    }
+}
+
+@Test
+func aPeerHasToProveItself() {
+    let secret = "it does not know the cluster's secret"
+    let proofs: [((Answer) -> Answer) & Send] = [
+        { answer in answer.copy(proof: "") }, { answer in answer.copy(proof: "0".repeating(64)) }, { answer in answer.copy(now: answer.now + 1) },
+        { answer in answer.copy(proof: answer.proof + "00") },
+    ]
+    for change in proofs { #expect(ending(north([]), { channel in _ = greeted(channel, hello: same, answer: change) }) == .refused(secret)) }
+    let late = ending(north([])) { channel in _ = greeted(channel, hello: same, answer: right, now: noon - 10_001) }
+    #expect(late == .refused("its clock is 10 seconds behind this one. Set both by the same time server"))
+}
+
+@Test
+func whatIsNoGreetingEndsTheLink() {
+    for text in ["", "{}", "hello", "[1]", "\u{0}"] {
+        #expect(ending(north([]), { channel in _ = channel.send(text) }) == .refused("it sent something unreadable"))
+    }
+    #expect(ending(north([]), { channel in _ = channel.send(bytes: [1, 2]) }) == .connection("closed by the other end"))
+}
+
+// The first answer of a peer that has proved itself, and why the link ended.
+func answering(_ node: North, _ reply: ((Tunnel) -> Void) & Send) -> LinkError {
+    ending(node) { channel in
+        guard let tunnel = greeted(channel, hello: same, answer: right) else { return }
+        let pull: Result<Pull, LinkError> = tunnel.hear(timeoutMs: 20_000)
+        if pull.isOk { reply(tunnel) }
+        // Nothing more is said, but the other end has to hang up first.
+        _ = channel.receive()
+    }
+}
+
+func push(_ entries: [Entry], _ version: [String: Int], now: Int = noon) -> Push {
+    Push(now: now, batch: Batch(entries: entries, version: Version(newest: version)), notices: [], heard: 0, piece: nil)
+}
+
+@Test
+func aMemberCannotPassOnWhatMakesNoSense() {
+    let (fine, late) = (stamp(ofMillis: noon), stamp(ofMillis: noon + 10_001))
+    let future = { (who: String) in f"it passed on an entry that {who} accepted in the future, so that node's clock is wrong or was" }
+    let answers = [
+        (push([], ["east": late]), future("east")), (push([Entry(node: "east", stamp: late, body: "x")], ["east": fine]), future("east")),
+        (push([Entry(node: "east", stamp: -1, body: "x")], [:]), future("east")), (push([Entry(node: "e\nforged line", stamp: late, body: "x")], [:]), future("a node with a strange name")),
+        (push([], ["south": fine], now: noon + 60_000), "its clock is 60 seconds ahead of this one. Set both by the same time server"),
+        (push([], ["south": fine], now: -1), "its clock makes no sense"),
+    ]
+    for (answer, why) in answers {
+        let node = north([])
+        let error = answering(node, { tunnel in _ = tunnel.say(answer, timeoutMs: 20_000) })
+        #expect(error.description() == "refused: " + why)
+        // None of it was taken, and the clock of this node did not move.
+        #expect(node.ledger.all().isEmpty && node.ledger.held() == Version.empty() && millis(of: node.cluster.clock.tick()) == noon)
+    }
+}
+
+@Test
+func whatIsNotSealedOrReadableEndsTheLink() {
+    #expect(answering(north([]), { tunnel in _ = tunnel.say("hm", timeoutMs: 20_000) }) == .refused("it sent something unreadable"))
+    #expect(answering(north([]), { tunnel in _ = tunnel.channel.send("{}") }) == .refused("it sent something that is not encrypted"))
+    #expect(answering(north([]), { tunnel in _ = tunnel.channel.send(bytes: []) }) == .refused("a message was changed on its way"))
+}
+
+@Test
+func whatAPeerAnnouncedIsGoneWithItsLink() {
+    let node = north([])
+    let during = Lines()
+    let error = answering(node) { tunnel in
+        let entry = Entry(node: "south", stamp: stamp(ofMillis: noon), body: "from south")
+        _ = tunnel.say(push([entry], ["south": entry.stamp]).copy(notices: [Notice(key: "visitor", value: .some("ada"))], heard: 7), timeoutMs: 20_000)
+        // It asks again once it has saved everything, and says what it has now.
+        let next: Result<Pull, LinkError> = tunnel.hear(timeoutMs: 20_000)
+        let version = next.ok()?.version?.stamp(of: "south") == .some(entry.stamp)
+        during.add(f"{node.ledger.announced(by: "south")["visitor"] ?? "nobody"} {next.ok()?.heard ?? 0} {version}")
+        _ = tunnel.channel.close()
+    }
+    #expect(during.read() == ["ada 7 true"])
+    guard case .connection(_) = error else { testing.fail(error.description()) }
+    #expect(node.ledger.announced(by: "south").isEmpty && node.ledger.all().map { entry in entry.body } == ["from south"])
+    #expect(node.told.read().count == 1 && node.told.read()[0].hasPrefix("linked to south at 127.0.0.1:"))
+}
+
+@Test
+func storageThatFailsEndsTheLink() {
+    let news = push([Entry(node: "south", stamp: stamp(ofMillis: noon), body: "x")], ["south": stamp(ofMillis: noon)])
+    for fails in ["version", "receive"] {
+        let error = answering(north([], fails: fails)) { tunnel in _ = tunnel.say(news, timeoutMs: 20_000) }
+        #expect(error == .storage("the disk is full") && error.description() == "storage failed: the disk is full")
+    }
+    let composed = north([], fails: "missing").cluster.compose(Pull(version: Version.empty(), heard: 0, wants: nil))
+    #expect(composed.err() == .some(.storage("the disk is full")))
+}
+
+// It has to dial again, which gives it everything from the start.
+@Test
+func aReaderThatFellTooFarBehindBeginsAgain() {
+    let node = north([])
+    for n in 0..<3000 { node.cluster.roster.announce(f"k{n}", nil) }
+    let asking = { (heard: Int) in node.cluster.compose(Pull(version: Version.empty(), heard: heard, wants: nil)) }
+    #expect(asking(1).err() == .some(.refused("it fell too far behind")) && asking(0).isOk)
+}
+
+@Test
+func aNodeThatStopsAnsweringIsSilent() {
+    withTunnels { ours, _ in
+        let nothing: Result<String, LinkError> = ours.hear(timeoutMs: 20)
+        #expect(nothing == .err(.silent) && LinkError.silent.description() == "it stopped answering")
+    }
+}
+
+@Test
+func whoeverIsTurnedAwayIsInTheLog() {
+    let node = north([])
+    let spoken = json.encode(#require(member("south").open()).hello.copy(protocol: 1)).unwrapOr("")
+    let server = listener()
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        scope.spawn { serve(server, Station(ledger: node.ledger, cluster: node.cluster, roster: node.cluster.roster), stop) }
+        _ = websocket.connect(f"ws://{addressOf(server)}{path}").map { socket in
+            socket.use { channel in
+                #expect(channel.send(spoken).isOk)
+                _ = channel.receive()
+            }
+        }
+        #expect(eventually { node.told.read() == ["warn: turned a node away: refused: it speaks version 1 of the protocol"] })
+        stop.cancel()
+    }
+}
+
+// Every peer is asked for by name at the usual path, and only if its certificate is one that
+// the settings trust.
+@Test
+func peersBehindTlsNeedACertificateThatIsTrusted() {
+    let identity = #require(tls.SelfSignedIdentity.generate(["localhost"]))
+    let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots()
+        .withRootCaPem(identity.certPem)
+    let cases: [(tls.TlsClientConfig?, String)] = [(.some(trust), "GET /cluster HTTP/1.1"), (nil, "no tls")]
+    for (config, expected) in cases {
+        let listener = #require(io.Listener.bind("127.0.0.1:0"))
+        let place = f"wss://localhost:{listener.localPort()}"
+        let node = north([place], tlsConfig: config)
+        par let heard = listener.accept().ok()?.use { socket in
+            tls.TlsAcceptor.fromIdentity(identity)
+                .accept(socket)
+                .ok()?.use { stream in stream.readLine().unwrapOr("") } ?? "no tls"
+        }
+        let (error, lasted) = node.cluster.visit(place)
+        #expect(heard == .some(expected) && !lasted)
+        guard case .connection(_) = error else { testing.fail(error.description()) }
+    }
+}

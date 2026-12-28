@@ -1,0 +1,171 @@
+// What a store says when something is wrong, and what S3 is sent, without a network.
+
+import testing
+import datetime
+import fs
+import hash
+import http
+import wisp
+
+let keptName = "0123456789abcdef0123456789abcdef.png"
+
+func answering(_ mock: http.MockHttpTransport, session: String? = nil) -> S3<http.MockHttpTransport> {
+    let keys = S3Keys.new(id: "AKIAIOSFODNN7EXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", session: session)
+    return S3(home: "https://birds.example", region: "us-east-1", keys: keys, client: http.clientWithTransport(mock), clock: datetime.FixedClock.utc(example().now))
+}
+
+func reply(_ status: Int, _ code: String) -> http.MockOutcome {
+    .respond(http.Response.statusOnly(status).copy(body: f"<Error><Code>{code}</Code></Error>".utf8.toArray()))
+}
+
+// Only a file that is not there is `missing`. A bucket that is not there is a mistake in the
+// settings, and has to reach the log.
+@Test(arguments: [
+    (404, "NoSuchKey", FileError.missing), (404, "NoSuchBucket", .storage("S3 answered 404 NoSuchBucket")),
+    (403, "AccessDenied", .storage("S3 answered 403 AccessDenied")), (503, "SlowDown", .storage("S3 answered 503 SlowDown")),
+    (301, "PermanentRedirect", .storage("S3 answered 301 PermanentRedirect")), (204, "Odd", .storage("S3 answered 204 Odd")),
+])
+func answersOfS3ThatAreNoSuccess(_ status: Int, _ code: String, _ error: FileError) {
+    let mock = http.MockHttpTransport.create()
+    mock.always(.get, "*", reply(status, code))
+    mock.always(.put, "*", reply(status, code))
+    inFolder { folder in
+        #expect(fs.writeBytes(folder + "/a", pngBytes).isOk)
+        #expect(answering(mock).keep(path: folder + "/a", as: .image) == .err(error))
+        #expect(answering(mock).bytes(of: keptName, atMost: 100) == .err(error))
+    }
+}
+
+@Test(arguments: [(200, true), (204, true), (404, true), (403, false), (500, false), (202, false)])
+func deletingWhatIsGoneIsFine(_ status: Int, _ fine: Bool) {
+    let mock = http.MockHttpTransport.create()
+    mock.always(.delete, "/" + keptName, reply(status, "Odd"))
+    #expect(answering(mock).delete(keptName) == if fine { .ok(()) } else { .err(.storage(f"S3 answered {status} Odd")) })
+}
+
+@Test
+func aStoreThatCannotBeReachedIsNotAMissingFile() {
+    let mock = http.MockHttpTransport.create()
+    for method in [http.Method.get, .put, .delete] { mock.always(method, "*", .fail(.timeout)) }
+    let error = FileError.storage(f"S3: {http.HttpError.timeout}")
+    let store = answering(mock)
+    inFolder { folder in
+        #expect(fs.writeBytes(folder + "/a", pngBytes).isOk)
+        #expect(store.keep(path: folder + "/a", as: .image) == .err(error))
+        #expect(store.bytes(of: keptName, atMost: 100) == .err(error) && store.delete(keptName) == .err(error))
+        // What is wrong here is found out before anything is sent.
+        let asked = mock.asked().count
+        guard case .err(.storage(_)) = store.keep(path: folder + "/none", as: .image) else { testing.fail("there is no such file") }
+        #expect(store.keep(path: folder + "/a", as: .audio) == .err(.wrongKind(FileKind.audio.problem())))
+        #expect(store.bytes(of: "../a", atMost: 100) == .err(.missing) && store.delete("../a").isOk)
+        #expect(store.address(of: "../a", lastingSeconds: 5) == .err(.missing))
+        #expect(mock.asked().count == asked)
+    }
+}
+
+@Test
+func anUploadSaysWhatIsInIt() {
+    let mock = http.MockHttpTransport.create()
+    mock.always(.put, "*", .respond(http.Response.statusOnly(200)))
+    inFolder { folder in
+        #expect(fs.writeBytes(folder + "/a", pngBytes).isOk)
+        let kept = #require(answering(mock, session: .some("lent")).keep(path: folder + "/a", as: .image))
+        let sent = #require(mock.asked().first)
+        #expect(kept.size == pngBytes.count && sent.url == "https://birds.example/" + kept.name && sent.body == pngBytes)
+        #expect(sent.headers.get("Content-Type") == .some("image/png") && sent.headers.get("x-amz-content-sha256") == .some(hash.sha256Hex(pngBytes)))
+        // Whatever is signed was also sent, and the other way round for what S3 insists on.
+        let signed = sent.headers.get("Authorization") ?? ""
+        #expect(signed.contains("SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token,"))
+        #expect(sent.headers.get("x-amz-security-token") == .some("lent"))
+    }
+}
+
+// The tags were made with a second program, which agrees with `aws s3 presign` and with the
+// examples that Amazon published.
+@Test
+func keysThatAreLentAreSignedAsWell() {
+    let place = "https://examplebucket.s3.amazonaws.com/test.txt"
+    let signer = example().copy(keys: example().keys.copy(session: .some("lent/token==")))
+    #expect(tagOf(signer.signed(http.Request.get(place), payload: hash.sha256Hex([]))) == "03dc702b42feb975ad0359c45fa3885a9340b2be8c21e685fac0d0bd16676aff")
+    let address = #require(signer.address(place, .get, lastingSeconds: 86_400, []))
+    #expect(address.contains("&X-Amz-Security-Token=lent%2Ftoken%3D%3D&"))
+    #expect(address.hasSuffix("X-Amz-Signature=447556756b2b6e8c2336faf76ac4eaf49df643b1f81bbfd7f765021f220fb33c"))
+}
+
+@Test
+func aFolderSaysWhatItCannotDo() {
+    inFolder { folder in
+        #expect(fs.writeBytes(folder + "/a", pngBytes).isOk)
+        #expect(Folder.open(folder + "/a").isErr)
+        let store = #require(Folder.open(folder + "/kept"))
+        guard case .err(.storage(_)) = store.keep(path: folder + "/none", as: .anything) else { testing.fail("there is no such file") }
+        // Somebody made a folder of that name, which is no file that can be deleted.
+        #expect(fs.createDirAll(folder + "/kept/" + keptName).isOk)
+        guard case .err(.storage(_)) = store.delete(keptName) else { testing.fail("a folder was deleted") }
+        #expect(fs.isDir(folder + "/kept/" + keptName))
+        #expect(fs.removeDirAll(folder + "/kept").isOk)
+        guard case .err(.storage(_)) = store.keep(path: folder + "/a", as: .image) else { testing.fail("the folder is gone") }
+    }
+}
+
+// An `each` that has seen enough ends the reading.
+@Test
+func aReaderCanStopEarly() {
+    inFolder { folder in
+        let long = "wren ".repeating(50_000).utf8.toArray()
+        #expect(fs.writeBytes(folder + "/a", long).isOk)
+        for store in [boxed(InMemory.new()), boxed(#require(Folder.open(folder + "/kept")))] {
+            let name = #require(store.keep(path: folder + "/a", as: .anything)).name
+            var sizes: [Int] = []
+            let read = store.read(name) { piece in
+                sizes += [piece.count]
+                return .err(.tooLarge(1))
+            }
+            #expect(read == .err(.tooLarge(1)) && sizes.count == 1 && sizes[0] <= 65_536)
+            #expect(store.bytes(of: name, atMost: long.count) == .ok(long))
+        }
+    }
+}
+
+@Test(arguments: [
+    (FileKind.image, "png", "file.image", "must be a picture (PNG, JPEG, GIF, WebP or AVIF)"),
+    (.audio, "mp3 m4a ogg wav flac", "file.audio", "must be a sound file (MP3, M4A, Ogg, WAV or FLAC)"),
+    (.video, "mp4 mov webm", "file.video", "must be a film (MP4, QuickTime or WebM)"),
+    (.pdf, "pdf", "file.pdf", "must be a PDF"),
+    (.either([.audio, .pdf]), "mp3 pdf", "file.audio-or-pdf", "must be a sound file (MP3, M4A, Ogg, WAV or FLAC) or a PDF"),
+    (.anything, "png mp3 mp4 pdf bin", "file.anything", "must be a file"),
+])
+func eachKindTakesItsFilesAndNamesThem(_ kind: FileKind, _ endings: String, _ code: String, _ words: String) {
+    for ending in endings.split(separator: " ") {
+        #expect(kind.accepts(#require(typeNamed("0123456789abcdef0123456789abcdef." + ending))))
+    }
+    if kind != .anything { #expect(!kind.accepts(unknown)) }
+    if kind != .image && kind != .anything { #expect(!kind.accepts(typeOf(pngBytes))) }
+    #expect(kind.problem().code == code && kind.problem().message == words)
+}
+
+// Every MP4 or WebM that is none of those above could be anything, so nobody is shown it.
+@Test
+func onlyFilmsOfAKnownKindAreFilms() {
+    for brand in ["isom", "mp42", "avc1", "dash", "M4V "] { #expect(typeOf(ftyp(brand)).kind == .video) }
+    let matroska = binary([0x1A, 0x45, 0xDF, 0xA3, 1, 0x42, 0x82, 0x88], "matroska")
+    for head in [matroska, ftyp("crx "), "ftyp".utf8.toArray(), binary([0, 0, 0, 8], "ftyp")] { #expect(typeOf(head) == unknown) }
+}
+
+@Test
+func visitorsLearnNoReasonOfTheStore() {
+    let errors: [(FileError, Int, String)] = [
+        (.wrongKind(FileKind.pdf.problem()), 422, "the file must be a PDF"), (.missing, 404, "there is no such file"),
+        (.tooLarge(7), 500, "the file has more than 7 bytes"), (.storage("S3 answered 403 AccessDenied"), 500, "the file store failed: S3 answered 403 AccessDenied"),
+    ]
+    for (error, status, words) in errors {
+        #expect(f"{error}" == words)
+        let kernel = wisp.Routes.new().get("/") { _ in .err(error.abort()) }.build().ok()!
+        let shown = kernel.handle(http.Request.get("/"))
+        #expect(shown.status == status && !shown.text().unwrapOr("").contains("AccessDenied"))
+    }
+    let shown = wisp.Routes.new()
+        .get("/") { _ in .err(FileError.wrongKind(FileKind.pdf.problem()).abort()) }.build()
+        .ok()!.handle(http.Request.get("/"))
+    #expect(shown.text().unwrapOr("").contains("the file must be a PDF"))
+}

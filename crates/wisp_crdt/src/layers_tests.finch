@@ -90,3 +90,17 @@ func layersOpenAndCloseInAnyOrder() {
         #expect(layers.values() == slowly(open))
     }
 }
+
+@Test
+func closingWhatIsNotOpenChangesNothing() {
+    let bold = Layer.of(CharId(counter: 2, site: "a"), "bold", .some("on"))
+    let layers = Layers.empty()
+    layers.close(bold)
+    layers.open(bold)
+    // The same name, by another mark that began before or after it.
+    for other in [1, 3] { layers.close(Layer.of(CharId(counter: other, site: "a"), "bold", .some("on"))) }
+    #expect(layers.values() == ["bold": "on"])
+    layers.close(bold)
+    layers.close(bold)
+    #expect(layers.values().isEmpty && layers.winners().isEmpty)
+}

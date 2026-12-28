@@ -162,6 +162,34 @@ func mistakesInAProgramAreReported() {
     #expect(rule("3", "x").map { each in each.setting } == ["b"])
 }
 
+@Test(arguments: [
+    ("size = 1.5", "size in birds.toml: must be a whole number"), ("size = \"5\"", ""), ("size = 11", "size in birds.toml: must be from 1 to 10"),
+    ("peer = [\"a\", 1]", "peer in birds.toml: must be a list of texts"), ("peer = \"a\"", "peer in birds.toml: must be a list of texts"), ("peer = []", ""),
+    ("database = [\"a\"]", "database in birds.toml: must be text"), ("greets = 1", "greets in birds.toml: must be true or false"), ("greets = \"false\"", ""),
+    ("size = 1\nsize = 2", "birds.toml: is not valid TOML"), ("mail.password = 5", "mail.password in birds.toml: a secret may not stand in this file. Set BIRDS_MAIL_PASSWORD or mail.password-file"),
+])
+func aFileMayHoldTheWrongKind(_ file: String, _ mistake: String) {
+    let found = said(told([:], file: file))
+    #expect(if mistake.isEmpty { found.isEmpty } else { found.contains(mistake) })
+}
+
+@Test
+func aFlagCanBeTakenBack() {
+    let found = #require(told(["BIRDS_GREETS": "true"], ["--no-greets"]))
+    #expect(!found.value.greets && found.origins.contains(Origin(setting: "greets", shown: "false", place: "--no-greets")))
+    #expect(said(told(["BIRDS_GREETS": "yes"])) == ["BIRDS_GREETS: must be true or false"])
+}
+
+@Test
+func aSecretOfThisMachineIsNoneOnARealServer() {
+    let build = { (s: Settings) in (s.secret("password", here: "hunter2").expose(), s.list("tags")) }
+    let near = #require(read("t", Sources.environment(["T_TAGS": "a, b"]), build))
+    #expect(near.value.0 == "hunter2" && near.value.1 == ["a", "b"])
+    #expect(near.origins.contains(Origin(setting: "password", shown: "hidden", place: "made for this machine")))
+    let real = read("t", Sources.environment(["T_PUBLIC_ADDRESS": "https://t.example"]), build).err() ?? []
+    #expect(real.map { each in f"{each}" } == ["T_PASSWORD or --password-file: is required on a real server, and public-address is set"])
+}
+
 // Whatever is said where, a value that comes out is right, and no output holds a secret.
 @Test
 func nothingWrongGetsOut() {

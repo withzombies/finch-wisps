@@ -74,3 +74,23 @@ func damagedBytesAreAnErrorAndNeverStopTheProgram() {
         for value in 0..<256 { _ = unpacked(data.replacing(at: at, with: UInt8(value))) }
     }
 }
+
+// Each id is written as its distance from the one before, and two distances can be too much.
+@Test
+func anIdBeyondAllNumbersIsDamage() {
+    let packer = Packer.new()
+    for distance in [Int.max, 1] {
+        packer.name("ada")
+        packer.number(1)
+        // A record without a value.
+        packer.number(3)
+        packer.name("ada")
+        packer.number(distance)
+        packer.name("title")
+        packer.number(0)
+    }
+    let reader = Unpacker.of(packer.finish())
+    let last = Change.put(id: CharId(counter: Int.max, site: "ada"), key: "title", value: nil)
+    #expect(reader.operation() == .ok(Operation(site: "ada", seq: 1, change: last)))
+    #expect(reader.operation() == .err(.damaged))
+}

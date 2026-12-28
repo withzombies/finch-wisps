@@ -68,7 +68,7 @@ impl Page {
             if inside(found, from: index, "a", readable: true) == words && !targets.contains(href) { targets = targets.appending(href) }
         }
         if targets.count != 1 { testing.fail(f"{targets.count} links say '{words}' on {self.address.path}\n{self.text()}") }
-        guard let next = self.address.resolveHttp(targets[0]) else { testing.fail(f"'{targets[0]}' leads nowhere") }
+        guard let next = self.resolved(targets[0]) else { testing.fail(f"'{targets[0]}' leads nowhere") }
         return self.browser.get(next.toString())
     }
 
@@ -101,19 +101,16 @@ impl Page {
         if let button, !button.name.isEmpty { sent = sent.appending(.text(button.name, button.value)) }
         let place = (button.map { each in each.action } ?? "").isEmpty
         let address = if place { form.action } else { button.map { each in each.action } ?? "" }
-        // An empty address is the page itself, with its query.
-        let resolved: uri.Uri? = if address.isEmpty {
-            .some(self.address)
-        } else {
-            self.address.resolveHttp(address)
-        }
-        guard let target = resolved else { testing.fail(f"'{address}' is no address") }
+        guard let target = self.resolved(address) else { testing.fail(f"'{address}' is no address") }
         if form.method != "post" { return self.browser.get(target.copy(query: .some(encoding.encodeFormQuery(plainly(sent)))).toString()) }
         let request = http.Request.post(target.toString()).withHeader("Accept", "text/html")
         if form.encoding == "multipart/form-data" { return self.browser.send(inParts(request, sent)) }
         if !files.isEmpty { testing.fail("this form would send the names of its files only, since it has no enctype=\"multipart/form-data\"") }
         return self.browser.send(request.withForm(plainly(sent)))
     }
+
+    // An empty address is the page itself, with its query, and so is one that names a place in it.
+    func resolved(_ address: String) -> uri.Uri? { if address.isEmpty || address.hasPrefix("#") { .some(self.address) } else { self.address.resolveHttp(address) } }
 
     func form(_ action: String, _ words: String) -> Form {
         let all = forms(pieces(self.body()))

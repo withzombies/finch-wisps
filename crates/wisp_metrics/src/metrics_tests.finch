@@ -129,3 +129,18 @@ func anyTextSurvivesALabel() {
         #expect(inner.hasSuffix("\",zone=\"eu\"} 1") && unescaped(inner.replacing("\",zone=\"eu\"} 1", with: "")) == given)
     }
 }
+
+// `le` is what a histogram puts beside the labels, and Prometheus keeps `__` for itself.
+@Test
+func labelsHaveNamesThatPrometheusTakes() {
+    let labelled = { (labels: [String]) in Page.new([gauge("open", "") { nil }.copy(labels: labels)]).err() }
+    #expect(labelled(["peer", "_zone", "a_le"]).isNone)
+    for wrong in ["le", "__name__", "", "9a", "a-b", "a b", "é"] { #expect(labelled(["peer", wrong]) == .some(.label(wrong))) }
+}
+
+@Test(arguments: [
+    (MetricError.name("lost"), "'lost' cannot be the name of a number. A counter's ends in _total"),
+    (.label("le"), "'le' cannot be the name of a label"),
+    (.twice("open"), "two numbers have the name open"),
+])
+func aMistakeInANameNamesIt(_ error: MetricError, _ words: String) { #expect(f"{error}" == words) }

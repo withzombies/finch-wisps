@@ -1,0 +1,150 @@
+// The client's half of the conversation against replies written down beforehand, so that a
+// server can say here whatever it likes, also what the one in fake_server_tests.finch never does.
+
+// What `step` makes of a server that says `replies` and nothing more, and the lines it sent.
+func against<T>(_ replies: String, _ step: (SmtpTalk<io.MemoryDuplexTransport>) -> Result<T, MailError>) -> (Result<T, MailError>, [String]) { against(bytes: replies.utf8.toArray(), step) }
+
+func against<T>(bytes replies: [UInt8], _ step: (SmtpTalk<io.MemoryDuplexTransport>) -> Result<T, MailError>) -> (Result<T, MailError>, [String]) {
+    let (client, server) = io.MemoryDuplexTransport.pair()
+    #expect(server.writeAll(replies).isOk && server.finish().isOk)
+    let result = step(SmtpTalk<io.MemoryDuplexTransport>(wire: client, stepMs: 30_000))
+    #expect(client.finish().isOk)
+    var lines: [String] = []
+    while let line = server.readLine().ok() { lines += [line] }
+    return (result, lines)
+}
+
+func reading(_ replies: String) -> Result<[String], MailError> {
+    against(replies) { talk in talk.expect([250], during: "a test").map { reply in reply.lines } }.0
+}
+
+@Test(arguments: [
+    ("250 fine\r\n", ["fine"]), ("250\r\n", [""]), ("250 \r\n", [""]), ("250 fine\n", ["fine"]),
+    ("250-one\r\n250-two\r\n250 three\r\n", ["one", "two", "three"]), ("250-one\r\n250\r\n", ["one", ""]),
+])
+func aReplyMayHaveManyLines(_ replies: String, _ lines: [String]) {
+    #expect(reading(replies) == .ok(lines))
+}
+
+@Test(arguments: [
+    "\r\n", "25\r\n", "ok fine\r\n", "2x0 fine\r\n", "-250 fine\r\n", "199 early\r\n", "600 late\r\n", "2500 fine\r\n",
+    "250_fine\r\n", "250-one\r\n251 two\r\n", "250-one\r\nfine\r\n",
+])
+func whatIsNotSmtpIsABadReply(_ replies: String) {
+    #expect(reading(replies) == .err(.badReply))
+}
+
+@Test
+func repliesWithoutAnEndAreGivenUp() {
+    #expect(reading("250-more\r\n".repeating(99) + "250 last\r\n").map { lines in lines.count } == .ok(100))
+    #expect(reading("250-more\r\n".repeating(100) + "250 last\r\n") == .err(.badReply))
+    #expect(reading("250 " + "x".repeating(4092) + "\r\n").isOk)
+    #expect(reading("250 " + "x".repeating(4093) + "\r\n") == .err(.badReply))
+    #expect(reading("250 " + "x".repeating(100_000)) == .err(.badReply))
+    // A server that hangs up before the last line.
+    for replies in ["", "250-one\r\n"] {
+        guard case .err(.connection(_)) = reading(replies) else { testing.fail("expected a broken connection") }
+    }
+}
+
+@Test(arguments: [
+    ("550 5.1.1 no such user", "5.1.1"), ("550 5.7.509 blocked", "5.7.509"), ("550-5.1.1 one\r\n550 5.1.1 two", "5.1.1"),
+    ("550 no such user", ""), ("550", ""), ("550 5.1", ""), ("550 a.b.c", ""), ("550 192.0.2.7", ""), ("550 5.1.1234567 x", ""),
+])
+func onlyANumberIsKeptOfARefusal(_ reply: String, _ status: String) {
+    #expect(reading(reply + "\r\n") == .err(.refused(code: 550, status: status, during: "a test")))
+}
+
+@Test(arguments: [
+    (["SIZE 1000"], .some(1000)), (["PIPELINING", "SIZE 7", "AUTH PLAIN"], .some(7)),
+    (["SIZE 0"], nil), (["SIZE"], nil), (["SIZE many"], nil), (["SIZE -5"], nil), (["8BITMIME"], nil), ([], nil),
+])
+func aServerMayNameItsLimit(_ offers: [String], _ limit: Int?) {
+    #expect(sizeLimit(offers) == limit)
+}
+
+@Test
+func offersAreReadInAnyCase() {
+    let (offers, said) = against("250-mail.example.com says STARTTLS\r\n250-size 99\r\n250 StartTls \r\n") { talk in talk.introduce("a.example") }
+    // The first line is a greeting, whatever words are in it.
+    #expect(offers == .ok(["SIZE 99", "STARTTLS"]) && said == ["EHLO a.example"])
+}
+
+func signingIn(_ replies: String, _ offers: [String], password: String = "secret") -> (Result<Void, MailError>, [String]) {
+    against(replies) { talk in talk.signIn(SmtpLogin(username: "ada", password: password), offers) }
+}
+
+@Test
+func namesAndPasswordsGoOnlyWhereTheyAreAskedFor() {
+    let (name, word) = (base64Text("ada"), base64Text("secret"))
+    #expect(signingIn("334 a\r\n334 b\r\n235 ok\r\n", ["AUTH LOGIN"]) == (.ok(()), ["AUTH LOGIN", name, word]))
+    #expect(signingIn("334 \r\n235 ok\r\n", ["AUTH LOGIN PLAIN"]) == (.ok(()), ["AUTH PLAIN", base64Text("\u{0}ada\u{0}secret")]))
+    // Refused after the name, so the password is never sent.
+    #expect(signingIn("334 a\r\n535 no\r\n", ["AUTH LOGIN"]) == (.err(.login), ["AUTH LOGIN", name]))
+    #expect(signingIn("334 a\r\n334 b\r\n535 no\r\n", ["AUTH LOGIN"]).0 == .err(.login))
+    // "Later" is not a wrong password.
+    #expect(signingIn("334 a\r\n454 4.7.0 busy\r\n", ["AUTH PLAIN"]).0 == .err(.refused(code: 454, status: "4.7.0", during: "AUTH")))
+    #expect(signingIn("334 a\r\nhm\r\n", ["AUTH PLAIN"]).0 == .err(.badReply))
+}
+
+@Test
+func nothingIsSentWithoutAWayToSignIn() {
+    let useless: [[String]] = [[], ["AUTH"], ["AUTH CRAM-MD5 XOAUTH2"], ["SIZE 7", "PLAIN"]]
+    for offers in useless { #expect(signingIn("", offers) == (.err(.login), [])) }
+    // The byte that parts name and password would move the border between them.
+    #expect(signingIn("", ["AUTH PLAIN"], password: "a\u{0}b") == (.err(.login), []))
+}
+
+func handingOver(_ replies: String) -> (Result<Void, MailError>, [String]) {
+    let message = letter("Hello", "x").copy(to: [postbox("ada@example.com"), postbox("bob@example.com")])
+    return against(replies) { talk in talk.transfer(message, ".a\r\n\r\n.\r\n.\r\nb", extraMs: 0) }
+}
+
+let addressed = ["MAIL FROM:<shop@example.com>", "RCPT TO:<ada@example.com>", "RCPT TO:<bob@example.com>"]
+
+@Test
+func eachStepWaitsForItsAnswer() {
+    // 251 says that the server passes it on.
+    let (sent, lines) = handingOver("250 a\r\n250 b\r\n251 c\r\n354 d\r\n250 e\r\n")
+    #expect(sent == .ok(()) && lines == addressed.appending(contentsOf: ["DATA", "..a", "", "..", "..", "b", "."]))
+    // One reader who is refused stops the letter for all, before any of it was sent.
+    let (refused, said) = handingOver("250 a\r\n250 b\r\n550 5.1.1 no\r\n")
+    #expect(refused == .err(.refused(code: 550, status: "5.1.1", during: "a recipient")) && said == addressed)
+    let steps = [("421 bye", "the sender", 421), ("250 a\r\n250 b\r\n250 c\r\n554 no", "DATA", 554), ("250 a\r\n250 b\r\n250 c\r\n354 d\r\n452 full", "the message", 452)]
+    for (replies, step, code) in steps {
+        let error = handingOver(replies + "\r\n").0.err()
+        #expect(error == .some(.refused(code: code, status: "", during: step)))
+        #expect(error?.isPermanent() == .some(code >= 500))
+    }
+}
+
+@Test(arguments: [("a", "a\r\n"), ("a\r\n", "a\r\n"), (".", "..\r\n"), ("a.\r\n.b\r\n", "a.\r\n..b\r\n"), ("", "\r\n")])
+func dotsThatStartALineAreDoubled(_ text: String, _ stuffed: String) { #expect(dotStuffed(text) == stuffed) }
+
+@Test(arguments: [
+    (MailError.badAddress("no @"), true, "not a usable mail address: no @"),
+    (.badLetter("empty"), true, "the letter cannot be sent: empty"),
+    (.tooLarge(limit: 7), true, "the mail server takes at most 7 bytes"),
+    (.connection("closed"), false, "cannot talk to the mail server: closed"),
+    (.timedOut, false, "the mail server took too long"),
+    (.tls("expired"), false, "no secure connection to the mail server: expired"),
+    (.notEncrypted, false, "the mail server does not offer encryption"),
+    (.login, false, "the mail server refused the login"),
+    (.refused(code: 550, status: "5.1.1", during: "a recipient"), true, "the mail server refused a recipient with 550 5.1.1"),
+    (.refused(code: 499, status: "", during: "DATA"), false, "the mail server refused DATA with 499"),
+    (.badReply, false, "the mail server sent a reply that is not SMTP"),
+    (.storage("full"), false, "cannot save the message: full"),
+    (.entropy, false, "no randomness for a message id"),
+])
+func anErrorSaysWhetherToTryAgain(_ error: MailError, _ permanent: Bool, _ text: String) {
+    #expect(error.isPermanent() == permanent && f"{error}" == text)
+}
+
+// A letter that was taken must not be sent again because of an accent.
+@Test
+func aReplyMayBeInLatin1() {
+    let said = { (code: String) -> [UInt8] in code.utf8.toArray().appending(contentsOf: [231, 97, 32, 233]).appending(contentsOf: "\r\n".utf8.toArray()) }
+    let read = { (bytes: [UInt8]) in against(bytes: bytes) { talk in talk.expect([250], during: "a test").map { reply in reply.code } }.0 }
+    #expect(read(said("250 ")) == .ok(250))
+    #expect(read(said("550 5.1.1 ")) == .err(.refused(code: 550, status: "5.1.1", during: "a test")))
+}

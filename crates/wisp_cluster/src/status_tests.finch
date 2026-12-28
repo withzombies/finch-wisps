@@ -1,0 +1,95 @@
+// What a node says about itself and its peers, and the small rules behind it.
+
+@Test
+func thePageTellsOfEachPeer() {
+    let node = north(["a:1", "b:2"])
+    let entry = node.ledger.add("x")
+    _ = node.ledger.add("y")
+    #expect(node.cluster.status() == [PeerStatus(address: "a:1", node: nil, connected: false, lastHeard: nil, waiting: 2, trouble: nil), PeerStatus(address: "b:2", node: nil, connected: false, lastHeard: nil, waiting: 2, trouble: nil)])
+    node.cluster.peers.connected("a:1", "south", now: 5_500)
+    node.cluster.peers.reads("south", Version(newest: ["north": entry.stamp]), now: 5_500)
+    let page = #require(wisp_metrics.Page.new(node.cluster.families(prefix: "birds"))).render()
+    let expected = [
+        "# HELP birds_peer_connected Whether this node is reading from the peer.", "# TYPE birds_peer_connected gauge",
+        "birds_peer_connected{peer=\"a:1\"} 1", "birds_peer_connected{peer=\"b:2\"} 0",
+        // A peer that never answered was not last heard in 1970.
+        "# HELP birds_peer_last_heard_timestamp_seconds When the peer last sent anything.", "# TYPE birds_peer_last_heard_timestamp_seconds gauge",
+        "birds_peer_last_heard_timestamp_seconds{peer=\"a:1\"} 5.5",
+        "# HELP birds_peer_waiting_entries Entries here that the peer is not known to have.", "# TYPE birds_peer_waiting_entries gauge",
+        "birds_peer_waiting_entries{peer=\"a:1\"} 1", "birds_peer_waiting_entries{peer=\"b:2\"} 2",
+    ]
+    #expect(page == expected.join("\n") + "\n")
+}
+
+@Test
+func aNodeIsReadyOnceEachPeerWasCaughtUpWithOrAway() {
+    let peers = Peers.new(["a:1", "b:2"])
+    #expect(!peers.isSettled() && Peers.new([]).isSettled())
+    peers.connected("a:1", "south", now: 1)
+    peers.heard("a:1", "south", current: false, now: 2)
+    // The same trouble again is no news.
+    #expect(peers.failed("b:2", "refused") && !peers.failed("b:2", "refused") && peers.failed("b:2", "timed out"))
+    #expect(!peers.isSettled())
+    peers.heard("a:1", "south", current: true, now: 3)
+    #expect(peers.isSettled())
+    // Being cut off later does not change that, and neither does having more to read.
+    #expect(peers.failed("a:1", "refused"))
+    peers.connected("a:1", "south", now: 4)
+    peers.heard("a:1", "south", current: false, now: 5)
+    #expect(peers.isSettled())
+    // Trouble after a link that worked is news again.
+    #expect(peers.failed("a:1", "refused"))
+}
+
+@Test(arguments: [
+    ("north", true), ("north-1.example", true), ("N", true), ("a".repeating(64), true),
+    ("", false), ("a".repeating(65), false), ("a b", false), ("a\n", false), ("nörd", false), ("a_b", false), ("a/b", false),
+])
+func aNodeHasAPlainName(_ name: String, _ good: Bool) {
+    let made = Membership.new(node: name, secret: "0123456789abcdef0123456789abcdef")
+    #expect(if good { made.isOk } else { made.err() == .some(.badName) })
+}
+
+@Test
+func secretsHaveAtLeast32Bytes() {
+    #expect(Membership.new(node: "a", secret: "x".repeating(31)).err() == .some(.weakSecret) && Membership.new(node: "a", secret: "x".repeating(32)).isOk)
+}
+
+@Test
+func versionsCanBeCompared() {
+    let (mine, theirs) = (Version(newest: ["a": 5, "b": 3]), Version(newest: ["b": 4, "c": 1, "a": 5]))
+    #expect(mine.behind(theirs) == ["b", "c"] && theirs.behind(mine).isEmpty && mine.behind(mine).isEmpty)
+    #expect(!mine.covers(theirs) && theirs.covers(mine) && mine.covers(mine) && mine.covers(Version.empty()) && !Version.empty().covers(mine))
+    #expect(mine.joined(with: theirs) == Version(newest: ["a": 5, "b": 4, "c": 1]) && mine.joined(with: theirs).covers(theirs))
+}
+
+// Nobody may take it for "you have all there is".
+@Test
+func aCutBatchWithoutEntriesPromisesNothing() {
+    let holding = Version(newest: ["a": 7])
+    #expect(Batch.cut([], complete: false, holding: holding) == Batch(entries: [], version: Version.empty()))
+    #expect(Batch.cut([], complete: true, holding: holding) == Batch(entries: [], version: holding))
+}
+
+@Test
+func theSystemsClockGoesOnFromTheLastStamp() {
+    let before = datetime.Instant.now().toEpochMillis().unwrapOr(0)
+    let clock = Clock.system()
+    let at = millis(of: clock.tick())
+    let after = datetime.Instant.now().toEpochMillis().unwrapOr(0)
+    #expect(before <= at && at <= after)
+    // The database is from a computer whose clock was a day ahead.
+    let saved = stamp(ofMillis: after + 86_400_000)
+    #expect(Clock.system(after: saved).tick() == saved + 1)
+}
+
+@Test
+func aPieceThatNobodyAskedForIsIgnored() {
+    let errand = Errand.new(Taken.new())
+    let small = piece(of: .some([1, 2]), Wanted(name: "a", from: 0))
+    #expect(errand.took(.some(small), now: 0).isNone && errand.took(nil, now: 0).isNone)
+    #expect(errand.next(["b"], now: 0).isSome && errand.took(.some(small), now: 0).isNone)
+    // What it fetches is still wanted, and an empty file is a file.
+    #expect(errand.next(["b"], now: 0) == .some(Wanted(name: "b", from: 0)))
+    #expect(errand.took(.some(piece(of: .some([]), Wanted(name: "b", from: 0))), now: 0).map { pair in pair.1.count } == .some(0))
+}

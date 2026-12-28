@@ -1,0 +1,119 @@
+// The mailers that need no mail server.
+
+@Test(arguments: [
+    ("1797847620000-1a2b3c4d.eml", .some(1_797_847_620_000)), ("5-00000000.html", .some(5)), ("5-ffffffff.part", .some(5)),
+    ("5-00000000.txt", nil), ("5-00000000", nil), ("5-00000000.eml.part", nil), ("5.eml", nil), ("5-0000000.eml", nil),
+    ("5-000000000.eml", nil), ("5-0000000g.eml", nil), ("5-0000000A.eml", nil), ("x-00000000.eml", nil), ("5-6-00000000.eml", nil), ("", nil),
+])
+func lettersAreKnownByTheirNames(_ name: String, _ at: Int?) { #expect(writtenAt(name) == at) }
+
+func inFolder(_ check: (String) -> Void) {
+    let done: Result<Void, fs.FsError> = tempfile.withTempDir { folder in
+        check(folder.path())
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+@Test
+func onlyOldLettersAreForgotten() {
+    inFolder { folder in
+        let mailer = #require(FolderMailer.new(folder))
+        for name in ["99-00000000.eml", "99-00000000.html", "98-00000000.part", "100-00000000.eml", "99-notes.eml", "list.txt"] {
+            #expect(fs.writeString(path.join(folder, name), "x").isOk)
+        }
+        #expect(fs.createDirAll(path.join(folder, "1-00000000.eml")).isOk)
+        #expect(mailer.forget(before: 100) == .ok(3))
+        let left = fs.readDir(folder).unwrapOr([]).map { entry in entry.name }.sorted()
+        #expect(left == ["1-00000000.eml", "100-00000000.eml", "99-notes.eml", "list.txt"])
+    }
+}
+
+@Test
+func aFolderThatCannotBeUsedIsAnError() {
+    inFolder { folder in
+        let taken = path.join(folder, "file")
+        #expect(fs.writeString(taken, "x").isOk)
+        guard case .err(.storage(_)) = FolderMailer.new(path.join(taken, "mail")) else { testing.fail("a file is no folder") }
+        let place = path.join(folder, "mail")
+        let mailer = #require(FolderMailer.new(place))
+        // A folder that is there keeps its own rights.
+        #expect(fs.setPermissions(place, mode: 0o750).isOk && FolderMailer.new(place).isOk && modeOf(place) == 0o750)
+        #expect(fs.removeDirAll(place).isOk)
+        guard case .err(.storage(_)) = mailer.send(letter("Hi", "x")) else { testing.fail("the folder is gone") }
+        guard case .err(.storage(_)) = mailer.forget(before: 1) else { testing.fail("the folder is gone") }
+    }
+}
+
+@Test
+func aLetterThatCannotBeSentLeavesNoFile() {
+    inFolder { folder in
+        let mailer = #require(FolderMailer.new(folder)).withPages()
+        let wrong = written([.action("Open", "/orders/7")])
+        #expect(wrong.page() == wrong.render() && wrong.page().err()?.isPermanent() == .some(true))
+        #expect(mailer.send(wrong) == .err(wrong.page().err()!))
+        #expect(fs.readDir(folder).unwrapOr([]).isEmpty)
+    }
+}
+
+@Test
+func aSavedLetterIsTheOneThatWouldBeSent() {
+    inFolder { folder in
+        let mailer = #require(FolderMailer.new(folder)).withPages()
+        let message = #require(letter("Hello", "It is on its way.").stamped())
+        #expect(mailer.send(message).isOk)
+        let files = fs.readDir(folder).unwrapOr([]).map { entry in entry.path }.sorted()
+        #expect(files.map { file in fs.readString(file) } == [.ok(message.render().unwrapOr("")), .ok(message.page().unwrapOr(""))])
+    }
+}
+
+@Test
+func aLogoAloneTravelsWithItsLetter() {
+    let logo = #require(Attachment.new(name: "logo.png", type: "image/png", bytes: [137, 80, 78, 71]))
+    let odd = #require(Attachment.new(name: "logo.svg", type: "image/svg+xml", bytes: [1]))
+    let branded = { (picture: Attachment) in written([]).copy(body: .letter(Letter.new([.words("Hi")]).with(Look.new("Birds").logo(picture)))) }
+    #expect(branded(logo).pictures() == [logo] && branded(logo).render().unwrapOr("").contains(logo.contentId()))
+    #expect(branded(odd).render().isErr)
+}
+
+@Test
+func aMailerInMemoryForgetsWhatItIsTold() {
+    let mail = MemoryMailer.new()
+    #expect(mail.send(letter("One", "x")).isOk && mail.send(letter("Two", "x")).isOk)
+    #expect(mail.sent().map { each in each.subject } == ["One", "Two"])
+    #expect(mail.latest(to: "ada@example.com")?.subject == .some("Two") && mail.latest(to: "bob@example.com").isNone)
+    // It finds the mistakes that a server would find, and keeps no such letter.
+    #expect(mail.send(letter("Three", "x").copy(to: [])) == .err(.badAddress("nobody to send to")))
+    #expect(mail.sent().count == 2)
+    mail.clear()
+    #expect(mail.sent().isEmpty && mail.latest(to: "ada@example.com").isNone)
+}
+
+@Test
+func aPageShowsWhoWroteAndWhatCameAlong() {
+    let list = #require(Attachment.new(name: "<b>.csv", type: "text/csv", bytes: [49, 59, 50]))
+    let page = letter("1 < 2", "Hi & \"bye\"").attaching(list)
+        .page()
+        .unwrapOr("")
+    #expect(page.contains("The Shop &lt;shop@example.com&gt;") && page.contains("<dd>ada@example.com</dd>"))
+    #expect(page.contains("<title>1 &lt; 2</title>") && page.contains("&lt;b&gt;.csv, text/csv, 3 bytes"))
+    // The letter is a page of its own, inside an attribute that its words cannot leave.
+    let inner = page.split(separator: "srcdoc=\"").last?.split(separator: "\"")?.first ?? ""
+    #expect(inner.hasPrefix("<base target=&quot;_blank&quot;><pre>") && inner.hasSuffix("</pre>") && inner.contains("Hi &amp;amp; "))
+    // Only the parts of a letter have links and pictures.
+    #expect(letter("Hi", "https://a.example").links().isEmpty)
+}
+
+@Test
+func addressesAreNotPrintedWhole() {
+    let text = f"{postbox("ada@Example.com", name: "Ada L")!r}"
+    #expect(text == "Address(...@example.com)")
+}
+
+// Marks can be stacked on one letter without end, and take their bytes with them.
+@Test
+func aNameOfManyMarksIsMadeShort() {
+    let stacked = "e" + "\u{301}".repeating(15)
+    let short = #require(quotable(stacked.repeating(60)))
+    #expect(short == stacked.repeating(12))
+}

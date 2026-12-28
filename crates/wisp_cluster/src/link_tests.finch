@@ -160,7 +160,7 @@ func browsersAreTurnedAway() {
 func peersAreAddresses() {
     #expect(dialable("10.0.0.2:7000") == .ok("ws://10.0.0.2:7000/cluster"))
     #expect(dialable("wss://south.example/") == .ok("wss://south.example/cluster"))
-    for bad in ["", "ws://", "wss://a/b", "me@host:1", "host:1#x"] { #expect(dialable(bad).isErr) }
+    for bad in ["", "ws://", "wss://a/b", "me@host:1", "host:1#x", "https://host", "http://host:1", "ws://wss://host"] { #expect(dialable(bad).isErr) }
 }
 
 /// What happens to someone who opens a link to `station` and says `greeting`.

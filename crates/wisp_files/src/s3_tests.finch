@@ -89,6 +89,8 @@ func aRealServerTakesAndGivesFiles() {
         #expect(store.delete(name).isOk && store.delete(kept.name).isOk)
         let stranger = s3(bucket: "birds", at: f"http://127.0.0.1:{port}", region: "us-east-1", keys: S3Keys.new(id: "wisp", secret: "wrong"))
         #expect(stranger.keep(path: folder + "/a", as: .image) == .err(.storage("S3 answered 403 SignatureDoesNotMatch")))
+        let nowhere = s3(bucket: "no-such-bucket", at: f"http://127.0.0.1:{port}", region: "us-east-1", keys: store.keys)
+        #expect(nowhere.keep(path: folder + "/a", as: .image) == .err(.storage("S3 answered 404 NoSuchBucket")))
     }
 }
 

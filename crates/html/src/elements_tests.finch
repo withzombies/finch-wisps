@@ -1,0 +1,83 @@
+// Each function of elements.finch and page.finch, and what a form does with other controls.
+
+@Test
+func eachElementHasItsOwnName() {
+    let all = [
+        ("main", main("<")), ("header", header("<")), ("footer", footer("<")), ("nav", nav("<")), ("section", section("<")),
+        ("article", article("<")), ("aside", aside("<")), ("h1", h1("<")), ("h2", h2("<")), ("h3", h3("<")), ("h4", h4("<")), ("h5", h5("<")),
+        ("h6", h6("<")), ("address", address("<")), ("p", p("<")), ("div", div("<")), ("span", span("<")), ("a", a("<")), ("strong", strong("<")),
+        ("em", em("<")), ("small", small("<")), ("mark", mark("<")), ("code", code("<")), ("blockquote", blockquote("<")), ("q", q("<")),
+        ("cite", cite("<")), ("time", time("<")), ("abbr", abbr("<")), ("sub", sub("<")), ("sup", sup("<")), ("del", del("<")), ("ins", ins("<")),
+        ("kbd", kbd("<")), ("ul", ul("<")), ("ol", ol("<")), ("li", li("<")), ("dl", dl("<")), ("dt", dt("<")), ("dd", dd("<")),
+        ("table", table("<")), ("caption", caption("<")), ("thead", thead("<")), ("tbody", tbody("<")), ("tfoot", tfoot("<")), ("tr", tr("<")),
+        ("th", th("<")), ("td", td("<")), ("button", button("<")), ("label", label("<")), ("fieldset", fieldset("<")), ("legend", legend("<")),
+        ("option", option("<")), ("select", select("<")), ("output", output("<")), ("figure", figure("<")), ("figcaption", figcaption("<")),
+        ("details", details("<")), ("summary", summary("<")), ("dialog", dialog("<")), ("video", video("<")), ("audio", audio("<")),
+        ("picture", picture("<")), ("template", template("<")),
+    ]
+    for (name, node) in all { #expect(node.render() == f"<{name}>&lt;</{name}>") }
+    // A browser drops the first line break in these two.
+    #expect(pre("\na").render() == "<pre>\n\na</pre>" && textarea("\na").render() == "<textarea>\n\na</textarea>")
+    // And these have neither content nor an end.
+    #expect(group([br(), hr(), input()]).render() == "<br><hr><input>")
+    #expect(hr().containing("x").render() == "<hr>")
+}
+
+@Test
+func attributesHaveTheirUsualNames() {
+    let all = p("")
+        .id("a")
+        .title("b")
+        .name("c")
+        .value("d")
+        .kind("e")
+        .role("f")
+        .aria("label", "g\"")
+        .data("bird-id", "7")
+        .data("on", "h")
+    #expect(all.render() == "<p id=\"a\" title=\"b\" name=\"c\" value=\"d\" type=\"e\" role=\"f\" aria-label=\"g&quot;\" data-bird-id=\"7\" data-on=\"h\"></p>")
+    // The first class of an element, and none.
+    #expect(p("").classes("on", when: true).render() == "<p class=\"on\"></p>" && p("").classes("on", when: false).render() == "<p></p>")
+    #expect(text("a").attribute("id").isNone && p("").flag("hidden").attribute("hidden").isNone)
+}
+
+@Test
+func filesOfAPageAreLinked() {
+    #expect(stylesheet("/a.css?v=1&w").render() == "<link rel=\"stylesheet\" href=\"/a.css?v=1&amp;w\">")
+    #expect(stylesheet("javascript:a").render() == "<link rel=\"stylesheet\" href=\"about:invalid\">")
+    // A module waits for the page by itself.
+    #expect(script("/a.js", isModule: true).render() == "<script src=\"/a.js\" type=\"module\"></script>")
+    #expect(script("data:text/javascript,alert(1)").render() == "<script src=\"about:invalid\" defer></script>")
+}
+
+@Test
+func aFormKnowsWhetherItWasRefused() {
+    let form = Form.new("a")
+    #expect(!form.isRefused() && !form.refused(values: ["x": ["1"]], errors: []).isRefused())
+    #expect(form.refused(values: [:], errors: [("", "Not now")]).isRefused())
+    // A form in which nothing was wrong has no list.
+    #expect(form.post("/a", "x").render() == "<form method=\"post\" action=\"/a\">x</form>")
+}
+
+// A row may lack a value, and then the field is empty rather than "nil".
+@Test
+func aFormCanBeFilledWithWhatMayBeMissing() {
+    let shown = { (count: Int?) in Form.new("a").filling("count", count).field("count", label: "Count").render() }
+    #expect(shown(.some(3)).contains(" value=\"3\"") && !shown(nil).contains("value"))
+}
+
+@Test
+func choicesInGroupsAreFound() {
+    let sizes = select(element("optgroup", [option("Small").value("s"), option("Medium").value("m")]).attr("label", "Sizes"))
+    let box = Form.new("a")
+        .filling("size", "m")
+        .field("size", label: "Size", as: sizes)
+        .render()
+    #expect(box.contains("<optgroup label=\"Sizes\"><option value=\"s\">Small</option><option value=\"m\" selected>Medium</option></optgroup>"))
+    // What the page had selected itself does not win over what was typed.
+    let two = select([option("A").value("a"), option("B").value("b").flag("selected")])
+    let typed = Form.new("a")
+        .refused(values: ["x": ["a"]], errors: [])
+        .field("x", label: "X", as: two)
+    #expect(typed.render().contains("<option value=\"a\" selected>A</option><option value=\"b\">B</option>"))
+}

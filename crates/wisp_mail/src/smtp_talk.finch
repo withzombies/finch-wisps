@@ -92,8 +92,7 @@ impl<T: io.ByteTransport> SmtpTalk<T> {
         var lines: [String] = []
         var code = 0
         while lines.count < 100 {
-            let line = self.wire.readLine().mapError { e in connectionError(e) }?
-            let bytes = line.utf8.toArray()
+            let bytes = self.readLine()?
             if bytes.count < 3 || bytes.count > 4096 { return .err(.badReply) }
             if !bytes.prefix(3)
                 .allSatisfy({ byte in byte >= 48 && byte <= 57 }) { return .err(.badReply) }
@@ -102,8 +101,26 @@ impl<T: io.ByteTransport> SmtpTalk<T> {
             code = given
             let mark = bytes.get(3) ?? 32
             if mark != 32 && mark != 45 { return .err(.badReply) }
-            lines = lines.appending(String.fromUtf8(bytes.dropFirst(4)) ?? "")
+            lines = lines.appending(String.fromUtf8Lossy(bytes.dropFirst(4)))
             if mark == 32 { return .ok(SmtpReply(code: code, lines: lines)) }
+        }
+        return .err(.badReply)
+    }
+
+    // Without its end. Some servers write in Latin-1, which `wire.readLine` refuses. After DATA
+    // that would look like a lost connection, and the letter would go out a second time.
+    func readLine() -> Result<[UInt8], MailError> {
+        var line: [UInt8] = []
+        // 4096 and the end.
+        while line.count <= 4098 {
+            match self.wire.readExact(1) {
+                case .err(.closed) if !line.isEmpty => { return .ok(line) }
+                case let .err(e) => { return .err(connectionError(e)) }
+                case let .ok(byte) => {
+                    if byte == [10] { return .ok(if line.last == .some(13) { line.dropLast(1) } else { line }) }
+                    line = line.appending(contentsOf: byte)
+                }
+            }
         }
         return .err(.badReply)
     }

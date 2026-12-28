@@ -1,0 +1,152 @@
+// The commands of a program with a site, and what is printed about them.
+
+import testing
+
+// A site that keeps serving until the work beside it fails, which is at once.
+func site(_ found: Reached) -> (Site) -> Result<wisp.Program, wisp.RouteError> {
+    { site in
+        kernel(site).map { whole in
+            wisp.Program.new(whole)
+                .telling({ step in if case .listening(_) = step { _ = found.times.add(1) } })
+                .beside("letters", onFailure: .stopTheProgram) { _ in .err("no paper") }
+        }
+    }
+}
+
+class Reached { let times: Atomic<Int> = Atomic(0) }
+
+let anyPort: [String] = ["--listen", "127.0.0.1:0"]
+
+@Test
+func serveAnswersWithWhatStoppedTheProgram() {
+    let found = Reached()
+    let console = plain().site(site(found)).usually("serve")
+    #expect(console.run(["serve"].appending(contentsOf: anyPort)) == .err(.failed("letters failed: no paper")) && console.run(anyPort).isErr && found.times.read() == 2)
+    // Everything else makes the program and starts nothing.
+    #expect(console.run(["routes"]).isOk && console.run(["check"], environment: ["T_PUBLIC_ADDRESS": "https://t.example"]).isOk && found.times.read() == 2)
+}
+
+@Test
+func aPortThatIsTakenIsNamed() {
+    let first = #require(http.Server.bind("127.0.0.1:0", maxInFlight: 1))
+    let said = plain()
+        .site(site(Reached()))
+        .run(["serve", "--listen", f"127.0.0.1:{first.localPort()}"])
+    guard case let .err(.failed(why)) = said else { testing.fail(f"{said!r}") }
+    #expect(why.hasPrefix("cannot listen: "))
+}
+
+@Test
+func aProgramThatCannotBeMadeSaysWhy() {
+    let broken = plain().site({ (_) -> Result<wisp.Program, String> in .err("no folder for photos") })
+    #expect(broken.run(["serve"].appending(contentsOf: anyPort)) == .err(.failed("no folder for photos")) && broken.run(["routes"]) == .err(.failed("no folder for photos")))
+    let real = ["T_PUBLIC_ADDRESS": "https://t.example"]
+    #expect(broken.run(["check"], environment: real) == .err(.failed("1 to settle before a release")))
+    // The same for a program that has a `serve` of its own.
+    #expect(plain().routes(kernel).run(["routes"]).isOk && plain().routes(kernel).run(["check"], environment: real).isOk)
+    let twice = plain().routes({ _ in wisp.Kernel.new(wisp.Routes.new().get("/a") { _ in wisp.text("") }.get("/a") { _ in wisp.text("") }) })
+    #expect(twice.run(["routes"]).isErr && twice.run(["check"], environment: real) == .err(.failed("1 to settle before a release")))
+    #expect(f"{Failure.usage("say which")} {Failure.failed("no paper")}" == "say which no paper")
+}
+
+@Test
+func serveWaitsForTheTables() {
+    let db = #require(office())
+    let found = Reached()
+    let migrator = wisp_orm.Migrator.new([wisp_orm.Migration.new("1_birds", [.create(wisp_orm.Table.new("birds").id(.counted))])])
+    let console = plain()
+        .site(site(found))
+        .database(migrator, { _ in lent(db) })
+    let serve = ["serve"].appending(contentsOf: anyPort)
+    #expect(console.run(serve) == .err(.failed("1_birds is not made. Run t migrate")) && found.times.read() == 0)
+    #expect(console.run(["migrate"]).isOk && console.run(serve) == .err(.failed("letters failed: no paper")))
+    let away = plain()
+        .site(site(found))
+        .database(migrator, { (_) -> Result<sqlite.SqlitePool, String> in .err("no such host") })
+    #expect(away.run(serve) == .err(.failed("cannot open the database: no such host")) && found.times.read() == 1)
+}
+
+@Test
+func thereMayBeNothingToDo() {
+    let db = #require(office())
+    #require(wisp_orm.Migrator.new(wisp_queue.migrations()).run(db))
+    let queue = { (name: String) in wisp_queue.JobQueue<Work>.new(name) }
+    let console = plain()
+        .database(wisp_orm.Migrator.new([]), { _ in lent(db) })
+        .jobs(queue("t"), { _ in lent(db) })
+        .jobs(queue("u"), { _ in lent(db) })
+        .timetable(wisp_queue.Timetable<Work>.new(queue("t"), in: datetime.TimeZone.utc()), { _ in lent(db) })
+    for args in [["migrate"], ["migrate:sql"], ["migrate:status"], ["timetable"], ["settings"], ["jobs", "--queue", "u"], ["jobs:retry", "--queue", "u", "--all"]] {
+        #expect(console.run(args) == .ok(()))
+    }
+    #expect(console.run(["jobs", "--queue", "x"]) == .err(.usage("there is no queue 'x', only t, u")))
+    #expect(console.run(["jobs:retry", "--all"]) == .err(.usage("say which queue, with --queue: t, u")))
+}
+
+@Test
+func helpNamesEveryCommandAndSetting() {
+    let console = Console.new("birds", about: "Who saw which bird", birds)
+        .usually("greet")
+        .command("greet", about: "Say hello") { _, _ in .ok(()) }
+    let help = console.help()
+    #expect(help.hasPrefix("birds: Who saw which bird\n\nCommands:\n  greet     Say hello. The usual one\n") && help.contains("\n  keys:new  Print a new key to sign with\n"))
+    #expect(plain().help().hasPrefix("t\n\nCommands:\n"))
+    let orders = console.allOrders()
+    #expect(console.help(for: orders[0]).hasSuffix("\n\nIt takes all settings too. See birds settings --help."))
+    let all = console.help(for: #require(orders.first(where: { each in each.name == "settings" })))
+    let rows = all.split(separator: "\n").map { line in line.split(separator: " ").filter { word in !word.isEmpty } }
+    for row in [
+        ["database", "BIRDS_DATABASE", "--database", "where", "sightings", "are", "kept"], ["greets", "BIRDS_GREETS", "--greets,", "--no-greets"],
+        // Only the file with a secret may be an option.
+        ["mail.password", "BIRDS_MAIL_PASSWORD", "-"], ["mail.password-file", "BIRDS_MAIL_PASSWORD_FILE", "--mail-password-file", "a", "file", "that", "holds", "mail.password"],
+    ] { #expect(rows.contains(row)) }
+}
+
+@Test
+func aFileOfSettingsIsNamedByAnOptionOrAVariable() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let (one, other, broken) = (folder.path() + "/one.toml", folder.path() + "/other.toml", folder.path() + "/broken.toml")
+        fs.writeString(one, "public-address = \"https://one.example\"\n")?
+        fs.writeString(other, "public-address = \"https://other.example\"\n")?
+        fs.writeString(broken, "listen = \"hunter2\n")?
+        let origin = { (args: [String], variables: [String: String]) -> Result<Void, Failure> in
+            plain().command("tell", about: "Tell") { site, _ in .err(.failed(site.origin())) }.run(["tell"].appending(contentsOf: args), environment: variables)
+        }
+        #expect(origin([], [:]) == .err(.failed("http://127.0.0.1:8080")) && origin([], ["T_SETTINGS": one]) == .err(.failed("https://one.example")))
+        #expect(origin(["--settings", other], ["T_SETTINGS": one]) == .err(.failed("https://other.example")))
+        #expect(origin(["--public-address", "https://third.example"], ["T_SETTINGS": one]) == .err(.failed("https://third.example")))
+        #expect(origin([], ["T_SETTINGS": ""]) == .err(.failed("T_SETTINGS or --settings: is empty. Leave it out instead")))
+        for (file, words) in [(broken, "is not valid TOML"), (folder.path() + "/none.toml", "cannot read the settings in '")] {
+            guard case let .err(.failed(why)) = origin(["--settings", file], [:]) else { testing.fail("it was read") }
+            #expect(why.contains(words) && why.contains(file) && !why.contains("hunter2"))
+        }
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+@Test
+func behindAProxyItsWordCounts() {
+    let real = #require(read("t", Sources.environment(["T_PUBLIC_ADDRESS": "https://t.example", "T_TRUSTED_PROXIES": "10.0.0.0/8"]), { s in s.site })).value
+    let routes = wisp.Routes.new().get("/") { req in wisp.text(req.clientIp() ?? "") }
+    let ask = { (site: Site, peer: String) in
+        let from = #require(ip.SocketAddress.parse(peer + ":5000"))
+        site.layers(on: #require(wisp.Kernel.new(routes)))
+            .handle(http.Request.get("/").withHeader("Host", "localhost").withHeader("X-Forwarded-For", "203.0.113.9").withPeer(from))
+            .text()
+    }
+    #expect(ask(real, "10.0.0.1") == .ok("203.0.113.9") && ask(real, "192.0.2.1") == .ok("192.0.2.1") && ask(Site.here(), "10.0.0.1") == .ok("10.0.0.1"))
+}
+
+@Test
+func migrationsAreShownByState() {
+    let states: [(String, wisp_orm.MigrationState)] = [("a", .made(1)), ("bird", .edited(2)), ("c", .unknown(2)), ("d", .waiting)]
+    #expect(migrationTable(states) == [
+        "a     made in run 1", "bird  made in run 2, and changed since", "c     made in run 2, but unknown to this program", "d     waiting"
+    ].join("\n"))
+    // One run is undone as a whole, also what this program does not know of it.
+    #expect(latest(states) == ["bird", "c"] && latest([]) == [] && migrationTable([]) == "no migrations" && routeTable([]) == "no routes")
+}
+
+@Test(arguments: [(0, "0 s"), (119_999, "119 s"), (120_000, "2 min"), (7_199_999, "119 min"), (7_200_000, "2 h"), (172_799_999, "47 h"), (172_800_000, "2 days")])
+func aSpanIsToldRoughly(_ ms: Int, _ words: String) { #expect(roughly(ms) == words) }

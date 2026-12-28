@@ -1,0 +1,124 @@
+// Numbers at their borders, what is inside something wrong, and forms that are refused later.
+
+func inForm<T>(_ text: String, _ build: (Fields) -> T) -> Result<T, Refused> {
+    SentForm.new([("n", text)]).read(build).mapError { refused in Refused.fields(refused.fields) }
+}
+
+func inJson<T>(_ text: String, _ build: (Fields) -> T) -> Result<T, Refused> { readJson("{\"n\": " + text + "}", build) }
+
+@Test(arguments: [
+    ("9223372036854775807", Int.max), ("-9223372036854775808", Int.min), ("0", 0), ("-0", 0), ("9007199254740993", 9_007_199_254_740_993),
+])
+func everyWholeNumberFits(_ text: String, _ number: Int) {
+    let read = { (f: Fields) in f.int("n") }
+    #expect(inForm(text, read) == .ok(number) && inJson(text, read) == .ok(number))
+    #expect(inForm("  " + text + " ", read) == .ok(number))
+}
+
+@Test(arguments: [
+    "9223372036854775808", "-9223372036854775809", "99999999999999999999999", "1.5", "1e3", "0x10", "1 000", "1,000", "--1", "-", "١",
+])
+func whatIsNoWholeNumberIsSaidToBeNone(_ text: String) { #expect(said(inForm(text) { f in f.int("n") }) == "n type.whole") }
+
+@Test(arguments: [
+    (nil, nil, "ok ok ok"), (.some(5), nil, "range.least ok ok"), (nil, .some(5), "ok ok range.most"), (.some(5), .some(5), "range ok range"),
+])
+func eitherBoundCanBeLeftOut(_ from: Int?, _ to: Int?, _ expected: String) {
+    let whole = ["4", "5", "6"].map { text in said(inForm(text) { f in f.int("n", from: from ?? Int.min, to: to ?? Int.max) }) }
+    #expect(whole.join(" ").replacing("n ", with: "") == expected)
+    let real = ["4", "5", "6"].map { text in said(inJson(text) { f in f.number("n", from: from.map { n in Float64(n) } ?? -largest, to: to.map { n in Float64(n) } ?? largest) }) }
+    #expect(real.join(" ").replacing("n ", with: "") == expected)
+}
+
+@Test
+func numbersInJsonAreNumbers() {
+    let read = { (f: Fields) in f.number("n", to: -0.5) }
+    #expect(inJson("-1.5", read) == .ok(-1.5) && inJson("-2", read) == .ok(-2.0) && inJson("-5e-1", read) == .ok(-0.5))
+    #expect(inJson("0.25", read).mapError { e in f"{e}" } == .err("n must be at most -0.5"))
+    for wrong in ["\"-1.5\"", "true", "[]", "{}"] { #expect(said(inJson(wrong, read)) == "n type.number") }
+    #expect(said(inJson("null", read)) == "n required")
+}
+
+@Test
+func aBoxIsTickedOrNot() {
+    let read = { (f: Fields) in f.flag("n") }
+    for yes in ["on", "true", "1", " on "] { #expect(inForm(yes, read) == .ok(true)) }
+    for no in ["off", "false", "0", ""] { #expect(inForm(no, read) == .ok(false)) }
+    for wrong in ["yes", "ON", "2"] { #expect(said(inForm(wrong, read)) == "n type.flag") }
+    #expect(inJson("true", read) == .ok(true) && said(inJson("1", read)) == "n type.flag")
+}
+
+@Test
+func aTextThatIsTooShortHearsBothBounds() {
+    let code = { (from: Int) in { (text: String) in said(inForm(text) { f in f.text("n", length(from: from, to: 4)) }) } }
+    #expect(code(2)("a") == "n length" && code(2)("abcde") == "n length" && code(2)(" ") == "n required" && code(2)("ab") == "ok")
+    #expect(code(0)("") == "ok" && code(0)("abcde") == "n length.most" && code(1)("") == "n required")
+}
+
+// Whatever is inside `n` was not sent, and only that is somebody's mistake.
+@Test(arguments: [("null", "n required"), ("7", "n type.object"), ("[]", "n type.object")])
+func nothingInsideAWrongObjectIsBlamed(_ sent: String, _ expected: String) {
+    let read = inJson(sent) { f in
+        f.object("n") { n in
+            n.check("from", false, Problem.of("late", "is too late"), with: ["to"])
+            let deeper = n.object("where") { at in at.text("city") }
+            let tags = n.list("tags", atMost: 0) { tag in tag.text() }
+            let size = n.optional("size") { n.int("size", from: 1) }
+            return f"{deeper} {n.int("a", from: 3)} {n.flag("b")} {n.date("c")} {tags.count} {size!r}"
+        }
+    }
+    #expect(said(read) == expected)
+}
+
+enum Role: Equatable, Debug { case viewer; case owner }
+
+func role(_ text: String) -> Role? { match text { case "viewer" => .some(.viewer) case "owner" => .some(.owner) case _ => nil } }
+
+@Test
+func anythingWrittenAsTextCanBeRead() {
+    let read = { (f: Fields) in f.value("n", standIn: Role.viewer, role) }
+    #expect(inForm("owner", read) == .ok(.owner) && inJson("\"owner\"", read) == .ok(.owner))
+    #expect(said(inForm("boss", read)) == "n choice" && said(inForm("", read)) == "n required" && said(inJson("1", read)) == "n type.text")
+    let named = { (f: Fields) in f.value("n", standIn: Role.viewer, orSay: Problem.of("role", "is not a role"), role) }
+    #expect(inForm("boss", named).mapError { e in f"{e}" } == .err("n is not a role"))
+}
+
+func typed() -> SentForm { SentForm.new([("name", "ada"), ("password", "hunter2")]) }
+
+func account(_ f: Fields) -> (String, String) { (f.text("name", length(from: 1, to: 9)), f.text("password", length(from: 1, to: 9))) }
+
+@Test
+func aFormCanBeRefusedAfterItWasRead() {
+    let form = typed()
+    #expect(form.read(account).isOk)
+    let taken = Problem.of("taken", "is taken")
+    let refusals: [(RefusedForm, [FieldError], String)] = [
+        (form.refused("name", taken), [taken.at("name")], "name is taken"),
+        (form.refused(Problem.of("login", "The name or the password is wrong")), [FieldError(field: "", code: "login", message: "The name or the password is wrong")], "The name or the password is wrong"),
+        (form.refused(by: .fields([taken.at("name"), Problem.required().at("ring")])), [taken.at("name"), Problem.required().at("ring")], "name is taken, ring is required"),
+        (form.refused(by: .unreadable("the row is gone")), [FieldError(field: "", code: "unreadable", message: "the row is gone")], "the row is gone"),
+    ]
+    for (refused, fields, words) in refusals {
+        // All that was typed comes back with it.
+        #expect(refused.values == ["name": ["ada"], "password": ["hunter2"]])
+        #expect(refused.fields == fields && f"{refused}" == words)
+    }
+}
+
+@Test
+func whatWasFoundBeforeReadingIsReportedWithTheRest() {
+    let photo = Problem.of("file.image", "must be a picture")
+    let form = typed().noting("photo", photo)
+    // It never gives a value, however right all other fields are.
+    #expect(form.read(account).mapError { refused in refused.fields } == .err([photo.at("photo")]))
+    let short = { (f: Fields) in (f.text("name", length(from: 1, to: 2)), f.text("password")) }
+    #expect(form.read(short).err()?.errors()?.map { each in each.0 + " " + each.1 } == .some(["name must have at most 2 characters", "photo must be a picture"]))
+}
+
+@Test
+func nothingThatWasTypedIsPrinted() {
+    let refused = typed().refused("name", Problem.of("taken", "is taken"))
+    #expect(f"{typed()!r}" == #"SentForm(values of ["name", "password"])"#)
+    #expect(f"{refused!r}".hasPrefix(#"RefusedForm(values of ["name", "password"], fields: "#) && !f"{refused!r}".contains("hunter2"))
+    #expect(f"{Refused.unreadable("that is not valid JSON")}" == "that is not valid JSON")
+}

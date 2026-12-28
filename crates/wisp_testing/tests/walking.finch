@@ -3,6 +3,7 @@
 import http
 import tasks
 import time
+import trace
 import websocket
 import wisp
 import wisp.auth
@@ -93,4 +94,18 @@ func aTableThatShowsNothingIsRefused() {
     let row = [("GET /{x}/{rest...}", [200])]
     #expect(wisp_testing.walk(row) { () in wisp_testing.Scene.new([("a", files())]).param("rest", "a/b") } == ["GET /{x}/{rest...}: no value for a part of the address"])
     #expect(wisp_testing.walk(row) { () in wisp_testing.Scene.new([("a", files())]).param("rest", "a/b").param("x", "1") } == [])
+}
+
+// Each request has an id of its own, which the page shows as well, and a page may repeat its address.
+@Test
+func whatDiffersInEveryAnswerTellsNothing() {
+    let routes = wisp.Routes.new().get("/rooms/{code}") { req in
+        let id = req.id
+        return .err(wisp.Abort.status(404, f"{req.path} was not found, see {id}"))
+    }
+    let browser = wisp_testing.Browser.new(routes.build().ok()!.tracing(tasks.Scoped<trace.SpanContext?>(default: nil)))
+    let one = browser.get("/rooms/abc")
+    #expect(one.body() != browser.get("/rooms/abc").body() && one.body().contains(one.header("X-Request-Id") ?? "none"))
+    let found = wisp_testing.walk([("GET /rooms/{code}", [404])]) { () in wisp_testing.Scene.new([("nobody", browser)]).param("code", "abc", missing: .some("xyz")) }
+    #expect(found == ["GET /rooms/{code}: nobody gets in, so this row shows nothing"])
 }
