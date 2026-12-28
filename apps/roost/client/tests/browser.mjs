@@ -59,8 +59,8 @@ class Page {
   // From the menu of a tile. The one of another tile may still be open for a moment.
   async choose(who, what) { await this.press(`More about ${who}`); await until(`the menu of ${who}`, () => this.run(`document.querySelector('.menu.open button')?.getAttribute("aria-label") === ${JSON.stringify(`More about ${who}`)}`)); await this.press(what); }
   async enter() { await this.press("Join now"); }
-  see(...names) { return this.watch(names).catch((error) => { error.pages = [this]; throw error; }); }
-  watch(names) { return until(`${this.name} sees ${names}`, async () => { const seen = (await this.tiles()).filter(([, moves]) => moves).map(([n]) => n); return names.every((n) => seen.includes(n)); }); }
+  async see(...names) { try { return await this.watch(names); } catch (error) { error.pages = [this]; throw error; } }
+  async watch(names) { return await until(`${this.name} sees ${names}`, async () => { const seen = (await this.tiles()).filter(([, moves]) => moves).map(([n]) => n); return names.every((n) => seen.includes(n)); }); }
   // How many packets of others' sound come in this time. Somebody muted sends none, not
   // even of silence.
   async sound(ms = 600) { const count = () => this.run(`call.link.peer.getStats().then((all) => { let sum = 0; for (const one of all.values()) if (one.type === "inbound-rtp" && one.kind === "audio") sum += one.packetsReceived; return sum; })`); const before = await count(); await sleep(ms); return await count() - before; }
@@ -510,7 +510,7 @@ await Promise.all([1, 2, 3].map(async () => {
   for (let next; (next = waiting.shift()); ) {
     const [name, scenario] = next, began = Date.now();
     try { for (const page of await scenario()) await page.run.close(); console.log(`ok   ${name} (${((Date.now() - began) / 1000).toFixed(1)} s)`); }
-    catch (error) { if (error instanceof Unsupported) { console.log(`skip ${name}: this browser ${error.message}`); continue; } failed++; console.log(`FAIL ${name}: ${error.message}`); if (process.env.TIMES) for (const page of error.pages ?? []) console.log("  ", page.name, await page.run(`JSON.stringify([document.body.innerText.slice(0, 120), call.link?.peer?.connectionState, document.querySelector(".notice")?.innerText, [...document.querySelectorAll(".tile")].map((t) => t.innerText + "/" + t.querySelector("roost-video")?.getAttribute("place") + "/" + t.querySelector("video")?.videoWidth), [...call.places[0].getTracks()].map((t) => t.muted)])`).catch((e) => e.message)); }
+    catch (error) { if (error instanceof Unsupported) { console.log(`skip ${name}: this browser ${error.message}`); continue; } failed++; console.log(`FAIL ${name}: ${error.message} at line ${[...error.stack.matchAll(/\.mjs:(\d+)/g)].map(([, line]) => line).filter((line, at, all) => at < all.length - 2).at(-1)}`); for (const page of error.pages ?? []) console.log("  ", page.name, await page.run(`(async () => JSON.stringify([document.body.innerText.slice(0, 120), call.link?.peer?.connectionState, document.querySelector(".notice")?.innerText, [...document.querySelectorAll(".tile")].map((t) => t.innerText + "/" + t.querySelector("roost-video")?.getAttribute("place") + "/" + t.querySelector("video")?.videoWidth), [...call.places[0].getTracks()].map((t) => t.muted), await call.link.peer.getStats().then((all) => [...all.values()].filter((one) => one.type === "inbound-rtp" && one.kind === "video").map((one) => [one.packetsReceived, one.framesDecoded, one.pliCount]))]))()`).catch((e) => e.message)); }
   }
 }));
 await Promise.all([browser.close(), blocked?.close()]);
