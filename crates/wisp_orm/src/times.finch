@@ -20,7 +20,8 @@ func withAllDigits(_ value: sql.SqlValue) -> sql.SqlValue? {
 // turn the order around, so it is refused.
 func beforeYearZero(_ value: sql.SqlValue) -> sql.SqlValue? {
     guard case let .text(text) = value, text.hasPrefix("-"), text.hasSuffix("Z") else { return nil }
-    if datetime.Instant.parseRfc3339(text).isErr { return nil }
+    // RFC 3339 has no such years.
+    if datetime.CivilDateTime.parseIso(text.dropLast(1)).isErr { return nil }
     return .some(.text(text.dropLast(1) + "+00:00"))
 }
 

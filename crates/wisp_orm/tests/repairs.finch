@@ -229,7 +229,7 @@ func must<T, E>(_ result: Result<T, E>) -> T {
 // A minus sign turns the order of the text around. Text that only looks like a time is saved.
 func earlyYears<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
     for (n, text) in ["-0044-03-15T10:00:00Z", "-0044-03-15T10:00:00.123456789Z"].enumerated() {
-        let caesar = must(datetime.Instant.parseRfc3339(text))
+        let caesar = must(must(datetime.CivilDateTime.parseIso(text.dropLast(1))).inZone(datetime.TimeZone.utc())).instant
         let refused = Sighting(size: .small, seen: caesar).insert(db)
         #expect(refused.isErr && f"{refused!r}".contains("seen") && f"{refused!r}".contains("before the year 0"))
         #expect(Sighting.query().filter(Sighting.seen.above(caesar)).count(db).isErr && wisp_orm.saved(caesar).isErr)
