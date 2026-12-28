@@ -1,6 +1,6 @@
 # Problems found in Finch
 
-Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5, 23 and a part each of 8 and 17 are fixed.** 5 is as intended, 10 was added on 2026-12-22, 11 to 17 on 2026-12-23, 18 to 20 on 2026-12-24, 22 on 2026-12-25, and 23 on 2026-12-27. The text below describes each as it was found. Run one with `finchc run <file>`.
+Found while building this repository. Each has a small program here that shows it. They were first run on 2026-12-21 with finch-lang `38bf0b2`, and again on 2026-12-22 with the toolchain installed since then. **All but 5 and a part each of 8 and 17 are fixed.** 5 is as intended, 10 was added on 2026-12-22, 11 to 17 on 2026-12-23, 18 to 20 on 2026-12-24, 22 on 2026-12-25, and 23 on 2026-12-27. The text below describes each as it was found. Run one with `finchc run <file>`.
 
 | # | Now |
 | --- | --- |
@@ -26,7 +26,7 @@ Found while building this repository. Each has a small program here that shows i
 | 20 | Fixed. A Rust path may still leave a package of your own, but a fetched library with such a path is refused, and so is publishing one (tried with finch-lang `cd8e5eee`) |
 | 21 | Fixed. `wisp_orm` no longer works around it |
 | 22 | Fixed. A statement takes 11 us beside other tasks, as alone, and `folio` saves about 30% more edits a second. See the end of 22 |
-| 23 | Open |
+| 23 | Fixed. The test of the router in `wisp` no longer works around it |
 
 | # | Problem | Kind | Shown by |
 | --- | --- | --- | --- |
@@ -388,4 +388,6 @@ The runs of one row differ by less than 3%, and those of different rows never ov
 
 ## 23. The round of `draw.steps` in a closure for another task
 
-`for index in draw.steps(upTo: 3)` gives an `Int`, but a closure that is `& Send` and calls another closure with `index` in it is refused: `E0421: cannot share value with unknown closure environment across tasks`. The error stands at the name of the test and not at the closure. An ordinary range is accepted. Seen with finch-lang `e9ca2c32`. Run it with `finchc test`. `signpost_tests.finch` in `wisp` uses a range instead.
+`for index in draw.steps(upTo: 3)` gives an `Int`, but a closure that is `& Send` and calls another closure with `index` in it is refused: `E0421: cannot share value with unknown closure environment across tasks`. The error stands at the name of the test and not at the closure. An ordinary range is accepted. Seen with finch-lang `e9ca2c32`. Run it with `finchc test`. It has nothing to do with `Draw`: any function that loops over something from its own parameter was refused.
+
+**Fixed in `faff64f5`.**

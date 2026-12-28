@@ -291,7 +291,7 @@ Bugs in Finch itself, each with a program that shows it, are in `finch-issues/RE
 
 - Modules cannot import each other in a circle, not even through `@Test import`. Only a type's own module may write `impl Type`, while a trait may be implemented anywhere in the package. Nothing can be exported again under another module's name, except a type through `typealias`.
 - A file in `src` whose name ends in `_tests.finch` belongs to the tests as a whole: helpers in it can use `[dev-dependencies]`, and ordinary code cannot use them. `finch check` does not read it, only `finch test` and `finch lint` do.
-- `finch test name` drops the tests that do not match before it compiles, so it says nothing about whether they compile. `finch lint` checks them all.
+- `finch test name` can drop the tests that do not match before it compiles, so it says nothing about whether they compile. `finch lint` checks them all. Finished test programs are kept, so a second run without changes takes seconds.
 - `Semaphore` traps without at least one permit, so `Semaphore(0)` cannot be a signal. See `Outbox`.
 - A stored closure can be shared between tasks only if its type says `& Send`, as in `((Request) -> Reply) & Send`. It may not write to a captured `var`. Use such a closure for one function that an application passes in, and a trait for what has a name, settings or several methods.
 - An associated value of an enum can have a default, so give one to a field that is added to a client message.

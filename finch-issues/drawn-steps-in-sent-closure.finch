@@ -1,5 +1,5 @@
-// `finchc test` refuses this with E0421 at the name of the test. With `for index in
-// 0..<draw.int(in: 0...3)` it passes, though `index` is an `Int` in both.
+// `finchc test` refused this with E0421 until finch-lang `faff64f5`, at the name of the test. With `for index in
+// 0..<draw.int(in: 0...3)` it passed, though `index` is an `Int` in both.
 
 import testing
 

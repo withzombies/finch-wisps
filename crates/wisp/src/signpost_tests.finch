@@ -29,7 +29,7 @@ func agreesWithTheStandardRouter(_ draw: testing.Draw) {
     let methods: [http.Method] = [.get, .post, .head]
     var ours = Routes.new()
     var theirs = http.Router.builder()
-    for index in 0..<draw.int(in: 0...6) {
+    for index in draw.steps(upTo: 6) {
         // Mostly well formed, or few tables would be accepted.
         let pattern = somePath(draw, patternParts.prefix(if draw.int(in: 0...19) == 19 {
             11
