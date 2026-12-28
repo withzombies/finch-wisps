@@ -1,5 +1,6 @@
 // What a page and its handler tell each other, without a network.
 
+import json
 import log
 import random
 import tasks
@@ -233,4 +234,18 @@ func aPageThatNeverAnswersIsLetGo() {
     let began = log.Instant.now()
     let closing = hold(Wire(hear: silent, say: { _ in .sent }, end: { _, _ in }), terms(), { .ok(()) }) { (_: Talk<FromPage, ToPage>) -> Result<Void, wisp.Abort> in .ok(()) }
     #expect(closing.code == 1000 && log.Instant.now().elapsedMicros(since: began) < 30_000_000)
+}
+
+@Test
+func eachSideHasALimit() {
+    // The library refused it before anybody could count.
+    let reading = Wire(hear: { .tooLarge }, say: { _ in .sent }, end: { _, _ in })
+    #expect(hold(reading, terms(), { .ok(()) }, chat).code == 1009)
+    let writing = Wire(hear: { .text("{\"hello\":{\"name\":\"ada\"}}") }, say: { _ in .tooLarge }, end: { _, _ in })
+    var left = 2
+    let told = hold(Wire(hear: {
+        left -= 1
+        return if left > 0 { .text(json.encode(FromPage.hello(name: "ada")).ok()!) } else { .gone }
+    }, say: writing.say, end: writing.end), terms(), { .ok(()) }, chat)
+    #expect(told.code == 1011 && told.reason.contains("more than a socket takes"))
 }

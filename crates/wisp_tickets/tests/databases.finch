@@ -126,13 +126,35 @@ func raceWithAChange<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.S
     return .ok(())
 }
 
+// A letter that was sent before an update of the program, and one used inside a larger change.
+func olderAndLarger<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let resets = wisp_tickets.Tickets<Reset>.new()
+    let make = { () -> Result<String, sql.SqlError> in resets.issue(db, Reset(account: 1)).map { t in t.map { s in s.expose() } ?? "" } }
+    let old = make()?
+    _ = db.execute("UPDATE wisp_tickets SET body = '{\"person\":1}'")?
+    #expect(gone(resets.look(db, old)) && gone(spending(db, old)))
+    let token = make()?
+    let undone: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+        #expect(spending(tx, token).isOk && gone(spending(tx, token)))
+        return .err(.closed)
+    }
+    #expect(undone == .err(.closed) && resets.look(db, token).isOk)
+    let done: Result<Void, sql.SqlError> = sql.withTransaction(db) { tx in
+        #expect(spending(tx, token).isOk)
+        return .ok(())
+    }
+    #expect(done.isOk && gone(spending(db, token)))
+    return .ok(())
+}
+
 func all<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
     contract(db)?
     race(db, same: true)?
     race(db, same: false)?
     let count = sql.queryOne(db, "SELECT spent FROM link_accounts WHERE id = 1", params: []) { row in row.int("spent") }?
     #expect(count == 100)
-    return raceWithAChange(db)
+    raceWithAChange(db)?
+    return olderAndLarger(db)
 }
 
 func port(_ name: String) -> Int? { Int.parse(process.envVar(name) ?? "").ok() }

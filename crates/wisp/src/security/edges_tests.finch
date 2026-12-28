@@ -1,5 +1,7 @@
 // What no other test here would notice if somebody turned it around.
 
+import crypto
+import encoding
 import http
 import wisp
 
@@ -143,4 +145,91 @@ func aPolicyThatMeansNothingIsRefused() {
         #expect(SecurityHeaders.new().withPolicy(policy).isErr)
     }
     #expect(SecurityHeaders.new().withPolicy(ContentSecurityPolicy.strict()).isOk)
+}
+
+// Signed with our own key, by a program that wrote something else.
+@Test
+func ourOwnMistakesAreRefusedToo() {
+    let ring = signingRing(1)
+    let links = unsubscribing(ring)
+    let sealed = { (body: String) -> String in body + "." + macText(links.keys[0], body).ok()! }
+    let plain = { (text: String) -> String in encoding.encodeBase64UrlNoPad(text.utf8.toArray()) }
+    #expect(links.read(sealed("2000." + plain(#"{"person":7,"list":"news"}"#))) == .ok(news()))
+    for body in ["", "2000", "x." + plain("{}"), "2000.!", "2000." + encoding.encodeBase64UrlNoPad([255]), "2000." + plain("{}")] {
+        #expect(links.read(sealed(body)) == .err(.notOurs))
+    }
+    #expect(SignedError.expired.abort() == wisp.Abort.forbidden("this has expired"))
+
+    let cookies = SignedCookies.new(ring).withClock(sessionClock(1000))
+    let sent = { (body: String) -> String? in
+        cookies.read("a", from: wisp.Request.from(http.Request.get("/").withHeader("Cookie", "a=" + body + "." + macText(ring.keys[0].cookieMac, "a=" + body).ok()!)))
+    }
+    #expect(sent("0." + plain("b")) == .some("b") && sent("1001." + plain("b")) == .some("b"))
+    for body in ["", "0", "1000." + plain("b"), "x." + plain("b"), "0.!", "0." + encoding.encodeBase64UrlNoPad([255])] { #expect(sent(body).isNone) }
+
+    let urls = SignedUrls.new(ring).withClock(sessionClock(1000))
+    let link = { (url: String) -> String in url + "&signature=" + macText(ring.keys[0].urlMac, signedMessage(.get, url)).ok()! }
+    #expect(urls.verify(link("/f?expires=1001"), method: .get))
+    for url in ["/f", "/f?expires=", "/f?expires=soon", "/f?expires=1000"] { #expect(!urls.verify(link(url), method: .get)) }
+}
+
+@Test
+func encryptedCookiesOfAnotherFormAreRefused() {
+    let ring = signingRing(1)
+    let cookies = EncryptedCookies.new(ring).withClock(sessionClock(1000))
+    let sent = { (plain: [UInt8]) -> String? in
+        let sealed = crypto.encrypt(key: ring.keys[0].cookieSeal, plaintext: plain, aad: "a".utf8.toArray())
+            .ok()!
+        return cookies.read("a", from: wisp.Request.from(http.Request.get("/").withHeader("Cookie", "a=" + encoding.encodeBase64UrlNoPad(sealed))))
+    }
+    #expect(sent("0.b.c".utf8.toArray()) == .some("b.c"))
+    for plain in ["", "b", "1000.b", "x.b"] { #expect(sent(plain.utf8.toArray()).isNone) }
+    #expect(sent([48, 46, 255]).isNone)
+}
+
+@Test
+func aPageMayAllowMore() {
+    let headers = { (layer: SecurityHeaders) -> http.Headers in after(layer, http.Request.get("/"), wisp.text("x")) }
+    let policy = { (layer: SecurityHeaders) -> String in headers(layer).get("Content-Security-Policy") ?? "" }
+    // Without a word in the policy, any page may show this one in a frame.
+    let open = SecurityHeaders.new().framedBy(.anyone)
+    #expect(!policy(open).contains("frame-ancestors") && headers(open).get("X-Frame-Options").isNone)
+    #expect(policy(SecurityHeaders.new()).contains("frame-ancestors 'none'"))
+    #expect(openerValue(.unsafeNone) == "unsafe-none" && featureValue(FeatureRule(feature: .camera, access: .anyone)) == "camera=*")
+    #expect(featureValue(FeatureRule(feature: .usb, access: .sameOrigin)) == "usb=(self)")
+}
+
+@Test
+func askingBeforehandWithoutNames() {
+    let allow = "Access-Control-Allow-Headers"
+    let asked = { (policy: CorsPolicy, names: String) -> String? in
+        corsAnswer(policy, http.Request.options("/x").withHeader("Origin", "https://app.test")
+                .withHeader("Access-Control-Request-Method", "GET")
+                .withHeader("Access-Control-Request-Headers", names)).headers.get(allow)
+    }
+    let policy = CorsPolicy.origins(["https://app.test"])
+    #expect(asked(policy.allowHeaders([]), "x-a").isNone)
+    #expect(asked(policy.allowHeaders(["*"]), "x-a, x b,,x-c") == .some("x-a, x-c") && asked(policy.allowHeaders(["*"]), "").isNone)
+}
+
+@Test
+func wrongSettingsAreNamed() {
+    let secret = "s".repeating(16)
+    #expect(TrustedProxies.sharedSecret(header: "X From", secret: secret).err()?.description() == .some("header: not a header name"))
+    #expect(TrustedProxies.sharedSecret(header: "X-From", secret: secret).isOk && parseNetwork("10.0.0").isNone && parseNetwork("10.0.0.1").isSome)
+}
+
+@Test
+func whatMayStayOnPlainHttp() {
+    let stays = { (except: String, path: String) -> Bool in HttpsRedirect.new().except(except).skips(path) }
+    #expect(stays("/", "/a") && stays("/a", "/a") && stays("/a", "/a/b") && stays("/a/", "/a/b") && !stays("/a", "/ab") && !stays("/a/", "/a"))
+}
+
+@Test
+func thePolicyOfTheProgramSaysWhoMayFrameIt() {
+    let own = SecurityHeaders.new()
+        .withPolicy(ContentSecurityPolicy.strict().allow("frame-ancestors", ["https://a.test"]))
+        .ok()!
+    let policy = after(own, http.Request.get("/"), wisp.text("x")).get("Content-Security-Policy") ?? ""
+    #expect(policy.contains("frame-ancestors https://a.test") && !policy.contains("'none' https") && policy.split(separator: "frame-ancestors").count == 2)
 }

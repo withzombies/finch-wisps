@@ -170,3 +170,50 @@ func aRefusedSocketHasItsIdToo() {
     guard case let .some(.refused(answer)) = kernel.upgrade(opening) else { #expect(false) return }
     #expect(answer.status == 403 && (answer.headers.get("X-Request-Id") ?? "").count == 32)
 }
+
+@Test
+func thePageOfMetricsHasEachRouteInOrder() {
+    let routes = wisp.Routes.new().post("/a") { _ in wisp.noContent() }
+        .get("/a") { _ in wisp.noContent() }
+    let metrics = Metrics.over(routes)
+    let kernel = wisp.Kernel.new(routes).ok()!.use(metrics)
+    _ = kernel.handle(http.Request.post("/a"))
+    let answer = kernel.handle(http.Request.get("/a"))
+    #expect(answer.status == 204)
+    let page = reply(wisp_metrics.Page.new(metrics.families()).ok()!).ok()!
+    #expect(page.headers.get("Content-Type") == .some(wisp_metrics.Page.contentType))
+    let lines = page.whole()!
+        .text()
+        .ok()!
+        .split(separator: "\n").filter { line in line.hasPrefix("http_requests_total{") && line.hasSuffix(" 1") }
+    #expect(lines.count == 2 && lines[0].contains("\"GET\"") && lines[1].contains("\"POST\""))
+}
+
+@Test
+func withoutATrailTheRequestItselfTells() {
+    let req = wisp.Request.from(http.Request.get("/"))
+        .withPrincipal(wisp.Principal(id: "7", name: "Wren"))
+    #expect(req.facts().userId == .some("7") && req.facts().route.isNone)
+}
+
+// The line of the request says 200, so without the id nobody would find what became of it.
+@Test
+func anAnswerThatBreaksOffHasTheIdOfItsRequest() {
+    let (logger, sink) = log.memoryLogger(target: "http")
+    let routes = wisp.Routes.new().get("/a") { _ in
+        .ok(http.Answer.stream(contentType: "text/plain") { out in
+            out.writeAll("half".utf8.toArray())?
+            out.flush()?
+            return .err(.other("the disk is gone"))
+        })
+    }
+    let kernel = wisp.Kernel.new(routes)
+        .ok()!
+        .use(AccessLog.to(logger))
+        .tracing(tasks.Scoped<trace.SpanContext?>(default: nil))
+    #expect(kernel.handle(http.Request.get("/a")).status == 500)
+    let lines = sink.formatAll(using: log.TextFormatter.compact())
+    #require(lines.count == 2)
+    let id = { (line: String) -> String in (line.split(separator: "trace_id=").last ?? "").prefix(32) }
+    #expect(lines[1].hasPrefix("ERROR") && lines[1].contains("the disk is gone") && id(lines[0]) == id(lines[1]))
+}

@@ -1,6 +1,7 @@
 // What no other test here would notice if somebody turned it around.
 
 import http
+import json
 
 struct Shut {}
 impl Middleware for Shut {
@@ -161,4 +162,66 @@ class Steps { let kept: Mutex<[Step]> = Mutex([]) }
 impl Steps {
     func add(_ step: Step) { _ = self.kept.update { all in all.appending(step) } }
     func all() -> [Step] { self.kept.read() }
+}
+
+struct Twice: Decode { let key: String }
+
+@Test
+func aMistakeOfTheClientIsNoFault() {
+    let read: Result<Int, JsonError> = json.decode("{")
+    #expect(read.err()!.abort() == Abort.badRequest("request body is not valid JSON"))
+    let twice: Result<Twice, JsonError> = json.decode(#"{"key":"a","key":"b"}"#)
+    #expect(twice.err()!.abort().status == 422)
+    #expect(http.HttpError.protocolError("no length").abort().status == 400)
+    #expect(Upload(size: 9, sha256: "", givenName: "a", givenType: nil, path: "/nowhere").bytes(atMost: 8).err()?.status == .some(413))
+    #expect(Upload(size: 8, sha256: "", givenName: "a", givenType: nil, path: "/nowhere").bytes(atMost: 8).err()?.status == .some(500))
+}
+
+@Test
+func whatHoldsForAllIsSaidOnce() {
+    let kernel = Kernel.new(Routes.new().use(OpenToAll.new()).get("/a") { _ in text("a") }).ok()!
+        .use(MethodOverride.new())
+        .use(ServerTiming.new())
+    #expect(kernel.layers() == ["method-override", "server-timing"] && Program.new(kernel).layers() == kernel.layers())
+    // On purpose without a guard, so nothing has to be reported.
+    let routes = Program.new(kernel).routes()
+    #expect(routes.count == 1 && routes[0].middleware == ["open-to-all"] && routes[0].isGuarded)
+    #expect(kernel.handle(http.Request.get("/a")).text() == .ok("a"))
+}
+
+@Test
+func aLoopDoesNotFillTheHeader() {
+    let req = Request.from(http.Request.get("/")).tracked()
+    for n in 0..<50 { #expect(req.timed("db") { n } == n) }
+    #expect(req.trail!.spans.read().count == 20)
+}
+
+@Test
+func piecesThatBreakOffAreAFault() {
+    let broken = http.Answer.stream(contentType: "text/plain") { out in
+        out.writeAll("half".utf8.toArray())?
+        return .err(.other("the disk is gone"))
+    }
+    #expect(collected(broken).status == 500)
+}
+
+@Test
+func whyNothingIsServed() {
+    let taken = http.Server.bind("127.0.0.1:0", maxInFlight: 1).ok()!
+    let refused = Program.new(Kernel.new(Routes.new()).ok()!)
+        .run(on: f"127.0.0.1:{taken.localPort()}")
+        .err()!
+    guard case .bind(_) = refused else {
+        #expect(false)
+        return
+    }
+    #expect(refused.description().hasPrefix("cannot listen: "))
+    #expect(ServeError.server(.timeout).description().hasPrefix("the server failed: ") && ServeError.work("feed", "no route").description() == "feed failed: no route")
+}
+
+@Test
+func aTokenNeedsItsWord() {
+    let token = { (value: String) -> String? in Request.from(http.Request.get("/").withHeader("Authorization", value)).bearerToken() }
+    #expect(token("bearer  abc ") == .some("abc"))
+    for other in ["", "abc", "Bearer", "Bearer ", "Basic abc"] { #expect(token(other).isNone) }
 }

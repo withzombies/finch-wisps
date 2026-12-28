@@ -52,3 +52,16 @@ func someRequestsCostMore() {
 
 @Test
 func noPlaceIsA429() { #expect(Full(name: "exports").abort().status == 429) }
+
+@Test
+func eachPersonHasTheirOwn() {
+    let key = ByPrincipal.new()
+    let req = wisp.Request.from(http.Request.get("/"))
+    #expect(key.key(req).isNone && key.key(req.withPrincipal(wisp.Principal(id: "7", name: "Wren"))) == .some("7"))
+}
+
+@Test(arguments: [1, 3199, 3200, 100_000])
+func anyNumberMayBeRemembered(_ most: Int) {
+    let one = Allowance.new("tries", 1, per: time.Duration.minutes(1)).remembering(atMost: most)
+    #expect(one.spend("wren").isOk && one.spend("wren").isErr)
+}

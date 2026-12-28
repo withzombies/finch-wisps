@@ -2,6 +2,7 @@
 
 import fs
 import http
+import tempfile
 import wisp
 
 func kept<M: wisp.Middleware>(_ layer: M, _ req: wisp.Request, _ reply: wisp.Reply) -> String {
@@ -105,4 +106,46 @@ func aFileIsWhatItsNameSays() {
         .ok()!
         .handle(http.Request.get("/a.txt"))
     #expect(answer.status == 200 && answer.headers.get("X-Content-Type-Options") == .some("nosniff") && answer.headers.get("ETag").isSome)
+}
+
+@Test(arguments: [
+    ("site.webmanifest", "application/manifest+json"), ("a.md", "text/markdown; charset=utf-8"), ("a.xml", "application/xml"), ("a.avif", "image/avif"),
+    ("a.ico", "image/x-icon"), ("a.bmp", "image/bmp"), ("a.woff", "font/woff"), ("a.woff2", "font/woff2"), ("a.ttf", "font/ttf"), ("a.otf", "font/otf"),
+    ("a.ogg", "audio/ogg"), ("a.wav", "audio/wav"),
+])
+func rarerFilesHaveATypeToo(_ name: String, _ expected: String) { #expect(contentType(forFile: name) == expected) }
+
+@Test
+func aTagHasTwoQuotes() {
+    #expect(!listsTag("\"v1", "\"v1\"") && !listsTag("v1", "\"v1\"") && !listsTag("", "\"v1\"") && listsTag("\"a,b\", W/\"v1\"", "\"v1\""))
+    #expect(opaqueTag("\"") == "\"" && opaqueTag("W/\"a\"") == "a" && opaqueTag("a") == "a")
+}
+
+@Test
+func aSmallerAnswerTakesMoreWork() {
+    let text = (0..<4000).stream().map { n in f"{n * 7919 % 1000} " }.toArray().join("")
+    let size = { (level: Int) -> Int in
+        let answer = routerWith(Compress.new().withLevel(level)) { _ in wisp.text(text) }.handle(accepting("gzip"))
+        #expect(answer.headers.get("Content-Encoding") == .some("gzip"))
+        return answer.body.count
+    }
+    #expect(size(9) < size(1))
+}
+
+@Test
+func aLinkToNoFileStopsTheProgram() {
+    #expect(assets("a{}").link("gone.css").err()?.description() == .some("there is no public file gone.css"))
+}
+
+// Somebody saves over it while it is read. Half a file must not look like a whole one.
+@Test
+func aFileThatBecomesShorterIsAnError() {
+    let done = tempfile.withTempDir { folder in
+        let path = folder.path() + "/a.txt"
+        fs.writeString(path, "wren")?
+        let file = fs.SharedFile.open(path).ok()!
+        #expect(contents(file, 4) == .ok("wren".utf8.toArray()) && contents(file, 5).isErr)
+        return .ok(())
+    }
+    #expect(done.isOk)
 }

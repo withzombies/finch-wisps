@@ -218,3 +218,50 @@ func aDatabaseThatFailsIsTold() {
         return .ok(())
     }
 }
+
+// The job is done while its table is away, and comes back once the trouble is told.
+class Absent {
+    let db: sqlite.SqlitePool
+    let told: Atomic<Int>
+}
+impl JobLog for Absent {
+    func note(_ event: JobEvent) {}
+    func stuck(_ event: Stuck) {}
+    func trouble(_ queue: String, _ error: sql.SqlError) {
+        if self.told.add(1) == 1 { _ = self.db.execute("ALTER TABLE away RENAME TO wisp_jobs") }
+    }
+}
+class Leaving {
+    let db: sqlite.SqlitePool
+    let count: Atomic<Int>
+}
+impl Performer for Leaving {
+    func limit(_ work: Work) -> Limit { .unlimited }
+    func perform(_ work: Work, _ turn: Turn) -> Result<Void, Setback> {
+        _ = self.count.add(1)
+        #expect(self.db.execute("ALTER TABLE wisp_jobs RENAME TO away").isOk)
+        return .ok(())
+    }
+}
+
+@Test
+func whatIsDoneIsWrittenDownInTheEnd() {
+    office { db in
+        _ = jobs().push(db, .add(1))?
+        let (log, performer) = (Absent(db: db, told: Atomic(0)), Leaving(db: db, count: Atomic(0)))
+        _ = jobs().drain(db, performer, Shift.new(log: log).polling(everyMs: 5))?
+        #expect(log.told.read() == 1 && performer.count.read() == 1 && jobs().tally(db) == .ok(Tally(waiting: 0, failed: 0)))
+        return .ok(())
+    }
+}
+
+@Test
+func aProgramWithoutMigrationsHasATable() {
+    let done = sqlite.inMemory().andThen { db in
+        install(db)?
+        install(db)?
+        _ = jobs().push(db, .add(1))?
+        return jobs().tally(db).map { tally in tally.waiting }
+    }
+    #expect(done == .ok(1))
+}

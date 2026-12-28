@@ -83,6 +83,13 @@ func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError
     let old: Result<Int, wisp.Abort> = orders.run(db, sold) { _ in .ok(1) }
     #expect(old.err()?.status == .some(409) && old.err()?.headers == .some([]))
 
+    // What cannot be kept did not happen, or a repeat would do it again.
+    let unkept: Result<Int??, wisp.Abort> = orders.run(db, Key.of(["unkept"])) { tx in
+        _ = order(tx, 7)?
+        return .ok(.some(nil))
+    }
+    #expect(unkept.err()?.status == .some(500) && count(db) == 4)
+
     // Large, and with letters that a database might change.
     let long = "Łä\\'\"\n🐦".repeating(20_000)
     for _ in 0..<2 {

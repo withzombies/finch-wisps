@@ -221,3 +221,26 @@ func theSecondSignalEndsTheWaiting() {
     isQuiet.cancel()
     #expect(isHurried.isCancelled() && ended.isOk)
 }
+
+// Then the work beside it must not go on for ever.
+@Test
+func aServerThatStopsByItselfEndsTheProgram() {
+    let server = anyPort()
+    let ended = tasks.Cancellation()
+    let program = bare({ step in if case .listening(_) = step { server.close() } })
+        .pausing(ms: 3_600_000)
+        .beside("sweep", onFailure: .stopTheProgram) { stop in
+            let result = hourly(stop)
+            ended.cancel()
+            return result
+        }
+    _ = program.serve(server, until: tasks.Cancellation())
+    #expect(ended.isCancelled())
+}
+
+@Test
+func whatIsToldOfFailedWork() {
+    let said = { (after: wisp.AfterFailure) -> String in wisp.Step.failed("feed", why: "offline", after).description() }
+    #expect(said(.stopTheProgram) == "feed failed: offline, so the program stops" && said(.startAgain(afterMs: 5)) == "feed failed: offline, so it starts again in 5 ms")
+    #expect(said(.goOnWithout) == "feed failed: offline, and the program goes on without it")
+}

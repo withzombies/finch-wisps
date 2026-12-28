@@ -1,0 +1,122 @@
+// Rows, cursors and migrations of a form that nobody expects.
+
+import encoding
+import sqlite
+
+struct Drawer: Encode, Decode, Equatable, Debug {
+    let id: Int = 0
+    let label: String
+    let isOpen: Bool = false
+    let size: Float64 = 1.0
+}
+
+impl Model for Drawer {
+    static func table() -> String { "drawers" }
+    static func key() -> Key<Drawer, Int> { Key.generated(Column<Drawer, Int>(name: "id")) }
+}
+
+func rowOf(_ label: sql.SqlValue, _ isOpen: sql.SqlValue, _ size: sql.SqlValue) -> Result<Drawer, sql.SqlError> {
+    read(sql.SqlRow(columns: ["id", "label", "is_open", "size"], values: [.int(1), label, isOpen, size]))
+}
+
+@Test
+func aCellOfTheWrongTypeIsNamed() {
+    #expect(rowOf(.text("a"), .int(1), .int(2)) == .ok(Drawer(id: 1, label: "a", isOpen: true, size: 2.0)))
+    #expect(rowOf(.int(7), .bool(true), .float(2.0)).err().map { e in e.description().contains("column label") } == .some(true))
+    #expect(rowOf(.text("a"), .float(1.0), .float(2.0)).err().map { e in e.description().contains("column is_open") } == .some(true))
+    #expect(rowOf(.text("a"), .bool(true), .blob([1])).err().map { e in e.description().contains("column size") } == .some(true))
+}
+
+struct Nested: Encode, Decode, Equatable, Debug { let id: Int; let note: Int ?? }
+
+@Test
+func onlyAStructIsARow() {
+    let one: Result<[Cell], sql.SqlError> = cells(7, Labels())
+    #expect(one == .err(.decode("only a struct can be a row")))
+    // NULL could be either of two values.
+    #expect(cells(Nested(id: 1, note: .some(nil)), Labels()).isErr && cells(Nested(id: 1, note: .some(.some(2))), Labels()).isOk)
+    let number: Result<Int, sql.SqlError> = read(sql.SqlRow(columns: ["id"], values: [.int(1)]))
+    let text: Result<String, sql.SqlError> = read(sql.SqlRow(columns: ["id"], values: [.text("a")]))
+    #expect(number.isErr && text.isErr)
+}
+
+@Test
+func textThatLooksLikeATimeStaysAsItIs() {
+    aviary { db in
+        for name in ["2026-12-24T10:00:00Z", "2026-99-99T99:99:99Z", "xxxxxxxxxxxxxxxxxxxZ", "-0001-01-01T00:00:00Z", "-xZ"] {
+            #expect((Bird(commonName: name).insert(db)?).commonName == name)
+            #expect((Bird.query().filter(Bird.commonName.equals(name)).fetchAll(db)?).map { bird in bird.commonName } == [name])
+        }
+        return .ok(())
+    }
+}
+
+@Test
+func aCursorIsTextOfOurs() {
+    #expect(Bird.query().cursor(.some(encoding.encodeBase64UrlNoPad([255, 254]))) == .err(BadCursor()))
+    #expect(BadCursor().description() == "that is no place in this list")
+    #expect(seal([.blob([1])], Bird.query().settled().plan).isErr)
+}
+
+@Test
+func rowsOneByOneAreTimedToo() {
+    aviary { bare in
+        let told = Told(all: Mutex([]))
+        let db = Timed<sqlite.SqliteDb>.over(bare) { took in _ = told.all.update { now in now.appending(took) } }
+        let count: Result<Int, sql.SqlError> = db.withRows("SELECT id FROM birds", params: [], mapError: { e in e }) { rows in
+            var count = 0
+            for row in rows {
+                _ = row?
+                count += 1
+            }
+            return .ok(count)
+        }
+        #expect(count == .ok(3) && told.all.read().map { took in took.text } == ["SELECT id FROM birds"])
+        return .ok(())
+    }
+}
+
+@Test
+func bytesHaveATypeEverywhere() {
+    let table = Table.new("files")
+        .id(.counted)
+        .column("body", .bytes)
+    let text = { (dialect: sql.SqlDialect) -> String in Step.create(table).statements(dialect, isOnline: false).map { each in each.text() }.join("; ") }
+    #expect(text(.sqlite).contains("BLOB") && text(.postgres).contains("BYTEA") && text(.mysql).contains("LONGBLOB"))
+}
+
+// What a step threw away does not come back, so nothing is touched.
+@Test
+func whatCannotBeTakenBackSaysSo() {
+    let make = Migration.new("1-nests", [.create(Table.new("nests").id(.counted))])
+    for step in [Step.drop("nests"), .run("DELETE FROM nests", [])] {
+        let done = sqlite.inMemory().andThen { db in
+            let all = Migrator.new([make, Migration.new("2-less", [step])])
+            _ = all.run(db)?
+            #expect((all.rollBack(db).err()?.description() ?? "").contains("2-less cannot be taken back"))
+            #expect((all.status(db)?).allSatisfy { each in each.1 != .waiting })
+            return .ok(())
+        }
+        #expect(done == .ok(()))
+    }
+}
+
+@Test
+func anIndexOfALargeTableGoesAndComesBack() {
+    aviary { db in
+        let wild = Index.on(["is_wild"])
+        let make = Migrator.new([Migration.online("1-wild", .addIndex("birds", wild))])
+        let both = Migrator.new([
+            Migration.online("1-wild", .addIndex("birds", wild)), Migration.online("2-tame", .dropIndex("birds", wild)),
+            Migration.online("3-heavy", .run("UPDATE birds SET weight = 1", []), undo: .some(.run("UPDATE birds SET weight = 2", []))),
+        ])
+        let count = { () -> Result<Int, sql.SqlError> in .ok((db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND sql LIKE '%is_wild%'", params: [])?).rows.count) }
+        _ = make.run(db)?
+        #expect(count() == .ok(1))
+        _ = both.run(db)?
+        #expect(count() == .ok(0) && Bird.query().filter(Bird.weight.equals(1.0)).count(db) == .ok(3))
+        #expect(both.rollBack(db) == .ok(["3-heavy", "2-tame"]))
+        #expect(count() == .ok(1) && Bird.query().filter(Bird.weight.equals(2.0)).count(db) == .ok(3))
+        return .ok(())
+    }
+}

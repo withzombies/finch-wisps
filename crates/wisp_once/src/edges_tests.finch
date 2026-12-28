@@ -2,6 +2,7 @@
 
 import http
 import sql
+import sqlite
 import wisp
 
 @Test
@@ -19,4 +20,17 @@ func oneKeyOfAUsefulLength() {
     #expect(key(["a"]).isNone && key(["x".repeating(255)]).isNone)
     let none: [String] = []
     for wrong in [none, [""], [" "], ["a", "a"], ["x".repeating(256)]] { #expect(key(wrong) == .some(400)) }
+}
+
+@Test
+func aDatabaseWithoutTheTableIsAFault() {
+    let done = sqlite.inMemory().map { db in
+        var ran = 0
+        let result: Result<Bool, wisp.Abort> = Once.new("orders").run(db, Key.of(["a"])) { _ in
+            ran += 1
+            return .ok(true)
+        }
+        #expect(result.err()?.status == .some(500) && ran == 0)
+    }
+    #expect(done.isOk)
 }

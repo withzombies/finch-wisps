@@ -7,6 +7,7 @@ import encoding
 import http
 import json
 import strings
+import tasks
 import wisp
 import wisp.security
 
@@ -337,4 +338,64 @@ func everyClaimComesBack() {
     // Whoever has several keys finds the right one by its name.
     let head = String.fromUtf8(encoding.decodeBase64UrlNoPad(token.split(separator: ".")[0]).unwrapOr([])) ?? ""
     #expect(head.contains("\"kid\":\"k1\""))
+}
+
+@Test
+func aFullStoreHasRoomForOne() {
+    let store = MemorySessionStore.new(limit: 0)
+    let sessions = nestSessions(store)
+    for _ in 0..<3 {
+        let req = following(sessions.signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
+        #expect(sessions.current(req).unwrapOr(nil).isSome && store.count() == 1)
+    }
+}
+
+// Hashing takes long, so nobody may choose how much.
+@Test
+func anEndlessPasswordIsNotEvenTried() {
+    let asked = tasks.Cancellation()
+    let login = PasswordLogin.new(cost: cheap()) { _ in
+        asked.cancel()
+        return .ok(nil)
+    }.ok()!
+    let refused = { (answer: Result<StoredLogin?, wisp.Abort>) -> Bool in answer.isOk && answer.unwrapOr(nil).isNone }
+    let long = "x".repeating(maxPasswordBytes + 1)
+    #expect(refused(login.check(freshRequest(), name: "wren", password: long)) && refused(login.confirm(wrenLogin(), password: long)))
+    #expect(refused(login.check(freshRequest(), name: "x".repeating(maxUsernameBytes + 1), password: "a")) && !asked.isCancelled())
+    #expect(refused(login.check(freshRequest(), name: "wren", password: "a")) && asked.isCancelled())
+}
+
+@Test
+func aStrangerHasNothingToForget() {
+    let sessions = nestSessions(MemorySessionStore.new())
+    #expect(sessions.forget(freshRequest(), "basket").isOk)
+}
+
+struct Keepers {}
+impl Policy for Keepers {
+    func before(_ user: wisp.Principal?, _ action: String) -> Decision? { if action == "burn" { .some(.hide) } else { nil } }
+    func decide(_ user: wisp.Principal?, _ action: String, on resource: Int) -> Decision { Decision.allowed(resource == 1) }
+}
+struct Plain {}
+impl Policy for Plain {
+    func decide(_ user: wisp.Principal?, _ action: String, on resource: Int) -> Decision { Decision.allowed(resource == 1) }
+}
+
+@Test
+func theFirstWordOfAPolicyCounts() {
+    let someone: wisp.Principal? = .some(authWren())
+    #expect(Keepers().allows(someone, "feed", on: 1) && !Keepers().allows(someone, "feed", on: 2) && !Keepers().allows(someone, "burn", on: 1))
+    #expect(Plain().allows(someone, "burn", on: 1) && !Plain().allows(someone, "burn", on: 2))
+}
+
+@Test
+func aBrowserCannotSayThatItIsKnown() {
+    let login = StoredLogin.new(wisp.Principal(id: "7", name: "Wren"), name: "wren", password: PasswordLogin.new(cost: cheap()) { _ in .ok(nil) }.ok()!.hash("a").ok()!)
+    let known = { (value: String) -> String? in knownBrowser(wisp.Request.from(http.Request.get("/").withHeader("Cookie", knownCookie + "=" + value)), .some(login)) }
+    let number = "a".repeating(32)
+    let ours = knownValue(number, login.seal())
+    #expect(known(ours) == .some(number))
+    for forged in ["", number, number + ".", number + "." + "0".repeating(64), number + "." + "x".repeating(64), ours + "0", "b" + ours.dropFirst(1), knownValue(number, "another seal")] { #expect(known(forged).isNone) }
+    // Without a password there is nothing that could be guessed.
+    #expect(knownBrowser(wisp.Request.from(http.Request.get("/").withHeader("Cookie", knownCookie + "=" + knownValue(number, ""))), .some(wrenLogin())).isNone)
 }
