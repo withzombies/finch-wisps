@@ -1,0 +1,145 @@
+// What each look, each kind of paragraph and each list becomes in every format.
+
+import folio.model
+import wisp_crdt
+
+func webOf(_ blocks: [model.Block]) -> String { htmlBlocks(blocks, [:]).render() }
+
+func markdownOf(_ blocks: [model.Block]) -> String { markdownFile(Draft(title: "", blocks: blocks, pictures: [:])) }
+
+func wordFiles(_ whole: Draft) -> [String: String] { export(whole, as: .docx).map { file in pieces(file.data) }.unwrapOr([:]) }
+
+// The body of a Word file, between what every file has.
+func wordBody(_ whole: Draft) -> String {
+    (wordFiles(whole)["word/document.xml"] ?? "").replacing(docxOpening, with: "")
+        .replacing(docxClosing, with: "")
+}
+
+func wordOf(_ blocks: [model.Block]) -> String { wordBody(Draft(title: "", blocks: blocks, pictures: [:])) }
+
+func wordRun(_ look: String, _ text: String) -> String { f"<w:r><w:rPr>{look}</w:rPr><w:t xml:space=\"preserve\">{text}</w:t></w:r>" }
+
+func plainWord(_ text: String) -> String { f"<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>" }
+
+@Test(arguments: [
+    ("bold", "on", "<strong>w</strong>", "**w**", "<w:b/><w:bCs/>"), ("italic", "on", "<em>w</em>", "*w*", "<w:i/><w:iCs/>"),
+    ("code", "on", "<code>w</code>", "`w`", "<w:rFonts w:ascii=\"Menlo\" w:hAnsi=\"Menlo\" w:cs=\"Menlo\"/>"),
+    ("strike", "on", "<s>w</s>", "<s>w</s>", "<w:strike/>"), ("underline", "on", "<u>w</u>", "<u>w</u>", "<w:u w:val=\"single\"/>"),
+    ("color", "red", "<span class=\"red\">w</span>", "w", "<w:color w:val=\"B3261E\"/>"), ("color", "gray", "<span class=\"gray\">w</span>", "w", "<w:color w:val=\"626D72\"/>"),
+    ("highlight", "green", "<mark class=\"green\">w</mark>", "<mark>w</mark>", "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"D3EFD8\"/>"),
+])
+func everyLookIsKept(_ name: String, _ value: String, _ web: String, _ markdown: String, _ word: String) {
+    let blocks = shown([[run("w", [name: value])]])
+    #expect(webOf(blocks) == f"<p dir=\"auto\">{web}</p>\n")
+    #expect(markdownOf(blocks) == markdown + "\n")
+    #expect(wordOf(blocks) == "<w:p>" + wordRun(word, "w") + "</w:p>")
+}
+
+@Test
+func manyLooksKeepTheOrderThatWordWants() {
+    let all = ["bold": "on", "italic": "on", "code": "on", "strike": "on", "underline": "on", "color": "blue", "highlight": "purple", "link": "https://x.test/"]
+    let blocks = shown([[run("w", all)]])
+    let look = "<w:rStyle w:val=\"Hyperlink\"/><w:rFonts w:ascii=\"Menlo\" w:hAnsi=\"Menlo\" w:cs=\"Menlo\"/><w:b/><w:bCs/><w:i/><w:iCs/><w:strike/><w:color w:val=\"1D5FB0\"/><w:u w:val=\"single\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"E6DCFA\"/>"
+    #expect(wordOf(blocks) == "<w:p><w:hyperlink r:id=\"link1\">" + wordRun(look, "w") + "</w:hyperlink></w:p>")
+    #expect(webOf(blocks) == "<p dir=\"auto\"><a href=\"https://x.test/\" rel=\"noopener noreferrer nofollow\"><mark class=\"purple\"><span class=\"blue\"><s><u><em><strong><code>w</code></strong></em></u></s></span></mark></a></p>\n")
+    #expect(markdownOf(blocks) == "[<mark><s><u><em><strong>`w`</strong></em></u></s></mark>](<https://x.test/>)\n")
+}
+
+@Test
+func unknownColoursAreLeftOut() {
+    let blocks = shown([[run("w", ["color": "red\" onclick=\"x", "highlight": "#ff0000"])]])
+    #expect(webOf(blocks) == "<p dir=\"auto\">w</p>\n")
+    #expect(wordOf(blocks) == "<w:p>" + plainWord("w") + "</w:p>")
+}
+
+@Test(arguments: [
+    ("h1", "<h1 dir=\"auto\">w</h1>\n", "# w\n", "Heading1"), ("h2", "<h2 dir=\"auto\">w</h2>\n", "## w\n", "Heading2"), ("h3", "<h3 dir=\"auto\">w</h3>\n", "### w\n", "Heading3"),
+    ("quote", "<blockquote dir=\"auto\">w</blockquote>\n", "> w\n", "Quote"), ("code", "<pre>\nw</pre>\n", "```\nw\n```\n", "Code"),
+])
+func everyKindOfParagraphIsKept(_ kind: String, _ web: String, _ markdown: String, _ word: String) {
+    let blocks = shown([[run("w")]], gone: [], ending: ["block": kind])
+    #expect(webOf(blocks) == web)
+    #expect(markdownOf(blocks) == markdown)
+    #expect(wordOf(blocks) == f"<w:p><w:pPr><w:pStyle w:val=\"{word}\"/></w:pPr>" + plainWord("w") + "</w:p>")
+}
+
+@Test
+func paragraphsStandWhereTheyStood() {
+    let blocks = { (style: [String: String]) -> [model.Block] in shown([[run("w")]], gone: [], ending: style) }
+    for (align, word) in [("center", "center"), ("right", "right"), ("justify", "both")] {
+        #expect(webOf(blocks(["align": align])) == f"<p dir=\"auto\" style=\"text-align: {align}\">w</p>\n")
+        #expect(wordOf(blocks(["align": align])) == f"<w:p><w:pPr><w:jc w:val=\"{word}\"/></w:pPr>" + plainWord("w") + "</w:p>")
+    }
+    let both = blocks(["align": "right", "indent": "2"])
+    #expect(webOf(both) == "<p dir=\"auto\" style=\"text-align: right; margin-left: 4em\">w</p>\n")
+    #expect(wordOf(both) == "<w:p><w:pPr><w:ind w:left=\"1000\"/><w:jc w:val=\"right\"/></w:pPr>" + plainWord("w") + "</w:p>")
+    // Eight levels are the most, and what is no number is none.
+    #expect(wordOf(blocks(["indent": "99"])).contains("<w:ind w:left=\"4000\"/>"))
+    for odd in [["indent": "-1"], ["indent": "2em"], ["align": "left"], ["align": "red;x:y"], ["block": "script"]] {
+        #expect(webOf(blocks(odd)) == "<p dir=\"auto\">w</p>\n")
+        #expect(wordOf(blocks(odd)) == "<w:p>" + plainWord("w") + "</w:p>")
+    }
+}
+
+func item(_ text: String, _ kind: String, _ level: Int) -> [wisp_crdt.Run] {
+    [run(text), run("\n", if level == 0 {
+        ["block": kind]
+    } else {
+        ["block": kind, "indent": f"{level}"]
+    })]
+}
+
+@Test
+func listsKeepTheirLevelsAndNumbers() {
+    let blocks = shown([item("a", "number", 0), item("b", "number", 1), item("c", "number", 1), item("d", "number", 0), item("e", "number", 1), item("f", "bullet", 0), item("g", "number", 0)])
+    let entry = { (words: String) -> String in f"<li dir=\"auto\">{words}</li>" }
+    let inner = { (items: String) -> String in f"<ol type=\"a\">{items}</ol>\n" }
+    #expect(webOf(blocks) == f"<ol>{entry("a" + inner(entry("b") + entry("c")))}{entry("d" + inner(entry("e")))}</ol>\n<ul>{entry("f")}</ul>\n<ol>{entry("g")}</ol>\n<p dir=\"auto\"><br></p>\n")
+    #expect(markdownOf(blocks) == "1. a\n    1. b\n    2. c\n2. d\n    1. e\n- f\n1. g\n")
+    #expect(textFile(Draft(title: "", blocks: blocks, pictures: [:])) == "- a\n  - b\n  - c\n- d\n  - e\n- f\n- g\n\n")
+    let line = { (level: Int, list: Int, words: String) -> String in
+        f"<w:p><w:pPr><w:pStyle w:val=\"ListParagraph\"/><w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{list}\"/></w:numPr></w:pPr>" + plainWord(words) + "</w:p>"
+    }
+    // List 1 is bullets. The last number begins a list of its own.
+    #expect(wordOf(blocks) == line(0, 2, "a") + line(1, 2, "b") + line(1, 2, "c") + line(0, 2, "d") + line(1, 2, "e") + line(0, 1, "f") + line(0, 3, "g") + "<w:p></w:p>")
+    let numbering = wordFiles(Draft(title: "", blocks: blocks, pictures: [:]))["word/numbering.xml"] ?? ""
+    #expect(numbering.contains("<w:num w:numId=\"3\">") && !numbering.contains("<w:num w:numId=\"4\">"))
+}
+
+@Test
+func linesOfCodeShareOneFrame() {
+    let blocks = shown([item("a <b>", "code", 0), item("", "code", 0), item("*c*", "code", 0), [run("d")]])
+    // HTML drops the first line break of such an element.
+    #expect(webOf(blocks) == "<pre>\na &lt;b&gt;\n\n*c*</pre>\n<p dir=\"auto\">d</p>\n")
+    #expect(markdownOf(blocks) == "```\na <b>\n\n*c*\n```\n\nd\n")
+    // Code before a list and between two lists keeps its place.
+    let mixed = shown([item("a", "code", 0), item("b", "bullet", 0), item("c", "code", 0), [run("d")]])
+    #expect(webOf(mixed) == "<pre>\na</pre>\n<ul><li dir=\"auto\">b</li></ul>\n<pre>\nc</pre>\n<p dir=\"auto\">d</p>\n")
+}
+
+@Test
+func aHeaderRowNamesTheColumns() {
+    let on = ["head": "on"]
+    let blocks = shown([cell("a", "r1", "c1", on), cell("b", "r1", "c2", on), cell("c", "r2", "c1"), cell("d", "r2", "c2")])
+    #expect(markdownOf(blocks) == "| a | b |\n| --- | --- |\n| c | d |\n")
+    #expect(webOf(blocks).contains("<thead><tr><th scope=\"col\"><p dir=\"auto\">a</p>\n</th><th scope=\"col\"><p dir=\"auto\">b</p>\n</th></tr></thead>\n<tr><td><p dir=\"auto\">c</p>\n</td>"))
+    let word = wordOf(blocks)
+    #expect(word.contains("<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>") && word.contains(wordRun("<w:b/><w:bCs/>", "b")) && word.contains(plainWord("c")))
+    #expect(word.split(separator: "<w:tblHeader/>").count == 2 && word.split(separator: "w:fill=\"EEF1F2\"").count == 3)
+}
+
+@Test(arguments: [
+    ("a ", "b c", "bold", " d", "a **b c** d"), ("a", " ", "bold", "b", "a b"), ("(", "é", "bold", ")", "(**é**)"), ("a ", "(b)", "italic", " c", "a <em>(b)</em> c"), ("a", "b", "italic", " c", "a<em>b</em> c"),
+    ("", "a`b", "code", "", "``a`b``"), ("", "`a", "code", "", "`` `a ``"), ("", "a`", "code", "", "`` a` ``"), ("", "a)", "bold", "", "<strong>a)</strong>"), ("a", " b ", "bold", "c", "a **b** c"), ("a ", "b", "bold", "c", "a <strong>b</strong>c"),
+    ("a", "!", "", "", "a!"), ("", " a ", "", "", "a"), ("", "7", "bold", "", "**7**"), ("", "“a”", "bold", "", "<strong>“a”</strong>"), ("", ".5", "", "", ".5"),
+    ("", "1) a", "", "", "1\\) a"), ("", "2024 a", "", "", "2024 a"), ("", "2024", "", "", "2024"), ("", "- a", "", "", "\\- a"), ("", "= a", "", "", "\\= a"),
+])
+func markdownMarksOnlyWhereTheyAreUnderstood(_ before: String, _ words: String, _ look: String, _ after: String, _ line: String) {
+    let blocks = shown([[run(before), run(words, if look.isEmpty { [:] } else { [look: "on"] }), run(after)]])
+    #expect(markdownOf(blocks) == line + "\n")
+}
+
+@Test
+func boldAndItalicShareTheirStars() {
+    #expect(markdownOf(shown([[run("w", ["bold": "on", "italic": "on"])]])) == "***w***\n")
+}

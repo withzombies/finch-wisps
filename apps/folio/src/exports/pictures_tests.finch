@@ -1,0 +1,158 @@
+// Pictures and links in every format: each once in a file however often it is
+// shown, and words in place of one that is missing.
+
+import folio.model
+import folio.storage
+import wisp_crdt
+import io
+import zip
+
+// Another picture for each digit.
+func hashOf(_ digit: String) -> String { digit.repeating(64) }
+
+func pictured(_ hash: String, _ more: [String: String] = [:]) -> wisp_crdt.Run {
+    run(model.imageScalar, more.inserting(hash + "-40x20", forKey: "image"))
+}
+
+func picture(_ format: model.ImageFormat) -> Picture { Picture(shape: model.ImageShape(format: format, width: 40, height: 20), data: [1, 2, 3]) }
+
+// With those that are in the archive twice.
+func entryNames(_ data: [UInt8]) -> [String] {
+    var names: [String] = []
+    guard let archive = zip.reader(io.MemoryFile(bytes: data)).ok() else { return names }
+    while let entry = archive.next().ok() ?? nil { names = names.appending(entry.name) }
+    return names
+}
+
+func pictureNames(_ whole: Draft, _ format: ExportFormat, below folder: String) -> [String] {
+    export(whole, as: format).map { file in entryNames(file.data).filter { name in name.hasPrefix(folder) } }.unwrapOr([])
+}
+
+@Test
+func everyFormatOfPictureIsKept() {
+    let kinds: [(String, model.ImageFormat, String, String)] = [("1", .png, "png", "image/png"), ("2", .jpeg, "jpg", "image/jpeg"), ("3", .gif, "gif", "image/gif"), ("4", .webp, "webp", "image/webp")]
+    var pictures: [String: Picture] = [:]
+    for (digit, format, _, _) in kinds { pictures[hashOf(digit)] = picture(format) }
+    let whole = draft([kinds.map { kind in pictured(hashOf(kind.0)) }], pictures: pictures)
+    let names = kinds.map { kind in f"{kind.0.repeating(16)}.{kind.2}" }
+    #expect(pictureNames(whole, .docx, below: "word/media/") == names.map { name in "word/media/" + name })
+    #expect(pictureNames(whole, .markdown, below: "images/") == names.map { name in "images/" + name })
+    let types = wordFiles(whole)["[Content_Types].xml"] ?? ""
+    for (_, _, ending, kind) in kinds {
+        #expect(types.contains(f"<Default Extension=\"{ending}\" ContentType=\"{kind}\"/>"))
+        #expect(htmlFile(whole).contains(f"src=\"data:{kind};base64,AQID\""))
+    }
+}
+
+@Test
+func whatIsShownTwiceIsInTheFileOnce() {
+    let (one, two) = (hashOf("1"), hashOf("2"))
+    let to = { (address: String) -> [String: String] in ["link": address] }
+    let whole = draft([
+        [run("a", to("https://x.test/a")), run("b", to("https://x.test/b")), run(" "), run("c", to("https://x.test/a")), pictured(one), pictured(two), pictured(one), run("\n")],
+        note("n", [pictured(two)]),
+    ], pictures: [one: picture(.png), two: picture(.png)])
+    let body = wordBody(whole)
+    let after = { (text: String, part: String) -> [String] in text.split(separator: part).dropFirst(1).map { rest in rest.split(separator: "\"")[0] } }
+    #expect(after(body, "<w:hyperlink r:id=\"") == ["link1", "link2", "link1"])
+    #expect(after(body, "r:embed=\"") == ["picture1", "picture2", "picture1"])
+    // Each place where a picture is drawn has a number of its own, also in notes.
+    #expect(after(body, "<wp:docPr id=\"") == ["1", "2", "3"])
+    #expect(after(wordFiles(whole)["word/footnotes.xml"] ?? "", "<wp:docPr id=\"") == ["4"])
+    let relations = wordFiles(whole)["word/_rels/document.xml.rels"] ?? ""
+    #expect(after(relations, "Id=\"link") == ["1", "2"] && after(relations, "Id=\"picture") == ["1", "2"])
+    #expect(pictureNames(whole, .docx, below: "word/media/") == ["word/media/1111111111111111.png", "word/media/2222222222222222.png"])
+}
+
+@Test
+func wordsStandInForAMissingPicture() {
+    let whole = draft([[run("a "), pictured(hashOf("1"), ["alt": " a <b>\nhill ", "link": "https://x.test/"]), run(" "), pictured(hashOf("2"))]])
+    #expect(htmlBlocks(whole.blocks, [:]).render() == "<p dir=\"auto\">a <a href=\"https://x.test/\" rel=\"noopener noreferrer nofollow\">[image: a &lt;b&gt;hill]</a> [image]</p>\n")
+    let body = wordBody(whole)
+    #expect(body.contains(">[image: a &lt;b&gt;hill]</w:t>") && body.contains(plainWord("[image]")) && !body.contains("<w:drawing>"))
+    #expect(!(wordFiles(whole)["word/_rels/document.xml.rels"] ?? "").contains("/image\""))
+    #expect(pictureNames(whole, .docx, below: "word/media/").isEmpty)
+}
+
+@Test(arguments: [
+    // Its own size, the chosen one, and never wider than there is room.
+    (40, 20, "", 40, 20), (40, 20, "20", 20, 10), (4000, 1000, "", 600, 150), (40, 20, "4000", 600, 300), (40, 20, "4001", 40, 20), (40, 20, "15", 40, 20), (40, 20, "wide", 40, 20),
+    // A line is still seen, and a tower still fits.
+    (5000, 1, "", 600, 1), (1, 5000, "", 1, 2400),
+])
+func picturesFitThePage(_ width: Int, _ height: Int, _ chosen: String, _ drawnWidth: Int, _ drawnHeight: Int) {
+    let shape = model.ImageShape(format: .png, width: width, height: height)
+    #expect(drawnSize(shape, if chosen.isEmpty { [:] } else { ["width": chosen] }, limit: 600) == (drawnWidth, drawnHeight))
+}
+
+@Test(arguments: [
+    ("https://x.test/a%20b", "https://x.test/a%20b"), ("https://x.test/a%2fb%C3", "https://x.test/a%2fb%C3"), ("https://x.test/100%", "https://x.test/100%25"), ("https://x.test/%4", "https://x.test/%254"),
+    ("https://x.test/%zz%4z", "https://x.test/%25zz%254z"), ("https://x.test/a|b\\[c]", "https://x.test/a%7Cb%5C%5Bc%5D"), ("https://x.test/?a=1&b=(2)#c", "https://x.test/?a=1&b=(2)#c"),
+])
+func wordGetsAddressesItTakes(_ address: String, _ strict: String) {
+    #expect(strictAddress(address) == strict)
+}
+
+@Test(arguments: [
+    ("https://x.test/", true), ("HTTP://x.test/", true), ("mailto:a@x.test", true), ("https://", false), ("mailto:", false), ("javascript:alert(1)", false), ("//x.test/", false), ("/a", false), ("", false),
+    (" https://x.test/", false), ("https://x.test/a b", false), ("https://x.test/\n", false), ("java\tscript:x", false), ("data:text/html,x", false), ("https://x.test/\u{7f}", false),
+])
+func onlyWebAndMailAddressesAreFollowed(_ address: String, _ isSafe: Bool) {
+    #expect(safeAddress(["link": address]) == (if isSafe { .some(address) } else { nil }))
+}
+
+@Test
+func onlyPicturesOfTheDocumentAreRead() {
+    let images = #require(storage.Images.inMemory().ok())
+    let keep = { (rest: String) -> String in images.write(storage.png(4, 2, rest)).map { image in image.hash }.unwrapOr("") }
+    let (mine, noted, foreign, unused) = (keep("a"), keep("b"), keep("c"), keep("d"))
+    let absent = hashOf("1")
+    let blocks = shown([
+        [run("a"), pictured(mine), pictured(mine), pictured(foreign), pictured(absent)], note("n", [pictured(noted)]), [run("\n")],
+        [pictured(mine), run("\n", ["cell": "t/r/c"])],
+    ])
+    let found = picturesIn(blocks, allowed: [mine, noted, unused, absent], from: images).unwrapOr([:])
+    #expect(found.keys().sorted() == [mine, noted].sorted())
+    #expect(found[mine] == .some(Picture(shape: model.ImageShape(format: .png, width: 4, height: 2), data: storage.png(4, 2, "a"))))
+}
+
+@Test
+func aPictureCountsEachTimeItIsShown() {
+    let images = #require(storage.Images.inMemory().ok())
+    let large = storage.png(4, 2, "x".repeating(storage.maxImageBytes - 100))
+    let hash = #require(images.write(large)).hash
+    let times = maxExportImageBytes / large.count
+    let read = { (count: Int) -> Result<Int, ExportError> in
+        picturesIn(shown([[pictured(hash).copy(text: model.imageScalar.repeating(count))]]), allowed: [hash], from: images).map { found in found.count }
+    }
+    #expect(read(times) == .ok(1))
+    #expect(read(times + 1) == .err(.tooLarge))
+}
+
+@Test
+func anObjectCharacterIsAPictureOnlyWithItsMark() {
+    // Words beside it can carry the same marks.
+    let mark = ["image": hashOf("1") + "-40x20", "alt": "hill"]
+    let blocks = shown([[run("a" + model.imageScalar + "b" + model.imageScalar, mark), run("c" + model.imageScalar + "d")]])
+    let image = model.Inline.image(model.ImageMark(hash: hashOf("1"), width: 40, height: 20), mark)
+    #expect(words(of: blocks) == [[.text("a", mark), image, .text("b", mark), image, .text("c\u{fffc}d", [:])]])
+    #expect(textFile(draft([[run("c" + model.imageScalar + "d")]])) == "cd\n")
+}
+
+@Test
+func aNoteGoesOnAfterItsPicture() {
+    let whole = draft([[run("a")], note("n", [run("one"), pictured(hashOf("1")), run("two\u{2028}three")])])
+    #expect(textFile(whole) == "a[1]\n\n[1] one[image]two\n    three\n")
+}
+
+@Test
+func commentsStayInPlaceBesideTwoTables() {
+    // Word gets an empty paragraph between them, which counts as a step too.
+    let on = ["comment:t": "on"]
+    let whole = Draft(title: "", blocks: shown([
+        [run("a"), run("\n", ["cell": "t/r/c"])], [run("b", on), run("\n", ["cell": "u/r/c"])], [run("c")],
+    ]), pictures: [:], remarks: [model.Remark(thread: "t", resolved: false, messages: [model.Said(by: "Ada", at: 0, text: "Hm")])])
+    let body = wordBody(whole)
+    #expect(body.contains("</w:tbl><w:p></w:p><w:tbl>"))
+    #expect(body.contains("<w:commentRangeStart w:id=\"0\"/>" + plainWord("b") + "<w:commentRangeEnd w:id=\"0\"/>"))
+}

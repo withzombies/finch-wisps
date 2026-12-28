@@ -1,0 +1,96 @@
+// Parts of a Word file from their first element to their last. Word refuses a
+// file for one that is missing or out of its order.
+
+import folio.model
+
+// One part of a file without what every such part begins with.
+func wordPart(_ whole: Draft, _ name: String) -> String {
+    let text = wordFiles(whole)[f"word/{name}.xml"] ?? ""
+    let start = #require(text.byteOffset(of: "<w:"))
+    let opening = #require(text.slice(utf8: start..<text.utf8.count)?.byteOffset(of: ">"))
+    return text.slice(utf8: (start + opening + 1)..<text.utf8.count) ?? ""
+}
+
+@Test
+func aTableHasAllThatWordAsksFor() {
+    let blocks = shown([cell("a", "r1", "c1", ["head": "on"]), cell("b", "r1", "c2"), cell("c", "r2", "c1")])
+    let borders = ["top", "left", "bottom", "right", "insideH", "insideV"].map { side in f"<w:{side} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"A9B2B6\"/>" }.join("")
+    let margins = [("top", 60), ("left", 100), ("bottom", 60), ("right", 100)].map { side in f"<w:{side.0} w:w=\"{side.1}\" w:type=\"dxa\"/>" }.join("")
+    let bold = { (text: String) -> String in wordRun("<w:b/><w:bCs/>", text) }
+    let box = { (shade: String, content: String) -> String in f"<w:tc><w:tcPr><w:tcW w:w=\"4680\" w:type=\"dxa\"/>{shade}</w:tcPr><w:p>{content}</w:p></w:tc>" }
+    let grey = "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"EEF1F2\"/>"
+    #expect(wordOf(blocks) == [
+        f"<w:tbl><w:tblPr><w:tblW w:w=\"9360\" w:type=\"dxa\"/><w:tblBorders>{borders}</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar>{margins}</w:tblCellMar></w:tblPr>",
+        "<w:tblGrid><w:gridCol w:w=\"4680\"/><w:gridCol w:w=\"4680\"/></w:tblGrid>",
+        "<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>", box(grey, bold("a")), box(grey, bold("b")), "</w:tr>",
+        "<w:tr><w:trPr><w:cantSplit/></w:trPr>", box("", plainWord("c")), box("", ""), "</w:tr></w:tbl><w:p></w:p>",
+    ].join(""))
+}
+
+@Test
+func aPictureInACellIsNoWiderThanTheCell() {
+    let hash = hashOf("1")
+    let wide = Picture(shape: model.ImageShape(format: .png, width: 1000, height: 500), data: [1])
+    let blocks = shown([[pictured(hash), run("\n", ["cell": "t/r/c1"])], cell("b", "r", "c2")])
+    // Half of 600 pixels without the margins, at 9525 to the pixel.
+    #expect(wordBody(Draft(title: "", blocks: blocks, pictures: [hash: wide])).contains(f"<wp:extent cx=\"{284 * 9525}\" cy=\"{142 * 9525}\"/>"))
+}
+
+@Test
+func notesAreWrittenFromTheirMarkToTheirEnd() {
+    let whole = draft([
+        [run("a")], note("f", [run("one\u{2028}two")]), note("g", [run("three")]), [noteEnd("e/end"), pictured(hashOf("1")), noteEnd("e/close")],
+    ], pictures: [hashOf("1"): picture(.png)])
+    let line = { (kind: String, content: String) -> String in f"<w:p><w:pPr><w:pStyle w:val=\"{kind}Text\"/></w:pPr>{content}</w:p>" }
+    let mark = "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteRef/></w:r>" + plainWord(" ")
+    #expect(wordPart(whole, "footnotes") == [
+        "<w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>",
+        "<w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>",
+        "<w:footnote w:id=\"1\">", line("Footnote", mark + plainWord("one")), line("Footnote", plainWord("two")), "</w:footnote>",
+        "<w:footnote w:id=\"2\">", line("Footnote", mark + plainWord("three")), "</w:footnote></w:footnotes>",
+    ].join(""))
+    let endnotes = wordPart(whole, "endnotes")
+    #expect(endnotes.contains("<w:endnote w:id=\"1\">") && endnotes.contains("r:embed=\"picture1\"") && !endnotes.contains("three") && endnotes.hasSuffix("</w:endnote></w:endnotes>"))
+}
+
+@Test
+func conversationsAreWrittenOneByOne() {
+    let said = { (by: String, text: String) -> model.Said in model.Said(by: by, at: 0, text: text) }
+    let on = ["comment:s": "on", "comment:t": "on"]
+    let whole = Draft(title: "", blocks: shown([[run("a", on)]]), pictures: [:], remarks: [
+        model.Remark(thread: "s", resolved: false, messages: [said("Ada  May\nLee", "one\n\ttwo"), said("Lin", "yes")]), model.Remark(thread: "t", resolved: true, messages: [said("Lin", "three")]),
+    ])
+    let comment = { (id: Int, by: String, initials: String, lines: String) -> String in
+        f"<w:comment w:id=\"{id}\" w:author=\"{by}\" w:date=\"1970-01-01T00:00:00Z\" w:initials=\"{initials}\">{lines}</w:comment>"
+    }
+    let last = { (id: Int, text: String) -> String in f"<w:p w14:paraId=\"1000000{id}\">" + plainWord(text) + "</w:p>" }
+    let tabbed = "<w:p w14:paraId=\"10000000\"><w:r><w:t xml:space=\"preserve\"></w:t><w:tab/><w:t xml:space=\"preserve\">two</w:t></w:r></w:p>"
+    let words = wordPart(whole, "comments")
+    #expect(words.contains("w:author=\"Ada  May Lee\"") && words.contains("<w:p>" + plainWord("one") + "</w:p>" + tabbed + "</w:comment>"))
+    #expect(words.hasSuffix(comment(1, "Lin", "L", last(1, "yes")) + comment(2, "Lin", "L", last(2, "three")) + "</w:comments>"))
+    let states = wordFiles(whole)["word/commentsExtended.xml"] ?? ""
+    #expect(states.contains([
+        "<w15:commentEx w15:paraId=\"10000000\" w15:done=\"0\"/>", "<w15:commentEx w15:paraId=\"10000001\" w15:paraIdParent=\"10000000\" w15:done=\"0\"/>",
+        "<w15:commentEx w15:paraId=\"10000002\" w15:done=\"1\"/></w15:commentsEx>",
+    ].join("")))
+    // Both are about the same word, and every message has a mark after it.
+    let each = { (make: (Int) -> String) -> String in [0, 1, 2].map(make).join("") }
+    let starts = each { id in f"<w:commentRangeStart w:id=\"{id}\"/>" }
+    let ends = { (ids: [Int]) -> String in ids.map { id in f"<w:commentRangeEnd w:id=\"{id}\"/>" }.join("") + ids.map { id in f"<w:r><w:commentReference w:id=\"{id}\"/></w:r>" }.join("") }
+    #expect(wordBody(whole) == "<w:p>" + starts + plainWord("a") + ends([0, 1]) + ends([2]) + "</w:p>")
+    let relations = wordFiles(whole)["word/_rels/document.xml.rels"] ?? ""
+    #expect(relations.contains("Target=\"comments.xml\"") && relations.contains("Target=\"commentsExtended.xml\""))
+}
+
+@Test
+func everyLevelOfAListIsDefined() {
+    let numbering = docxNumbering(2)
+    let formats = ["decimal", "lowerLetter", "lowerRoman", "decimal"]
+    for level in 0..<9 {
+        let place = f"<w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"{500 + level * 500}\" w:hanging=\"360\"/></w:pPr></w:lvl>"
+        let begin = f"<w:lvl w:ilvl=\"{level}\"><w:start w:val=\"1\"/><w:numFmt w:val="
+        #expect(numbering.contains(begin + f"\"bullet\"/><w:lvlText w:val=\"{if level == 0 { "•" } else { "◦" }}\"/>" + place))
+        #expect(numbering.contains(begin + f"\"{formats[level.min(3)]}\"/><w:lvlText w:val=\"%{level + 1}.\"/>" + place))
+    }
+    #expect(numbering.split(separator: "<w:num ").count == 4)
+}

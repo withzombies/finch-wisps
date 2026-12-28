@@ -53,6 +53,7 @@ func shape(_ format: ImageFormat, _ width: Int, _ height: Int) -> ImageShape? {
 }
 
 // Reading past the end gives zero, which no valid header has where it matters.
+// WebP is the exception, since it writes one less than a side.
 func at(_ data: [UInt8], _ index: Int) -> Int {
     if index >= 0 && index < data.count {
         Int(data[index])
@@ -131,6 +132,8 @@ func jpegShape(_ data: [UInt8]) -> ImageShape? {
 
 func webpShape(_ data: [UInt8]) -> ImageShape? {
     match tag(data, 12) {
+        case "VP8X" if data.count < 30 => nil
+        case "VP8L" if data.count < 25 => nil
         case "VP8X" => shape(.webp, little(data, 24, 3) + 1, little(data, 27, 3) + 1)
         case "VP8L" => {
             if at(data, 20) != 0x2F { return nil }

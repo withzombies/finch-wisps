@@ -1,0 +1,119 @@
+// The list of activity, and the steps of a long revision.
+
+import folio.model
+import wisp_crdt
+
+func idOf(_ site: String, _ counter: Int) -> wisp_crdt.CharId { wisp_crdt.CharId(counter: counter, site: site) }
+
+func saved(_ site: String, _ seq: Int, _ change: wisp_crdt.Change, at: Int = 0, void: Bool = false) -> model.Saved {
+    model.Saved(operation: wisp_crdt.Operation(site: site, seq: seq, change: change, void: void), at: at, stamp: at, node: "n", author: site)
+}
+
+func typed(_ site: String, _ first: Int, _ text: String, after: wisp_crdt.CharId? = nil) -> wisp_crdt.Change { .insert(id: idOf(site, first), after: after, text: text) }
+
+func removed(_ site: String, _ first: Int, _ length: Int) -> wisp_crdt.Change { .delete(spans: [wisp_crdt.Span(start: idOf(site, first), length: length)]) }
+
+/// A mark by `site` over its own characters.
+func marked(_ site: String, _ low: Int, _ high: Int, _ name: String, _ value: String?, id: Int) -> wisp_crdt.Change {
+    .mark(id: idOf(site, id), from: .before(id: idOf(site, low)), to: .after(id: idOf(site, high)), name: name, value: value)
+}
+
+func put(_ key: String, _ value: String?) -> wisp_crdt.Change { .put(id: idOf("a", 50), key: key, value: value) }
+
+let ada = model.Person(id: "1", name: "ada", display: "Ada")
+let lin = model.Person(id: "2", name: "lin", display: "Lin")
+
+let minute = 60_000
+
+// Kinds as the panel gets them, with who and when.
+func told(_ log: [model.Saved]) -> [String] {
+    activity(log, ["a": ada, "a2": ada, "b": lin], []).map { event in f"{event.person.name} {event.kind} {event.at / minute}" }
+}
+
+@Test
+func activityBringsTogetherWhatBelongsTogether() {
+    let log = [
+        saved("a", 1, typed("a", 1, "x"), at: 0), saved("a2", 1, typed("a2", 2, "x"), at: 9 * minute), saved("a", 2, typed("a", 3, "x"), at: 18 * minute),
+        // A pause of ten minutes, then somebody else, then Ada again.
+        saved("a", 3, typed("a", 4, "x"), at: 28 * minute), saved("b", 1, typed("b", 5, "x"), at: 29 * minute), saved("a", 4, removed("a", 1, 1), at: 30 * minute),
+        saved("a", 5, typed("a", 6, "x"), at: 31 * minute, void: true), saved("a", 6, typed("a", 7, "x"), at: 32 * minute, void: true), saved("a", 7, put("table/t/gone/r", .some("yes")), at: 33 * minute),
+    ]
+    #expect(told(log) == ["ada edited 18", "ada edited 28", "lin edited 29", "ada edited 30", "ada undone 32", "ada edited 33"])
+}
+
+@Test
+func eachConversationAndDecisionIsALineOfItsOwn() {
+    let named = #"{"name":"Final","at":1,"seen":{}}"#
+    let records: [(String, String?)] = [
+        ("title", .some("Plans")), ("title", nil), ("comment/t/a/1", .some("Hm")), ("comment/t/a/2", .some("Yes")), ("comment/t/a/2", nil), ("resolved/t", .some("yes")), ("resolved/t", nil),
+        ("suggestion/b-1/decision", .some("accepted")), ("suggestion/b-1/reply/a/1", .some("Good")), ("version/1", .some(named)), ("version/1", nil),
+    ]
+    let log = records.enumerated().map { pair in saved("a", pair.0 + 1, put(pair.1.0, pair.1.1)) }
+    let events = activity(log, ["a": ada], [])
+    // Taking a comment back is not told.
+    #expect(events.map { event in (event.kind, event.detail) } == [
+        ("renamed", "Plans"), ("renamed", ""), ("commented", "Hm"), ("commented", "Yes"), ("resolved", ""), ("reopened", ""), ("accepted", ""), ("commented", "Good"), ("named", "Final"), ("named", ""),
+    ])
+}
+
+@Test
+func activityOfOtherKindsIsSortedInByTime() {
+    let shared = { (at: Int) -> Event in Event(person: ada, kind: "shared", detail: "lin", at: at) }
+    let all = activity([saved("b", 1, typed("b", 1, "x"), at: 5), saved("c", 1, put("title", .some("T")), at: 9)], ["b": lin], [shared(7), shared(1)])
+    #expect(all.map { event in (event.kind, event.at) } == [("shared", 1), ("edited", 5), ("shared", 7), ("renamed", 9)])
+    #expect(all.last?.person == .some(model.someone()))
+}
+
+@Test
+func onlyWhatWasAcceptedCanBeMissed() {
+    let claim = { (value: String?, id: Int) -> wisp_crdt.Change in marked("b", 1, if value.isSome { 6 } else { 3 }, "suggest-insert:b-1", value, id: id) }
+    // Lin proposes six letters and Ada accepts three. Ada's mark is about Lin's letters.
+    let log = [saved("b", 1, typed("b", 1, "abcdef")), saved("b", 2, claim(.some("1"), 10)), saved("a", 1, claim(nil, 11))]
+    let after = { (change: wisp_crdt.Change) -> [String] in told(log.appending(saved("b", 3, change, at: minute))) }
+    #expect(told(log) == ["lin suggested 0"])
+    #expect(after(removed("b", 4, 3)) == ["lin suggested 0"])
+    #expect(after(removed("b", 3, 1)) == ["lin suggested 0", "lin edited 1"])
+    #expect(after(removed("b", 3, 2)) == ["lin suggested 0", "lin edited 1"])
+    #expect(after(removed("a", 4, 3)) == ["lin suggested 0", "lin edited 1"])
+    // Other words in the same removal are missed whatever stands beside them.
+    let both = wisp_crdt.Change.delete(spans: [wisp_crdt.Span(start: idOf("b", 4), length: 1), wisp_crdt.Span(start: idOf("a", 40), length: 1)])
+    #expect(after(both) == ["lin suggested 0", "lin edited 1"])
+    #expect(after(marked("b", 1, 1, "suggest-delete:b-2", .some("1"), id: 12)) == ["lin suggested 1"])
+    #expect(after(marked("b", 1, 1, "suggest-delete:b-2", nil, id: 12)) == ["lin suggested 0"])
+    #expect(after(marked("b", 1, 1, "comment:t", .some("on"), id: 12)) == ["lin suggested 0"])
+    #expect(after(marked("b", 1, 1, "bold", .some("on"), id: 12)) == ["lin suggested 0", "lin edited 1"])
+}
+
+@Test
+func editsThatDoNotShowBelongToTheNextRevision() {
+    let log = [
+        saved("a", 1, typed("a", 1, "x")), saved("a", 2, typed("a", 2, "x"), at: 20 * minute, void: true), saved("a", 3, marked("a", 1, 1, "comment:t", .some("on"), id: 3), at: 21 * minute),
+        saved("a", 4, typed("a", 4, "x"), at: 22 * minute), saved("a", 5, put("comment/t/a/1", .some("x")), at: 50 * minute),
+    ]
+    let found = revisions(History(log: log, people: ["a": ada]))
+    #expect(found == [Revision(seen: ["a": 1], began: 0, ended: 0, people: [ada]), Revision(seen: ["a": 4], began: 22 * minute, ended: 22 * minute, people: [ada])])
+}
+
+@Test
+func hoursOfTypingAreShownInCoarserSteps() {
+    // Pairs of letters four seconds apart, with ten seconds between the pairs.
+    let log = { (pairs: Int) -> [model.Saved] in
+        var all: [model.Saved] = []
+        for index in 0..<(2 * pairs) { all = all.appending(saved("a", index + 1, typed("a", index + 1, "x"), at: index / 2 * 14_000 + index % 2 * 4_000)) }
+        return all
+    }
+    let counts = { (pairs: Int) -> [Int] in
+        let found = steps(History(log: log(pairs), people: [:]), from: wisp_crdt.Version.empty(), to: wisp_crdt.Version(seen: ["a": 2 * pairs]))
+        let ends = found.map { step in step.seen["a"] ?? 0 }
+        return [ends.count, ends.first ?? 0, ends.last ?? 0]
+    }
+    #expect(counts(250) == [500, 1, 500])
+    #expect(counts(251) == [251, 2, 502])
+    #expect(counts(501) == [1, 1002, 1002])
+}
+
+@Test
+func aVersionIsNamedByTheBeginningOfALongName() {
+    let record = { (name: String) -> String in "{\"name\":\"" + name + "\",\"at\":1,\"seen\":{}}" }
+    #expect(versionName(record("a" + "b".repeating(150))) == "a" + "b".repeating(99))
+}

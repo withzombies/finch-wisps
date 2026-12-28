@@ -57,6 +57,8 @@ func removedPartsStayHiddenUnlessWrittenIn() {
     #expect(sketch(shown(runs, gone: ["r2"])) == "a|;")
     #expect(sketch(shown(runs, gone: ["c1", "r1"])) == "a|/|;")
     #expect(sketch(shown(runs, gone: ["t"])) == "a|/|;")
+    // Empty cells before the one with words do not hide them.
+    #expect(sketch(shown([cell("", "r1", "c1"), cell("", "r1", "c2"), cell("a", "r2", "c2")], gone: ["c2", "r2"])) == "|/|a;")
     let blank = [cell("", "r1", "c1")]
     #expect(sketch(shown(blank, gone: ["t"])) == "" && sketch(shown(blank, gone: ["r1"])) == "")
 }

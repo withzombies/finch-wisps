@@ -1,0 +1,73 @@
+import wisp_crdt
+
+func edit(_ site: String, _ seq: Int, _ change: wisp_crdt.Change) -> wisp_crdt.Operation { wisp_crdt.Operation(site: site, seq: seq, change: change) }
+
+func written(_ site: String, _ first: Int, _ text: String, after: wisp_crdt.CharId? = nil) -> wisp_crdt.Change {
+    .insert(id: idOf(site, first), after: after, text: text)
+}
+
+@Test(arguments: [
+    ("ada-3", "ada"), ("suggest-insert:ada-3", "ada"), ("a-b-3", "a-b"), ("ada-999999999999999", "ada"), ("ada-9999999999999999", ""), ("ada", ""), ("ada-", ""), ("ada-x", ""), ("ada-1x", ""), ("-3", ""), ("", ""),
+])
+func aSuggestionIsNamedAfterItsSite(_ name: String, _ site: String) {
+    #expect(suggester(name) == (if site.isEmpty { nil } else { .some(site) }))
+}
+
+@Test
+func stretchesJoinWhereTheyMeet() {
+    let of = { (site: String, low: Int, high: Int) -> Stretch in Stretch(site: site, low: low, high: high) }
+    let all = joined([of("b", 1, 2), of("a", 3, 4), of("a", 8, 9), of("a", 1, 2), of("a", 10, 12), of("a", 4, 5), of("a", 1, 1)])
+    #expect(all == [of("a", 1, 5), of("a", 8, 12), of("b", 1, 2)])
+    for whole in [of("a", 1, 5), of("a", 2, 3), of("a", 9, 9), of("b", 1, 1)] { #expect(isWithin(whole, all)) }
+    for apart in [of("a", 5, 6), of("a", 5, 8), of("a", 6, 7), of("b", 2, 3), of("b", 8, 9), of("c", 1, 1)] { #expect(!isWithin(apart, all)) }
+    #expect(of("a", 1, 5).touches(of("a", 5, 9)) && !of("a", 1, 5).touches(of("a", 6, 9)) && !of("a", 1, 5).touches(of("b", 1, 5)))
+}
+
+@Test
+func aLookCanBeProposedForTheLastParagraph() {
+    let proposal = #"{"at":1,"set":{"block":"h1"}}"#
+    let ending = { (value: String?, counter: Int) -> wisp_crdt.Operation in
+        edit("lin", counter, .mark(id: idOf("lin", counter), from: .end, to: .end, name: "suggest-format:lin-1", value: value))
+    }
+    let (typed, first) = wisp_crdt.Text.empty(site: "ada").insert("one", at: 0)
+    let (text, quoted) = typed.format(at: 3, count: 1, "block", .some("quote"), grows: false)
+    let shown = { (more: [wisp_crdt.Operation]) -> wisp_crdt.Rendered in rendered(text.apply(all: more), claims([first, quoted].appending(contentsOf: more))) }
+    let whole = shown([ending(.some(proposal), 1)])
+    #expect(whole.ending == ["block": "quote", "suggest-format:lin-1": proposal])
+    // It is about the end alone, and not in what leaves the document.
+    #expect(whole.runs.map { run in run.attributes } == [[:]])
+    #expect(withoutSuggestions(whole).ending == ["block": "quote"])
+    #expect(shown([ending(.some(proposal), 1), ending(nil, 2)]).ending == ["block": "quote"])
+}
+
+@Test
+func proposalsByTwoPagesAreKeptApart() {
+    // Both pages gave their characters the same numbers.
+    let changes = [
+        edit("a", 1, written("a", 1, "one")), edit("b", 1, written("b", 1, "two", after: .some(idOf("a", 3)))),
+        edit("b", 2, over("b", 2, 3, "suggest-insert:b-1", .some("7"), id: idOf("b", 9))), edit("a", 2, over("a", 1, 1, "suggest-delete:a-1", .some("8"), id: idOf("a", 9))),
+    ]
+    let whole = rendered(wisp_crdt.Text.empty(site: "x").apply(all: changes), claims(changes))
+    #expect(whole.runs.map { run in (run.text, run.attributes) } == [("o", ["suggest-delete:a-1": "8"]), ("ne", [:]), ("t", [:]), ("wo", ["suggest-insert:b-1": "7"])])
+    #expect(withoutSuggestions(whole).runs.map { run in run.text } == ["one", "t"])
+}
+
+@Test
+func aMarkThatDoesNotCountProposesNothing() {
+    let mark = edit("a", 2, over("a", 1, 3, "suggest-insert:a-1", .some("1"), id: idOf("a", 9)))
+    #expect(claims([edit("a", 1, written("a", 1, "one")), mark, mark.copy(void: true)]).count == 1)
+}
+
+@Test
+func textTravelsWithTheMarkThatProposesIt() {
+    let a = edit("a", 1, written("a", 1, "one"))
+    let b = edit("b", 1, written("b", 1, "two"))
+    let mark = { (site: String, page: String, value: String?) -> wisp_crdt.Operation in edit(site, 2, over(page, 1, 3, f"suggest-insert:{site}-1", value, id: idOf(site, 9))) }
+    #expect(bonds([a, b, mark("b", "b", .some("1")), mark("a", "a", .some("1"))]) == [0, 3, 3, 3])
+    #expect(bonds([b, mark("b", "b", .some("1")), a]) == [0, 1, 1])
+    // Accepting, and what others say of the text, may come later.
+    #expect(bonds([a, b, mark("a", "a", nil)]) == [0, 0, 1])
+    #expect(bonds([a, b, mark("b", "a", .some("1"))]) == [0, 0, 1])
+    let struck = edit("a", 2, over("a", 1, 3, "suggest-delete:a-1", .some("1"), id: idOf("a", 9)))
+    #expect(bonds([a, b, struck]) == [0, 0, 1])
+}

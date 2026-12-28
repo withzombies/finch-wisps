@@ -1,0 +1,121 @@
+// Who may make which change. A change is tried as every role, so one that got
+// easier or harder to make fails here.
+
+import wisp_crdt
+
+let everyRole: [Role] = [.viewer, .commenter, .editor, .owner]
+
+func idOf(_ site: String, _ counter: Int) -> wisp_crdt.CharId { wisp_crdt.CharId(counter: counter, site: site) }
+
+/// Over characters `low` to `high` of `site`.
+func over(_ site: String, _ low: Int, _ high: Int, _ name: String, _ value: String?, id: wisp_crdt.CharId) -> wisp_crdt.Change {
+    .mark(id: id, from: .before(id: idOf(site, low)), to: .after(id: idOf(site, high)), name: name, value: value)
+}
+
+func marked(_ name: String, _ value: String?) -> wisp_crdt.Change { over("me", 1, 3, name, value, id: idOf("me", 9)) }
+
+func put(_ key: String, _ value: String?) -> wisp_crdt.Change { .put(id: idOf("me", 9), key: key, value: value) }
+
+// Somebody whose page is `me` tries it. `least` is who may, and nil is nobody.
+func tried(_ change: wisp_crdt.Change, _ least: Role?) {
+    for role in everyRole {
+        let expected = least.map { least in role.includes(least) } ?? false
+        #expect(permits(role, change, ownSites: ["me", "me2"]) == expected)
+    }
+}
+
+@Test
+func rolesGoFromReadingToOwning() {
+    for (place, role) in everyRole.enumerated() {
+        #expect(everyRole.map { other in role.includes(other) } == [0, 1, 2, 3].map { other in other <= place })
+        #expect(Role.named(role.name()) == .some(role))
+    }
+    for name in ["", "Owner", "admin"] { #expect(Role.named(name).isNone) }
+}
+
+@Test
+func textAndLooksTakeAnEditor() {
+    tried(.insert(id: idOf("me", 1), after: nil, text: "x"), .some(.editor))
+    tried(.delete(spans: [wisp_crdt.Span(start: idOf("me", 1), length: 1)]), .some(.editor))
+    for name in ["bold", "italic", "underline", "strike", "code", "link", "color", "highlight", "block", "align", "indent"] {
+        tried(marked(name, .some("on")), .some(.editor))
+        tried(marked(name, nil), .some(.editor))
+    }
+    for name in ["", "onclick", "style", "Bold", "comment", "gone"] { tried(marked(name, .some("on")), nil) }
+}
+
+@Test
+func picturesAndCellsHaveLimits() {
+    let hash = "0123456789abcdef".repeating(4)
+    for (name, value) in [("image", hash + "-12000x12000"), ("width", "16"), ("width", "4000"), ("cell", "t/r/c")] { tried(marked(name, .some(value)), .some(.editor)) }
+    for (name, value) in [("image", hash + "-12001x1"), ("image", hash + "-1x12001"), ("image", hash + "-x1"), ("width", ""), ("width", "15"), ("width", "4001"), ("cell", "t{/r/c"), ("cell", "t_/r/c")] {
+        tried(marked(name, .some(value)), nil)
+    }
+}
+
+@Test
+func aCommentIsAnchoredByCommentersAndTakenAwayByEditors() {
+    tried(marked("comment:t", .some("on")), .some(.commenter))
+    tried(marked("comment:t", nil), .some(.editor))
+}
+
+@Test
+func onlyWellFormedSuggestionsAreTaken() {
+    for (name, value) in [("suggest-insert:me-1", "1"), ("suggest-delete:other-1", "1"), ("suggest-format:me-1", #"{"at":1,"set":{"bold":"on"}}"#)] {
+        tried(marked(name, .some(value)), .some(.editor))
+        tried(marked(name, nil), .some(.editor))
+        tried(marked(name, .some("x")), nil)
+    }
+    for name in ["suggest-", "suggest-insert", "suggest-insert:me", "suggest-insert:me-1:x", "suggest-insert:x:me-1", "suggest-other:me-1"] { tried(marked(name, nil), nil) }
+    // A look that nobody could have is refused with all that is beside it.
+    tried(marked("suggest-format:me-1", .some(#"{"at":1,"set":{"bold":"on","onclick":"x"}}"#)), nil)
+    tried(marked("suggest-format:me-1", .some(#"{"at":1,"set":{}}"#)), nil)
+    // Characters of two pages have no order that a mark could follow.
+    tried(.mark(id: idOf("me", 9), from: .before(id: idOf("me", 1)), to: .after(id: idOf("other", 3)), name: "suggest-delete:me-1", value: .some("1")), nil)
+    // Of the end of the document only the look can be proposed.
+    let ending = { (name: String) -> wisp_crdt.Change in .mark(id: idOf("me", 9), from: .end, to: .end, name: name, value: nil) }
+    tried(ending("suggest-format:me-1"), .some(.editor))
+    tried(ending("suggest-insert:me-1"), nil)
+    tried(ending("suggest-delete:me-1"), nil)
+}
+
+@Test(arguments: [
+    // Everybody who may speak closes a conversation or opens it again.
+    ("resolved/t", "yes", "commenter"), ("resolved/t", "", "commenter"),
+    // One's own words, also those from another tab.
+    ("comment/t/me/1", "hi", "commenter"), ("comment/t/me2/1", "hi", "commenter"), ("comment/t/me/1", "", "commenter"),
+    ("suggestion/other-1/reply/me/1", "why?", "commenter"), ("suggestion/me-1/decision", "withdrawn", "commenter"),
+    // Those of somebody else are out of reach, whoever asks.
+    ("comment/t/other/1", "hi", ""), ("comment/t/other/1", "", ""), ("suggestion/me-1/reply/other/1", "yes", ""), ("suggestion/other-1/decision", "withdrawn", ""),
+    ("suggestion/other-1/decision", "accepted", "editor"), ("suggestion/me-1/decision", "rejected", "editor"),
+    ("title", "Plans", "editor"), ("title", "", "editor"), ("table/t/gone/r", "yes", "editor"), ("table/t/gone/r", "", "editor"),
+    ("version/1", "x", "editor"), ("version/1", "", "editor"),
+    // Keys and values that no page sends.
+    ("", "x", ""), ("settings", "x", ""), ("titles", "x", ""), ("version/1/2", "x", ""), ("comment/me/1", "x", ""), ("comment/t/me/1/2", "x", ""),
+    ("notes/t/me/1", "x", ""), ("notes/me-1/reply/me/1", "x", ""), ("notes/me-1/decision", "withdrawn", ""), ("suggestion/me-1/decision/x", "withdrawn", ""),
+    ("table/t/gone/R", "yes", ""), ("table/t/r", "yes", ""), ("table/T/gone/r", "yes", ""), ("table/t/gone/r", "no", ""),
+    ("suggestion/me/reply/me/1", "x", ""), ("suggestion/me-1/answer/me/1", "x", ""), ("suggestion/me-1/decision", "maybe", ""), ("suggestion/me-1/decision", "", ""),
+    ("suggestion/me/decision", "accepted", ""), ("suggestion/me-1/outcome", "accepted", ""), ("suggestion/me-1/outcome", "withdrawn", ""),
+])
+func recordsHaveTheirKeepers(_ key: String, _ value: String, _ least: String) {
+    // An empty value stands for clearing the record.
+    tried(put(key, if value.isEmpty { nil } else { .some(value) }), Role.named(least))
+}
+
+@Test
+func recordsStaySmall() {
+    tried(put("comment/t/me/1", .some("x".repeating(16_384))), .some(.commenter))
+    tried(put("version/1", .some("x".repeating(60_000))), .some(.editor))
+    tried(put("version/1", .some("x".repeating(60_001))), nil)
+    for key in ["title", "comment/t/me/1", "resolved/t"] { tried(put(key, .some("x".repeating(16_385))), nil) }
+}
+
+@Test
+func anAcceptedRecordStaysAllowedWhoeverItBelongsTo() {
+    // Whose it is was checked when it was accepted, and here only the role counts.
+    for change in [put("comment/t/other/1", .some("hi")), put("comment/t/other/1", nil), put("suggestion/other-1/decision", .some("withdrawn"))] {
+        #expect(everyRole.map { role in allows(role, change) } == [false, true, true, true])
+    }
+    #expect(everyRole.map { role in allows(role, put("title", .some("x"))) } == [false, false, true, true])
+    #expect(!allows(.owner, put("settings", .some("x"))))
+}

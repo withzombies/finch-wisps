@@ -1,0 +1,92 @@
+// More of the four formats than storage/image_formats_tests.finch, byte by byte.
+
+func webp(_ kind: String, _ rest: [UInt8]) -> [UInt8] { "RIFF????WEBP".utf8.toArray().appending(contentsOf: kind.utf8.toArray()).appending(contentsOf: rest) }
+
+func filled(_ byte: UInt8, _ count: Int) -> [UInt8] {
+    var all: [UInt8] = []
+    for _ in 0..<count { all += [byte] }
+    return all
+}
+
+func shaped(_ format: ImageFormat, _ width: Int, _ height: Int) -> ImageShape? { .some(ImageShape(format: format, width: width, height: height)) }
+
+@Test
+func formatsHaveTheirNames() {
+    let all: [ImageFormat] = [.png, .jpeg, .gif, .webp]
+    #expect(all.map { format in format.contentType() } == ["image/png", "image/jpeg", "image/gif", "image/webp"])
+}
+
+@Test
+func losslessWebpPacksItsSides() {
+    // Fourteen bits for each side less one: 799 and 599, then the largest of both.
+    #expect(imageShape(webp("VP8L", [0, 0, 0, 0, 0x2F, 0x1F, 0xC3, 0x95, 0x00])) == shaped(.webp, 800, 600))
+    #expect(imageShape(webp("VP8L", [0, 0, 0, 0, 0x2F, 0xFF, 0xFF, 0xFF, 0x0F])) == shaped(.webp, 16_384, 16_384))
+    // The highest four bits are no part of the height.
+    #expect(imageShape(webp("VP8L", [0, 0, 0, 0, 0x2F, 0x1F, 0xC3, 0x95, 0xF0])) == shaped(.webp, 800, 600))
+    #expect(imageShape(webp("VP8L", [0, 0, 0, 0, 0x2E, 0x1F, 0xC3, 0x95, 0x00])).isNone)
+    #expect(imageShape(webp("VP8 ", [0, 0, 0, 0, 0, 0, 0, 0x9D, 0x01, 0x2B, 0x20, 0x03, 0x58, 0x02])).isNone)
+    #expect(imageShape(webp("ALPH", filled(1, 30))).isNone)
+    #expect(imageShape("RIFF????WAVEVP8X".utf8.toArray().appending(contentsOf: filled(1, 30))).isNone)
+}
+
+@Test
+func aWebpThatEndsBeforeItsSizeIsNone() {
+    let extended = webp("VP8X", [10, 0, 0, 0, 0, 0, 0, 0, 0x1F, 0x03, 0, 0x57, 0x02, 0])
+    let lossless = webp("VP8L", [0, 0, 0, 0, 0x2F, 0x1F, 0xC3, 0x95, 0x00])
+    for whole in [extended, lossless] {
+        #expect(imageShape(whole) == shaped(.webp, 800, 600))
+        for length in 0..<whole.count { #expect(imageShape(whole.prefix(length)).isNone) }
+    }
+}
+
+@Test
+func aJpegIsReadSegmentBySegment() {
+    let frame = { (marker: UInt8) -> [UInt8] in [0xFF, marker, 0, 17, 8, 0, 100, 0, 200, 3] }
+    let start: [UInt8] = [0xFF, 0xD8]
+    let tables: [UInt8] = [0xFF, 0xC4, 0, 4, 1, 2]
+    for marker in [UInt8(0xC0), 0xC1, 0xC2, 0xC3, 0xC9, 0xCF] {
+        #expect(imageShape(start.appending(contentsOf: tables).appending(contentsOf: frame(marker))) == shaped(.jpeg, 200, 100))
+    }
+    // These look like frames and are tables, so what they hold is no size.
+    for marker in [UInt8(0xC4), 0xC8, 0xCC] { #expect(imageShape(start.appending(contentsOf: frame(marker))).isNone) }
+    // Nothing comes after the end of a picture.
+    #expect(imageShape(start.appending(contentsOf: [0xFF, 0xD9, 0, 2]).appending(contentsOf: frame(0xC0))).isNone)
+    // A segment that is one byte longer than it says.
+    #expect(imageShape(start.appending(contentsOf: tables).appending(7).appending(contentsOf: frame(0xC0))).isNone)
+}
+
+@Test
+func aGifMayHaveAColourTableOfAnySize() {
+    let low = { (side: Int) -> [UInt8] in [UInt8(side % 256), UInt8(side / 256)] }
+    for size in 0..<8 {
+        // The table is as long as its three bits say, and full of what would start a frame.
+        let table = filled(0x2C, [6, 12, 24, 48, 96, 192, 384, 768][size])
+        let head = "GIF87a".utf8.toArray()
+            .appending(contentsOf: low(30))
+            .appending(contentsOf: low(20))
+            .appending(contentsOf: [UInt8(0x80 + size), 0, 0])
+        let frame = [UInt8(0x2C), 5, 0, 1, 0].appending(contentsOf: low(300))
+            .appending(contentsOf: low(10))
+            .appending(contentsOf: [0, 2])
+        #expect(imageShape(head.appending(contentsOf: table).appending(contentsOf: frame)) == shaped(.gif, 305, 20))
+        // One that ends before its first frame is as large as it says.
+        #expect(imageShape(head.appending(contentsOf: table).appending(0x3B).appending(contentsOf: frame)) == shaped(.gif, 30, 20))
+        // Without the highest bit there is no table.
+        let bare = "GIF89a".utf8.toArray()
+            .appending(contentsOf: low(30))
+            .appending(contentsOf: low(20))
+            .appending(contentsOf: [UInt8(size), 0, 0])
+        #expect(imageShape(bare.appending(contentsOf: frame)) == shaped(.gif, 305, 20))
+    }
+}
+
+@Test
+func aPngBeginsWithItsHeader() {
+    let png = { (chunk: String, sides: [UInt8]) -> [UInt8] in
+        [UInt8(0x89), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13].appending(contentsOf: chunk.utf8.toArray())
+            .appending(contentsOf: sides)
+    }
+    #expect(imageShape(png("IHDR", [0, 0, 1, 2, 0, 0, 0, 3])) == shaped(.png, 258, 3))
+    #expect(imageShape(png("IDAT", [0, 0, 1, 2, 0, 0, 0, 3])).isNone)
+    #expect(imageShape(png("IHDR", [0, 0, 1, 2, 0, 0, 0, 0])).isNone)
+}

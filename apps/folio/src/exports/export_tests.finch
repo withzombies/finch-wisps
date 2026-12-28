@@ -137,6 +137,7 @@ func wordFilesHaveEveryPart() {
 
 @Test(arguments: [
     ("Plans", "Plans"), ("", "Untitled"), ("../../etc/passwd", "etc passwd"), ("...", "Untitled"), ("a\r\nb: \"c\"", "ab c"), ("Søren's 鳥", "Søren's 鳥"),
+    (".hidden.", "hidden"), ("Dr. No . .", "Dr. No"),
 ])
 func fileNamesAreHarmless(_ title: String, _ name: String) {
     #expect(fileName(title) == name)

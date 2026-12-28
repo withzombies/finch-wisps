@@ -1,0 +1,42 @@
+// What leaves a document: its text, its looks, and conversations if asked for.
+
+import wisp_crdt
+
+@Test
+func onlyWhatFilesCanShowIsHandedOut() {
+    let (typed, first) = wisp_crdt.Text.empty(site: "ada").insert("one two", at: 0)
+    let bolded = typed.format(at: 0, count: 3, "bold", .some("on"), grows: false).0
+    let odd = bolded.format(at: 0, count: 3, "sparkle", .some("on"), grows: false).0
+    let commented = odd.format(at: 4, count: 3, "comment:t", .some("on"), grows: false).0
+    let sized = commented.format(at: 4, count: 3, "width", .some("40"), grows: false).0
+    let gone = sized.put("table/t/gone/r2", .some("yes")).0.put("table/t/gone/r1", .some("yes")).0
+    let (text, struck) = gone.format(at: 0, count: 3, "suggest-delete:ada-1", .some("1"), grows: false)
+    let found = claims([first, struck])
+    let looks = { (shown: Shown) -> [(String, [String: String])] in shown.runs.map { run in (run.text, run.attributes) } }
+
+    let plain = Shown.forExport(text, found)
+    #expect(looks(plain) == [("one", ["bold": "on"]), (" ", [:]), ("two", ["width": "40"])])
+    #expect(plain.gone == ["table/t/gone/r1", "table/t/gone/r2"] && plain.remarks.isEmpty)
+    let remarks = [Remark(thread: "t", resolved: false, messages: [Said(by: "Ada", at: 1, text: "Hm")])]
+    let whole = Shown.forExport(text, found, remarks: remarks)
+    #expect(looks(whole) == [("one", ["bold": "on"]), (" ", [:]), ("two", ["comment:t": "on", "width": "40"])])
+    #expect(whole.remarks == remarks)
+}
+
+@Test
+func aConversationIsReadInItsOrder() {
+    var text = wisp_crdt.Text.empty(site: "a")
+    let records = [
+        // Two people answered at once, so both have the number 2.
+        ("comment/t/b/2", #"{"text":"b","at":1}"#), ("comment/t/a/2", #"{"text":"a","at":9}"#), ("comment/t/c/1", #"{"text":"c","at":5}"#), ("comment/t/a/10", #"{"text":"last"}"#),
+        ("comment/s/a/1", #"{"text":"other"}"#), ("resolved/s", "yes"), ("resolved/t", "yes"),
+        // Not of the form that a page writes.
+        ("comment/t/a", #"{"text":"x"}"#), ("comment/t/a/3/4", #"{"text":"x"}"#), ("comment/u/a/1", #"{"at":3}"#),
+    ]
+    for (key, value) in records { text = text.put(key, .some(value)).0 }
+    // Opened again.
+    text = text.put("resolved/t", nil).0
+    let read = remarksIn(text, [:])
+    #expect(read.map { remark in (remark.thread, remark.resolved) } == [("s", true), ("t", false)])
+    #expect(read.map { remark in remark.messages.map { said in said.text } } == [["other"], ["c", "a", "b", "last"]])
+}

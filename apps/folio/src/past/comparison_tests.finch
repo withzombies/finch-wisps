@@ -1,0 +1,83 @@
+// What the chronicle shows where random histories seldom come. That it agrees
+// with replaying them is in scenarios/chronicle_tests.finch.
+
+import folio.model
+import wisp_crdt
+
+func seen(_ version: [String: Int]) -> wisp_crdt.Version { wisp_crdt.Version(seen: version) }
+
+func passages(_ log: [model.Saved], _ version: [String: Int], with base: [String: Int]? = nil) -> [Passage] {
+    Chronicle.of(log)
+        .compare(seen(version), with: base.map { base in seen(base) }, ["a": ada, "b": lin]).passages
+}
+
+func same(_ text: String, _ attributes: [String: String] = [:]) -> Passage { Passage(text: text, attributes: attributes, fate: .same, by: nil) }
+
+@Test
+func commentsAndBrokenMarksAreNoPartOfAVersion() {
+    let log = [
+        saved("a", 1, typed("a", 1, "one")), saved("a", 2, marked("a", 1, 3, "comment:t", .some("on"), id: 4)), saved("a", 3, marked("a", 1, 3, "suggest-insert:a", .some("1"), id: 5)),
+        saved("a", 4, marked("a", 1, 3, "suggest-delete:a-1", .some("soon"), id: 6)), saved("a", 5, marked("a", 1, 1, "bold", .some("on"), id: 7)),
+    ]
+    #expect(passages(log, ["a": 5], with: .some(["a": 1])) == [Passage(text: "o", attributes: ["bold": "on"], fate: .restyled, by: .some(0)), same("ne")])
+}
+
+@Test
+func whoeverDeletedFirstInAVersionIsNamed() {
+    let log = [saved("a", 1, typed("a", 1, "abcd")), saved("a", 2, removed("a", 1, 2)), saved("b", 1, removed("a", 2, 2))]
+    let gone = { (text: String, by: Int) -> Passage in Passage(text: text, attributes: [:], fate: .removed, by: .some(by)) }
+    // Where only Lin's removal had arrived, Ada's is not mentioned.
+    #expect(passages(log, ["a": 1, "b": 1], with: .some(["a": 1])) == [same("a"), gone("bc", 0), same("d")])
+    #expect(passages(log, ["a": 2, "b": 1], with: .some(["a": 1])) == [gone("ab", 0), gone("c", 1), same("d")])
+    #expect(passages(log, ["a": 2, "b": 1]) == [same("d")])
+    let people = Chronicle.of(log)
+        .compare(seen(["a": 2, "b": 1]), with: .some(seen(["a": 1])), ["a": ada, "b": lin]).people
+    #expect(people == [ada, lin])
+}
+
+@Test
+func acceptedTextIsNotProposedAgainBeforeItWas() {
+    let claim = { (value: String?, id: Int) -> wisp_crdt.Change in marked("a", 1, 3, "suggest-insert:a-1", value, id: id) }
+    let accepted = wisp_crdt.Change.mark(id: idOf("b", 6), from: .before(id: idOf("a", 1)), to: .after(id: idOf("a", 3)), name: "suggest-insert:a-1", value: nil)
+    let log = [
+        saved("a", 1, typed("a", 1, "new")), saved("a", 2, marked("a", 1, 3, "bold", .some("on"), id: 4)), saved("a", 3, claim(.some("1"), 5)), saved("b", 1, accepted), saved("a", 4, claim(.some("2"), 7)),
+    ]
+    let bold = ["bold": "on"]
+    // Before its mark the text is a proposal already, whatever else it looks like.
+    #expect(passages(log.prefix(3), ["a": 2]) == [same("new", bold.inserting("1", forKey: "suggest-insert:a-1"))])
+    // Once accepted it stays so until it is proposed again.
+    #expect(passages(log, ["a": 3, "b": 1]) == [same("new", bold)])
+    #expect(passages(log, ["a": 4, "b": 1]) == [same("new", bold.inserting("2", forKey: "suggest-insert:a-1"))])
+}
+
+@Test
+func anOlderBranchComesAfterTheRestOfItsWord() {
+    // No honest page numbers its text like this, and all must still see the same.
+    let log = [
+        saved("b", 1, typed("b", 1, "wxyz")), saved("a", 1, typed("a", 2, "A", after: .some(idOf("b", 1)))), saved("c", 1, typed("c", 2, "C", after: .some(idOf("b", 1)))),
+        saved("a", 2, typed("a", 3, "B", after: .some(idOf("b", 3)))),
+    ]
+    let replayed = wisp_crdt.Text.empty(site: "x").apply(all: log.map { each in each.operation })
+    #expect(replayed.toString() == "wCxyzBA")
+    #expect(passages(log, ["a": 2, "b": 1, "c": 1]) == [same("wCxyzBA")])
+}
+
+@Test
+func aChronicleKnowsWhichVersionsItHolds() {
+    let chronicle = Chronicle.of([saved("a", 1, typed("a", 1, "x")), saved("a", 2, typed("a", 2, "x")), saved("b", 1, put("title", .some("T")))])
+    for version in [["a": 0], ["a": 2], ["a": 1, "b": 1]] { #expect(chronicle.covers(seen(version))) }
+    for version in [["a": 3], ["a": 2, "b": 2], ["c": 1]] { #expect(!chronicle.covers(seen(version))) }
+}
+
+@Test
+func theNewestChangeOfALookIsNamed() {
+    let by = { (site: String, name: String, id: Int) -> wisp_crdt.Change in .mark(id: idOf(site, id), from: .before(id: idOf("a", 1)), to: .after(id: idOf("a", 3)), name: name, value: .some("on")) }
+    let restyled = { (first: String, second: String) -> [String] in
+        let log = [saved("a", 1, typed("a", 1, "one")), saved(first, 2, by(first, "bold", 5)), saved(second, 2, by(second, "italic", 6))]
+        let shown = Chronicle.of(log)
+            .compare(seen(["a": 2, "b": 2]), with: .some(seen(["a": 1])), ["a": ada, "b": lin])
+        return shown.passages.map { each in f"{each.fate!r} {each.by.map { by in shown.people[by].name } ?? ""}" }
+    }
+    #expect(restyled("a", "b") == ["Fate.restyled lin"])
+    #expect(restyled("b", "a") == ["Fate.restyled ada"])
+}

@@ -1,0 +1,214 @@
+// The rules at the top of verdicts.finch, straight from a log. How they look
+// through a whole document is in scenarios/suggestions_tests.finch.
+
+import wisp_crdt
+
+// Lin may comment and has two pages open, `lin` and `lin2`. Ada edits.
+func judged(_ log: [(String, wisp_crdt.Change)]) -> [Bool] {
+    let all = entries(log)
+    let counts = verdicts(all)
+    // The docket must say the same of each edit when it is the next one.
+    for index in 0..<all.count {
+        let before = Docket.of(all.prefix(index), all.prefix(index).map { entry in logged(entry) })
+        #expect(before.judge([all[index]]).last == verdicts(all.prefix(index + 1)).last)
+    }
+    return counts
+}
+
+func logged(_ entry: Entry, void: Bool = false) -> Saved { Saved(operation: entry.operation.copy(void: void), at: 0, stamp: 0, node: "n", author: entry.author) }
+
+func entries(_ log: [(String, wisp_crdt.Change)]) -> [Entry] {
+    log.enumerated().map { pair in
+        let (site, change) = pair.1
+        let isLin = site.hasPrefix("lin")
+        return Entry.of(edit(site, pair.0 + 1, change), by: if isLin { "Lin" } else { "Ada" }, as: .some(if isLin {
+            .commenter
+        } else {
+            .editor
+        }))
+    }
+}
+
+func proposal(_ low: Int, _ high: Int, _ value: String?, by site: String = "lin") -> (String, wisp_crdt.Change) {
+    (site, over("lin", low, high, "suggest-insert:lin-1", value, id: idOf(site, if value.isSome {
+        90
+    } else {
+        95
+    })))
+}
+
+func bold(_ low: Int, _ high: Int, by site: String = "lin") -> (String, wisp_crdt.Change) {
+    (site, over("lin", low, high, "bold", .some("on"), id: idOf(site, 91)))
+}
+
+func removal(_ start: Int, _ length: Int, by site: String = "lin") -> (String, wisp_crdt.Change) {
+    (site, .delete(spans: [wisp_crdt.Span(start: idOf("lin", start), length: length)]))
+}
+
+let nowhere: wisp_crdt.CharId? = nil
+
+@Test
+func withoutARoleNothingCounts() {
+    let change = written("ada", 1, "x")
+    let as = { (role: Role?) -> [Bool] in verdicts([Entry.of(edit("ada", 1, change), by: "Ada", as: role)]) }
+    #expect([as(nil), as(.some(.viewer)), as(.some(.commenter)), as(.some(.editor)), as(.some(.owner))] == [[false], [false], [false], [true], [true]])
+}
+
+@Test
+func textCountsOnceAllOfItIsProposed() {
+    let text = ("lin", written("lin", 1, "abc"))
+    #expect(judged([text, proposal(1, 3, .some("1"))]) == [true, true])
+    #expect(judged([text, proposal(1, 2, .some("1"))]) == [false, true])
+    #expect(judged([text, proposal(1, 2, .some("1")), proposal(3, 3, .some("1"))]) == [true, true, true])
+    // Text that is not there, and text of the same person's other page.
+    #expect(judged([text, proposal(1, 4, .some("1"))]) == [false, false])
+    #expect(judged([text, proposal(1, 3, .some("1"), by: "lin2")]) == [false, false])
+    // Only the page that wrote it can say so, whatever an editor calls it.
+    #expect(judged([text, proposal(1, 3, .some("1"), by: "ada")]) == [false, true])
+    // A mark may not reach over numbers that nobody used, or over text that is proposed already.
+    let later = ("lin", written("lin", 5, "de"))
+    #expect(judged([text, later, proposal(1, 6, .some("1"))]) == [false, false, false])
+    let next = ("lin", written("lin", 4, "de"))
+    #expect(judged([text, proposal(1, 3, .some("1")), next, proposal(1, 5, .some("1"))]) == [true, true, false, false])
+    // Nothing at all cannot be proposed.
+    #expect(judged([("lin", written("lin", 1, ""))]) == [false])
+}
+
+@Test
+func whatIsStillProposedCanBeTakenBack() {
+    let text = [("lin", written("lin", 1, "abc")), proposal(1, 3, .some("1"))]
+    let after = { (more: [(String, wisp_crdt.Change)]) -> [Bool] in judged(text.appending(contentsOf: more)).dropFirst(2) }
+    #expect(after([removal(1, 3)]) == [true])
+    #expect(after([removal(2, 1, by: "lin2")]) == [true])
+    #expect(after([removal(1, 4)]) == [false])
+    #expect(after([("lin", .delete(spans: []))]) == [false])
+    // Ada accepts the first two letters. One of them spoils the whole removal.
+    let accepted = proposal(1, 2, nil, by: "ada")
+    #expect(after([accepted, removal(3, 1), removal(2, 2), removal(1, 1)]) == [true, true, false, false])
+    #expect(after([removal(1, 1), accepted]) == [true, true])
+    // The same where the accepted letter was typed apart from the others.
+    let more = [("lin", written("lin", 4, "d", after: .some(idOf("lin", 3)))), proposal(4, 4, .some("1")), proposal(4, 4, nil, by: "ada")]
+    #expect(after(more.appending(contentsOf: [removal(3, 2), removal(3, 1)])) == [true, true, true, false, true])
+    // Lin cannot accept anything.
+    #expect(after([proposal(1, 3, nil), removal(1, 3)]) == [false, true])
+    // Nor take away Ada's words along with their own.
+    let hers = ("ada", written("ada", 60, "x"))
+    let both = wisp_crdt.Change.delete(spans: [wisp_crdt.Span(start: idOf("lin", 1), length: 3), wisp_crdt.Span(start: idOf("ada", 60), length: 1)])
+    #expect(after([hers, ("lin", both)]) == [true, false])
+}
+
+@Test
+func aLookStaysOnTextThatNobodyElseWroteIn() {
+    let text = [("lin", written("lin", 1, "abc")), proposal(1, 3, .some("1"))]
+    let after = { (more: [(String, wisp_crdt.Change)]) -> [Bool] in judged(text.appending(contentsOf: more)).dropFirst(2) }
+    let inside = ("ada", written("ada", 50, "X", after: .some(idOf("lin", 1))))
+    #expect(after([bold(1, 3), inside]) == [true, true])
+    #expect(after([inside, bold(1, 3), bold(1, 1), bold(2, 3)]) == [true, false, true, true])
+    #expect(after([bold(1, 3, by: "lin2")]) == [false])
+    #expect(after([bold(1, 4)]) == [false])
+    let across = wisp_crdt.Change.mark(id: idOf("lin", 92), from: .before(id: idOf("lin", 1)), to: .after(id: idOf("ada", 50)), name: "bold", value: .some("on"))
+    #expect(after([inside, ("lin", across)]) == [true, false])
+    #expect(after([proposal(1, 3, nil, by: "ada"), bold(1, 3)]) == [true, false])
+    // More text of the same page is covered only if it goes on where the other ended.
+    let more = { (after: wisp_crdt.CharId?) -> [(String, wisp_crdt.Change)] in [("lin", written("lin", 4, "d", after: after)), proposal(4, 4, .some("1")), bold(2, 4)] }
+    #expect(after(more(.some(idOf("lin", 3)))) == [true, true, true])
+    #expect(after(more(.some(idOf("lin", 1)))) == [true, true, false])
+    #expect(after(more(nowhere)) == [true, true, false])
+}
+
+@Test
+func anybodysTextMayBeProposedForAChange() {
+    let look = #"{"at":1,"set":{"bold":"on"}}"#
+    let text = ("ada", written("ada", 1, "abc"))
+    let about = { (name: String, value: String?) -> (String, wisp_crdt.Change) in ("lin", over("ada", 1, 3, name, value, id: idOf("lin", 9))) }
+    #expect(judged([text, about("suggest-delete:lin-1", .some("1")), about("suggest-format:lin-1", .some(look)), about("suggest-delete:lin-1", nil)]) == [true, true, true, true])
+    // Not in Ada's name, nor as text of Lin's own.
+    #expect(judged([text, about("suggest-delete:ada-1", .some("1")), about("suggest-format:ada-1", nil), about("suggest-insert:lin-1", .some("1"))]) == [true, false, false, false])
+}
+
+@Test
+func aSuggestionGoesOnFromAnotherPage() {
+    // Whose the first page is stands in another part of the log.
+    let title = ("lin", put("comment/t/lin/1", .some("Hm")))
+    let more = ("lin2", over("ada", 1, 3, "suggest-delete:lin-1", .some("1"), id: idOf("lin2", 9)))
+    #expect(judged([("ada", written("ada", 1, "abc")), title, more]) == [true, true, true])
+    #expect(judged([("ada", written("ada", 1, "abc")), more]) == [true, false])
+}
+
+@Test
+func textThatDidNotCountDoesSoOnceItsMarkArrives() {
+    let past = entries([("lin", written("lin", 1, "abc")), ("ada", written("ada", 1, "x"))])
+    let docket = Docket.of(past, [logged(past[0], void: true), logged(past[1])])
+    let revives = { (next: (String, wisp_crdt.Change)) -> Bool in docket.revives([entries([("lin", put("", nil)), next])[1]]) }
+    #expect(revives(proposal(1, 3, .some("1"))))
+    #expect(!revives(proposal(1, 2, .some("1"))) && !revives(proposal(1, 3, .some("1"), by: "ada")) && !revives(bold(1, 3)))
+    #expect(!Docket.of(past, past.map { entry in logged(entry) }).revives([entries([proposal(1, 3, .some("1"))])[0]]))
+}
+
+@Test
+func aBatchMayStyleOnlyItsOwnText() {
+    let text = edit("lin", 1, written("lin", 1, "abc"))
+    let look = { (low: Int, high: Int) -> wisp_crdt.Operation in edit("lin", 2, over("lin", low, high, "bold", .some("on"), id: idOf("lin", 9))) }
+    #expect(stylesOwn([text, look(1, 3), look(2, 2)]) && stylesOwn([text]) && stylesOwn([edit("lin", 2, marked("comment:t", .some("on")))]))
+    #expect(!stylesOwn([text, look(1, 4)]) && !stylesOwn([text, look(1, 3), look(4, 4)]) && !stylesOwn([look(1, 3)]))
+    let open = wisp_crdt.Change.mark(id: idOf("lin", 9), from: .before(id: idOf("lin", 1)), to: .end, name: "bold", value: .some("on"))
+    #expect(!stylesOwn([text, edit("lin", 2, open)]))
+}
+
+@Test
+func whatASuggestionCanBeMadeOf() {
+    let hash = "0123456789abcdef".repeating(4)
+    for change in [marked("bold", .some("on")), marked("bold", nil), marked("image", .some(hash + "-8x6")), marked("cell", .some("t/r/c")), marked("suggest-delete:me-1", nil), marked("suggest-insert:me-1", .some("1"))] {
+        #expect(maySuggest(change))
+    }
+    // The last clears the mark of proposed text, which accepts it.
+    let across = wisp_crdt.Change.mark(id: idOf("me", 9), from: .before(id: idOf("me", 1)), to: .end, name: "bold", value: .some("on"))
+    for change in [put("title", .some("x")), across, marked("onclick", .some("x")), marked("image", .some("x")), marked("suggest-other:me-1", .some("1")), marked("suggest-insert:me-1", nil)] {
+        #expect(!maySuggest(change))
+    }
+}
+
+// A log of people whose roles change. Each site is the page of the person before the number.
+func judgedAs(_ log: [(String, Role, wisp_crdt.Change)]) -> [Bool] {
+    verdicts(log.enumerated().map { pair in
+        let (site, role, change) = pair.1
+        return Entry.of(edit(site, pair.0 + 1, change), by: site.dropLast(1), as: .some(role))
+    })
+}
+
+func claiming(_ site: String, _ low: Int, _ high: Int, _ value: String? = .some("1")) -> wisp_crdt.Change {
+    over(site, low, high, "suggest-insert:" + site + "-1", value, id: idOf(site, 90))
+}
+
+@Test
+func pagesWithTheSameNumbersAreKeptApart() {
+    let log = [("ada1", Role.editor, written("ada1", 1, "abc")), ("ada1", .editor, claiming("ada1", 1, 3)), ("lin1", .commenter, written("lin1", 1, "abc")), ("lin1", .commenter, claiming("lin1", 1, 3))]
+    #expect(judgedAs(log) == [true, true, true, true])
+}
+
+// What was accepted once does not become a proposal because its author may do less now.
+@Test
+func textFromBetterDaysIsNoProposal() {
+    #expect(judgedAs([("lin1", .editor, written("lin1", 1, "abc")), ("lin1", .commenter, claiming("lin1", 1, 3))]) == [true, false])
+    // And what never was one does not count because its author may do more.
+    #expect(judgedAs([("lin1", .commenter, written("lin1", 1, "abc")), ("lin1", .editor, claiming("lin1", 1, 3, nil))]) == [false, true])
+}
+
+@Test
+func whoeverProposedAsAnEditorMayStillTakeItBack() {
+    let taking = wisp_crdt.Change.delete(spans: [wisp_crdt.Span(start: idOf("lin1", 1), length: 3)])
+    let log = [("lin1", Role.editor, written("lin1", 1, "abc")), ("lin1", .editor, claiming("lin1", 1, 3))]
+    #expect(judgedAs(log.appending(("lin2", .commenter, taking))) == [true, true, true])
+    #expect(judgedAs(log.appending(("eve1", .commenter, taking))) == [true, true, false])
+}
+
+// However the text around it was typed, a look never lands on somebody else's words. The number
+// 2 seems to go on from the 1 before it, but is of another page.
+@Test(arguments: [50, 2])
+func wordsInsideAreFoundAfterTextThatGoesOn(_ number: Int) {
+    let log = [
+        ("lin1", Role.commenter, written("lin1", 1, "ab")), ("lin1", .commenter, written("lin1", 3, "c", after: .some(idOf("lin1", 2)))), ("lin1", .commenter, claiming("lin1", 1, 3)),
+        ("ada1", .editor, written("ada1", number, "X", after: .some(idOf("lin1", 1)))), ("lin1", .commenter, over("lin1", 1, 3, "bold", .some("on"), id: idOf("lin1", 91))),
+    ]
+    #expect(judgedAs(log) == [true, true, true, true, false])
+}
