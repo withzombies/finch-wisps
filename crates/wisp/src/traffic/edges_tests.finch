@@ -42,3 +42,13 @@ func whatIsRememberedHasALimit() {
         #expect(counts.count() > 0 && counts.count() <= 80)
     }
 }
+
+@Test
+func someRequestsCostMore() {
+    let limit = RateLimit.new([Allowance.new("all", 5, per: time.Duration.hours(1)).by(ByClientAddress.new()).costing { req in if req.path == "/x" { 3 } else { 1 } }])
+    let router = routerWith(limit) { _ in wisp.text("x") }
+    #expect(router.handle(http.Request.get("/x")).status == 200 && router.handle(http.Request.get("/x")).status == 429)
+}
+
+@Test
+func noPlaceIsA429() { #expect(Full(name: "exports").abort().status == 429) }

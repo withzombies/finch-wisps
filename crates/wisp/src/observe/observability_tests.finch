@@ -1,6 +1,8 @@
 // The access log, metrics, server timing and health together.
 
+import bytes
 import http
+import io
 import log
 import tasks
 import time
@@ -112,4 +114,37 @@ func readinessNeedsEveryCheck() {
 func whatIsPrintedIsShortAndPlain() {
     #expect(printable("x".repeating(600)) == "x".repeating(512) + "..." && printable("x".repeating(512)) == "x".repeating(512))
     #expect(printable("a\u{7f}\u{9f}\u{200b}\u{200f}\u{2028}\u{202e}\u{2060}\u{2069}b") == "a<U+007F><U+009F><U+200B><U+200F><U+2028><U+202E><U+2060><U+2069>b")
+}
+
+struct Away {}
+impl io.ByteWriter for Away {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { .err(.closed) }
+}
+
+// A download that breaks off has begun as a 200, so only this line tells of it, and whose fault it was.
+@Test
+func aReplyInPiecesHasALineIfItBreaksOff() {
+    let (logger, sink) = log.memoryLogger(target: "http")
+    let layer = AccessLog.to(logger)
+    let run = { (isAway: Bool, breaks: Bool) -> Void in
+        let reply: wisp.Reply = .ok(http.Answer.stream(contentType: "text/plain") { out in
+            out.writeAll([97])?
+            return if breaks { .err(.other("no disk")) } else { .ok(()) }
+        })
+        let answer = layer.handle(wisp.Request.from(http.Request.get("/x")), next: wisp.Next.reaching { _ in reply })
+            .ok()!
+        guard case let .pieces(_, write) = answer.body else { return }
+        _ = if isAway {
+            write(http.BodyWriter.over(Away()))
+        } else {
+            write(http.BodyWriter.over(bytes.ByteWriter.empty()))
+        }
+    }
+    run(false, false)
+    run(false, true)
+    run(true, false)
+    _ = layer.refused(wisp.Abort.status(431, "too much"), request: nil)
+    let lines = sink.formatAll(using: log.TextFormatter.compact()).filter { line in !line.contains("] request ") }
+    #expect(lines.count == 3 && lines[0].hasPrefix("ERROR [http] reply broke off") && lines[0].contains("no disk"))
+    #expect(lines[1].hasPrefix("INFO [http] client left") && lines[2].hasPrefix("INFO [http] refused status=431"))
 }

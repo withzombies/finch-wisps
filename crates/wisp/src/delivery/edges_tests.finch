@@ -1,5 +1,6 @@
 // What no other test here would notice if somebody turned it around.
 
+import fs
 import http
 import wisp
 
@@ -63,4 +64,26 @@ func rangesAreReadStrictly() {
 func aNameForADownloadIsHarmless() {
     let name = { (text: String) -> String in asDownload(wisp.text("x"), named: text).ok()?.headers?.get("Content-Disposition") ?? "" }
     for bad in ["a\u{7f}b", "a\u{202a}b", "a\u{2066}b"] { #expect(name(bad).contains("a_b")) }
+}
+
+@Test(arguments: [
+    ("a.json", "application/json"), ("a.PNG", "image/png"), ("a.jpg", "image/jpeg"), ("a.jpeg", "image/jpeg"), ("a.svg", "image/svg+xml"), ("a.webp", "image/webp"), ("a.gif", "image/gif"),
+    ("a.woff2", "font/woff2"), ("a.wasm", "application/wasm"), ("a.pdf", "application/pdf"), ("a.csv", "text/csv"), ("a.mp3", "audio/mpeg"), ("a.webm", "video/webm"), ("a.zip", "application/zip"),
+    ("a", "application/octet-stream"), ("a.exe", "application/octet-stream"),
+])
+func filesHaveTheirTypes(_ name: String, _ type: String) { #expect(contentType(forFile: name).split(separator: ";").first == .some(type)) }
+
+@Test
+func aFolderHasTheIndexItNames() {
+    let files = fs.MemFs.empty()
+    #expect(files.createDirAll("/site").isOk && files.writeBytes("/site/home.html", "hello".utf8.toArray()).isOk)
+    let layer = StaticFiles.from(files.openRoot("/site").ok()!, at: "/")
+    let status = { (layer: StaticFiles) -> Int in wisp.Kernel.new(wisp.Routes.new()).ok()!.use(layer).handle(http.Request.get("/")).status }
+    #expect(status(layer.withIndex("home.html")) == 200 && status(layer) == 404)
+}
+
+@Test
+func aFolderThatIsNotThereIsNamed() {
+    let error = Assets.open("/nowhere/at/all", at: wisp.Base.root()).err()
+    #expect(error.map { e in f"{e}".hasPrefix("cannot read the public files: ") } == .some(true))
 }

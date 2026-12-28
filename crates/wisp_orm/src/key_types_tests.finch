@@ -1,0 +1,54 @@
+// Every type that can be a key finds its row again.
+
+import datetime
+import sqlite
+
+struct Row<K: Encode & Decode & Equatable & Debug & KeyValue & Send>: Encode, Decode, Equatable, Debug {
+    let at: K
+    let note: String
+}
+
+impl<K: Encode & Decode & Equatable & Debug & KeyValue & Send> Model for Row<K> {
+    static func table() -> String { "keyed" }
+    static func key() -> Key<Row<K>, K> { Key.of(Column<Row<K>, K>(name: "at")) }
+}
+
+// The first is looked for, and the second is another.
+func comesBack<K: Encode & Decode & Equatable & Debug & KeyValue & Send>(_ first: K, _ second: K, _ kind: String) {
+    let done = sqlite.inMemory().andThen { (db) -> Result<Void, sql.SqlError> in
+        _ = db.execute(f"CREATE TABLE keyed (at {kind} PRIMARY KEY, note TEXT NOT NULL)")?
+        for key in [first, second] { _ = Row<K>(at: key, note: "a").insert(db)? }
+        #expect(Row<K>.find(db, first) == .ok(.some(Row<K>(at: first, note: "a"))))
+        Row<K>(at: first, note: "b").save(db)?
+        Row<K>(at: first, note: "c").upsert(db, conflict: Row<K>.key())?
+        #expect(Row<K>.find(db, first) == .ok(.some(Row<K>(at: first, note: "c"))) && Row<K>.find(db, second) == .ok(.some(Row<K>(at: second, note: "a"))))
+        _ = Row<K>(at: first, note: "").delete(db)?
+        #expect(Row<K>.find(db, first) == .ok(nil) && Row<K>.query().count(db) == .ok(1))
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}
+
+@Test
+func keysOfEveryTypeComeBack() {
+    comesBack(true, false, "INTEGER")
+    comesBack(1.5, 2.5, "REAL")
+    comesBack(Int8(-3), Int8(3), "INTEGER")
+    comesBack(Int16(-3), Int16(3), "INTEGER")
+    comesBack(Int32(-3), Int32(3), "INTEGER")
+    comesBack(Int64(-3), Int64(3), "INTEGER")
+    comesBack(UInt8(200), UInt8(3), "INTEGER")
+    comesBack(UInt16(60_000), UInt16(3), "INTEGER")
+    comesBack(UInt32(4_000_000_000), UInt32(3), "INTEGER")
+    comesBack(UInt64(9_000_000_000_000_000_000), UInt64(3), "INTEGER")
+}
+
+@Test
+func keysThatAreTimesComeBack() {
+    let instant = { (text: String) -> datetime.Instant in datetime.Instant.parseRfc3339(text).ok()! }
+    comesBack(instant("2026-01-01T00:00:00Z"), instant("2026-01-01T00:00:00.5Z"), "TEXT")
+    comesBack(instant("2026-01-01T00:00:00.25Z"), instant("2026-01-01T00:00:00Z"), "TEXT")
+    let day = instant("2026-01-02T00:00:00Z").inZone(datetime.TimeZone.utc()).civil.date
+    comesBack(day, day.addingDays(1).ok()!, "TEXT")
+    comesBack(day.atHour(1, minute: 2, second: 0).ok()!, day.atHour(1, minute: 2, second: 3).ok()!, "TEXT")
+}

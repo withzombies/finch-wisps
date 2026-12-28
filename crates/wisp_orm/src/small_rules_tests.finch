@@ -120,3 +120,30 @@ impl Model for Ring {
 
 @Test
 func aNumberOfOnesOwnIsNotCountedByTheDatabase() { #expect(Ring.expected().claims().map { claim in claim.counted } == .ok(nil)) }
+
+@Test
+func whyAProgramIsNotReady() {
+    #expect(f"{NotReady.waiting(["1-birds", "2-eggs"])}" == "not migrated yet: 1-birds, 2-eggs" && f"{NotReady.database(.closed)}" == f"{sql.SqlError.closed}")
+}
+
+// PostgreSQL gets many rows in this way.
+@Test
+func manyRowsAtOnceAreOneStatementForBoth() {
+    aviary { bare in
+        let meter = Meter<sqlite.SqliteDb>.over(bare, repeats: 2)
+        let told = Told(all: Mutex([]))
+        let timed = Timed<Meter<sqlite.SqliteDb>>.over(meter) { took in _ = told.all.update { now in now.appending(took) } }
+        _ = bare.execute("CREATE TABLE tags (name TEXT PRIMARY KEY)")?
+        let send = { (names: [String]) -> Result<Int, sql.SqlError> in timed.insertRows(names, into: "tags", columns: ["name"]) { name in .ok([.text(name)]) } }
+        #expect(send(["a", "b"]) == .ok(2) && send(["c"]) == .ok(1) && meter.count() == 2)
+        #expect(send(["d"]).isErr && told.all.read().count == 3 && (bare.query("SELECT * FROM tags", params: [])?).rows.count == 3)
+        return .ok(())
+    }
+}
+
+@Test
+func anUpsertOnMySqlHasItsOwnWords() {
+    let statement = Statement.over(.mysql)
+    Clash<Bird>.on(Bird.byName(), nil).write(statement, ["common_name", "is_wild"])
+    #expect(statement.text().contains(" ON DUPLICATE KEY UPDATE ") && statement.text().contains("`is_wild`"))
+}

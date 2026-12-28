@@ -2,6 +2,7 @@
 // calls, over-long input and stores that change underneath a request.
 
 import crypto
+import datetime
 import http
 import json
 import strings
@@ -281,4 +282,34 @@ func allValuesOfASessionCountTogether() {
 func anotherSchemeIsForAnotherLayer() {
     let basic = BasicAuth.new(authPasswords(crypto.Argon2Params.fastForTesting), realm: "nest")
     #expect(basic.authenticate(wisp.Request.from(http.Request.get("/").withHeader("Authorization", "Bearer x"))) == .ok(nil))
+}
+
+// One program issues and checks with the same private key.
+@Test
+func aPrivateKeyChecksToo() {
+    let key = JwtKey.ed25519(jwtSigner(3))
+    let at = { (now: Int) -> datetime.FixedClock in sessionClock(now) }
+    let token = JwtIssuer.new(key)
+        .withClock(at(1000))
+        .lasting(seconds: 60)
+        .issue(for: authWren())
+        .ok()!
+    #expect(JwtVerifier.new(key).withClock(at(1059)).verify(token).ok()?.principal() == .some(authWren()))
+    #expect(JwtVerifier.new(key).withClock(at(2000)).verify(token).err() == .some(.expired) && JwtVerifier.new(JwtKey.ed25519(jwtSigner(4))).withClock(at(1059)).verify(token).err() == .some(.badSignature))
+    #expect(JwtIssuer.new(JwtKey.ed25519(verifying: jwtSigner(3).publicKey())).issue(for: authWren()).err() == .some(.cannotSign))
+}
+
+// A client can do something about a bad token, and nothing about a bad key.
+@Test
+func whoseFaultATokenIs() {
+    for error in [JwtError.malformed, .wrongAlgorithm, .badSignature, .expired, .missingExpiry, .notYetValid, .wrongIssuer, .wrongAudience] { #expect(error.abort().status == 401) }
+    for error in [JwtError.cannotSign, .cannotEncode] { #expect(error.abort().status == 500) }
+}
+
+@Test
+func anUnreadableNameAndPasswordIsRefused() {
+    let basic = BasicAuth.new(authPasswords(crypto.Argon2Params.fastForTesting), realm: "nest")
+    let ask = { (text: String) -> Int? in basic.authenticate(wisp.Request.from(http.Request.get("/").withHeader("Authorization", text))).err()?.status }
+    #expect(ask("Basic").isNone)
+    for bad in ["Basic %%%", "Basic /w==", "Basic d3Jlbg==", "Basic " + "QUFB".repeating(2000)] { #expect(ask(bad) == .some(401)) }
 }

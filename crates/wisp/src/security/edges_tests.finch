@@ -105,3 +105,34 @@ func whatVariesOnEverythingStaysSo() {
 // `check` of `wisp_cli` believes them.
 @Test
 func signedLinksAreAGuard() { #expect(RequireSignedUrl.new(SignedUrls.new(signingRing(1))).isGuard()) }
+
+// Whatever stands in the cookie, it is only not there.
+@Test
+func brokenCookiesAreNone() {
+    let (signed, encrypted) = (SignedCookies.new(signingRing(1)), EncryptedCookies.new(signingRing(1)))
+    for text in ["", ".", "a", "a.b", "..", "é", "%%%", "AAAA", "x".repeating(5000)] {
+        #expect(signed.read("a", from: cookieRequest("a", text)).isNone && encrypted.read("a", from: cookieRequest("a", text)).isNone)
+    }
+    let none = wisp.Request.from(http.Request.get("/"))
+    #expect(signed.read("a", from: none).isNone && encrypted.read("a", from: none).isNone)
+    let cookie = wisp.Cookie(name: "a", value: "b")
+    #expect(SignedCookies.new(KeyRing.empty()).attach(cookie, to: wisp.noContent()).isErr && EncryptedCookies.new(KeyRing.empty()).attach(cookie, to: wisp.noContent()).isErr)
+}
+
+@Test
+func whatIsWrongWithAKey() {
+    let tell = { (text: String) -> String in f"{KeyRing.parse(text).err()!}" }
+    #expect(tell("") == "no key was given" && !tell("hunter2").contains("hunter2") && f"{KeyError.tooShort(3)}".contains("this one has 3"))
+    let (one, two) = (KeyRing.generate().ok()!, KeyRing.generate().ok()!)
+    let link = SignedUrls.new(one)
+        .sign("/f", expiresInSeconds: 60)
+        .ok()!
+    #expect(SignedUrls.new(one).verify(link, method: .get) && !SignedUrls.new(two).verify(link, method: .get))
+}
+
+@Test
+func whereAPageSaysItCameFrom() {
+    let policy = { (layer: SecurityHeaders) -> String in secured(layer).headers.get("Referrer-Policy") ?? "" }
+    #expect(policy(SecurityHeaders.new().referrer(.noReferrer)) == "no-referrer" && policy(SecurityHeaders.new().referrer(.sameOrigin)) == "same-origin")
+    #expect(policy(SecurityHeaders.new().referrer(.strictOrigin)) == "strict-origin")
+}

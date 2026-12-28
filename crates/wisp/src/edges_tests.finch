@@ -68,3 +68,61 @@ func placesThatFit() {
     #expect(Kernel.new(Routes.new().group("/a") { a in a.mount(inner(a.base())) }).isOk && Kernel.new(Routes.new().group("/a") { a in a.mount(inner(Base.at("/a/b"))) }).isOk)
     #expect(Kernel.new(Routes.new().group("/a") { a in a.mount(inner(Base.at("/ab"))) }).isErr)
 }
+
+struct Birds {}
+impl ResourceController for Birds {
+    func index(_ req: Request) -> Reply { text("all") }
+    func show(_ req: Request) -> Reply { text("one " + req.segment("id")?) }
+    func update(_ req: Request) -> Reply { text("changed " + req.segment("id")?) }
+}
+
+@Test
+func aResourceHasFiveRoutes() {
+    let routes = Routes.new().group("/v1") { v in v.resource("/birds", Birds(), name: "birds") }
+    let kernel = Kernel.new(routes).ok()!
+    let ask = { (method: http.Method, path: String) -> String in
+        let answer = kernel.handle(http.Request.get(path).copy(method: method))
+        return f"{answer.status} " + (if answer.status == 200 {
+            answer.text().unwrapOr("")
+        } else {
+            ""
+        })
+    }
+    #expect(ask(.get, "/v1/birds") == "200 all" && ask(.get, "/v1/birds/7") == "200 one 7" && ask(.put, "/v1/birds/7") == "200 changed 7")
+    #expect(ask(.post, "/v1/birds") == "405 " && ask(.delete, "/v1/birds/7") == "405 " && ask(.patch, "/v1/birds/7") == "405 ")
+    #expect(routes.list().map { route in route.name } == ["birds.index", "birds.store", "birds.show", "birds.update", "birds.destroy"])
+}
+
+@Test
+func everyMethodHasItsRoute() {
+    let at = Path<Int>.new("/n/{id}")
+    let say = { (word: String) -> Handler in { _ in text(word) } }
+    let kernel = Kernel.new(
+        Routes.new()
+            .get("/a", say("get"))
+            .post("/a", say("post"))
+            .put("/a", say("put"))
+            .patch("/a", say("patch"))
+            .delete("/a", say("delete"))
+            .get(at: at) { _, n in text(f"get {n}") }.post(at: at) { _, n in text(f"post {n}") }.put(at: at) { _, n in text(f"put {n}") }
+            .patch(at: at) { _, n in text(f"patch {n}") }.delete(at: at) { _, n in text(f"delete {n}") }
+    ).ok()!
+    for (method, word) in [(http.Method.get, "get"), (.post, "post"), (.put, "put"), (.patch, "patch"), (.delete, "delete")] {
+        #expect(kernel.handle(http.Request.get("/a").copy(method: method)).text() == .ok(word))
+        #expect(kernel.handle(http.Request.get("/n/5").copy(method: method)).text() == .ok(word + " 5"))
+    }
+}
+
+@Test
+func aForgottenCookieEndsAtOnce() {
+    let line = Cookie.expired("a").headerValue()
+    #expect(line.hasPrefix("a=; ") && line.contains("Max-Age=0"))
+}
+
+@Test
+func whyAProgramDidNotStart() {
+    #expect(f"{ServeError.work("letters", "no disk")}" == "letters failed: no disk")
+    #expect(Step.failed("letters", why: "no disk", .startAgain(afterMs: 5)).description() == "letters failed: no disk, so it starts again in 5 ms")
+    #expect(Step.failed("letters", why: "no disk", .goOnWithout).description().hasSuffix("and the program goes on without it"))
+    #expect(Step.overdue(["a", "b"]).description() == "cancelled before they ended: a, b")
+}

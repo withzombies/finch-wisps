@@ -139,3 +139,38 @@ func whatBecameOfAJobIsTold(_ sent: String, _ outcome: Outcome) {
         return .ok(())
     }
 }
+
+// These lines are what somebody has when jobs do not get done.
+@Test
+func eachOutcomeHasItsLine() {
+    let (logger, sink) = log.memoryLogger(target: "jobs")
+    let lines = JobLines.to(logger)
+    let outcomes: [Outcome] = [.done, .willRetry("busy", afterMs: 50), .failed("no"), .interrupted, .lost, .cancelled, .unreadable]
+    for outcome in outcomes { lines.note(JobEvent(queue: "q", id: 7, kind: "add", attempt: 2, outcome: outcome)) }
+    lines.stuck(Stuck(queue: "q", id: 7, kind: "add", attempt: 2, after: time.Duration.seconds(3)))
+    lines.trouble("q", .closed)
+    lines.cannotListen("q", "why")
+    let told = sink.formatAll(using: log.TextFormatter.compact())
+    #expect(told.count == 10 && told.prefix(7).allSatisfy { line in line.contains("queue=q number=7 kind=add attempt=2") })
+    #expect(told.map { line in line.split(separator: " ").first ?? "" } == ["INFO", "WARN", "ERROR", "INFO", "WARN", "INFO", "WARN", "ERROR", "ERROR", "WARN"])
+    #expect(told[1].contains("after_ms=50") && told[1].contains("reason=busy") && told[2].contains("reason=no") && told[9].contains("reason=why"))
+}
+
+@Test
+func aTimetableRunsUntilItIsStopped() {
+    office { db in
+        let timetable = Timetable<Work>.new(jobs(), in: datetime.TimeZone.utc())
+            .add("often", .minutes(1), .add(1))
+        // As if it had been queued long ago.
+        _ = timetable.tick(db)?
+        _ = db.execute("UPDATE wisp_beats SET queued_for = 1")?
+        let stop = tasks.Cancellation()
+        withScope { scope in
+            scope.spawn { timetable.run(db, quiet(), until: stop) }
+            while (jobs().tally(db).ok()?.waiting ?? 0) == 0 { tasks.sleep(time.Duration.milliseconds(5)) }
+            stop.cancel()
+        }
+        #expect((jobs().tally(db)?).waiting == 1)
+        return .ok(())
+    }
+}
