@@ -98,7 +98,10 @@ impl Page {
         return self.traffic.read() - before
     }
 
-    func run(_ calls: Calls<Notebook>) {
+    func run(_ calls: Calls<Notebook>) { self.run(calls) { _ in } }
+
+    /// `before` happens between the server's answer and the first packet of this page.
+    func run(_ calls: Calls<Notebook>, before: (Line) -> Void) {
         let socket = io.UdpSocket.bind("127.0.0.1:0").ok()!
         let peer = rtc.Peer.calling(socket.localAddress().ok()!.description(), 2, 3).ok()!
         let offer = peer.offer()
@@ -108,6 +111,7 @@ impl Page {
             let answer = calls.join(offer).ok()!
             _ = self.id.add(answer.line.id)
             precondition(peer.answered(answer.sdp).isOk)
+            before(answer.line)
             self.talk(peer, socket, packets)
             socket.close()
         }

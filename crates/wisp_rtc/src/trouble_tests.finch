@@ -80,6 +80,27 @@ func afterAGapComesAWholePicture() {
     }
 }
 
+// Whoever is shown to a page that is still connecting sends a whole picture at once, which is
+// lost. Those that follow are of no use without another one.
+@Test
+func aWholePictureThatIsLostIsAskedForAgain() {
+    withPages([Page.new()]) { lines, host, calls in
+        let late = Page.new()
+        withScope { scope in
+            scope.spawn {
+                late.run(calls) { line in
+                    line.show([.some(lines[0])], hearing: [])
+                    tasks.sleep(time.Duration.milliseconds(700))
+                }
+            }
+            #expect(eventually { late.pictures.read().count > 20 })
+            #expect(late.pictures.read().first?.isWhole == .some(true))
+            _ = late.isOpen.add(-1)
+            if let line = host.line(late.id.read()) { line.hangUp() }
+        }
+    }
+}
+
 @Test
 func whoeverIsStillShownGoesOnWhileTheNextIsAwaited() {
     let pages = [Page.new(), Page.new(), Page.new()]

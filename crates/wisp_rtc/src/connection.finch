@@ -405,9 +405,14 @@ impl<H: Host & Send> Connection<H> {
     func show(_ frame: rtc.Frame, _ source: Int, _ place: Int) -> Result<Void, String> {
         let isVideo = frame.isVideo()
         let result = self.peer.forward(place, source, frame)?
-        if result != 2 { return .ok(()) }
         let list = if isVideo { self.pictures } else { self.voices }
-        guard place < list.count, let next = list[place].next, next.id == source else { return .ok(()) }
+        if result < 2 || place >= list.count { return .ok(()) }
+        if result == 3 {
+            // The one who sends it believes that a whole one has arrived.
+            for seat in [list[place].now, list[place].next] { if let seat, seat.id == source { _ = seat.box.push(.picture(self.line.id, place)) } }
+            return .ok(())
+        }
+        guard let next = list[place].next, next.id == source else { return .ok(()) }
         self.release(list[place].now, isVideo, place)
         if isVideo {
             self.pictures[place] = Shown(now: .some(next))

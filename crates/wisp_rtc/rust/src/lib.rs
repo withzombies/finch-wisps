@@ -268,7 +268,8 @@ impl Peer {
 
     fn places(&mut self, is_video: bool) -> &mut Vec<Place> { if is_video { &mut self.pictures } else { &mut self.voices } }
 
-    /// 0: not sent, 1: sent, 2: sent, and the place now shows somebody else.
+    /// 0: not sent, 1: sent, 2: sent, and the place now shows somebody else. 3: not sent, since a
+    /// whole picture has to come first. That one may be lost, so ask for another.
     pub fn forward(&mut self, place: i64, source: i64, frame: &Frame) -> Result<i64, String> {
         self.careful(|me| me.write(place, source, frame))
     }
@@ -285,7 +286,7 @@ impl Peer {
         if is_other && p.wanted != Some(source) { return Ok(0) }
         if is_video {
             if !is_new && !data.contiguous { p.needs_whole = true }
-            if (is_new || p.needs_whole) && !data.is_keyframe() { return Ok(0) }
+            if (is_new || p.needs_whole) && !data.is_keyframe() { return Ok(3) }
         }
 
         // The page has to see one unbroken clock, so a new source continues where the
