@@ -12,7 +12,7 @@ enum Source {
 
 // Which names somebody asked for. In a form, objects share it.
 class Asked {
-    var names: Set<String> = Set.from([])
+    var names: Set<String> = #{}
 }
 
 /// Each function reads one field and answers with its value. If the field is wrong

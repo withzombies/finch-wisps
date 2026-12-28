@@ -93,7 +93,7 @@ impl Store {
             guard let (document, hash) = strings.splitLast(fact.key, separator: "/") else { continue }
             belonging[document] = (belonging[document] ?? []).appending(hash)
         }
-        var named: Set<String> = Set.from([])
+        var named: Set<String> = #{}
         for (document, hashes) in belonging {
             let own = Set.from(hashes)
             let bodies = sql.queryAll(

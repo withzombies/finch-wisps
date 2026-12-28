@@ -96,7 +96,7 @@ impl Docket {
 
 /// Each once, in the order of the first time.
 pub func distinct(_ names: [String]) -> [String] {
-    var seen: Set<String> = Set.from([])
+    var seen: Set<String> = #{}
     var found: [String] = []
     for name in names {
         if seen.contains(name) { continue }

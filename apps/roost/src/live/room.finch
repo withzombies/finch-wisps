@@ -21,7 +21,7 @@ pub actor Room {
     var knocking: [Int: Guest] = [:]
     /// Accounts that a host has sent away. What the database said about them may have
     /// been read before that.
-    var barred: Set<String> = Set.from([])
+    var barred: Set<String> = #{}
     /// By page. One that lost its connection comes back as the same person, so that
     /// what a host is about to do still finds them.
     var known: [String: Known] = [:]

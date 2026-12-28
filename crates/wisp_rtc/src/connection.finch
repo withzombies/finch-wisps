@@ -107,7 +107,7 @@ class Connection<H: Host & Send> {
     var lookedAt: Int = 0
     // What may still come, by size and "sound", and the sizes that came too much of.
     var allowed: [String: Allowance] = [:]
-    var cut: Set<String> = Set.from([])
+    var cut: Set<String> = #{}
     var loudAt: Int = 0
     var toldAt: Int = 0
     var isConnected: Bool = false

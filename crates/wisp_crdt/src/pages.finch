@@ -177,7 +177,7 @@ impl Pages {
         guard let shelf = self.shelves[span.start.site] else { return self }
         let end = span.start.counter + span.length
         var at = lastAtOrBelow(span.start.counter, shelf.starts.count) { index in shelf.starts[index] }.max(0)
-        var touched: Set<Int> = Set.from([])
+        var touched: Set<Int> = #{}
         while at < shelf.starts.count && shelf.starts[at] < end {
             touched = touched.inserting(shelf.pages[at])
             at += 1
