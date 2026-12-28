@@ -115,7 +115,9 @@ pub func insertAll<M: Model, DB: sql.SqlExecutor>(_ db: DB, _ records: [M]) -> R
         }
     }
     let groups = [named, blank]
-    if db.dialect() == .postgres && records.count > maxRows {
+    // Without any column there is nothing to copy.
+    let hasColumns = groups.allSatisfy { rows in rows.first.map { row in !row.isEmpty } ?? true }
+    if db.dialect() == .postgres && records.count > maxRows && hasColumns {
         let copied = copyRows(db, M.table(), groups)
         if !isNoCopy(copied) { return copied }
     }
@@ -167,7 +169,8 @@ func insertRows<DB: sql.SqlExecutor>(
 
 // The rows that go into one statement each, which has one list of columns.
 func inStatements(_ rows: [[Cell]]) -> [[[Cell]]] {
-    inRuns(rows, most: { columns in maxRows.min((maxValues / columns.max(1)).max(1)) })
+    // SQL has no way to ask for several rows of which nothing is said.
+    inRuns(rows, most: { columns in if columns == 0 { 1 } else { maxRows.min((maxValues / columns).max(1)) } })
 }
 
 // Neighbours with the same columns, and not more than `most` says for their number of columns.

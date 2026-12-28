@@ -199,7 +199,7 @@ func onFile() {
     #expect(#require(used) == .ok(()))
 }
 
-@Test
+@Test(sharing: "postgres")
 func postgresKeepsTheContract() {
     guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let direct = onPostgres(port)
@@ -214,7 +214,7 @@ func postgresKeepsTheContract() {
     direct.close()
 }
 
-@Test
+@Test(sharing: "mysql")
 func mySqlKeepsTheContract() {
     guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let direct = onMySql(port)

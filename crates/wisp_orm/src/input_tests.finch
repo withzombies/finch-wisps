@@ -1,3 +1,4 @@
+import mem
 // `commonName required, weight type`
 func said<T>(_ result: Result<T, wisp_input.Refused>) -> String {
     match result {
@@ -119,4 +120,6 @@ func nothingIsLostOnTheWay() {
 @Test
 func aNewRecordCannotBeAddedTo() {
     #expect(said(Input<Person>.read(#"{"name": "a"}"#).take(Person.name).record(with: [Person.id.plus(1)])) == "id invalid")
+    // The record has no field that would take it, so it would be lost without a word.
+    #expect(said(Input<Account>.read(#"{"name": "a"}"#).take(Account.name).record(with: [Account.hash.to(mem.Secret("x"))])) == "password_hash invalid")
 }

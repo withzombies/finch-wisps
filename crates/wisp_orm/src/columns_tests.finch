@@ -337,3 +337,14 @@ func jsonWithNumbersIsNotComparedBySize() {
     }
     #expect(done == .ok(()))
 }
+
+@Test
+func numbersInJsonAreFound() {
+    let has = { (values: [Int]) -> Bool in hasNumbersInJson(values, .text(json.encode(values).ok()!)) }
+    #expect(has([0]) && has([9]) && !has([]))
+    #expect(!hasNumbersInJson(["a\"1"], .text(#"["a\"1"]"#)) && hasNumbersInJson(["a"], .text(#"["a\"b", 1]"#)))
+}
+
+// It reads a number too, so neither is wrong.
+@Test
+func aTypeThatReadsTwoFormsHasNoKind() { #expect(kindOf<Code>() == "" && kindOf<Int>() == "an integer" && kindOf<String>() == "text") }

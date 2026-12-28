@@ -62,7 +62,7 @@ func indexes<DB: sql.SqlExecutor>(_ db: DB) -> Result<(Int, Int), sql.SqlError> 
 }
 
 func fresh<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
-    for table in ["onl_after", "onl_birds", "onl_flocks", "wisp_migrations"] { run(db, "DROP TABLE IF EXISTS " + table)? }
+    for table in ["onl_after", "onl_birds", "onl_flocks", db.dialect().quoteIdentifier("Onl Flocks"), "wisp_migrations"] { run(db, "DROP TABLE IF EXISTS " + table)? }
     _ = migrator([]).run(db)?
     run(db, "INSERT INTO onl_flocks (id) VALUES (1)")?
     return if db.dialect() == .mysql {
@@ -145,7 +145,7 @@ func together<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError
             for _ in 0..<4 {
                 scope.spawn {
                     let made = all.run(db)
-                    if let error = made.err() { print(f"a server failed: {error}") }
+                    #expect(made.isOk)
                     _ = count.add(made.unwrapOr([]).count)
                 }
             }
@@ -169,8 +169,66 @@ func leavesNothing<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.Sql
     #expect((all.run(db)?) == ["4_name"] && indexes(db)? == (1, 0))
     // Only the note was missing.
     run(db, "DELETE FROM wisp_migrations WHERE name = '4_name'")?
-    #expect((all.run(db)?) == ["4_name"] && indexes(db)? == (1, 0))
+    let again = wisp_orm.Meter<DB>.over(db)
+    #expect((all.run(again)?) == ["4_name"] && indexes(db)? == (1, 0))
+    #expect(!sends(again, "CREATE UNIQUE INDEX") && !sends(again, "DROP INDEX"))
     return .ok(())
+}
+
+func sends<DB: sql.SqlExecutor>(_ meter: wisp_orm.Meter<DB>, _ words: String) -> Bool { meter.statements().contains(where: { sent in sent.text.contains(words) }) }
+
+// Both would also work in the way that holds everybody up.
+func asksForTheGentleWay<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    fresh(db)?
+    let all = migrator([byName()])
+    let words = if db.dialect() == .postgres { " CONCURRENTLY " } else { "LOCK=NONE" }
+    let making = wisp_orm.Meter<DB>.over(db)
+    _ = all.run(making)?
+    #expect(sends(making, words) && making.scans().isErr)
+    let undoing = wisp_orm.Meter<DB>.over(db)
+    _ = all.rollBack(undoing)?
+    #expect(sends(undoing, words) && indexes(db)? == (0, 0))
+    // Somebody took the index away by hand.
+    _ = all.run(db)?
+    run(db, if db.dialect() == .postgres { "DROP INDEX onl_birds_name_unique" } else { "DROP INDEX onl_birds_name_unique ON onl_birds" })?
+    return all.rollBack(db).map { names in #expect(names == ["4_name"]) }
+}
+
+// A connection that had a limit of its own has it again afterwards, and a table may need quotes.
+func leavesAConnectionAsItWas<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let (set, ask, limit) = if db.dialect() == .postgres {
+        ("SET lock_timeout = '7s'", "SHOW lock_timeout", "7s")
+    } else {
+        ("SET SESSION lock_wait_timeout = 7", "SELECT CONCAT(@@SESSION.lock_wait_timeout)", "7")
+    }
+    return db.pinned { one in
+        let flocks = wisp_orm.Migration.new("Flocks", [.create(wisp_orm.Table.new("Onl Flocks").id(.counted).column("name", .string(40)))])
+        let named = wisp_orm.Migration.online("Named", .addIndex("Onl Flocks", wisp_orm.Index.on(["name"])))
+        run(one, set)?
+        _ = migrator([flocks, named]).run(one)?
+        #expect((one.query(ask, params: [])?).rows[0].textAt(0) == .ok(limit))
+        run(one, "DELETE FROM wisp_migrations WHERE name = 'Named'")?
+        let again = wisp_orm.Meter<DB>.over(one)
+        _ = migrator([flocks, named]).run(again)?
+        #expect(!sends(again, "CREATE INDEX"))
+        #expect(wisp_orm.differences(one, [OddFlock.expected()]) == .ok([]))
+        _ = migrator([flocks, named]).rollBack(one)?
+        return run(one, if one.dialect() == .postgres {
+            "RESET lock_timeout"
+        } else {
+            "SET SESSION lock_wait_timeout = @@GLOBAL.lock_wait_timeout"
+        })
+    }
+}
+
+struct OddFlock: Encode, Decode {
+    let id: Int = 0
+    let name: String
+}
+
+impl wisp_orm.Model for OddFlock {
+    static func table() -> String { "Onl Flocks" }
+    static func key() -> wisp_orm.Key<OddFlock, Int> { wisp_orm.Key.generated(wisp_orm.Column<OddFlock, Int>(name: "id")) }
 }
 
 // The connection breaks while the index is built, as when the program is killed.
@@ -240,6 +298,8 @@ func remarksAreTrue<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.Sq
         migrator([wisp_orm.Migration.new("careful", [step])]).sqlOfWaiting(db).map { lines in lines.contains(where: { line in line.hasPrefix("-- careful:") }) }
     }
     if db.dialect() == .postgres {
+        let gentle = migrator([byPlace()]).sqlOfWaiting(db)?
+        #expect(!gentle.contains(where: { line in line.hasPrefix("-- careful:") }))
         #expect(isCareful(index)? && isCareful(reference)? && !(isCareful(alone)?))
         let lines = (migrator([wisp_orm.Migration.new("careful", [index, reference])]).sqlOfWaiting(db)?).filter { line in line.hasPrefix("CREATE") || line.hasPrefix("ALTER") }
         #expect(!(isFree(db, during: lines.prefix(1), to: "UPDATE onl_birds SET place = 1 WHERE id = 3")?) && isFree(db, during: lines.prefix(1), to: "SELECT id FROM onl_birds WHERE id = 3")?)
@@ -260,6 +320,10 @@ func alongside<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlErro
     together(db)?
     print("leaves nothing")
     leavesNothing(db)?
+    print("asks for the gentle way")
+    asksForTheGentleWay(db)?
+    print("leaves a connection as it was")
+    leavesAConnectionAsItWas(db)?
     print("survives a break")
     survivesABreak(db)?
     print("remarks")
@@ -275,14 +339,14 @@ func alongside<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlErro
     return .ok(())
 }
 
-@Test
+@Test(sharing: "postgres")
 func besidePeopleOnPostgres() {
     guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
     #expect(alongside(postgres.PostgresPool.create(config, maxConnections: 8)) == .ok(()))
 }
 
-@Test
+@Test(sharing: "mysql")
 func besidePeopleOnMySql() {
     guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")

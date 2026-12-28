@@ -127,3 +127,12 @@ func partsWithFewerColumns() {
 }
 
 struct Name: Encode, Decode, Equatable, Debug { let commonName: String }
+
+@Test
+func aFullLastPartIsTheLast() {
+    aviary { db in
+        let part = Bird.query().part(db, after: nil, size: 3)?
+        #expect(part.items.count == 3 && part.next.isNone)
+        return .ok(())
+    }
+}

@@ -3,6 +3,7 @@
 
 import testing
 import fs
+import mem
 import mysql
 import postgres
 import process
@@ -114,6 +115,13 @@ func right<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
             .key(["bird", "nest"])
     ])?
     #expect(wisp_orm.differences(db, [birds(), Nest.expected(), nests(), pairs(), pairs().reversed()]) == .ok([]))
+    // Two people who set the pairs of one bird go one after another.
+    let bird = Bird(name: "Wren").insert(db, with: [Bird.ringHash.to(mem.Secret("x"))])?
+    let meter = wisp_orm.Meter<DB>.over(db)
+    pairs().set(meter, bird, [])?
+    let isLocked = meter.statements()
+        .contains(where: { sent in sent.text.contains("chk_pairs") && sent.text.contains(" FOR UPDATE") })
+    #expect(isLocked == (db.dialect() != .sqlite))
     // A model that says less than it should is found by the column that nothing fills.
     #expect((lines(db, [Bird.expected()])?) == ["chk_birds.ring_hash needs a value, and the model has no field for it"])
     return .ok(())

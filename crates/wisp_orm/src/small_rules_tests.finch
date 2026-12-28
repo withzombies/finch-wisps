@@ -1,0 +1,122 @@
+import datetime
+import sqlite
+
+@Test(arguments: [(0, 1), (1, 1), (6, 2), (7, 3)])
+func howManyPagesThereAre(_ total: Int, _ pages: Int) { #expect(Page<Int>(items: [], number: 1, size: 3, total: total).pages() == pages) }
+
+// SQLite would take the empty list, the others refuse it.
+@Test
+func noneOfNothingIsSqlEverywhere() {
+    #expect(Bird.query().filter(Bird.id.among([])).text(.postgres).map { text in text.contains("1 = 0") } == .ok(true))
+}
+
+@Test
+func manyRowsAreCutWhereADatabaseNeedsIt() {
+    let row = { (columns: Int) -> [Cell] in (0..<columns).stream().map { n in Cell(column: f"c{n}", value: .int(n)) }.toArray() }
+    let sizes = { (rows: [[Cell]]) -> [Int] in inStatements(rows).map { batch in batch.count } }
+    let many = { (count: Int, columns: Int) -> [[Cell]] in (0..<count).stream().map { _ in row(columns) }.toArray() }
+    #expect(sizes(many(501, 2)) == [500, 1])
+    // No statement has more than 30,000 values.
+    #expect(sizes(many(500, 100)) == [300, 200])
+    // One list of columns stands before all the rows.
+    let other = [Cell(column: "c1", value: .int(1)), Cell(column: "c0", value: .int(0))]
+    #expect(sizes([row(2), row(2), other, row(1), row(2)]) == [2, 1, 1, 1])
+}
+
+@Test
+func aColumnNameHasNoLineAtItsBeginning() { #expect(columnName("CommonName") == "common_name" && columnName("commonName") == "common_name") }
+
+@Test
+func aNewRowHasNothingToAddTo() {
+    aviary { db in
+        #expect(Bird(commonName: "Emu").insert(db, with: [Bird.weight.plus(1.0)]).isErr && (Bird.query().count(db)?) == 3)
+        return .ok(())
+    }
+}
+
+@Test
+func onlyThisUniqueIndexIsTaken() {
+    let name = Bird.byName().taken()
+    let id = Bird.key().taken()
+    let violation = { (sort: sql.ViolationSort, table: String?, name: String?, columns: [String]) -> sql.Violation in sql.Violation(sort: sort, table: table, name: name, columns: columns, text: "") }
+    #expect(name.fits(violation(.unique, .some("birds"), nil, ["common_name"])) && !name.fits(violation(.notNull, .some("birds"), nil, ["common_name"])))
+    // Every table of MySQL has an index of that name.
+    #expect(id.fits(violation(.unique, .some("birds"), .some("PRIMARY"), [])) && !id.fits(violation(.unique, nil, .some("PRIMARY"), [])))
+}
+
+@Test
+func anErrorOfAnotherSortStaysWhatItIs() {
+    let clash = Clash<Bird>.on(Bird.byName(), nil)
+    for text in ["BIGINT value is out of range in '(1 + 9)'", "FUNCTION exp( does not exist"] {
+        #expect(clash.explain(.syntax(text)) == .syntax(text))
+    }
+}
+
+struct Stay: Encode, Decode, Equatable, Debug {
+    let began: datetime.Instant
+    let ended: datetime.Instant
+}
+
+impl Model for Stay {
+    static func table() -> String { "stays" }
+    static func key() -> Key<Stay, datetime.Instant> { Key.of(Column<Stay, datetime.Instant>(name: "ended")) }
+}
+
+@Test
+func aTimeIsFoundInItsOwnColumn() {
+    let instant = { (text: String) -> datetime.Instant in datetime.Instant.parseRfc3339(text).ok()! }
+    let stay = Stay(began: instant("2026-01-01T00:00:00Z"), ended: instant("2026-02-02T00:00:00Z"))
+    #expect(value(by: Picker(column: "ended"), in: stay) == .ok(.text("2026-02-02T00:00:00.000000000Z")))
+    #expect(withAllDigits(.text("2026-12-24T10:00:00.12345678Z")) == .some(.text("2026-12-24T10:00:00.123456780Z")))
+}
+
+struct Tag: Encode, Decode, Equatable, Debug { let name: String }
+impl Tag { static let name = Column<Tag, String>(name: "name") }
+impl Model for Tag {
+    static func table() -> String { "tags" }
+    static func key() -> Key<Tag, String> { Key.of(Tag.name) }
+}
+
+// Then nothing is left to change in the row that is there.
+@Test
+func aRowThatIsOnlyAKeyCanBeWrittenTwice() {
+    let done = sqlite.inMemory().andThen { db in
+        _ = db.execute("CREATE TABLE tags (name TEXT PRIMARY KEY)")?
+        for _ in 0..<2 { Tag(name: "wild").upsert(db, conflict: Tag.key())? }
+        #expect((Tag.query().count(db)?) == 1 && differences(db, [Tag.expected()]) == .ok([]))
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}
+
+@Test
+func aUniquePairIsNoUniqueColumn() {
+    let done = sqlite.inMemory().andThen { db in
+        _ = db.execBatch("CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL, place TEXT); CREATE UNIQUE INDEX pair ON tags (name, place)")?
+        // The number is counted by the database, so it is not missing.
+        #expect((differences(db, [Tag.expected()])?).map { each in each.what } == [.notUnique])
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}
+
+// SQLite makes that index itself, and names it itself.
+@Test
+func anIndexInsideCreateTableNeedsNoName() {
+    let done = sqlite.inMemory().andThen { db in
+        _ = db.execute("CREATE TABLE tags (name TEXT NOT NULL UNIQUE)")?
+        #expect(differences(db, [Tag.expected().unique(Tag.key().index("one_name"))]) == .ok([]))
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}
+
+struct Ring: Encode, Decode, Equatable, Debug { let number: Int }
+impl Ring { static let number = Column<Ring, Int>(name: "number") }
+impl Model for Ring {
+    static func table() -> String { "rings" }
+    static func key() -> Key<Ring, Int> { Key.of(Ring.number) }
+}
+
+@Test
+func aNumberOfOnesOwnIsNotCountedByTheDatabase() { #expect(Ring.expected().claims().map { claim in claim.counted } == .ok(nil)) }

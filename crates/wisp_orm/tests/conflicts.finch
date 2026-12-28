@@ -148,7 +148,7 @@ func all<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
     return db.execute("DROP TABLE wisp_perches", params: []).map { _ in () }
 }
 
-@Test
+@Test(sharing: "postgres")
 func conflictsOnPostgres() {
     guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
@@ -157,7 +157,7 @@ func conflictsOnPostgres() {
     pool.close()
 }
 
-@Test
+@Test(sharing: "mysql")
 func conflictsOnMySql() {
     guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")

@@ -158,7 +158,7 @@ func onlyWhatWaitsIsPrintedWithRemarks() {
 // How many migrations a server made that starts with this database.
 func startUp(_ path: String) -> Int {
     let made = sqlite.openPool(path, maxConnections: 2).andThen { pool in Migrator.new(plan()).run(pool) }
-    if let error = made.err() { print(f"a server failed: {error}") }
+    #expect(made.isOk)
     return made.unwrapOr([]).count
 }
 
@@ -223,4 +223,78 @@ func ofSeveralUnknownMigrationsTheFirstIsNamed() {
         .wayBack(["9-nests": 2, "3-eggs": 2, "5-owls": 2, "1-birds": 1])
         .err()
     #expect(error == .some(sql.SqlError.syntax("3-eggs is not a migration of this program")))
+}
+
+@Test
+func aRemarkIsOnlyForTablesThatAreUsed() {
+    let nest = NewColumn.of("nest", .integer).optional()
+    let steps: [(Step, sql.SqlDialect, Bool)] = [
+        (.addIndex("birds", Index.on(["name"])), .postgres, true), (.addIndex("birds", Index.on(["name"])), .sqlite, false),
+        (.addColumn("birds", nest.references("nests")), .postgres, true), (.addColumn("birds", nest), .postgres, false),
+        (.addColumn("birds", nest.references("nests")), .mysql, true), (.addColumn("birds", nest), .mysql, false),
+        (.rename("birds", to: "fowl"), .sqlite, true), (.renameColumn("birds", "name", to: "title"), .sqlite, true),
+        (.dropColumn("birds", "name"), .sqlite, true), (.drop("birds"), .sqlite, true)
+    ]
+    for (step, dialect, isRisky) in steps {
+        #expect(step.remark(dialect, []).isSome == isRisky)
+        // Nobody uses one that the same migration made.
+        #expect(step.remark(dialect, ["birds"]).isNone)
+    }
+    #expect(Step.rename("birds", to: "fowl").stillFresh([]) == [] && Step.rename("birds", to: "fowl").stillFresh(["birds"]) == ["birds", "fowl"])
+}
+
+@Test
+func anIndexBesidePeopleIsBuiltInAnotherWay() {
+    let index = Index.on(["name"])
+    let text = { (step: Step, dialect: sql.SqlDialect) -> String in step.statements(dialect, isOnline: true)[0].text() }
+    #expect(text(.addIndex("birds", index), .postgres).hasPrefix("CREATE INDEX CONCURRENTLY ") && text(.dropIndex("birds", index), .postgres).hasPrefix("DROP INDEX CONCURRENTLY "))
+    #expect(text(.addIndex("birds", index), .mysql).contains("LOCK=NONE") && text(.dropIndex("birds", index), .mysql).contains("LOCK=NONE"))
+}
+
+@Test
+func whatAColumnHoldsAtFirstIsWrittenForEachDatabase() {
+    #expect(literal(.bool(false), .postgres) == "FALSE" && literal(.bool(true), .postgres) == "TRUE")
+    #expect(literal(.blob([1, 255]), .postgres) == #"'\x01ff'"# && !literal(.blob([1, 255]), .sqlite).contains("\\"))
+    let column = NewColumn.of("nest", .integer)
+        .optional()
+        .references("nests")
+    // MySQL reads REFERENCES beside a column and does nothing about it.
+    #expect(Step.addColumn("birds", column).statements(.mysql)[0].text().contains("ADD FOREIGN KEY (`nest`) REFERENCES `nests`"))
+}
+
+@Test
+func indexesInOtherDirectionsHaveOtherNames() {
+    let index = Index.on(["wild", "name"])
+    let names = [index, index.descending(["name"]), index.descending(["wild"])].map { each in indexName("birds", each) }
+    #expect(Set.from(names).count == 3)
+}
+
+@Test
+func aMigrationThatWasChangedIsNoticed() {
+    let nest = NewColumn.of("nest", .integer)
+    let marks = [nest, nest.references("nests"), nest.references("nests", indexed: false)].map { column in mark(Migration.new("1", [.addColumn("birds", column)])) }
+    #expect(Set.from(marks).count == 3)
+}
+
+@Test
+func takingBackIsAllOrNothing() {
+    let done = sqlite.inMemory().andThen { db in
+        let migrator = Migrator.new([Migration.new("1", [.create(Table.new("owls").id(.counted))], undo: [.drop("owls"), .drop("nowhere")])])
+        _ = migrator.run(db)?
+        #expect(migrator.rollBack(db).isErr && text(db, "SELECT count(*) FROM owls") == "0" && states(migrator.status(db)?) == [.made(1)])
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}
+
+@Test(arguments: [
+    ("tinyint(1)", "a Boolean"), ("BOOLEAN", "a Boolean"), ("float", "a real number"), ("double precision", "a real number"), ("bigint unsigned", "an integer"),
+    ("character varying", "text"), ("longtext", "text"), ("bytea", "bytes"), ("numeric", ""), ("json", "")
+])
+func theKindOfAColumn(_ type: String, _ kind: String) { #expect(columnKind(type, .mysql) == kind) }
+
+@Test
+func onlyWhatIsCertainlyAnotherKindDiffers() {
+    #expect(fits("text", "", .sqlite) && fits("", "text", .sqlite) && !fits("text", "bytes", .sqlite))
+    #expect(fits("a Boolean", "an integer", .sqlite) && !fits("a Boolean", "an integer", .postgres) && !fits("a Boolean", "text", .sqlite))
 }

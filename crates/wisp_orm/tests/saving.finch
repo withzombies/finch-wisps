@@ -419,7 +419,7 @@ func savingOnSqlite() {
     #expect(used.isOk)
 }
 
-@Test
+@Test(sharing: "postgres")
 func savingOnPostgres() {
     guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
@@ -428,7 +428,7 @@ func savingOnPostgres() {
     pool.close()
 }
 
-@Test
+@Test(sharing: "mysql")
 func savingOnMySql() {
     guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")

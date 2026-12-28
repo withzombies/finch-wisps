@@ -178,3 +178,12 @@ func queriesThatReadAWholeTableAreNamed() {
     }
     #expect(done == .ok(()))
 }
+
+// Even if somebody writes the words themselves.
+@Test
+func aTransactionCanAlwaysEnd() {
+    let db = sql.MockSqlDb.create(dialect: .postgres)
+    db.always("ROLLBACK", .exec(rowsAffected: 0, lastInsertId: nil))
+    let meter = Meter<sql.MockSqlDb>.over(db, repeats: 1)
+    for _ in 0..<3 { #expect(meter.execute("ROLLBACK").isOk) }
+}

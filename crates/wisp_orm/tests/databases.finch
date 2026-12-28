@@ -430,7 +430,7 @@ func costs<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
 
 func startUp<DB: sql.SqlExecutor>(_ db: DB) -> Int {
     let made = migrator().run(db)
-    if let error = made.err() { print(f"a server failed: {error}") }
+    #expect(made.isOk)
     return made.unwrapOr([]).count
 }
 
@@ -491,7 +491,7 @@ func onSqlite() {
     #expect(used.isOk)
 }
 
-@Test
+@Test(sharing: "postgres")
 func onPostgres() {
     guard let port = port("WISP_POSTGRES_PORT") else { testing.skip("needs WISP_POSTGRES_PORT") }
     let config = postgres.PostgresConfig.connect(host: "127.0.0.1", port: port, user: "postgres", password: "wisp", database: "wisp")
@@ -500,7 +500,7 @@ func onPostgres() {
     pool.close()
 }
 
-@Test
+@Test(sharing: "mysql")
 func onMySql() {
     guard let port = port("WISP_MYSQL_PORT") else { testing.skip("needs WISP_MYSQL_PORT") }
     let config = mysql.MySqlConfig.connect(host: "127.0.0.1", port: port, user: "root", password: "wisp", database: "wisp")
