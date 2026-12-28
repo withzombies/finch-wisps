@@ -1,0 +1,44 @@
+// What no other test here would notice if somebody turned it around.
+
+import http
+import time
+import wisp
+
+@Test
+func maintenanceHasNoWayInWithoutASecret() {
+    let status = { (layer: Maintenance, headers: [(String, String)], path: String) -> Int in
+        var req = http.Request.get(path)
+        for (name, value) in headers { req = req.withHeader(name, value) }
+        return match layer.handle(wisp.Request.from(req), next: wisp.Next.reaching { _ in wisp.text("in") }) { case let .ok(answer) => answer.status case let .err(abort) => abort.status }
+    }
+    let closed = Maintenance.new(active: true)
+    #expect(status(closed, [("X-Maintenance-Bypass", "")], "/") == 503 && status(closed, [], "/") == 503)
+    #expect(status(closed.withBypass(secret: "s"), [("X-Maintenance-Bypass", "s")], "/") == 200 && status(closed.withBypass(secret: "s"), [("X-Maintenance-Bypass", "")], "/") == 503)
+    #expect(status(closed.allowing("/"), [], "/a/b") == 200 && status(closed.allowing("/a"), [], "/ab") == 503 && status(closed.allowing("/a"), [], "/a/b") == 200)
+}
+
+@Test
+func aLongKeyIsKeptShort() {
+    let long = "x".repeating(1000)
+    #expect(boundedKey("x".repeating(64)) == "x".repeating(64) && boundedKey(long).utf8.count == 65 && boundedKey(long) != boundedKey(long + "x"))
+}
+
+@Test
+func aRefusalSaysForHowLong() {
+    let one = Allowance.new("tries", 1, per: time.Duration.minutes(1))
+    let claims = [one.of("wren")]
+    #expect(spend(claims).isOk)
+    let refused = spend(claims).err()!.abort()
+    let wait = Int.parse(http.Headers(entries: refused.headers).get("Retry-After") ?? "")
+        .unwrapOr(0)
+    #expect(refused.status == 429 && wait > 50 && wait <= 60)
+}
+
+@Test
+func whatIsRememberedHasALimit() {
+    for parts in [1, 4] {
+        let counts = Counts.new(atMost: 80, parts: parts)
+        for n in 0..<1000 { _ = counts.holding(f"k{n}").take(f"k{n}", 1, window: 10, now: 0) }
+        #expect(counts.count() > 0 && counts.count() <= 80)
+    }
+}

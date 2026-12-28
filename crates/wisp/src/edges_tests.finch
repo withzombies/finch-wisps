@@ -1,0 +1,70 @@
+// What no other test here would notice if somebody turned it around.
+
+import http
+
+struct Shut {}
+impl Middleware for Shut {
+    func handle(_ req: Request, next: Next) -> Reply { .err(Abort.forbidden()) }
+    func isGuard() -> Bool { true }
+}
+
+// `check` of `wisp_cli` names the routes without a guard, so none may be forgotten and none invented.
+@Test
+func aGuardAnywhereAboveCounts() {
+    let guarded = { (kernel: Kernel) -> [Bool] in kernel.routes().map { route in route.isGuarded } }
+    let open = Routes.new().get("/a") { _ in text("a") }
+    let shut = Routes.new().use(Shut()).get("/b") { _ in text("b") }
+    #expect(guarded(Kernel.new(open.mount(shut)).ok()!) == [false, true] && guarded(Kernel.new(Routes.new().use(Shut()).mount(open)).ok()!) == [true])
+    #expect(guarded(Kernel.new(open).ok()!.use(Shut())) == [true])
+    #expect(guarded(Kernel.new(Routes.new().use("plain") { req, next in next.call(req) }.get("/a") { _ in text("a") }).ok()!) == [false])
+}
+
+@Test(arguments: ["a", "/a?b", "/a#b", "/{a}/{a}", "/{a}/{a...}", "/{a", "/a}", "/x{a}", "/{}", "/{1a}", "/{a:}", "/{a...}/b"])
+func thisIsNoPattern(_ pattern: String) { #expect(patternSegments(pattern).isNone) }
+
+@Test
+func namesOfParameters() { #expect(patternSegments("/{A9_z}/{Z...}").isSome) }
+
+@Test
+func onlyQIsAWeight() {
+    let read = { (text: String) -> [Int] in preferences(http.Headers.of([("Accept", text)]), "Accept").map { each in each.weight } }
+    #expect(read("text/html;level=1") == [1000] && read("text/html;level=1;q=0.5") == [500] && read("a;q=0.1234") == [0] && read("a;q=1.0") == [1000])
+}
+
+@Test
+func aLinkWithAnotherQueryStaysHere() {
+    let req = Request.from(http.Request.get("http://a.test//evil.test/x?a=1&b=2&a=3"))
+    #expect(req.linkWith(["a": "9"]) == "/evil.test/x?a=9&b=2" && req.linkWith([:], without: ["a", "b"]) == "/evil.test/x")
+}
+
+@Test
+func whatAPageAsksFor() {
+    let wants = { (accept: String) -> Bool in Request.from(http.Request.get("/").withHeader("Accept", accept)).wantsHtml() }
+    #expect(wants("text/html,*/*") && !wants("text/html, application/json") && !wants("*/*"))
+    #expect(!Request.from(http.Request.get("/")).isStopping())
+}
+
+@Test
+func anEmptyBodyIsSaidToBeEmpty() {
+    let req = Request.from(http.Request.post("/").copy(body: " ".utf8.toArray()))
+    let read: Result<Int, Abort> = req.json()
+    #expect(read.err()?.reason == .some("request body is empty"))
+    #expect(req.read { fields in 1 }.err()?.reason == .some("request body is empty"))
+    // A form without a type, as `curl` or a small client may send it.
+    #expect(Request.from(http.Request.post("/").copy(body: "a=1".utf8.toArray())).sentForm().isOk)
+    #expect(Request.from(http.Request.post("/").withHeader("Content-Type", "application/json").copy(body: "a=1".utf8.toArray())).sentForm().err()?.status == .some(415))
+}
+
+@Test
+func aCookieSaysOnlyWhatItIs() {
+    #expect(Cookie(name: "a", value: "b").headerValue().contains("HttpOnly") && !Cookie(name: "a", value: "b", httpOnly: false).headerValue().contains("HttpOnly"))
+}
+
+@Test
+func placesThatFit() {
+    #expect(joinPath("/a", "") == "/a" && joinPath("", "") == "/")
+    let inner = { (base: Base) -> Routes in Routes.new(at: base).get("/x") { _ in text("x") } }
+    // Its own prefix, below it, and beside it.
+    #expect(Kernel.new(Routes.new().group("/a") { a in a.mount(inner(a.base())) }).isOk && Kernel.new(Routes.new().group("/a") { a in a.mount(inner(Base.at("/a/b"))) }).isOk)
+    #expect(Kernel.new(Routes.new().group("/a") { a in a.mount(inner(Base.at("/ab"))) }).isErr)
+}

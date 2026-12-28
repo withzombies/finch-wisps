@@ -243,3 +243,42 @@ func tokenOptionsChangeOnlyWhatTheySay() {
     #expect(json.encode(JwtAudience.of(["birds"])).ok() == .some("\"birds\""))
     #expect(json.encode(JwtAudience.of(["birds", "eggs"])).ok() == .some("[\"birds\",\"eggs\"]"))
 }
+
+// `check` of `wisp_cli` believes what they say of themselves.
+@Test
+func guardsRefuseAndSaySo() {
+    let ask = { (roles: [String]) -> Int in
+        let req = wisp.Request.from(http.Request.get("/")).copy(principal: .some(authWren()))
+        return match RequireAnyRole.new(roles)
+            .handle(req, next: wisp.Next.reaching { _ in wisp.text("in") }) { case let .ok(answer) => answer.status case let .err(abort) => abort.status }
+    }
+    #expect(ask(["admin", "editor"]) == 200 && ask(["admin", "owner"]) == 403 && ask([]) == 403)
+    #expect(RequireUser.new().isGuard() && RequireRole.new("a").isGuard() && RequireAnyRole.new(["a"]).isGuard() && wisp.OpenToAll.new().isGuard())
+    #expect(RequireRecentProof.new(nestSessions(MemorySessionStore.new(limit: 5)), withinSeconds: 60).isGuard())
+}
+
+// The store still has it, since it was saved under longer limits.
+@Test
+func shorterLimitsHoldForOldSessions() {
+    let store = MemorySessionStore.new(limit: 5)
+    let sessions = nestSessions(store)
+        .lasting(idleSeconds: 1000, lifetimeSeconds: 5000)
+        .withClock(sessionClock(1000))
+    let req = following(sessions.signIn(wisp.Request.from(http.Request.get("/")), wrenLogin(), on: wisp.noContent()))
+    let isIn = { (now: Int) -> Bool in (sessions.lasting(idleSeconds: 1000, lifetimeSeconds: 100).withClock(sessionClock(now)).current(req).ok()!).isSome }
+    #expect(isIn(1099) && !isIn(1100))
+}
+
+@Test
+func allValuesOfASessionCountTogether() {
+    let sessions = nestSessions(MemorySessionStore.new(limit: 5))
+    let half = "x".repeating(9_000)
+    let put = { (values: [String: String]) -> Int? in sessions.put(wisp.Request.from(http.Request.get("/")), values, on: wisp.noContent()).err()?.status }
+    #expect(put(["a": half]).isNone && put(["a": half, "b": half]) == .some(413))
+}
+
+@Test
+func anotherSchemeIsForAnotherLayer() {
+    let basic = BasicAuth.new(authPasswords(crypto.Argon2Params.fastForTesting), realm: "nest")
+    #expect(basic.authenticate(wisp.Request.from(http.Request.get("/").withHeader("Authorization", "Bearer x"))) == .ok(nil))
+}

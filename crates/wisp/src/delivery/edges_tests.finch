@@ -1,0 +1,66 @@
+// What no other test here would notice if somebody turned it around.
+
+import http
+import wisp
+
+func kept<M: wisp.Middleware>(_ layer: M, _ req: wisp.Request, _ reply: wisp.Reply) -> String {
+    match layer.handle(req, next: wisp.Next.reaching { _ in reply }) {
+        case let .ok(answer) => answer.headers.get("Cache-Control") ?? ""
+        case let .err(abort) => http.Headers(entries: abort.headers).get("Cache-Control") ?? ""
+    }
+}
+
+// However somebody signed in, a shared cache must not keep the page for the next visitor.
+@Test
+func aPageForSomebodyIsNotShared() {
+    let layer = CacheControl.everyone(seconds: 60)
+    let req = wisp.Request.from(http.Request.get("/x"))
+    let page = wisp.text("hello")
+    #expect(kept(layer, req, page).contains("public"))
+    #expect(!kept(layer, req.copy(principal: .some(wisp.Principal(id: "7", name: "Wren"))), page).contains("public"))
+    #expect(!kept(layer, wisp.Request.from(http.Request.get("/x").withHeader("Authorization", "x")), page).contains("public"))
+    #expect(kept(CacheControl.noStore(), req, page) == "no-store" && kept(layer, req, wisp.text("no", status: 400)) == "no-store")
+    #expect(kept(layer, req, .err(wisp.Abort.badRequest("no"))) == "no-store")
+    #expect(kept(layer, req, .err(wisp.Abort.badRequest("no").withHeader("Cache-Control", "max-age=5"))) == "max-age=5")
+}
+
+@Test
+func onlyAReadCanBeUnchanged() {
+    let router = routerWith(ETag.new()) { req in wisp.text("wren", status: if req.header("X-Made").isSome { 201 } else { 200 }).map { r in r.withHeader("ETag", "\"v1\"") } }
+    let held = { (req: http.Request) -> Int in router.handle(req.withHeader("If-None-Match", "\"v1\"")).status }
+    #expect(held(http.Request.get("/x")) == 304 && held(http.Request.post("/x")) == 200 && held(http.Request.get("/x").withHeader("X-Made", "1")) == 201)
+}
+
+@Test
+func aVersionIsForReadsAndForWhatWorked() {
+    let ask = { (req: http.Request, status: Int) -> http.Answer in versioned(wisp.Request.from(req), "v1") { wisp.text("x", status: status) }.ok()! }
+    #expect(ask(http.Request.get("/").withHeader("If-None-Match", "\"v1\""), 200).status == 304)
+    #expect(ask(http.Request.put("/").withHeader("If-None-Match", "\"v1\""), 200).status == 200)
+    #expect(ask(http.Request.get("/"), 200).headers.contains("ETag") && !ask(http.Request.get("/"), 404).headers.contains("ETag"))
+    for bad in ["", "a b", "a\"b", "é"] { #expect(versioned(wisp.Request.from(http.Request.get("/")), bad) { wisp.text("x") }.isErr) }
+}
+
+@Test
+func aPartIsNeverCompressed() {
+    let layer = Compress.new().atLeast(bytes: 4)
+    let coded = { (reply: wisp.Reply) -> http.Headers in layer.handle(wisp.Request.from(accepting("gzip")), next: wisp.Next.reaching { _ in reply }).ok()!.headers }
+    let long = wisp.text(longText())
+    #expect(coded(long).contains("Content-Encoding") && !coded(wisp.text(longText(), status: 206)).contains("Content-Encoding"))
+    #expect(!coded(long.map { r in r.withHeader("Content-Range", "bytes 0-1/9") }).contains("Content-Encoding"))
+    #expect(coded(long.map { r in r.withHeader("Content-Type", "application/problem+json") }).contains("Content-Encoding"))
+    #expect(coded(long.map { r in r.withHeader("ETag", "W/\"a\"") }).get("ETag") == .some("W/\"a\""))
+    // What would only become longer stays as it is.
+    #expect(!coded(wisp.text("abcde")).contains("Content-Encoding"))
+}
+
+@Test
+func rangesAreReadStrictly() {
+    #expect(!isDigits("1:") && !isDigits("") && isDigits("019"))
+    #expect(parseByteRange("bytes=5-5", size: 10) == .part(5, 5) && parseByteRange("bytes=10-12", size: 10) == .outside && parseByteRange("bytes=-5", size: 0) == .outside)
+}
+
+@Test
+func aNameForADownloadIsHarmless() {
+    let name = { (text: String) -> String in asDownload(wisp.text("x"), named: text).ok()?.headers?.get("Content-Disposition") ?? "" }
+    for bad in ["a\u{7f}b", "a\u{202a}b", "a\u{2066}b"] { #expect(name(bad).contains("a_b")) }
+}

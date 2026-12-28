@@ -90,3 +90,12 @@ func settingsThatCouldNeverMatchAreCaught() {
         #expect(seenThroughProxy(TrustedProxies.networks([network]), peer: "10.0.0.1", request) == "203.0.113.9 true inner")
     }
 }
+
+// The outer proxy got plain HTTP and spoke HTTPS to the inner one. What stands before is a claim.
+@Test
+func theOuterProxyKnowsHowTheVisitorCame() {
+    let layer = TrustedProxies.networks(["10.0.0.0/8"])
+    let request = forwardedRequest("203.0.113.9, 10.0.0.2")
+    #expect(seenThroughProxy(layer, peer: "10.0.0.1", request.withHeader("X-Forwarded-Proto", "https, http, https")) == "203.0.113.9 false inner")
+    #expect(seenThroughProxy(layer, peer: "10.0.0.1", request.withHeader("X-Forwarded-Proto", "http, https, http")) == "203.0.113.9 true inner")
+}

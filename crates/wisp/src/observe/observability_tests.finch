@@ -107,3 +107,9 @@ func readinessNeedsEveryCheck() {
     #expect(!report.ready && report.checks.map { c in c.ok } == [true, false, false])
     #expect(report.checks.map { c in c.reason ?? "" } == ["", "db.internal refused", "timed out"])
 }
+
+@Test
+func whatIsPrintedIsShortAndPlain() {
+    #expect(printable("x".repeating(600)) == "x".repeating(512) + "..." && printable("x".repeating(512)) == "x".repeating(512))
+    #expect(printable("a\u{7f}\u{9f}\u{200b}\u{200f}\u{2028}\u{202e}\u{2060}\u{2069}b") == "a<U+007F><U+009F><U+200B><U+200F><U+2028><U+202E><U+2060><U+2069>b")
+}

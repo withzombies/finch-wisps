@@ -1,0 +1,107 @@
+// What no other test here would notice if somebody turned it around.
+
+import http
+import wisp
+
+func passes<M: wisp.Middleware>(_ layer: M, _ req: http.Request) -> Bool {
+    layer.handle(wisp.Request.from(req), next: wisp.Next.reaching { _ in wisp.text("in") }).isOk
+}
+
+func after<M: wisp.Middleware>(_ layer: M, _ req: http.Request, _ reply: wisp.Reply) -> http.Headers {
+    replyHeaders(layer.handle(wisp.Request.from(req), next: wisp.Next.reaching { _ in reply }))
+}
+
+@Test
+func aLinkIsCheckedForHeadToo() {
+    let urls = SignedUrls.new(signingRing(1)).withClock(sessionClock(1000))
+    let link = urls.sign("/f?a=1", method: .get, expiresInSeconds: 60).ok()!
+    #expect(link.hasPrefix("/f?a=1&expires=1060") && urls.sign("/f", method: .get, expiresInSeconds: 60).ok()!.hasPrefix("/f?expires=1060"))
+    #expect(urls.verify(link, method: .head) && !urls.verify(link.dropLast(1), method: .head) && !urls.verify(link.replacing("/f", with: "/g"), method: .head))
+    #expect(!urls.verify(link, method: .post) && urls.sign("/f#top", method: .get, expiresInSeconds: 60).isErr)
+}
+
+@Test
+func sealedCookiesNeedHttpsUnlessToldOtherwise() {
+    let cookie = wisp.Cookie(name: "a", value: "b")
+    let (signed, encrypted) = (SignedCookies.new(signingRing(1)), EncryptedCookies.new(signingRing(1)))
+    #expect(setCookie(signed.attach(cookie, to: wisp.noContent())).contains("; Secure") && setCookie(encrypted.attach(cookie, to: wisp.noContent())).contains("; Secure"))
+    #expect(!setCookie(signed.insecureForLocalWork().attach(cookie.copy(secure: false), to: wisp.noContent())).contains("; Secure"))
+    #expect(!setCookie(encrypted.insecureForLocalWork().attach(cookie.copy(secure: false), to: wisp.noContent())).contains("; Secure"))
+}
+
+@Test
+func credentialsAreOnlyForThoseWhoAskedForThem() {
+    let allow = "Access-Control-Allow-Credentials"
+    let policy = CorsPolicy.origins(["https://app.test"])
+    #expect(corsAnswer(policy, corsRequest("https://app.test")).headers.get(allow).isNone)
+    #expect(corsAnswer(policy.allowCredentials(), corsRequest("https://app.test")).headers.get(allow) == .some("true"))
+    #expect(Cors.new(policy.allowCredentials().exposeHeaders(["*"])).isErr && Cors.new(policy.exposeHeaders(["*"])).isOk)
+    #expect(Cors.new(policy.maxAge(seconds: -1)).isErr && Cors.new(policy.maxAge(seconds: 0)).isOk)
+    #expect(Cors.new(CorsPolicy.origins(["*", "https://app.test"])).isErr && Cors.new(CorsPolicy.origins(["https://é.test"])).isErr)
+}
+
+@Test
+func anOriginFitsAsAWhole() {
+    let policy = CorsPolicy.origins(["https://*.wild.test"]).exposeHeaders(["X-Total"])
+    let named = { (origin: String) -> Bool in corsAnswer(policy, corsRequest(origin)).headers.get(allowOrigin).isSome }
+    #expect(named("https://a.wild.test") && !named("http://a.wild.test") && !named("http://ab.wild.test") && !named("https://.a.wild.test") && !named("https://.wild.test"))
+    // Two of them say nothing about where it comes from.
+    let twice = corsRequest("https://a.wild.test")
+    let doubled = twice.copy(headers: twice.headers.append("Origin", "https://b.wild.test"))
+    #expect(corsAnswer(policy, doubled).headers.get(allowOrigin).isNone)
+    #expect(corsAnswer(policy, corsRequest("https://other.test")).headers.get("Access-Control-Expose-Headers").isNone)
+    // Without an Origin it asks for nobody.
+    #expect(corsAnswer(policy, http.Request.options("/x").withHeader("Access-Control-Request-Method", "GET")).text() == .ok("plain options"))
+}
+
+@Test(arguments: [("[::1]", true), ("[::1]:80", true), ("[::1]80", false), ("[::1]:", false), ("[::1]:8a", false), ("a.test:80", true), ("a/b:80", false), ("a.test:123456", false), ("a.test:65535", true)])
+func hostsAreReadStrictly(_ text: String, _ isHost: Bool) { #expect(HostPort.parse(text).isSome == isHost) }
+
+@Test
+func trustedHostsSeeTheWholeAddress() {
+    let hosts = TrustedHosts.new(["*.nest.test", "nest.test"]).ok()!
+    let ask = { (url: String, host: String) -> Bool in passes(hosts, http.Request.get(url).withHeader("Host", host)) }
+    #expect(ask("http://nest.test/", "nest.test") && !ask("http://evil.test/", "nest.test"))
+    #expect(ask("/", "a.nest.test") && !ask("/", ".nest.test") && !ask("/", ".a.nest.test"))
+}
+
+@Test
+func anOriginWithoutAHostIsNobodys() {
+    #expect(!passes(SameOrigin.new(), http.Request.post("/").withHeader("Origin", "http://")))
+}
+
+@Test
+func strictTransportSaysNoMoreThanItWasTold() {
+    let strict = "Strict-Transport-Security"
+    let layer = SecurityHeaders.new().servedOverHttps(maxAgeSeconds: 60)
+    #expect(secured(layer).headers.get(strict) == .some("max-age=60"))
+    #expect(secured(SecurityHeaders.new().servedOverHttps(maxAgeSeconds: -1)).headers.get(strict) == .some("max-age=0"))
+    // Over plain HTTP only that one is left out.
+    let plain = wisp.Request.from(http.Request.get("/")).withLocal(wisp.schemeKey, "http")
+    let headers = replyHeaders(layer.handle(plain, next: wisp.Next.reaching { _ in wisp.text("in") }))
+    #expect(headers.get(strict).isNone && headers.get("X-Content-Type-Options") == .some("nosniff"))
+    #expect(!layer.refused(wisp.Abort.badRequest("no"), request: nil).headers.contains(where: { field in field.name == strict }))
+}
+
+@Test
+func theLastWordAboutAFeatureCounts() {
+    let policy = secured(SecurityHeaders.new().feature(.camera, .sameOrigin)).headers.get("Permissions-Policy") ?? ""
+    #expect(policy.contains("camera=(self)") && !policy.contains("camera=()") && policy.contains("microphone=()"))
+}
+
+// The parts are joined with dots before they are signed.
+@Test
+func anIdOfAMessageHasNoDots() {
+    let request = hook("", [("webhook-id", "a.b"), ("webhook-timestamp", "1")])
+    #expect(standardClaim(request).isNone && standardClaim(hook("", [("webhook-id", "ab"), ("webhook-timestamp", "1")])).isSome)
+    #expect(Webhooks.standard(secrets: [WHSEC.dropFirst(6)]).isOk)
+}
+
+@Test
+func whatVariesOnEverythingStaysSo() {
+    #expect(replyHeaders(varyingOn(settingHeader(wisp.noContent(), "Vary", "*"), "Origin")).getAll("Vary") == ["*"])
+}
+
+// `check` of `wisp_cli` believes them.
+@Test
+func signedLinksAreAGuard() { #expect(RequireSignedUrl.new(SignedUrls.new(signingRing(1))).isGuard()) }
