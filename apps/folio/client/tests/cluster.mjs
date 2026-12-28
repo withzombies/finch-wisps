@@ -4,7 +4,7 @@
 //   node apps/folio/client/tests/cluster.mjs [part of a scenario's name]
 import assert from "node:assert/strict";
 import { Cluster } from "./browser/cluster.mjs";
-import { sleep, until } from "./browser/harness.mjs";
+import { showing, sleep, until } from "./browser/harness.mjs";
 import { cell, give, looks, png } from "./browser/files.mjs";
 import { changeRole, count, linkTo, share, writer } from "./browser/people.mjs";
 
@@ -320,7 +320,7 @@ await Promise.all(Object.entries(scenarios).filter(([name]) => spoken(name).incl
     console.log(`ok      ${spoken(name)}`);
   } catch (error) {
     failed++;
-    console.log(`FAILED  ${spoken(name)}\n${error.stack}\n${world.problems.join("\n")}`);
+    console.log(`FAILED  ${spoken(name)}\n${error.stack}\n${world.problems.join("\n")}\n${await showing(world)}`);
     for (const node of world.nodes) console.log(`--- server ${node.index}\n${node.log.split("\n").slice(-12).join("\n")}`);
   } finally {
     await world.end();

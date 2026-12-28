@@ -125,15 +125,14 @@ func pagesGiveTheSameBlocks(_ seed: Int) {
             plain = erase(plain, span)
             pages = pages.erasing(span)
         }
-        if step % 50 == 0 || step == 1499 {
-            #expect(blockTexts(pages.all()) == blockTexts(plain))
-            #expect(isSound(pages))
-            let size = pages.visible()
-            let low = roll(size + 1)
-            let high = low + roll(size + 3 - low)
-            #expect(pages.spans(from: low, to: high) == plainlySpanned(plain, low, high))
-            #expect(size == plainlySpanned(plain, 0, size + 9).reduce(0) { sum, span in sum + span.length })
-        }
+        guard step % 50 == 0 || step == 1499 else { continue }
+        #expect(blockTexts(pages.all()) == blockTexts(plain))
+        #expect(isSound(pages))
+        let size = pages.visible()
+        let low = roll(size + 1)
+        let high = low + roll(size + 3 - low)
+        #expect(pages.spans(from: low, to: high) == plainlySpanned(plain, low, high))
+        #expect(size == plainlySpanned(plain, 0, size + 9).reduce(0) { sum, span in sum + span.length })
     }
     #expect(pages.list.count > 8)
     let again = Pages.of(plain)

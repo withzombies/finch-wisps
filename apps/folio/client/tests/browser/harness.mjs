@@ -20,6 +20,13 @@ export const until = async (what, check, ms = 10000) => {
   }
 };
 
+// What the pages of a failed scenario show, since the page often says what went wrong. One that
+// does not answer must not hold up the report.
+export const showing = async (world) => (await Promise.all((world.pages ?? []).map(async (page, index) => {
+  const words = page.run(`location.pathname + " " + [...document.querySelectorAll(".upload, [role=status], [role=alert]")].map((each) => each.innerText).filter(Boolean).join(" | ") + "\\n" + document.body.innerText.slice(0, 600)`);
+  return `--- page ${index}: ${await Promise.race([words, sleep(2000).then(() => "no answer")]).catch((error) => error.message)}`;
+}))).join("\n");
+
 // Asked of the system. With a port at random, now and then a scenario talked to
 // some other program and could not sign in.
 export const freePort = () => new Promise((done, fail) => {
@@ -40,6 +47,7 @@ export class World {
     world.base = `http://127.0.0.1:${world.port}`;
     // Exceptions and console errors from any page, which no test expects.
     world.problems = [];
+    world.pages = [];
     // Kinds of dialog that opened, such as "beforeunload". Each is accepted.
     world.dialogs = [];
     world.waiting = new Map();
@@ -125,6 +133,7 @@ export class World {
     const { targetId } = await this.call("Target.createTarget", { url: "about:blank", browserContextId, newWindow: true, width, height });
     const { sessionId } = await this.call("Target.attachToTarget", { targetId, flatten: true });
     const page = new Page(this, sessionId, targetId, base);
+    this.pages?.push(page);
     page.person = browserContextId;
     await page.call("Runtime.enable");
     await page.call("Page.enable");

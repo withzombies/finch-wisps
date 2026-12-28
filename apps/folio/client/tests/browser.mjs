@@ -4,7 +4,7 @@
 // Set BROWSER to firefox, webkit or safari for another browser than Chrome.
 // The scenarios are in browser/. Each has a server and a database of its own.
 import assert from "node:assert/strict";
-import { Unsupported } from "./browser/harness.mjs";
+import { showing, Unsupported } from "./browser/harness.mjs";
 import { worldFor } from "./browser/engines.mjs";
 import * as writing from "./browser/writing.mjs";
 import * as together from "./browser/together.mjs";
@@ -39,7 +39,7 @@ const run = async ([name, scenario]) => {
     // Not every browser lets a test do everything.
     if (error instanceof Unsupported) return console.log(`skipped ${title}: ${error.message}`);
     failed++;
-    console.log(`FAILED  ${title}\n${error.stack}\n${world.problems.join("\n")}`);
+    console.log(`FAILED  ${title}\n${error.stack}\n${world.problems.join("\n")}\n${await showing(world)}`);
   } finally {
     clearTimeout(clock);
     await world.end();
