@@ -40,6 +40,7 @@ func run(_ seed: Int, skews: [Int], steps: Int, apart: Bool = false) -> Simulati
     for step in 0..<steps {
         if step % 60 == 0 { alone = simulation.chance.roll(4) }
         simulation.step(alone)
+        simulation.compare()
     }
     simulation.settle()
     // Every page finds a server again, not always the one it left.

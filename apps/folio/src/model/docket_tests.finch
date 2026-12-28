@@ -1,0 +1,13 @@
+impl Docket {
+    /// Whether it says the same as one made from the whole log.
+    pub func isLike(_ other: Docket) -> Bool {
+        let said = { (docket: Docket) in docket.entries.map { entry in (entry.operation, entry.author, entry.role) } }
+        if self.void != other.void || self.owners != other.owners || self.drawers.count != other.drawers.count { return false }
+        return said(self) == said(other) && self.drawers.keys().allSatisfy { site in self.drawers[site]?.places == other.drawers[site]?.places }
+    }
+}
+
+impl Entry {
+    /// What decides whether it counts.
+    pub func standing() -> String { f"{self.author} {self.role!r} {self.isConditional}" }
+}

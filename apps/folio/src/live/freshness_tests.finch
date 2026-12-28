@@ -1,0 +1,42 @@
+// Everything an open document keeps for speed has to be what the database says, or this server
+// judges the next edit unlike the others.
+
+import folio.model
+import folio.storage
+import wisp_crdt
+
+struct Holding: Equatable, Debug {
+    let log: [model.Saved]
+    let text: String
+    let version: wisp_crdt.Version
+    let roles: [String]
+    let hasProposals: Bool
+    let isMended: Bool
+    let alone: Set<EditId>
+    let isSorted: Bool
+}
+
+impl Document {
+    func holding() -> Holding {
+        let entries = self.store.accessHistory(of: self.id).map { access in access.entries(self.log) }.unwrapOr([])
+        return Holding(
+            log: self.log, text: self.text.toString(), version: self.text.version, roles: self.access.entries(self.log).map { entry in entry.standing() },
+            hasProposals: self.hasProposals, isMended: self.isMended, alone: Set.from(self.alone.map { saved in editId(saved) }),
+            isSorted: self.docket.map { docket in docket.isLike(model.Docket.of(entries, self.log)) } ?? true
+        )
+    }
+}
+
+impl Library {
+    /// How a document that is open differs from the same one opened now.
+    pub func stale(_ id: String, _ store: storage.Store) -> [String] {
+        guard let open = self.opened(id), let new = Document.open(id, from: store)
+            .ok() else { return [] }
+        let (kept, now) = (open.holding(), new.holding())
+        let differs = [
+            ("log", kept.log != now.log), ("text", kept.text != now.text), ("version", kept.version != now.version), ("roles", kept.roles != now.roles), ("hasProposals", kept.hasProposals != now.hasProposals),
+            ("isMended", kept.isMended != now.isMended), ("alone", kept.alone != now.alone), ("docket", !kept.isSorted),
+        ]
+        return differs.filter { each in each.1 }.map { each in each.0 }
+    }
+}

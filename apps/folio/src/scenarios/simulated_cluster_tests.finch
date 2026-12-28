@@ -103,6 +103,9 @@ class Simulation {
     // Whether the first and the last server can only hear of each other through
     // the one between them.
     let apart: Bool
+    // The most that a server heard another has, by both, and where the last it heard was less.
+    var most: [String: wisp_cluster.Version] = [:]
+    var outdated: Set<String> = #{}
 }
 
 impl Simulation {
@@ -128,6 +131,24 @@ impl Simulation {
     }
 
     func document(at index: Int) -> live.Document? { self.machines[index].node.library.document(self.name).ok() }
+
+    /// What is open is what one would get by opening it now. After an old message that came late
+    /// the open one knows better which edits every server has.
+    func compare() {
+        for (index, machine) in self.machines.enumerated() {
+            let isMisled = self.outdated.contains(where: { link in link.hasPrefix(f"{index}/") })
+            #expect(machine.node.library.stale(self.name, machine.store).filter { each in !isMisled || each != "alone" } == [])
+        }
+    }
+
+    func hear(_ version: wisp_cluster.Version, _ link: String) {
+        if let most = self.most[link], !version.behind(most).isEmpty {
+            self.outdated = self.outdated.inserting(link)
+        } else {
+            self.most[link] = version
+            self.outdated = self.outdated.removing(link)
+        }
+    }
 
     func share(_ who: model.Person, _ role: model.Role?, at index: Int) {
         _ = self.machines[index].store.share(self.name, with: who, as: role)
@@ -283,6 +304,8 @@ impl Simulation {
         let old = self.machines[index]
         let fresh = #require(machine(old.pool, old.clock))
         self.machines[index] = fresh
+        self.most = self.most.filter { link, _ in !link.hasPrefix(f"{index}/") }
+        self.outdated = self.outdated.filter { link in !link.hasPrefix(f"{index}/") }
         self.tabs = self.tabs.map { tab in if tab.at == index { tab.copy(peer: nil) } else { tab } }
     }
 
@@ -296,6 +319,7 @@ impl Simulation {
         match packet {
             case let .pull(from, to, version) => {
                 let node = self.machines[to].node
+                self.hear(version, f"{to}/{from}")
                 node.confirmed(version, by: self.machines[from].store.journal.node)
                 guard let all = node.missing(from: version).ok() else { return }
                 var batch = all
