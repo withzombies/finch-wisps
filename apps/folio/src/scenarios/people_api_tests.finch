@@ -1,0 +1,155 @@
+// Sharing, edits of pages that closed, and mail, through the API.
+
+import folio.live
+import folio.model
+import folio.storage
+import http
+import json
+import wisp_cli
+import wisp_crdt
+
+func shares(_ owner: Browser, _ id: String, _ name: String, _ role: String?) -> http.Response {
+    let role = role.map { role in "{\"case\":\"ROLE\"}".replacing("ROLE", with: role) } ?? "null"
+    return owner.put(f"/api/documents/{id}/sharing", "{\"name\":\"NAME\",\"role\":ROLE}".replacing("NAME", with: name).replacing("ROLE", with: role))
+}
+
+func delivers(_ who: Browser, _ id: String, _ operations: [wisp_crdt.Operation], as identities: [model.Identity]) -> http.Response {
+    who.post(f"/api/documents/{id}/unsent", "{\"identities\":" + must(json.encode(identities).ok()) + ",\"operations\":" + must(json.encode(operations).ok()) + "}")
+}
+
+func identity(_ who: Browser, _ id: String) -> model.Identity {
+    let read: Result<model.Identity, JsonError> = json.decode(body(who.post(f"/api/documents/{id}/identity", "")))
+    return must(read.ok())
+}
+
+@Test
+func sharingGoesByNameAndIsRemembered() {
+    let kernel = must(site())
+    let (ada, lin) = (visitor(kernel, "ada"), visitor(kernel, "lin"))
+    let id = made(ada)
+    #expect(shares(ada, id, "nobody", .some("viewer")).status == 404)
+    // Or a document could lose its owner.
+    #expect(shares(ada, id, "ada", .some("viewer")).status == 400 && shares(ada, id, "ada", nil).status == 400)
+    #expect(shares(ada, id, "lin", .some("viewer")).status == 200 && lin.get(f"/api/documents/{id}/sharing").status == 200)
+    #expect(shares(ada, id, "lin", nil).status == 200 && lin.get(f"/api/documents/{id}/sharing").status == 404)
+    #expect(ada.put(f"/api/documents/{id}/link", #"{"role":{"case":"commenter"}}"#).status == 200)
+    #expect(body(lin.get(f"/api/documents/{id}/sharing")).contains(#""role":{"case":"commenter"},"link":{"case":"commenter"}"#))
+    let activity = body(ada.get(f"/api/documents/{id}/activity"))
+    for said in [#""kind":"shared","detail":"lin""#, #""kind":"unshared","detail":"lin""#, #""kind":"link","detail":"commenter""#] { #expect(activity.contains(said)) }
+}
+
+@Test
+func editsOfAClosedPageAreTakenOnlyFromWhoeverMadeThem() {
+    let store = must(storage.Store.open(":memory:").ok())
+    let assets = folio.Assets(page: "page", script: "", editor: "", style: "")
+    let library = live.Library.over(store)
+    let kernel = must(folio.app(library, store: store, assets: assets, at: wisp_cli.Site.at("http://folio.example.com")).ok())
+    let (ada, lin) = (visitor(kernel, "ada"), visitor(kernel, "lin"))
+    let id = made(ada)
+    #expect(shares(ada, id, "lin", .some("editor")).status == 200)
+    let hers = identity(lin, id)
+    let (text, op) = wisp_crdt.Text.empty(site: hers.site).insert("late", at: 0)
+    #expect(delivers(ada, id, [op], as: [hers]).status == 403)
+    #expect(delivers(lin, id, [op], as: [hers, hers.copy(site: "another")]).status == 403)
+    // Not named among the pages that it is from.
+    #expect(delivers(lin, id, [op], as: []).status == 409)
+    #expect(delivers(lin, id, [op], as: (0..<201).stream().toArray().map { _ in hers }).status == 400)
+    let huge = text.insert("x".repeating(live.maxEditBytes), at: 0).1
+    #expect(delivers(lin, id, [op, huge], as: [hers]).status == 400)
+    #expect(must(library.document(id).ok()).contents() == "")
+
+    let watching = enter(must(library.document(id).ok()), store, must(must(store.person(named: "ada").ok())))
+    _ = heard(watching)
+    for _ in 0..<2 {
+        let answer = delivers(lin, id, [op], as: [hers])
+        let read: Result<live.Delivered, JsonError> = json.decode(body(answer))
+        #expect(answer.status == 200 && read == .ok(live.Delivered(saved: [hers.site: 1], kept: [hers.site: 1])))
+    }
+    let who = must(must(store.person(named: "lin").ok()))
+    // A new page fetches the history here.
+    #expect(body(ada.get(f"/api/documents/{id}/edits")) == must(json.encode([op]).ok()))
+    #expect(heard(watching) == [.edit(operations: [op]), .known(people: [hers.site: who])])
+    let next = text.insert("r", at: 4).1
+    #expect(shares(ada, id, "lin", .some("commenter")).status == 200 && delivers(lin, id, [next], as: [hers]).status == 403)
+    #expect(shares(ada, id, "lin", nil).status == 200 && delivers(lin, id, [next], as: [hers]).status == 404)
+    #expect(must(library.document(id).ok()).contents() == "late")
+}
+
+@Test
+func aDocumentThatWasRenamedTellsBothTitles() {
+    let kernel = must(site())
+    let ada = visitor(kernel, "ada")
+    let id = made(ada)
+    let hers = identity(ada, id)
+    let title = wisp_crdt.Operation(site: hers.site, seq: 1, change: .put(id: wisp_crdt.CharId(counter: 1, site: hers.site), key: "title", value: .some("Later")))
+    let view = { (version: String, base: String) in body(ada.post(f"/api/documents/{id}/versions/view", "{\"version\":" + version + ",\"base\":" + base + "}")) }
+    let empty = #"{"seen":{}}"#
+    #expect(view(empty, "null").contains(#""title":"Plan""#))
+    #expect(delivers(ada, id, [title], as: [hers]).status == 200)
+    let now = "{\"seen\":{\"SITE\":1}}".replacing("SITE", with: hers.site)
+    let both = view(now, empty)
+    #expect(both.contains(#""title":"Later""#) && both.contains(#""formerTitle":"Plan""#))
+    let again = view(now, now)
+    #expect(again.contains(#""title":"Later""#) && again.contains(#""formerTitle":"Later""#))
+    #expect(body(ada.get("/api/documents")).contains(#""title":"Later""#))
+    // One without a name still has something to click on.
+    #expect(ada.post("/api/documents", form(["title": "  "])).status == 201 && body(ada.get("/api/documents")).contains(#""title":"Untitled""#))
+}
+
+@Test
+func anAddressThatIsReplacedHearsOfIt() {
+    Site.open { site in
+        let answer = site.stranger()
+            .post("/api/signup", form(["name": "ada", "display": "", "password": "correct horse", "email": "ada@example.com"]))
+        let ada = Browser(kernel: site.kernel, cookie: cookieOf(answer))
+        let confirm = { (address: String) in
+            #expect(site.stranger().post("/api/email/confirm", form(["token": tokenIn(site.letter(to: address, count: 1))])).status == 200)
+        }
+        confirm("ada@example.com")
+        let old = resetToken(site, "ada@example.com", letters: 2)
+        #expect(ada.post("/api/account/email", form(["address": "eve@example.com", "password": "correct horse"])).status == 200)
+        confirm("eve@example.com")
+        #expect(site.letter(to: "ada@example.com", count: 3).contains("Mail now goes to another address"))
+        #expect(site.stranger().post("/api/password/reset", form(["token": old, "password": "adas password"])).status == 410)
+        // The old address wins the account back, and now the other one hears of it.
+        let token = resetToken(site, "ada@example.com", letters: 4)
+        #expect(site.stranger().post("/api/password/reset", form(["token": token, "password": "adas password"])).status == 200)
+        #expect(site.letter(to: "eve@example.com", count: 2).contains("An earlier address was used"))
+        #expect(site.letter(to: "ada@example.com", count: 5).contains("The password was changed"))
+    }
+}
+
+@Test
+func whenTooMuchMailWaitsPeopleAreToldToComeBack() {
+    let site = must(Site.new())
+    let ada = visitor(site.kernel, "ada")
+    let id = newDocument(ada, "x")
+    let ask = {
+        [
+            site.stranger()
+                .post("/api/password/forgot", form(["address": "ada@example.com"])).status,
+            ada.post("/api/account/email", form(["address": "ada@example.com", "password": "correct horse"])).status,
+            ada.post(f"/api/documents/{id}/invitations", inviteForm("lin@example.com", "viewer")).status
+        ]
+    }
+    for _ in 0..<999 { #expect(site.store.later(.reset(address: "x@example.com")).isOk) }
+    #expect(site.stranger().post("/api/password/forgot", form(["address": "ada@example.com"])).status == 204)
+    #expect(ask() == [503, 503, 503])
+    // An address can still be taken away, and somebody still sign up.
+    #expect(ada.post("/api/account/email", form(["address": "", "password": "correct horse"])).status == 200)
+    #expect(site.stranger().post("/api/signup", form(["name": "bob", "display": "", "password": "correct horse", "email": "bob@example.com"])).status == 200)
+    #expect(site.store.pool.execute("DELETE FROM wisp_jobs").isOk && ask() == [204, 200, 200])
+}
+
+@Test
+func anOwnerHasToWithdrawAnInvitationBeforeTheNextOfTooMany() {
+    let site = must(Site.new())
+    let ada = visitor(site.kernel, "ada")
+    let id = newDocument(ada, "x")
+    let who = must(must(site.store.person(named: "ada").ok()))
+    for n in 0..<50 { #expect(site.caretaker.registrar.invite(f"guest{n}@example.com", to: id, as: .viewer, by: who) == .ok(true)) }
+    let invite = { ada.post(f"/api/documents/{id}/invitations", inviteForm("lin@example.com", "viewer")).status }
+    #expect(invite() == 409)
+    let open = must(site.caretaker.registrar.invitations(to: id).ok())
+    #expect(ada.send(http.Request.new(.delete, f"/api/documents/{id}/invitations/{open[0].id}")).status == 200 && invite() == 200)
+}

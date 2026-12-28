@@ -1,0 +1,160 @@
+import folio.past
+import tasks
+import time
+import wisp
+import wisp.sockets
+
+struct Desk {
+    let library: Library
+    let ada: model.Person
+    let id: String
+}
+
+func desk() -> Desk {
+    let store = storage.Store.open(":memory:").ok()!
+    let ada = store.signUp(name: "ada", display: "", password: "correct horse").ok()!
+    return Desk(library: Library.over(store), ada: ada, id: store.createDocument(title: "Notes", owner: ada).ok()!)
+}
+
+impl Desk {
+    func page(of person: model.Person) -> Peer {
+        Peer(identity: self.library.store.newIdentity(for: person).ok()!, person: person, outbox: sockets.Outbox<ServerMessage>.new(limit: 100), connection: connections.add(1))
+    }
+
+    func joins(_ peer: Peer) -> Document? { self.library.join(peer, to: self.id, having: wisp_crdt.Version.empty(), void: []).ok()! }
+}
+
+@Test
+func onlyWhoeverMayOpenADocumentJoins() {
+    let desk = desk()
+    let lin = desk.library.store.signUp(name: "lin", display: "", password: "correct horse").ok()!
+    #expect(desk.joins(desk.page(of: lin)).isNone && desk.joins(desk.page(of: desk.ada)).isSome)
+    #expect(desk.library.join(desk.page(of: desk.ada), to: "none", having: wisp_crdt.Version.empty(), void: []).ok()!.isNone)
+}
+
+// Pages come and go while the document closes again and again. Each has to be in the
+// one that is open, or it would never hear of the others.
+@Test
+func aPageNeverJoinsADocumentThatClosed() {
+    let desk = desk()
+    let closed = Atomic(0)
+    let isOver = Atomic(0)
+    withScope { scope in
+        scope.spawn { while isOver.read() == 0 { closed.add(desk.library.closeIdle()) } }
+        while closed.read() < 50 {
+            let peer = desk.page(of: desk.ada)
+            let document = desk.joins(peer)
+            #expect(document.isSome && document?.isGone() == .some(false) && document?.role(of: peer) == .some(.owner))
+            document?.leave(peer)
+            tasks.sleep(time.Duration.milliseconds(1))
+        }
+        isOver.add(1)
+    }
+}
+
+@Test
+func aLongHistoryArrivesInPartsAndTheWelcomeIsLast() {
+    let desk = desk()
+    var text = wisp_crdt.Text.empty(site: "pen")
+    var made: [wisp_crdt.Operation] = []
+    for letter in ["a", "b", "c", "d", "e"] {
+        let (next, op) = text.insert(letter.repeating(400_000), at: 0)
+        text = next
+        made = made.appending(op)
+    }
+    #expect(desk.library.store.append(made, by: desk.ada.id, to: desk.id).isOk)
+    let peer = desk.page(of: desk.ada)
+    #expect(desk.joins(peer).isSome)
+    let told = peer.outbox.next() ?? []
+    // Two of them fit in one message, and what the welcome brings is the last part.
+    #expect(told.dropLast() == [.edit(operations: made.slice(0..<2)), .edit(operations: made.slice(2..<4))])
+    guard case let .some(.welcome(welcome)) = told.last else { return #expect(false) }
+    #expect(welcome.operations == made.dropFirst(4) && welcome.version == text.version)
+}
+
+// Laying out a long history takes seconds, so one that knows enough is used again.
+@Test
+func anOlderChronicleDoesForVersionsThatItKnows() {
+    var text = wisp_crdt.Text.empty(site: "pen")
+    var log: [model.Saved] = []
+    var versions = [text.version]
+    for n in 1...4 {
+        let (next, op) = text.insert("x", at: 0)
+        text = next
+        log = log.appending(model.Saved(operation: op, at: n, stamp: n, node: "north", author: "ada"))
+        versions = versions.appending(text.version)
+    }
+    let history = { (count: Int, rulings: Int) in past.History(log: log.prefix(count), people: [:], rulings: rulings) }
+    let historian = Historian.of(desk().library.document("none").ok()!)
+    let counts = { (known: Int, rulings: Int, version: Int, base: Int?) in historian.recent(history(known, rulings), for: versions[version], base.map { n in versions[n] }).count }
+    #expect(counts(2, 0, 2, nil) == 2)
+    #expect(counts(3, 0, 1, nil) == 2 && counts(3, 0, 2, .some(1)) == 2)
+    #expect(counts(3, 0, 1, .some(3)) == 3 && counts(4, 0, 4, .some(1)) == 4)
+    // Verdicts have changed since.
+    #expect(counts(3, 1, 1, nil) == 3)
+    // Nothing newer is there to ask.
+    #expect(counts(3, 1, 4, nil) == 3)
+}
+
+// Whether this one has been asked before.
+func isNew(_ historian: Historian) -> Bool {
+    let op = wisp_crdt.Text.empty(site: "pen").insert("x", at: 0).1
+    let log = [model.Saved(operation: op, at: 1, stamp: 1, node: "north", author: "ada")]
+    return historian.recent(past.History(log: log, people: [:], rulings: 0), for: wisp_crdt.Version.empty(), nil).count == 1
+}
+
+@Test
+func theDocumentAskedAboutLastKeepsItsHistorian() {
+    let desk = desk()
+    let historians = desk.library.historians
+    let (one, other) = (desk.library.document("one").ok()!, desk.library.document("other").ok()!)
+    let first = historians.historian(of: "one", one)
+    _ = first.recent(past.History(log: [], people: [:], rulings: 0), for: wisp_crdt.Version.empty(), nil)
+    #expect(!isNew(historians.historian(of: "one", one)))
+    for n in 0..<(maxHistorians - 1) { #expect(isNew(historians.historian(of: f"{n}", other))) }
+    #expect(!isNew(historians.historian(of: "one", one)))
+    for n in 0..<maxHistorians { _ = historians.historian(of: f"{n}", other) }
+    #expect(isNew(historians.historian(of: "one", one)))
+    // One whose document closed knows nothing of what is written now.
+    #expect(one.close() && isNew(historians.historian(of: "one", desk.library.document("new").ok()!)))
+}
+
+@Test
+func onlyWhoeverIsHerePointsAndOnlyAtAPlace() {
+    let desk = desk()
+    let (ada, other) = (desk.page(of: desk.ada), desk.page(of: desk.ada))
+    let document = desk.joins(ada)!
+    _ = desk.joins(other)
+    _ = ada.outbox.next()
+    let at = { (length: Int) in wisp_crdt.Edge.before(id: wisp_crdt.CharId(counter: 1, site: "s".repeating(length))) }
+    // Names go on to every server, so a long one is no place.
+    document.point(other, anchor: at(65), head: .end)
+    document.point(other, anchor: .end, head: at(65))
+    document.point(desk.page(of: desk.ada), anchor: .end, head: .end)
+    document.point(other, anchor: at(64), head: .end)
+    #expect(ada.outbox.next() == .some([.pointed(site: other.identity.site, anchor: at(64), head: .end)]))
+}
+
+@Test
+func whoeverLosesAccessIsSeenToLeave() {
+    let desk = desk()
+    let lin = desk.library.store.signUp(name: "lin", display: "", password: "correct horse").ok()!
+    #expect(desk.library.store.setLink(desk.id, to: .some(.editor)).isOk)
+    let (ada, guest) = (desk.page(of: desk.ada), desk.page(of: lin))
+    let document = desk.joins(ada)!
+    _ = desk.joins(guest)
+    _ = ada.outbox.next()
+    #expect(desk.library.store.setLink(desk.id, to: nil).isOk)
+    document.recheck()
+    #expect(ada.outbox.next() == .some([.departed(site: guest.identity.site)]) && ada.outbox.why().isNone)
+    #expect(guest.outbox.why() == .some(wisp.Abort.forbidden("you no longer have access to this document")))
+}
+
+// 409 has the page start over, and after the others it comes back by itself.
+@Test
+func howAnEditFailedDecidesWhatThePageDoes() {
+    let errors = [
+        (EditError.forbidden, 409), (EditError.refused(.outOfOrder), 409), (EditError.notPresent, 503), (EditError.closed, 503), (EditError.unsaved(.entropy), 500)
+    ]
+    for (error, status) in errors { #expect(ending(error).status == status) }
+}

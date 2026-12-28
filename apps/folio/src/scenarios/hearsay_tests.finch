@@ -1,0 +1,263 @@
+// What a server does about people, edits and pictures that only another one knows.
+// More of this is in cluster_tests.finch.
+
+import wisp.sockets
+import folio
+import folio.admission
+import folio.live
+import folio.storage
+import sql
+import wisp
+import wisp_cli
+import wisp_cluster
+import wisp_crdt
+
+/// The API of one server, for whoever has this session.
+func browserAt(_ server: Machine, _ token: String) -> Browser {
+    let assets = folio.Assets(page: "", script: "", editor: "", style: "")
+    let kernel = folio.app(server.node.library, store: server.store, assets: assets, at: wisp_cli.Site.at("http://folio.example.com"))
+    return Browser(kernel: must(kernel.ok()), cookie: admission.sessionCookie + "=" + token)
+}
+
+/// What the servers have to hear of who is where.
+func gossip(from: Machine, to: Machine, after: Int = 0) -> Int {
+    let (news, last) = must(from.store.journal.roster.changes(after: after))
+    to.node.noticed(news, from: from.store.journal.node)
+    return last
+}
+
+@Test
+func aDocumentThatIsStillOnItsWayIsNotMissing() {
+    let (north, south) = twoServers()
+    let ada = person(north.store, "ada")
+    let token = must(north.store.startSession(for: ada).ok())
+    exchange(north, south)
+    let id = must(north.store.createDocument(title: "Plan", owner: ada).ok())
+    let place = f"/api/documents/{id}/sharing"
+    #expect(browserAt(south, token).get(place).status == 503 && browserAt(north, token).get(place).status == 200)
+    exchange(north, south)
+    #expect(browserAt(south, token).get(place).status == 200)
+    // One that was made up gets the same answer, as this server cannot know.
+    #expect(browserAt(south, token).get("/api/documents/none/sharing").status == 503)
+}
+
+@Test
+func aPictureThatIsStillOnItsWayIsNotMissing() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let image = must(north.store.images.write(storage.png(4, 4)).ok())
+    #expect(north.store.attach(image, to: scene.id, by: scene.ada).isOk)
+    let token = must(north.store.startSession(for: scene.ada).ok())
+    exchange(north, south)
+    let browser = browserAt(south, token)
+    let path = f"/api/documents/{scene.id}/images/{image.hash}"
+    south.store.images.missing.withLock { _ in ([], ()) }
+    #expect(browser.get(path).status == 503)
+    // Asking for it has it fetched.
+    #expect(south.node.missingFiles() == [image.hash])
+    south.node.keepFile(image.hash, storage.png(4, 4))
+    #expect(browser.get(path).status == 200)
+}
+
+// Nobody can tell which of them this is, so neither gets the other's account.
+@Test
+func twoPeopleWithOneNameAndOnePasswordUseTheirFullNames() {
+    let (north, south) = twoServers()
+    let first = person(north.store, "sam")
+    south.clock.advance(by: 5)
+    let second = person(south.store, "sam")
+    exchange(north, south)
+    for store in [north.store, south.store] {
+        #expect(store.checkLogin(name: "sam", password: "correct horse") == .err(.sharedName))
+        for who in [first, second] {
+            let full = "sam~" + who.id.prefix(8)
+            #expect(store.checkLogin(name: full, password: "correct horse").map { found in found.id } == .ok(who.id))
+        }
+        #expect(store.checkLogin(name: "sam", password: "wrong horse") == .err(.wrongLogin))
+    }
+}
+
+// A batch ends where the shorter of its two lists was cut, or the other server would
+// believe that it has what was left out.
+@Test(arguments: [(200, 250), (250, 200)])
+func aLongBacklogOfEditsAndFactsHasNoGaps(_ edits: Int, _ facts: Int) {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    var text = wisp_crdt.Text.empty(site: "pen")
+    let write = { (count: Int) in
+        var made: [wisp_crdt.Operation] = []
+        for _ in 0..<count {
+            let (next, op) = text.insert("e", at: 0)
+            text = next
+            made = made.appending(op)
+        }
+        #expect(north.store.append(made, by: scene.ada.id, to: scene.id).isOk)
+    }
+    for n in 0..<4 {
+        write(edits)
+        for k in 0..<facts { #expect(north.store.setFact("note", f"{n}/{k}", .some("x")).isOk) }
+    }
+    var rounds = 0
+    while rounds < 20 {
+        let batch = must(north.node.missing(from: must(south.node.version().ok())).ok())
+        if !batch.isNews(to: must(south.node.version().ok())) { break }
+        for entry in batch.entries { south.clock.observe(entry.stamp) }
+        #expect(south.node.receive(batch).isOk)
+        rounds += 1
+        let node = north.store.journal.log
+        let promised = must(south.node.version().ok()).stamp(of: node)
+        let due = must(north.store.load(scene.id).ok()).filter { saved in saved.stamp <= promised }
+        let notes = must(north.store.facts("note").ok()).filter { fact in fact.stamp <= promised }
+        #expect(must(south.store.load(scene.id).ok()).count == due.count && south.store.facts("note") == .ok(notes))
+    }
+    #expect(rounds > 1 && south.store.load(scene.id) == north.store.load(scene.id))
+    #expect(south.store.facts("note") == north.store.facts("note"))
+}
+
+@Test
+func whoeverComesLaterSeesThePeopleOnOtherServers() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let away = enter(scene.there, south.store, scene.lin)
+    scene.there.point(away, anchor: .end, head: .end)
+    _ = gossip(from: south, to: north)
+    // Whether the document was open when the news came, or not.
+    let fresh = must(live.Library.over(north.store).document(scene.id).ok())
+    let later = live.Node.new(north.store, live.Library.over(north.store))
+    let news = must(south.store.journal.roster.changes(after: 0)).0
+    later.noticed(news, from: south.store.journal.node)
+    let site = away.identity.site
+    for document in [scene.here, must(later.library.document(scene.id).ok())] {
+        let ada = enter(document, north.store, scene.ada)
+        let told = heard(ada)
+        guard case let .some(.welcome(welcome)) = told.first else {
+            #expect(false)
+            return
+        }
+        #expect(welcome.present == [site] && welcome.people[site] == .some(scene.lin))
+        #expect(told.dropFirst() == [.pointed(site: site, anchor: .end, head: .end)])
+    }
+    guard case let .some(.welcome(alone)) = heard(enter(fresh, north.store, scene.ada)).first else {
+        #expect(false)
+        return
+    }
+    #expect(alone.present.isEmpty)
+}
+
+// The same page moves from one server to the other, and the news of its leaving comes late.
+@Test
+func aPageThatMovedHereHasNotLeft() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let ada = enter(scene.here, north.store, scene.ada)
+    let before = enter(scene.there, south.store, scene.lin)
+    let site = before.identity.site
+    let last = gossip(from: south, to: north)
+    let now = before.copy(outbox: sockets.Outbox<live.ServerMessage>.new(limit: 100), connection: live.connections.add(1))
+    #expect(scene.here.join(now, having: wisp_crdt.Version.empty()) == .welcome)
+    guard case let .some(.welcome(welcome)) = heard(now).first else {
+        #expect(false)
+        return
+    }
+    #expect(welcome.present == [ada.identity.site])
+    _ = heard(ada)
+    scene.there.leave(before)
+    _ = gossip(from: south, to: north, after: last)
+    #expect(heard(ada).isEmpty)
+    // It goes back, and leaves this server only when the other has it.
+    let last = gossip(from: south, to: north, after: last)
+    let back = before.copy(outbox: sockets.Outbox<live.ServerMessage>.new(limit: 100), connection: live.connections.add(1))
+    #expect(scene.there.join(back, having: wisp_crdt.Version.empty()) == .welcome)
+    let next = gossip(from: south, to: north, after: last)
+    _ = heard(ada)
+    scene.here.leave(now)
+    #expect(heard(ada).isEmpty)
+    scene.there.leave(back)
+    _ = gossip(from: south, to: north, after: next)
+    #expect(heard(ada) == [.departed(site: site)])
+}
+
+@Test
+func aPageCannotHaveEndlessEditsWait() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let writer = enter(scene.here, north.store, scene.ada)
+    let first = typed(writer, "one")
+    #expect(scene.here.edit([first], from: writer).isOk)
+    let lin = enter(scene.there, south.store, scene.lin)
+    var text = wisp_crdt.Text.empty(site: lin.identity.site).apply(first)
+    var made: [wisp_crdt.Operation] = []
+    for _ in 0..<2_001 {
+        let (next, op) = text.insert("x", at: 1)
+        text = next
+        made = made.appending(op)
+    }
+    #expect(scene.there.edit(made.prefix(2_000), from: lin).isOk && lin.outbox.why().isNone)
+    #expect(scene.there.edit(made.suffix(1), from: lin).isOk)
+    #expect(lin.outbox.why() == .some(wisp.Abort.unavailable("too many edits wait for another server")))
+    #expect(scene.there.contents() == "")
+}
+
+// Lin began a suggestion in a page at the other server, and goes on with it in another here.
+@Test
+func theSoundPartOfABatchCountsAndTheRestWaits() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    #expect(north.store.share(scene.id, with: scene.lin, as: .some(.commenter)).isOk)
+    exchange(north, south)
+    let ada = enter(scene.here, north.store, scene.ada)
+    #expect(scene.here.edit([typed(ada, "one")], from: ada).isOk)
+    exchange(north, south)
+    let (old, new) = (enter(scene.here, north.store, scene.lin), enter(scene.there, south.store, scene.lin))
+    let propose = { (peer: live.Peer, seq: Int, name: String, counter: Int, text: String) -> [wisp_crdt.Operation] in
+        let site = peer.identity.site
+        let id = wisp_crdt.CharId(counter: counter, site: site)
+        let mark = wisp_crdt.Change.mark(id: id.advanced(by: 1), from: .before(id: id), to: .after(id: id), name: "suggest-insert:" + name, value: .some("7"))
+        return [
+            wisp_crdt.Operation(site: site, seq: seq, change: .insert(id: id, after: nil, text: text)), wisp_crdt.Operation(site: site, seq: seq + 1, change: mark)
+        ]
+    }
+    let name = old.identity.site + "-1"
+    #expect(scene.here.edit(propose(old, 1, name, 10, "a"), from: old).isOk)
+    _ = heard(new)
+    let own = propose(new, 1, new.identity.site + "-1", 20, "b")
+    let more = propose(new, 3, name, 30, "c")
+    #expect(scene.there.edit(own.appending(contentsOf: more), from: new).isOk)
+    #expect(scene.there.contents() == "bone" && scene.there.version().seq(of: new.identity.site) == 2)
+    #expect(heard(new).contains(.waiting(true)))
+    exchange(north, south)
+    #expect(scene.there.version().seq(of: new.identity.site) == 4 && heard(new).contains(.waiting(false)))
+    #expect(scene.there.contents() == "cbaone" && scene.here.contents() == "cbaone")
+}
+
+// Edits from a page that closed may be what another page waits for.
+@Test
+func whatAClosedPageLeftLetsOthersGoOn() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    let writer = enter(scene.here, north.store, scene.ada)
+    let first = typed(writer, "one")
+    #expect(scene.here.edit([first], from: writer).isOk)
+    let lin = enter(scene.there, south.store, scene.lin)
+    let reply = wisp_crdt.Text.empty(site: lin.identity.site)
+        .apply(first)
+        .insert(" two", at: 3)
+        .1
+    #expect(scene.there.edit([reply], from: lin).isOk && scene.there.contents() == "")
+    #expect(scene.there.deliver([first], as: [writer.identity.site], from: scene.ada).isOk && scene.there.contents() == "one two")
+    exchange(north, south)
+    #expect(scene.here.contents() == "one two" && scene.here.history().log == scene.there.history().log)
+}
+
+@Test
+func sessionsEndAfterAMonthAndLeaveNothing() {
+    let north = newServer()
+    let ada = person(north.store, "ada")
+    let old = must(north.store.startSession(for: ada).ok())
+    north.clock.advance(by: 30 * day - 1)
+    #expect(north.store.person(forSession: old) == .ok(.some(ada)))
+    north.clock.advance(by: 1)
+    #expect(north.store.person(forSession: old) == .ok(nil))
+    #expect(north.store.startSession(for: ada).isOk && north.store.facts("session").map { all in all.count } == .ok(1))
+    #expect(sql.queryOne(north.pool, "SELECT COUNT(*) AS n FROM sessions") { row in row.int("n") } == .ok(1))
+}

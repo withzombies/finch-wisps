@@ -1,0 +1,61 @@
+@Test
+func namesHaveAFormAndALength() {
+    for good in ["ab", "ada.l-3_x", "a".repeating(32)] { #expect(isAccountName(good)) }
+    for bad in ["", "a", "a".repeating(33), "Ada", "a b", "sam~0123abcd", "adä", "a/b"] { #expect(!isAccountName(bad)) }
+}
+
+@Test
+func theNameThatOthersSeeIsOneShortLine() {
+    let rows = [
+        ("  Ada  ", "Ada"), ("Ada\nL\u{7F}x", "Ada L x"), ("\t", ""), ("x".repeating(61), "x".repeating(60)),
+        // Marks can be stacked, so sixty characters are cut to twelve if they take too many bytes.
+        ("名".repeating(60), "名".repeating(60)), (("e" + "\u{301}\u{302}\u{303}").repeating(60), ("e" + "\u{301}\u{302}\u{303}").repeating(12))
+    ]
+    for (typed, shown) in rows { #expect(shownName(typed) == shown) }
+}
+
+// Hashing takes longer for a longer text, so one of any length is not even tried.
+@Test
+func aPasswordCannotBeHuge() {
+    let store = #require(Store.open(":memory:").ok())
+    let longest = "x".repeating(512)
+    let ada = #require(store.signUp(name: "ada", display: "", password: longest).ok())
+    #expect(store.signUp(name: "bob", display: "", password: longest + "x") == .err(.weakPassword))
+    #expect(store.checkLogin(name: "ada", password: longest) == .ok(ada) && store.provenPassword(of: ada.id, longest).isOk)
+    #expect(store.checkLogin(name: "ada", password: longest + "x") == .err(.wrongLogin))
+    #expect(store.provenPassword(of: ada.id, longest + "x") == .err(.wrongLogin))
+    #expect(store.provenPassword(of: "nobody", longest) == .err(.wrongLogin))
+}
+
+@Test
+func onlyKeysThatAServerMadeProveASite() {
+    let store = #require(Store.open(":memory:").ok())
+    let (ada, lin) = (person(store, "ada"), person(store, "lin"))
+    let hers = #require(store.newIdentity(for: ada).ok())
+    #expect(store.owns(hers, ada) && !store.owns(hers, lin))
+    for key in ["", "no hexadecimal", hers.key.dropLast(2), "0".repeating(64)] { #expect(!store.owns(hers.copy(key: key), ada)) }
+    #expect(!store.owns(hers.copy(site: "another"), ada))
+    #expect(!store.owns(#require(Store.open(":memory:").ok()).newIdentity(for: ada).ok()!, ada))
+}
+
+// Otherwise anybody could fill the table by signing out of sessions that never were.
+@Test
+func onlyASessionThatAServerMadeIsRemembered() {
+    let store = #require(Store.open(":memory:").ok())
+    for token in ["", "z".repeating(128), "0".repeating(128), "0".repeating(64)] { #expect(store.endSession(token).isOk) }
+    #expect(store.facts("session") == .ok([]))
+    let token = #require(store.startSession(for: person(store, "ada")).ok())
+    #expect(store.endSession(token).isOk && store.facts("session").map { all in all.count } == .ok(1))
+}
+
+@Test
+func nobodyCanTakeANameThatIsNone() {
+    let store = #require(Store.open(":memory:").ok())
+    let ada = person(store, "ada")
+    _ = person(store, "lin")
+    #expect(store.rename(ada, name: "sam~0123abcd", display: "") == .err(.badName) && store.rename(ada, name: "Ada", display: "") == .err(.badName))
+    #expect(store.rename(ada, name: "lin", display: "") == .err(.nameTaken) && store.person(id: ada.id) == .ok(.some(ada)))
+    // Such as one that two people took, which ends in `~`.
+    let odd = ada.copy(name: "ada~0123abcd")
+    #expect(store.rename(odd, name: "ada~0123abcd", display: "Ada").map { found in found.display } == .ok("Ada"))
+}

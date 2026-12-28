@@ -1,0 +1,52 @@
+// What open pages hear when news from another server changes which edits count here.
+
+import wisp_crdt
+
+func change(_ peer: live.Peer, _ seq: Int, _ change: wisp_crdt.Change) -> wisp_crdt.Operation {
+    wisp_crdt.Operation(site: peer.identity.site, seq: seq, change: change)
+}
+
+// Ada accepts Lin's words on one server. On the other, which has not heard of it, Lin takes
+// them back, and also goes on with a sentence of Ada's that is still on its way there.
+@Test
+func aPageHearsThatItsRemovalCameTooLate() {
+    let (north, south) = twoServers()
+    let scene = shared(north, south)
+    #expect(north.store.share(scene.id, with: scene.lin, as: .some(.commenter)).isOk)
+    scene.here.recheck()
+    exchange(north, south)
+    let ada = enter(scene.here, north.store, scene.ada)
+    let lin = enter(scene.there, south.store, scene.lin)
+    let watcher = enter(scene.there, south.store, scene.ada)
+    let (site, name) = (lin.identity.site, "suggest-insert:" + lin.identity.site + "-1")
+    let start = wisp_crdt.CharId(counter: 10, site: site)
+    let claim = { (id: wisp_crdt.CharId, at: wisp_crdt.CharId, value: String?) in wisp_crdt.Change.mark(id: id, from: .before(id: at), to: .after(id: at), name: name, value: value) }
+    #expect(scene.there.edit([change(lin, 1, .insert(id: start, after: nil, text: "a")), change(lin, 2, claim(start.advanced(by: 1), start, .some("7")))], from: lin).isOk)
+    exchange(north, south)
+    #expect(scene.here.contents() == "a")
+    north.clock.advance(by: 5)
+    south.clock.advance(by: 10)
+    let hers = wisp_crdt.CharId(counter: 20, site: ada.identity.site)
+    let accepting = [change(ada, 1, claim(hers, start, nil)), change(ada, 2, .insert(id: hers.advanced(by: 1), after: .some(start), text: "b"))]
+    #expect(scene.here.edit(accepting, from: ada).isOk)
+    let removal = change(lin, 3, .delete(spans: [wisp_crdt.Span(start: start, length: 1)]))
+    #expect(scene.there.edit([removal], from: lin).isOk && scene.there.contents() == "")
+    let reply = wisp_crdt.CharId(counter: 30, site: site)
+    let more = [change(lin, 4, .insert(id: reply, after: .some(hers.advanced(by: 1)), text: "c")), change(lin, 5, claim(reply.advanced(by: 1), reply, .some("8")))]
+    #expect(scene.there.edit(more, from: lin).isOk)
+    _ = (heard(lin), heard(watcher))
+    _ = carry(from: north, to: south)
+    let lost = [removal.copy(void: true)]
+    let told = heard(lin)
+    #expect(told.contains(.ruled(operations: lost, notice: "Someone settled a suggestion of yours while you were changing it. Your last changes to it were not kept.")))
+    #expect(told.contains(.edit(operations: accepting)) && told.contains(.waiting(false)))
+    let seen = heard(watcher)
+    #expect(seen.contains(.ruled(operations: lost, notice: "Some changes to a suggestion were undone, because someone had settled it before.")))
+    #expect(seen.contains(.edit(operations: accepting)) && seen.contains(.edit(operations: more)))
+    #expect(scene.there.contents() == "abc")
+    exchange(north, south)
+    #expect(scene.here.contents() == "abc" && scene.here.history().log == scene.there.history().log)
+    #expect(heard(lin).isEmpty)
+    south.node.confirmed(must(north.node.version().ok()), by: "third")
+    #expect(heard(lin) == [.kept(seq: 5)])
+}

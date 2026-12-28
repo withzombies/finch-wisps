@@ -1,0 +1,16 @@
+@Test
+func passwordsAreMeasuredInBytes() {
+    let rule = newPassword()
+    let wrong = { (text: String) in rule(text).err().map { problem in problem.code } }
+    for good in ["1234567890", " spaces count ", "x".repeating(512)] { #expect(rule(good) == .ok(good)) }
+    #expect(wrong("123456789") == .some("length.least") && wrong("") == .some("length.least"))
+    #expect(wrong("x".repeating(513)) == .some("length.bytes"))
+}
+
+@Test
+func aNameThatNobodyCouldChooseMayBeKept() {
+    let hers = "sam~0123abcd"
+    #expect(accountName(orKeeping: .some(hers))(hers) == .ok(hers))
+    #expect(accountName(orKeeping: .some(hers))("sam~99999999").isErr && accountName()(hers).isErr)
+    #expect(accountName(orKeeping: .some(hers))("sam") == .ok("sam"))
+}

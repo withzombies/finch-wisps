@@ -1,0 +1,31 @@
+import folio.model
+import hash
+
+@Test
+func onlyPicturesThatAreNotHereAreExpected() {
+    let store = #require(Store.open(":memory:").ok())
+    let ada = person(store, "ada")
+    let id = #require(store.createDocument(title: "x", owner: ada).ok())
+    let here = #require(store.images.write(png(1, 1)).ok())
+    let (away, gone) = (hash.sha256Hex(png(2, 2)), hash.sha256Hex(png(3, 3)))
+    #expect(store.attach(here, to: id, by: ada).isOk)
+    for name in [away, gone] { #expect(store.setFact(imageFact, f"{id}/{name}", .some("image/png 1x1 x")).isOk) }
+    #expect(store.setFact(imageFact, f"{id}/{gone}", nil).isOk)
+    // As when a server starts. Hearing of one again changes nothing.
+    #expect(store.expectImages().isOk && store.expectImages().isOk)
+    #expect(store.images.missing.read() == [away])
+    store.images.expect([away, "../folio.sqlite", "", here.hash])
+    #expect(store.images.missing.read() == [away])
+    #expect(store.images.write(png(2, 2)).isOk && store.images.missing.read().isEmpty)
+}
+
+@Test
+func picturesHaveLimits() {
+    let images = #require(Images.inMemory().ok())
+    let filled = { (bytes: Int) in png(1, 1, "x".repeating(bytes - png(1, 1).count)) }
+    #expect(images.write(filled(maxImageBytes)).isOk && images.write(filled(maxImageBytes + 1)) == .err(.tooLarge))
+    #expect(images.write(png(8_000, 5_000)).isOk && images.write(png(8_001, 5_000)) == .err(.tooManyPixels))
+    #expect(images.write(png(model.maxSide, 1)).isOk && images.write(png(model.maxSide + 1, 1)) == .err(.tooManyPixels))
+    #expect(images.write(words("no picture")) == .err(.unknownFormat))
+    #expect(images.read(hash.sha256Hex(filled(maxImageBytes + 1))) == .ok(nil) && images.read("../x") == .ok(nil))
+}

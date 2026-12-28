@@ -1,0 +1,84 @@
+import folio.storage
+import fs
+import http
+import tempfile
+import wisp_cli
+import wisp_metrics
+
+let ENOUGH = "a secret of more than thirty-two characters"
+
+func reads(_ given: [String: String]) -> Result<Settings, [wisp_cli.Mistake]> {
+    wisp_cli.read("folio", wisp_cli.Sources.environment(given), settings).map { found in found.value }
+}
+
+@Test
+func aServerJoinsOthersOnlyWithAnAddressAndALongSecret() {
+    let alone = reads([:]).ok()!
+    #expect(alone.database == "folio.sqlite" && alone.mailFolder == "folio.sqlite-mail" && alone.cluster.address.isNone && alone.mail.isNone)
+    let joined = reads(["FOLIO_NODE_ADDRESS": "10.0.0.1:7000", "FOLIO_PEER": "10.0.0.2:7000", "FOLIO_CLUSTER_SECRET": ENOUGH]).ok()!.cluster
+    #expect(joined.address == .some("10.0.0.1:7000") && joined.peers == ["10.0.0.2:7000"] && joined.secret == .some(ENOUGH))
+    // A secret alone would have it wait for servers that nobody named.
+    #expect(reads(["FOLIO_CLUSTER_SECRET": ENOUGH]).ok()!.cluster.secret.isNone)
+    let wrong = [
+        ("FOLIO_PEER", ["FOLIO_PEER": "10.0.0.2:7000"]),
+        ("FOLIO_CLUSTER_SECRET", ["FOLIO_NODE_ADDRESS": "10.0.0.1:7000"]),
+        ("FOLIO_CLUSTER_SECRET", ["FOLIO_NODE_ADDRESS": "10.0.0.1:7000", "FOLIO_CLUSTER_SECRET": ENOUGH.prefix(31)]),
+        ("FOLIO_PEER_CA_FILE", ["FOLIO_PEER_CA_FILE": "/no/such/file"])
+    ]
+    for (place, given) in wrong { #expect((reads(given).err() ?? []).map { each in each.place } == [place]) }
+}
+
+// Folio works without a mail server, so that is only worth a look.
+@Test
+func checkLetsAServerWithoutMailStart() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/folio.sqlite"
+        #expect(console().run(["check", "--public-address", "https://folio.example.com", "--database", path]).isOk)
+        #expect(console().run(["check", "--database", path]).isErr && !fs.exists(path))
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+@Test
+func aServerIsNotReadyBeforeItHasHeardFromTheOthers() {
+    let folio = Folio.open(":memory:", ClusterOptions(address: .some("127.0.0.1:0"), peers: ["127.0.0.1:1"], secret: .some(ENOUGH)), renamed: false)
+        .ok()!
+    let numbers = wisp_metrics.Page.new(folio.cluster!.families(prefix: "folio")).ok()!
+    let kernel = nodeKernel(folio.cluster!, folio.store, numbers).ok()!
+    let get = { (path: String) in kernel.handle(http.Request.get(path)) }
+    #expect(get("/livez").status == 200)
+    let ready = get("/readyz")
+    #expect(ready.status == 503 && ready.text().unwrapOr("").contains("not caught up"))
+    #expect(get("/metrics").text().unwrapOr("").contains("folio_") && get("/peers").status == 200 && get("/api/me").status == 404)
+    #expect(!folio.store.journal.log.isEmpty && folio.store.journal.log != folio.store.journal.node)
+}
+
+@Test
+func aServerThatStartsAsksForPicturesItLacks() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/folio.sqlite"
+        let options = ClusterOptions(address: .some("127.0.0.1:0"), secret: .some(ENOUGH))
+        let hash = "0".repeating(64)
+        let before = Folio.open(path, options, renamed: false).ok()!
+        #expect(before.store.setFact(storage.imageFact, "plan/" + hash, .some("image/png 1x1 x")).isOk)
+        before.store.pool.close()
+        #expect(Folio.open(path, options, renamed: false).ok()!.store.images.missing.read() == [hash])
+        #expect(Folio.open(path, options.copy(secret: .some("short")), renamed: false).isErr)
+        #expect(Folio.open(folder.path() + "/none/folio.sqlite", ClusterOptions(), renamed: false).isErr)
+        return .ok(())
+    }
+    #expect(used.isOk)
+}
+
+@Test
+func theClientIsReadFromAFolderIfOneIsNamed() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(Assets.load(from: .some(folder.path())).isErr)
+        for name in ["index.html", "elm.js", "folio.js", "folio.css", "worker.js"] { fs.writeString(folder.path() + "/" + name, "the file " + name)? }
+        let files = Assets.load(from: .some(folder.path()))?
+        #expect([files.page, files.script, files.editor, files.style, files.worker] == ["index.html", "elm.js", "folio.js", "folio.css", "worker.js"].map { name in "the file " + name })
+        return .ok(())
+    }
+    #expect(used.isOk)
+}

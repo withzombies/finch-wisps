@@ -1,5 +1,36 @@
+import tempfile
+
 @Test
 func theModelsFitTheTables() {
     let store = Store.open(":memory:").ok()!
     #expect(wisp_orm.differences(store.db, tables()) == .ok([]))
+}
+
+// A session may name an account in a form that an older program used, or none at all.
+@Test
+func whoeverHasNoAccountGetsNothing() {
+    let store = Store.open(":memory:").ok()!
+    let ada = f"{store.signUp(name: "ada", shown: "Ada", password: "x").ok()!.ok()!.id}"
+    let room = store.openRoom(for: ada, title: "Coffee", isOpen: true).ok()!
+    #expect(store.account("ada") == .ok(nil) && store.login(withId: "ada").map { found in found.isNone } == .ok(true))
+    #expect(store.openRoom(for: "ada", title: "x", isOpen: true) == .err(.noSuchAccount) && store.rooms(of: "ada") == .ok([]))
+    // Even though the room is open.
+    #expect(store.standing(room, "ada") == .ok(.stranger) && store.answer(room, "ada", isWelcome: true).isOk)
+    #expect(store.closeRoom(room.code, of: "ada") == .ok(false) && store.room(room.code) == .ok(.some(room)))
+}
+
+@Test
+func roomsAndAnswersOutliveARestart() {
+    let used = tempfile.withTempDir { made in
+        let path = made.path() + "/roost.sqlite"
+        let store = Store.open(path).ok()!
+        let (ada, bob) = (store.signUp(name: "ada", shown: "Ada", password: "x").ok()!.ok()!, store.signUp(name: "bob", shown: "Bob", password: "x").ok()!.ok()!)
+        let room = store.openRoom(for: f"{ada.id}", title: "Board", isOpen: false).ok()!
+        #expect(store.answer(room, f"{bob.id}", isWelcome: true).isOk)
+        store.db.close()
+        let again = Store.open(path).ok()!
+        #expect(again.rooms(of: f"{ada.id}") == .ok([room]) && again.standing(room, f"{bob.id}") == .ok(.welcome) && again.account(f"{bob.id}") == .ok(.some(bob)))
+        return .ok(())
+    }
+    #expect(used.isOk)
 }

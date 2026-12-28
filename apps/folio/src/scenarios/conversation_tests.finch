@@ -1,0 +1,199 @@
+// A page's socket, from its hello to the code that closes it. After 4401, 4403 and 4409
+// the page does something else than coming back, so these codes matter.
+
+import folio.live
+import folio.model
+import folio.web
+import http
+import json
+import websocket
+import wisp_crdt
+import wisp_testing
+
+/// A document of Ada's, and how Ada and Lin would open it.
+struct Parlour {
+    let site: Site
+    let id: String
+    let ada: wisp_testing.Browser
+    let lin: wisp_testing.Browser
+}
+
+func parlour(_ role: String = "editor") -> Parlour {
+    let site = must(Site.new())
+    let join = { (name: String) in
+        wisp_testing.Browser.new(site.kernel, at: "http://folio.example.com")
+            .fetch(.post, "/api/signup", ["name": name, "display": "", "password": "correct horse"]).browser
+    }
+    let (ada, lin) = (join("ada"), join("lin"))
+    let created: web.Created = ada.fetch(.post, "/api/documents", ["title": "Plan"]).json()
+    let made = Parlour(site: site, id: created.id, ada: ada, lin: lin)
+    #expect(made.lets("lin", .some(role)) == 200)
+    return made
+}
+
+impl Parlour {
+    func lets(_ name: String, _ role: String?) -> Int {
+        let role = role.map { role in "{\"case\":\"ROLE\"}".replacing("ROLE", with: role) } ?? "null"
+        let body = "{\"name\":\"NAME\",\"role\":ROLE}".replacing("NAME", with: name)
+            .replacing("ROLE", with: role)
+        return self.ada.send(http.Request.new(.put, f"/api/documents/{self.id}/sharing").withText(body))
+            .status()
+    }
+
+    func talk<T>(_ who: wisp_testing.Browser, _ body: (websocket.Connection) -> T) -> T { who.talk(f"/d/{self.id}/socket", body) }
+
+    func words() -> String { must(self.site.library.document(self.id).ok()).contents() }
+
+    func person(_ name: String) -> model.Person { must(must(self.site.store.person(named: name).ok())) }
+}
+
+func say(_ line: websocket.Connection, _ message: live.ClientMessage) { #expect(line.send(json.encode(message).ok()!).isOk) }
+
+/// The next message, or nil once the line is closed.
+func hear(_ line: websocket.Connection) -> live.ServerMessage? {
+    guard case let .ok(.text(text)) = line.receive() else { return nil }
+    let read: Result<live.ServerMessage, JsonError> = json.decode(text)
+    return .some(must(read.ok()))
+}
+
+/// How the server closes the line, after whatever it still says.
+func ending(_ line: websocket.Connection) -> (Int, String) {
+    while true {
+        match line.receive() {
+            case let .ok(.closed(code, reason)) => { return (code ?? 0, reason) }
+            case .ok(_) => {}
+            case let .err(e) => { return (0, f"{e!r}") }
+        }
+    }
+}
+
+func hello(_ line: websocket.Connection, as identity: model.Identity? = nil) -> live.Welcome {
+    say(line, .hello(identity: identity, version: wisp_crdt.Version.empty(), void: []))
+    guard case let .some(.welcome(welcome)) = hear(line) else { return must(nil) }
+    return welcome
+}
+
+func first(_ welcome: live.Welcome, _ text: String) -> wisp_crdt.Operation { wisp_crdt.Text.empty(site: welcome.identity.site).insert(text, at: 0).1 }
+
+@Test
+func aPageComesBackUnderItsNameAndGetsOnlyWhatItLacks() {
+    let parlour = parlour()
+    let (identity, op) = parlour.talk(parlour.lin) { line in
+        let welcome = hello(line)
+        #expect(welcome.role == .editor && welcome.operations.isEmpty && welcome.present.isEmpty)
+        let op = first(welcome, "kept")
+        say(line, .edit(operations: [op]))
+        #expect(hear(line) == .some(.kept(seq: 1)) && hear(line) == .some(.saved(seq: 1)))
+        return (welcome.identity, op)
+    }
+    #expect(parlour.words() == "kept")
+    parlour.talk(parlour.lin) { line in
+        say(line, .hello(identity: .some(identity), version: wisp_crdt.Version(seen: [identity.site: 1]), void: []))
+        guard case let .some(.welcome(again)) = hear(line) else { return #expect(false) }
+        #expect(again.identity == identity && again.operations.isEmpty && again.kept == 1)
+    }
+    parlour.talk(parlour.ada) { line in #expect(hello(line).operations == [op]) }
+}
+
+@Test
+func aPageThatBreaksTheRulesIsToldSoByTheCode() {
+    let parlour = parlour("viewer")
+    let point = live.ClientMessage.point(anchor: .end, head: .end)
+    let ofAda = must(parlour.site.store.newIdentity(for: parlour.person("ada")).ok())
+    let borrowed = live.ClientMessage.hello(identity: .some(ofAda), version: wisp_crdt.Version.empty(), void: [])
+    let rows = [
+        ([point], 4400, "expected a hello message"),
+        ([borrowed], 4409, "unknown identity"),
+        ([live.ClientMessage.hello(identity: nil, version: wisp_crdt.Version.empty(), void: []), point, borrowed], 4400, "expected an edit message")
+    ]
+    for (messages, code, reason) in rows {
+        let ended = parlour.talk(parlour.lin) { line in
+            for each in messages { say(line, each) }
+            return ending(line)
+        }
+        #expect(ended == (code, reason))
+    }
+}
+
+// 4409 has a commenter's page start over from the server's copy.
+@Test
+func anEditThatIsRefusedEndsWithAConflict() {
+    let parlour = parlour("viewer")
+    let refused = { (who: wisp_testing.Browser, change: (wisp_crdt.Operation) -> wisp_crdt.Operation) in
+        parlour.talk(who) { line in
+            let op = first(hello(line), "x")
+            say(line, .edit(operations: [change(op)]))
+            return ending(line)
+        }
+    }
+    let mine = refused(parlour.lin, { op in op })
+    #expect(mine == (4409, "you may not make that change"))
+    let changes = [{ (op: wisp_crdt.Operation) in op.copy(seq: 9) }, { (op: wisp_crdt.Operation) in op.copy(site: "another") }, { (op: wisp_crdt.Operation) in op.copy(void: true) }]
+    for change in changes {
+        let ended = refused(parlour.ada, change)
+        #expect(ended == (4409, "that edit does not fit this document"))
+    }
+    #expect(parlour.words() == "")
+}
+
+@Test
+func losingAccessEndsTheConversationForGood() {
+    let parlour = parlour()
+    let ended = parlour.talk(parlour.lin) { line in
+        _ = hello(line)
+        #expect(parlour.lets("lin", .some("viewer")) == 200 && hear(line) == .some(.access(role: .viewer)))
+        #expect(parlour.lets("lin", nil) == 200)
+        return ending(line)
+    }
+    #expect(ended == (4403, "you no longer have access to this document"))
+    #expect(parlour.lin.refusal(ofSocket: f"/d/{parlour.id}/socket")?.status() == .some(404))
+}
+
+// The door let them in, and then something changed before they said hello.
+@Test
+func whatHappensBeforeTheHelloCounts() {
+    let parlour = parlour()
+    let greeting = live.ClientMessage.hello(identity: nil, version: wisp_crdt.Version.empty(), void: [])
+    let away = parlour.talk(parlour.lin) { line in
+        #expect(parlour.lets("lin", nil) == 200)
+        say(line, greeting)
+        return ending(line)
+    }
+    #expect(away == (4403, "you do not have access to this document"))
+    let left = parlour.talk(parlour.ada) { line in
+        #expect(parlour.ada.fetch(.post, "/api/logout").status() == 204)
+        say(line, greeting)
+        return ending(line)
+    }
+    #expect(left == (4401, "you have been signed out"))
+    // Nobody is left behind in the document.
+    #expect(parlour.site.library.closeIdle() == 0 && parlour.site.library.closeIdle() == 1)
+}
+
+@Test
+func othersSeeWhoCameWhereTheyAreAndThatTheyLeft() {
+    let parlour = parlour()
+    parlour.talk(parlour.ada) { line in
+        _ = hello(line)
+        let site = parlour.talk(parlour.lin) { other in
+            let site = hello(other).identity.site
+            say(other, .point(anchor: .end, head: .end))
+            #expect(hear(line) == .some(.arrived(site: site, person: parlour.person("lin"))))
+            #expect(hear(line) == .some(.pointed(site: site, anchor: .end, head: .end)))
+            return site
+        }
+        #expect(hear(line) == .some(.departed(site: site)))
+    }
+}
+
+@Test
+func anotherNameShowsInOpenPages() {
+    let parlour = parlour()
+    parlour.talk(parlour.ada) { line in
+        _ = hello(line)
+        let site = parlour.talk(parlour.lin) { other in hello(other).identity.site }
+        #expect(parlour.lin.fetch(.put, "/api/account", ["name": "lin", "display": "Lin L."]).status() == 200)
+        for _ in 0..<2 { _ = hear(line) }
+        #expect(hear(line) == .some(.known(people: [site: parlour.person("lin")])) && parlour.person("lin").display == "Lin L.")
+    }
+}

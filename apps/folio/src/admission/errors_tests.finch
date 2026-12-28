@@ -1,0 +1,47 @@
+@Test
+func eachErrorHasItsStatus() {
+    let lost = storage.StoreError.database(.closed)
+    let rows = [
+        (lost.abort(), 500),
+        (storage.StoreError.entropy.abort(), 500),
+        (storage.AccountError.nameTaken.abort(), 409),
+        (storage.AccountError.sharedName.abort(), 409),
+        (storage.AccountError.wrongLogin.abort(), 401),
+        (storage.AccountError.store(lost).abort(), 500),
+        (mail.TicketError.expired.abort(), 410),
+        (mail.TicketError.addressTaken.abort(), 409),
+        (mail.TicketError.outdated.abort(), 409),
+        (mail.TicketError.store(lost).abort(), 500),
+        (storage.ImageError.unknownFormat.abort(), 415),
+        (storage.ImageError.tooLarge.abort(), 413),
+        (storage.ImageError.tooManyPixels.abort(), 413),
+        (storage.ImageError.storage(.notFound("x")).abort(), 500),
+        (exports.ExportError.tooLarge.abort(), 413),
+        (exports.ExportError.failed("x").abort(), 500),
+        // What kept a picture from being read decides, not that it was for a file.
+        (exports.ExportError.images(.tooLarge).abort(), 413),
+        (live.EditError.unsaved(lost).abort(), 500),
+        (live.EditError.forbidden.abort(), 403),
+        (live.EditError.notPresent.abort(), 409),
+        (live.EditError.closed.abort(), 409),
+        (live.EditError.refused(.outOfOrder).abort(), 409)
+    ]
+    for (abort, status) in rows { #expect(abort.status == status) }
+}
+
+// The page shows these beside the field, by their code.
+@Test
+func whatIsWrongWithAnAccountNamesItsField() {
+    let rows = [
+        (storage.AccountError.badName, 422, "name", "name"),
+        (storage.AccountError.weakPassword, 422, "password", "length.least"),
+        (storage.AccountError.nameTaken, 409, "name", "taken")
+    ]
+    for (error, status, field, code) in rows {
+        let abort = error.abort()
+        #expect(abort.status == status && abort.fields.map { each in each.field + " " + each.code } == [field + " " + code])
+    }
+}
+
+@Test
+func aPictureThatIsTooLargeHearsTheLimit() { #expect(storage.ImageError.tooLarge.abort().reason == "pictures can be up to 10 MB") }

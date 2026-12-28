@@ -1,0 +1,219 @@
+// A page's socket, from its hello to the code that closes it.
+
+import json
+import roost.storage
+import websocket
+import wisp
+import wisp.sockets
+import wisp_testing
+
+/// A hall with one room of Ada's, where the address says who is calling. Finding that out is
+/// in `lib.finch`.
+struct Call {
+    let hall: Hall
+    let kernel: wisp.Kernel
+    let room: storage.Room
+}
+
+func call(isOpen: Bool = true) -> Call {
+    let store = storage.Store.open(":memory:").ok()!
+    let hall = Hall.open("127.0.0.1:0", keeping: store).ok()!
+    let ada = account(store, "ada")
+    let kernel = wisp.Kernel.new(wisp.Routes.new().socket("/{who}/{code}") { req in
+        let (who, code): (String, String) = (req.segment("who")?, req.segment("code")?)
+        return sockets.converse(req, terms(), stillAllowed: { .ok(()) }) { (page: Talk) in talk(page, who, in: code, of: hall) }
+    }).ok()!
+    return Call(hall: hall, kernel: kernel, room: store.openRoom(for: ada, title: "Standup", isOpen: isOpen).ok()!)
+}
+
+func account(_ store: storage.Store, _ name: String) -> String { f"{store.signUp(name: name, shown: name.uppercased(), password: "x").ok()!.ok()!.id}" }
+
+impl Call {
+    func owner() -> String { f"{self.room.owner}" }
+
+    func talk<T>(_ who: String, _ body: (websocket.Connection) -> T, code: String? = nil) -> T {
+        wisp_testing.Browser.new(self.kernel, at: "http://roost.example")
+            .talk(f"/{who}/{code ?? self.room.code}", body)
+    }
+}
+
+func say(_ line: websocket.Connection, _ message: String) { #expect(line.send(message).isOk) }
+
+/// Each page has a name of 32 characters.
+func greeting(_ page: String) -> String { #"{"case":"hello","data":{"page":"NAME","microphone":true,"camera":true}}"#.replacing("NAME", with: page.repeating(32)) }
+
+func hears(_ line: websocket.Connection, _ news: ToPage) -> Bool {
+    let wanted = json.encode(news).ok()!
+    while case let .ok(.text(text)) = line.receive() { if text == wanted { return true } }
+    return false
+}
+
+func ending(_ line: websocket.Connection) -> (Int, String) {
+    while true {
+        match line.receive() {
+            case let .ok(.closed(code, reason)) => { return (code ?? 0, reason) }
+            case .ok(_) => {}
+            case let .err(e) => { return (0, f"{e!r}") }
+        }
+    }
+}
+
+func person(_ id: Int, _ name: String) -> Person { Person(id: id, name: name, microphone: true, camera: true) }
+
+@Test
+func aPageThatIsNotWelcomeIsToldWhy() {
+    let call = call()
+    let bob = account(call.hall.store, "bob")
+    let old = (4400, "this page is out of date, please load it again")
+    let rows = [
+        (bob, call.room.code, [greeting("b").replacing("bbb", with: "b")], old),
+        (bob, call.room.code, [#"{"case":"hand","data":{"isUp":true}}"#], old),
+        (bob, "aaa-aaaa-aaa", [greeting("b")], (4410, "the host has closed this room")),
+        ("nobody", call.room.code, [greeting("b")], (4401, "you have signed out")),
+        (bob, call.room.code, [greeting("b"), greeting("b")], (4400, "a page says hello once")),
+        (bob, call.room.code, [greeting("b"), #"{"case":"offer","data":{"sdp":"hello"}}"#], (4400, "your browser could not be connected"))
+    ]
+    withScope { scope in
+        scope.spawn { call.hall.run() }
+        for (who, code, messages, end) in rows {
+            let ended = call.talk(who, { line in
+                for message in messages { say(line, message) }
+                return ending(line)
+            }, code: .some(code))
+            #expect(ended == end)
+        }
+        call.hall.close()
+    }
+    #expect(call.hall.rooms.all().isEmpty)
+}
+
+@Test
+func anOfferIsAnswered() {
+    let call = call()
+    withScope { scope in
+        scope.spawn { call.hall.run() }
+        call.talk(call.owner()) { line in
+            say(line, greeting("a"))
+            #expect(hears(line, .knocks(people: [])))
+            say(line, #"{"case":"offer","data":{"sdp":SDP}}"#.replacing("SDP", with: json.encode(offer()).ok()!))
+            #expect(hears(line, .watched(sizes: ["q", "h", "f"])))
+            #expect(line.receive().ok().map { got in if case let .text(text) = got { text.contains("answer") && text.contains("a=ice-ufrag") } else { false } } == .some(true))
+            // The line belongs to this page, or no news of it would come here.
+            let mine = call.hall.rooms.find(call.room.code)!.line(.some(1))!
+            call.hall.desk.speaking(mine)
+            #expect(hears(line, .speaking(id: 1, isSpeaking: true)))
+        }
+        call.hall.close()
+    }
+}
+
+@Test
+func whoeverWaitsAtTheDoorCannotConnect() {
+    let call = call(isOpen: false)
+    let ended = call.talk(account(call.hall.store, "bob")) { line in
+        say(line, greeting("b"))
+        #expect(hears(line, .waiting))
+        // Pressing the buttons of a host changes nothing.
+        say(line, #"{"case":"admit","data":{"id":1,"isWelcome":true}}"#)
+        say(line, #"{"case":"offer","data":{"sdp":"hello"}}"#)
+        return ending(line)
+    }
+    #expect(ended == (4409, "you are not in the room yet"))
+}
+
+@Test
+func whatAHostSaysIsDoneAndRemembered() {
+    let call = call(isOpen: false)
+    let store = call.hall.store
+    let bob = account(store, "bob")
+    call.talk(call.owner()) { host in
+        say(host, greeting("a"))
+        #expect(hears(host, .knocks(people: [])))
+        let knock = ToPage.knocks(people: [Knock(id: 2, name: "BOB", login: "bob")])
+        call.talk(bob) { line in
+            say(line, greeting("b"))
+            #expect(hears(host, knock))
+            say(host, #"{"case":"admit","data":{"id":2,"isWelcome":true}}"#)
+            #expect(hears(line, .welcome(you: 2, people: [person(1, "ADA").copy(isHost: true), person(2, "BOB")])))
+            #expect(store.standing(call.room, bob) == .ok(.welcome))
+            say(host, #"{"case":"mute","data":{"id":2}}"#)
+            #expect(hears(line, .muted))
+            say(host, #"{"case":"remove","data":{"id":2}}"#)
+            #expect(ending(line) == (4403, "the host has removed you from the room") && store.standing(call.room, bob) == .ok(.stranger))
+        }
+        call.talk(bob) { line in
+            say(line, greeting("b"))
+            #expect(hears(line, .muted) && hears(line, .waiting) && hears(host, knock))
+            say(host, #"{"case":"admit","data":{"id":2,"isWelcome":false}}"#)
+            #expect(ending(line) == (4403, "the host did not let you in"))
+        }
+        // Nobody sends a host away, and nobody else decides.
+        say(host, #"{"case":"remove","data":{"id":1}}"#)
+        say(host, #"{"case":"mute","data":{"id":1}}"#)
+        say(host, #"{"case":"say","data":{"text":"still here"}}"#)
+        #expect(hears(host, .said(id: 1, name: "ADA", text: "still here")))
+    }
+    #expect(store.standing(call.room, call.owner()) == .ok(.host))
+}
+
+@Test
+func aGuestSpeaksForItselfOnly() {
+    let call = call()
+    let store = call.hall.store
+    let (bob, eve) = (account(store, "bob"), account(store, "eve"))
+    call.talk(bob) { line in
+        say(line, greeting("b"))
+        call.talk(eve) { other in
+            say(other, greeting("e"))
+            #expect(hears(line, .person(person: person(2, "EVE"))) && hears(line, .large(id: .some(2))))
+            for order in [#"{"case":"mute","data":{"id":1}}"#, #"{"case":"remove","data":{"id":1}}"#, #"{"case":"admit","data":{"id":1,"isWelcome":false}}"#] { say(other, order) }
+            for text in ["  ", "x".repeating(MOST_TEXT + 1), " hello "] { say(other, #"{"case":"say","data":{"text":"TEXT"}}"#.replacing("TEXT", with: text)) }
+            // The first that anybody hears of all this.
+            #expect(line.receive().ok().map { got in got == .text(json.encode(ToPage.said(id: 2, name: "EVE", text: "hello")).ok()!) } == .some(true))
+            say(other, #"{"case":"devices","data":{"microphone":false,"camera":false}}"#)
+            #expect(hears(line, .person(person: person(2, "EVE").copy(microphone: false, camera: false))))
+            say(other, #"{"case":"share","data":{"isOn":true}}"#)
+            #expect(hears(line, .person(person: person(2, "EVE").copy(microphone: false, camera: false, isSharing: true))))
+            say(other, #"{"case":"hand","data":{"isUp":true}}"#)
+            say(other, #"{"case":"hand","data":{"isUp":false}}"#)
+            #expect(hears(line, .person(person: person(2, "EVE").copy(microphone: false, camera: false, isSharing: true))))
+        }
+        #expect(hears(line, .left(id: 2)))
+    }
+    #expect(store.standing(call.room, bob) == .ok(.welcome) && call.hall.rooms.all().isEmpty)
+}
+
+@Test
+func oneAccountHasOnlySoManyPages() {
+    let call = call()
+    let bob = account(call.hall.store, "bob")
+    let enter = {
+        call.talk(bob) { line in
+            say(line, greeting("b"))
+            return ending(line)
+        }
+    }
+    let full = (0..<MOST_PAGES).stream()
+        .toArray()
+        .reduce(enter) { inner, _ in { call.hall.pages.hold(bob, inner).ok()! } }
+    #expect(full() == (4409, "you have this open in too many places"))
+    let room = call.hall.rooms.take(call.room.code)
+    for n in 0..<MOST_PEOPLE { #expect(guest(room, f"{n}").isOk) }
+    #expect(enter() == (4409, "this room is full"))
+}
+
+// After 4410 a page stays away, and after 1013 it comes back by itself.
+@Test
+func pagesHearWhetherToComeBack() {
+    let call = call()
+    let ends = [({ call.hall.end(call.room.code, "the host has closed this room") }, 4410, "the host has closed this room"), ({ call.hall.close() }, 1013, "the server stops")]
+    for (end, code, reason) in ends {
+        let ended = call.talk(call.owner()) { line in
+            say(line, greeting("a"))
+            #expect(hears(line, .knocks(people: [])) && call.hall.size(call.room.code) == 1)
+            end()
+            return ending(line)
+        }
+        #expect(ended == (code, reason) && call.hall.size(call.room.code) == 0)
+    }
+}

@@ -75,9 +75,16 @@ func oldLettersAndFailuresAreForgotten() {
         for name in ["1000-0123abcd.eml", "1000-0123abce.part", f"{store.now()}-0123abcd.eml", "1000-notes.eml", "report.eml", "1000-0123abcd.eml.txt"] {
             fs.writeString(place + "/" + name, "x")?
         }
+        // A picture, an address and a chore that are over as well.
+        #expect(store.images.write(storage.png(3, 3)).isOk)
+        #expect(store.setFact(mail.formerKind, "a1", .some(#"{"all":[{"address":"old@example.com","until":1}]}"#)).isOk)
+        #expect(store.later(.reset(address: "ada@example.com")).isOk && store.pool.execute("UPDATE wisp_jobs SET failed_at = 1, attempts = 8").isOk)
         #expect(store.later(.tidy).isOk)
         let caretaker = mail.Caretaker.new(store, postTo(mailer).copy(folder: .some(mailer)))
         work(caretaker)
+        #expect(store.fact(mail.formerKind, "a1") == .ok(nil))
+        // The picture was noticed, or it would have another month from here.
+        #expect(store.tidyImages(at: store.now() + 31 * day) == .ok(1))
         #expect(rows(store) == "" && !fs.exists(place + "/1000-0123abcd.eml"))
         #expect(must(fs.readDir(place).ok()).count == 4)
         return .ok(())

@@ -30,5 +30,5 @@ func namesCanBeSeen() {
     for good in ["Ada", " Ada ", "名名名", "Zoë", "محمد", "می\u{200C}خواهم", "👩\u{200D}👩\u{200D}👧\u{200D}👦", "O'Neil-Smith (she)"] { #expect(rule(good).isOk) }
     #expect(rule(" Ada ") == .ok("Ada"))
     let accents = "e" + (0..<500).stream().map { _ in "\u{301}" }.toArray().join("")
-    for bad in ["", "  ", "\u{200B}", "\u{3164}", "\u{200D}\u{200D}", "Ada\u{202E}nimda", "A\nB", "A\u{2028}B", accents, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] { #expect(rule(bad).isErr) }
+    for bad in ["", "  ", "\u{200B}", "\u{3164}", "\u{200D}\u{200D}", "\u{E0041}\u{E0042}", "Ada\u{202E}nimda", "A\nB", "A\u{2028}B", accents, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] { #expect(rule(bad).isErr) }
 }

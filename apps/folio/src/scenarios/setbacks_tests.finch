@@ -1,0 +1,116 @@
+// Letters that cannot be sent, chores without a letter, and what is damaged in the database.
+
+import folio.mail
+import folio.storage
+import sql
+import tasks
+import time
+import wisp_crdt
+import wisp_mail
+
+/// How often each letter was tried, and whether it was given up.
+func tries(_ store: storage.Store) -> [(Int, Bool)] {
+    must(sql.queryAll(store.pool, "SELECT attempts, failed_at FROM wisp_jobs ORDER BY id") { row in .ok((row.int("attempts")?, (row.optionalInt("failed_at")?).isSome)) }.ok())
+}
+
+@Test
+func onlyWhatMayStillWorkIsTriedAgain() {
+    let errors = [
+        (wisp_mail.MailError.refused(code: 550, status: "5.1.1", during: "RCPT"), true),
+        (wisp_mail.MailError.tooLarge(limit: 10), true),
+        (wisp_mail.MailError.refused(code: 451, status: "4.7.1", during: "RCPT"), false),
+        (wisp_mail.MailError.timedOut, false),
+        // A setting that somebody has to repair, and then the letter goes out.
+        (wisp_mail.MailError.login, false)
+    ]
+    for (error, isOver) in errors {
+        let home = Household.new()
+        home.mail.failNext(1, with: error)
+        #expect(home.store.later(.notice(account: home.ada.id, address: "ada@example.com", change: "The password was changed")).isOk)
+        work(home.caretaker())
+        #expect(letters(home.mail).count == (if isOver { 0 } else { 1 }))
+        let left = tries(home.store)
+        #expect(left.count == (if isOver { 1 } else { 0 }) && left.allSatisfy { each in each.0 == 1 && each.1 })
+        #expect(!isOver || rows(home.store).contains(error.description()))
+    }
+}
+
+@Test
+func aLetterThatNobodyCanGetIsGivenUpAtOnce() {
+    let home = Household.new()
+    #expect(home.store.later(.farewell(account: home.ada.id, address: "no address", change: "x")).isOk)
+    // Whoever it was about is gone.
+    #expect(home.store.later(.farewell(account: "nobody", address: "a@example.com", change: "x")).isOk)
+    #expect(home.store.later(.notice(account: "nobody", address: "a@example.com", change: "x")).isOk)
+    work(home.caretaker())
+    let left = tries(home.store)
+    #expect(left.count == 1 && left[0].0 == 1 && left[0].1 && letters(home.mail).isEmpty)
+}
+
+@Test
+func aLongDocumentIsPackedWithTheChores() {
+    let home = Household.new()
+    var text = wisp_crdt.Text.empty(site: "pen")
+    var made: [wisp_crdt.Operation] = []
+    for _ in 0..<16_384 {
+        let (next, op) = text.insert("e", at: 0)
+        text = next
+        made = made.appending(op)
+    }
+    #expect(home.store.append(made, by: home.ada.id, to: home.document).isOk)
+    // Whoever opens it next has it packed.
+    let before = home.store.load(home.document)
+    #expect(rows(home.store).contains("pack"))
+    work(home.caretaker())
+    #expect(rows(home.store) == "" && home.store.pack(home.document) == .ok(0))
+    #expect(sql.queryOne(home.store.pool, "SELECT COUNT(*) AS n FROM packs") { row in row.int("n") }.map { n in n > 0 } == .ok(true))
+    #expect(home.store.load(home.document) == before)
+}
+
+// A link that was cut short on its way, or made up.
+@Test
+func damagedLinksAreExpired() {
+    let home = Household.new()
+    let desk = home.caretaker().registrar
+    #expect(desk.askToConfirm("ada@example.com", for: home.ada, proven: home.seal()) == .ok(()))
+    // Before its letter is sent, there is a ticket that no link may fit.
+    for token in ["", ".", home.ada.id, home.ada.id + ".", "nobody.0123", home.ada.id + "." + "0".repeating(64), home.ada.id + "." + "0".repeating(300)] {
+        #expect(desk.confirm(token).map { _ in 0 } == .err(.expired) && desk.reset(token, hashed: "x") == .err(.expired) && desk.offer(token) == .err(.expired))
+    }
+    #expect(desk.invite("lin@example.com", to: home.document, as: .viewer, by: home.ada) == .ok(true))
+    let id = must(desk.invitations(to: home.document).ok())[0].id
+    let link = must(must(desk.invitationLink(id, to: home.document).ok())).token
+    #expect(desk.offer(link).isOk)
+    for token in [home.document + "." + id, home.document + "." + id + ".", link + ".x", link.dropLast(1), link + "0".repeating(200)] { #expect(desk.offer(token) == .err(.expired)) }
+}
+
+@Test
+func factsThatCannotBeReadGiveNobodyAnything() {
+    let home = Household.new()
+    let desk = home.caretaker().registrar
+    let lin = person(home.store, "lin")
+    for kind in ["email", "email-pending", "reset", mail.formerKind] { #expect(home.store.setFact(kind, home.ada.id, .some("damaged")).isOk) }
+    #expect(home.store.setFact("email-owner", "ada@example.com", .some(home.ada.id)).isOk && home.store.setFact("invite", home.document + "/x", .some("damaged")).isOk)
+    #expect(desk.email(of: home.ada.id) == .ok(nil) && desk.pending(of: home.ada.id) == .ok(nil) && desk.former(of: home.ada.id) == .ok([]))
+    #expect(desk.askToReset("ada@example.com").map { found in found.isNone } == .ok(true))
+    #expect(desk.invitations(to: home.document) == .ok([]) && desk.offer(home.document + ".x.") == .err(.expired))
+    // The daily clearing up goes on to the others.
+    let past = #"{"all":[{"address":"old@example.com","until":1}]}"#
+    #expect(home.store.setFact(mail.formerKind, lin.id, .some(past)).isOk && home.store.setFact("email-owner", "old@example.com", .some(lin.id)).isOk)
+    #expect(desk.forgetFormer().isOk && home.store.fact("email-owner", "old@example.com") == .ok(nil) && home.store.fact(mail.formerKind, lin.id) == .ok(nil))
+}
+
+@Test
+func lettersGoOutWhileTheServerRuns() {
+    let home = Household.new()
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        scope.spawn { home.caretaker().run(until: stop) }
+        for count in 1...2 {
+            #expect(home.store.later(.notice(account: home.ada.id, address: "ada@example.com", change: "The password was changed")).isOk)
+            while letters(home.mail).count < count { tasks.sleep(time.Duration.milliseconds(5)) }
+        }
+        stop.cancel()
+    }
+    #expect(letters(home.mail).count == 2)
+}

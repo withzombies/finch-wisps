@@ -1,0 +1,203 @@
+// What a room does with the lines of its pages. The lines are real, but nobody is at their
+// other end, so what they would report is said here. Whole calls are in the scenarios with
+// browsers.
+
+import sync
+import tasks
+import time
+import wisp.sockets
+import wisp_rtc
+
+/// What a page with a microphone and a camera offers.
+func offer() -> String {
+    let common = [
+        "c=IN IP4 0.0.0.0", "a=ice-ufrag:S2Qmb2EYpTopxtAs", "a=ice-pwd:7psa7InTlB4Xb6QYzyaUCh",
+        "a=fingerprint:sha-256 0D:89:E0:25:3E:F8:F0:76:E7:6F:11:78:54:87:D9:9E:78:9E:DE:18:F4:3F:98:17:F8:DD:10:A6:A2:99:3B:4F", "a=setup:actpass", "a=rtcp-mux", "a=sendonly"
+    ]
+    let start = ["v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0", "a=group:BUNDLE 0 1"]
+    let sound = ["m=audio 9 UDP/TLS/RTP/SAVPF 111"].appending(contentsOf: common)
+        .appending(contentsOf: ["a=mid:0", "a=rtpmap:111 opus/48000/2"])
+    let picture = ["m=video 9 UDP/TLS/RTP/SAVPF 96"].appending(contentsOf: common)
+        .appending(contentsOf: ["a=mid:1", "a=rtpmap:96 VP8/90000"])
+    return start.appending(contentsOf: sound)
+        .appending(contentsOf: picture).map { line in line + "\r\n" }.join("")
+}
+
+/// How each line ended. One that nobody hangs up is given up only after a while.
+class Ends {
+    let all: sync.ConcurrentMap<Int, wisp_rtc.Ending>
+}
+
+impl wisp_rtc.Host for Ends {
+    func ready(_ line: wisp_rtc.Line, places: Int) {}
+    func shows(_ line: wisp_rtc.Line, place: Int, _ other: wisp_rtc.Line?) {}
+    func speaking(_ line: wisp_rtc.Line) {}
+    func quiet(_ line: wisp_rtc.Line) {}
+    func fits(_ line: wisp_rtc.Line, _ isEnough: Bool) {}
+    func watched(_ line: wisp_rtc.Line, _ sizes: [String]) {}
+    func left(_ line: wisp_rtc.Line, _ ending: wisp_rtc.Ending) { _ = self.all.set(line.id, ending) }
+}
+
+/// Lines for `body`, which all end with it.
+struct Lines {
+    let calls: wisp_rtc.Calls<Ends>
+    let ends: Ends
+}
+
+func withLines(_ body: (Lines) -> Void) {
+    let ends = Ends(all: sync.ConcurrentMap.new())
+    let lines = Lines(calls: wisp_rtc.Calls.open("127.0.0.1:0", for: ends).ok()!, ends: ends)
+    withScope { scope in
+        scope.spawn { lines.calls.run() }
+        body(lines)
+        lines.calls.stop()
+    }
+}
+
+impl Lines {
+    func new() -> wisp_rtc.Line { self.calls.join(offer()).ok()!.line }
+
+    func isHungUp(_ line: wisp_rtc.Line) -> Bool {
+        while true {
+            if let ending = self.ends.all.get(line.id) { return ending == .hungUp }
+            tasks.sleep(time.Duration.milliseconds(5))
+        }
+    }
+
+    func isGoingOn(_ line: wisp_rtc.Line) -> Bool { self.ends.all.get(line.id).isNone }
+}
+
+func enters(_ room: Room, _ name: String, _ news: sockets.Outbox<ToPage>) -> Ticket { room.enter(caller(name), microphone: true, camera: true, news: news).ok()! }
+
+/// Whether nothing came, which only something that comes later can tell.
+func heardNothing(_ news: sockets.Outbox<ToPage>, in room: Room) -> Bool {
+    room.say(1, "")
+    return heard(news) == [.said(id: 1, name: "Ada", text: "")]
+}
+
+func heard(_ news: sockets.Outbox<ToPage>) -> [ToPage] { news.next() ?? [] }
+
+@Test
+func aPageHasOneLineAndOnlyItsNewestConnectionGetsOne() {
+    withLines { lines in
+        let room = Room.new()
+        let ada = news()
+        let old = enters(room, "Ada", news())
+        let ticket = enters(room, "Ada", ada)
+        _ = heard(ada)
+        let (first, second, late) = (lines.new(), lines.new(), lines.new())
+        room.connect(ticket, first)
+        #expect(heard(ada) == [.watched(sizes: ["q", "h", "f"])])
+        // The page tried again, which ends the first line.
+        room.connect(ticket, second)
+        #expect(lines.isHungUp(first) && heard(ada) == [.watched(sizes: ["q", "h", "f"])])
+        // This one belongs to a connection that is over.
+        room.connect(old, late)
+        #expect(lines.isHungUp(late) && heardNothing(ada, in: room) && lines.isGoingOn(second))
+        room.end(ticket)
+        #expect(lines.isHungUp(second))
+    }
+}
+
+@Test
+func newsOfALineReachesItsPage() {
+    withLines { lines in
+        let room = Room.new()
+        let (ada, bob) = (news(), news())
+        let (first, second) = (enters(room, "Ada", ada), enters(room, "Bob", bob))
+        let (hers, his) = (lines.new(), lines.new())
+        room.connect(first, hers)
+        room.connect(second, his)
+        let desk = Desk(seats: sync.ConcurrentMap.new())
+        _ = desk.seats.set(his.id, Seat(room: room, id: second.id))
+        _ = heard(bob)
+        desk.speaking(his)
+        desk.quiet(his)
+        desk.watched(his, ["q"])
+        desk.shows(his, place: 3, .some(hers))
+        #expect(heard(bob) == [.speaking(id: 2, isSpeaking: true), .speaking(id: 2, isSpeaking: false), .watched(sizes: ["q"]), .shows(place: 3, id: .some(1))])
+        room.fits(1, hers, true)
+        desk.fits(his, true)
+        #expect(heard(bob) == [.detail(isHigh: true)])
+        desk.left(his, .left)
+        #expect(heard(bob) == [.detail(isHigh: false)] && desk.seats.get(his.id).isNone)
+        // Nobody has this one.
+        desk.speaking(hers)
+        #expect(heardNothing(bob, in: room))
+    }
+}
+
+@Test
+func onlyTheNewestLineOfAPageCounts() {
+    withLines { lines in
+        let room = Room.new()
+        let ada = news()
+        let ticket = enters(room, "Ada", ada)
+        _ = enters(room, "Bob", news())
+        let (old, new) = (lines.new(), lines.new())
+        room.connect(ticket, old)
+        room.connect(ticket, new)
+        room.speaking(1)
+        _ = heard(ada)
+        room.watched(1, old, ["q"])
+        room.lost(1, old)
+        #expect(room.isSpeaking(1))
+        room.watched(1, new, ["q", "f"])
+        #expect(heard(ada) == [.watched(sizes: ["q", "f"])])
+        // Whoever is gone must not keep one of the three voices.
+        room.lost(1, new)
+        #expect(heard(ada) == [.speaking(id: 1, isSpeaking: false)] && room.size() == 2)
+        // Its page may come with another.
+        room.connect(ticket, lines.new())
+        #expect(heard(ada) == [.watched(sizes: ["q", "h", "f"])])
+    }
+}
+
+@Test
+func largerPicturesNeedAGoodLineToEverybody() {
+    withLines { lines in
+        let room = Room.new()
+        let ada = news()
+        let tickets = [enters(room, "Ada", ada), enters(room, "Bob", news())]
+        let held = tickets.map { ticket in
+            let line = lines.new()
+            room.connect(ticket, line)
+            return line
+        }
+        _ = heard(ada)
+        let details = { heard(ada).filter { each in if case .detail(_) = each { true } else { false } } }
+        room.fits(1, held[0], true)
+        room.fits(2, held[0], true)
+        room.say(1, "")
+        #expect(details() == [])
+        room.fits(2, held[1], true)
+        #expect(details() == [.detail(isHigh: true)])
+        room.fits(2, held[1], false)
+        #expect(details() == [.detail(isHigh: false)])
+        room.fits(2, held[1], true)
+        #expect(details() == [.detail(isHigh: true)])
+        // A new line has to show first what it can carry.
+        room.connect(tickets[1], lines.new())
+        room.devices(2, microphone: true, camera: false)
+        #expect(details() == [.detail(isHigh: false)])
+    }
+}
+
+@Test
+func aPlaceNamesWhoeverItShows() {
+    withLines { lines in
+        let room = Room.new()
+        let ada = news()
+        let (first, second) = (enters(room, "Ada", ada), enters(room, "Bob", news()))
+        let (hers, his) = (lines.new(), lines.new())
+        room.connect(first, hers)
+        room.connect(second, his)
+        _ = heard(ada)
+        room.shows(1, place: 0, .some(his))
+        room.shows(1, place: 0, nil)
+        room.end(second)
+        _ = room.shows(1, place: 0, .some(his))
+        let shown = heard(ada).filter { each in if case .shows(_, _) = each { true } else { false } }
+        #expect(shown == [.shows(place: 0, id: .some(2)), .shows(place: 0, id: nil), .shows(place: 0, id: nil)])
+    }
+}

@@ -1,3 +1,6 @@
+import folio.model
+import fs
+import tempfile
 import wisp_cli
 
 func server(_ changes: [String: String]) -> Result<MailServer?, [wisp_cli.Mistake]> {
@@ -31,4 +34,21 @@ func badMailSettingsAreRefusedWithoutQuotingThem() {
     let said = wisp_cli.read("folio", nowhere, { s in s.optional("mail") { MailServer.read(s) } })
         .err() ?? []
     #expect(said.map { each in each.place } == ["FOLIO_PUBLIC_ADDRESS"])
+}
+
+@Test
+func withoutAServerLettersAreKeptInAFolder() {
+    let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let place = folder.path() + "/letters"
+        let post = #require(keptPost(in: place, origin: "http://127.0.0.1:8080").ok())
+        #expect(post.folder.isSome)
+        let letter = #require(post.notice(to: "ada@example.com", model.Person(id: "a", name: "ada", display: "Ada"), "The password was changed").ok())
+        #expect(post.mailer.send(letter).isOk)
+        let names = (fs.readDir(place)?).map { entry in entry.name }
+        #expect(names.filter { name in name.hasSuffix(".eml") }.count == 1 && names.filter { name in name.hasSuffix(".html") }.count == 1)
+        fs.writeString(folder.path() + "/file", "x")?
+        #expect(keptPost(in: folder.path() + "/file", origin: "x").isErr)
+        return .ok(())
+    }
+    #expect(used.isOk)
 }

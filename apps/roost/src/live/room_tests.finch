@@ -231,3 +231,87 @@ func aPagesNameWorksOnlyForItsAccount() {
     let mallory = room.enter(caller("Mallory").copy(page: "Bob"), microphone: true, camera: true, news: news())
     #expect(mallory.ok()?.id == .some(2) && room.names() == ["Bob", "Mallory"])
 }
+
+@Test
+func aScreenTakesTheLargePlaceUntilItEnds() {
+    let room = Room.new()
+    let ada = news()
+    for name in ["Ada", "Bob", "Eve"] { _ = guest(room, name, news: if name == "Ada" { .some(ada) } else { nil }) }
+    _ = ada.next()
+    let eve = Person(id: 3, name: "Eve", microphone: true, camera: true)
+    room.share(3, isOn: true)
+    room.share(3, isOn: true)
+    #expect(ada.next() == .some([.person(person: eve.copy(isSharing: true)), .large(id: .some(3))]))
+    room.share(3, isOn: false)
+    #expect(ada.next() == .some([.person(person: eve), .large(id: .some(2))]))
+}
+
+@Test
+func aRaisedHandKeepsItsTurn() {
+    let room = Room.new()
+    let ada = news()
+    _ = guest(room, "Ada", news: .some(ada))
+    _ = ada.next()
+    room.hand(1, isUp: true)
+    guard case let .some(.person(raised)) = ada.next()?.first else { return #expect(false) }
+    #expect(raised.hand.isSome)
+    // Asking again must not send anybody to the end of the queue.
+    room.hand(1, isUp: true)
+    room.hand(1, isUp: false)
+    #expect(ada.next() == .some([.person(person: raised.copy(hand: nil))]))
+}
+
+@Test
+func manyWhoCameAndLeftAreForgottenButNobodyWhoIsHere() {
+    let room = Room.new()
+    _ = guest(room, "Ada")
+    _ = guest(room, "Eve", .stranger)
+    for n in 2..<MOST_KNOWN { if let id = guest(room, f"{n}").ok() { room.leave(id) } }
+    #expect(room.account(3) == .some("2"))
+    #expect(guest(room, "late") == .ok(MOST_KNOWN + 1))
+    #expect(room.account(3).isNone && room.account(1) == .some("Ada") && room.account(2) == .some("Eve"))
+}
+
+@Test
+func aRoomLastsFromTheFirstPageToTheLast() {
+    let rooms = Rooms()
+    let room = rooms.take("a")
+    _ = guest(room, "Ada")
+    #expect(rooms.take("a").size() == 1 && rooms.take("b").size() == 0)
+    rooms.give("a")
+    #expect(rooms.find("a")?.size() == .some(1) && rooms.all().count == 2)
+    rooms.give("a")
+    #expect(rooms.find("a").isNone && rooms.take("a").size() == 0)
+}
+
+@Test
+func everybodySeesWhoIsMuted() {
+    let room = Room.new()
+    let ada = news()
+    _ = guest(room, "Ada", news: .some(ada))
+    _ = guest(room, "Bob")
+    room.speaking(2)
+    _ = ada.next()
+    room.mute(2)
+    room.mute(2)
+    #expect(ada.next() == .some([.person(person: Person(id: 2, name: "Bob", microphone: false, camera: true)), .speaking(id: 2, isSpeaking: false)]))
+}
+
+@Test
+func whoeverWaitsMayChangeTheirMind() {
+    let room = Room.new()
+    let (host, eve) = (news(), news())
+    _ = guest(room, "Ada", .host, news: .some(host))
+    _ = guest(room, "Eve", .stranger, news: .some(eve))
+    room.devices(2, microphone: false, camera: false)
+    room.admit("Eve", isWelcome: true)
+    let people = [Person(id: 1, name: "Ada", microphone: true, camera: true, isHost: true), Person(id: 2, name: "Eve", microphone: false, camera: false)]
+    #expect((eve.next() ?? []).contains(.welcome(you: 2, people: people)))
+    let bob = news()
+    _ = guest(room, "Bob", .stranger, news: .some(bob))
+    _ = host.next()
+    room.leave(3)
+    #expect(host.next() == .some([.knocks(people: [])]))
+    // Nothing more comes, so the page's old connection ends as well.
+    #expect(bob.next() == .some([.waiting]) && bob.next().isNone)
+}

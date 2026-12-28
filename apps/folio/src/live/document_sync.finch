@@ -207,8 +207,10 @@ impl Document {
             "Your access to this document changed before this page heard of it. What you wrote since then was not kept."
         } else if changed.contains(where: { saved in saved.operation.void && saved.author == peer.person.id }) {
             "Someone settled a suggestion of yours while you were changing it. Your last changes to it were not kept."
-        } else if changed.contains(where: { saved in saved.operation.void }) {
+        } else if self.access.entries(changed.filter { saved in saved.operation.void }).contains(where: { entry in !entry.isConditional }) {
             "Some changes were undone, because whoever made them no longer had access at the time."
+        } else if changed.contains(where: { saved in saved.operation.void }) {
+            "Some changes to a suggestion were undone, because someone had settled it before."
         } else {
             ""
         }

@@ -44,3 +44,17 @@ func rowsCanBeReadOneByOne() {
     }
     #expect(read == .ok(3))
 }
+
+// Each waits for its turn and gives it back.
+@Test
+func everyKindOfWritingTakesTurns() {
+    let store = #require(Store.open(":memory:").ok())
+    let db = store.turns()
+    let columns = ["node", "stamp"]
+    let added: Result<Int, sql.SqlError> = db.insertRows([1, 2, 3], into: "seen", columns: columns, mapError: { e in e }) { n in .ok([.text(f"n{n}"), .int(n)]) }
+    #expect(added == .ok(3))
+    let changed = db.executeReturning("UPDATE seen SET stamp = stamp * 10 WHERE node LIKE 'n%' RETURNING stamp", params: [])
+    #expect(changed.map { found in found.rows.count } == .ok(3))
+    #expect(store.seen().map { version in ["n1", "n2", "n3"].map { node in version.stamp(of: node) } } == .ok([10, 20, 30]))
+    #expect(store.setFact("color", "a", .some("red")).isOk)
+}
