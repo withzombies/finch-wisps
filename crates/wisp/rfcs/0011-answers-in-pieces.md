@@ -97,7 +97,7 @@ The first answers 304 and the second 412 (for an old `If-Match`) without running
 }
 ```
 
-- **Resuming is yours.** The browser sends the last id again. Only your data can say what came after it, so take ids from a table and not from a counter in memory.
+- **Resuming is yours.** The browser sends the last id again. Only your data can say what came after it, so take ids from a table and not from a counter in memory. **But an id does not tell what is new if several write at the same time:** 7 can be committed before 6, and whoever asks for what came after 7 never gets 6. In a test about 1% of the rows were lost so. Read the newest fifty instead, and let the page leave out what it knows. See [RFC 0022](0022-live-pages.md).
 - **The server does the rest:** a comment after 15 seconds of silence, and the end when the client leaves or the server stops. The browser connects again by itself. Answer 204 to make it stop.
 - **The guard is asked only when the stream opens.** Whoever is signed out keeps it. End the stream after some minutes with `tasks.withTimeout` in the block. The browser returns and is asked again.
 - **A browser opens six connections to a site over HTTP/1.1, for all tabs together.** Finch's server speaks only HTTP/1.1. So seven tabs with a stream each block the site. Put a proxy with HTTP/2 before it, or share one stream in a `SharedWorker`.

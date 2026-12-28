@@ -1,6 +1,6 @@
 # RFC 0022: Pages that stay up to date, on every server
 
-**Status:** Proposed on 27 December 2026. Nothing of it is built. *Today* means `0c94ed4` with Finch `faff64f5`. Code marked `ignore` shows the proposal.
+**Status:** Postponed. Proposed on 27 December 2026, and Ryan decided the same day not to build it yet. Ways to make Elm, and maybe Astro, work better with `wisp` are to be explored first, at a later time. Nothing of it is built. *Today* means `0c94ed4` with Finch `faff64f5`. Code marked `ignore` shows the proposal.
 
 ## Summary
 
