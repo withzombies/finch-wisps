@@ -153,8 +153,16 @@ export class Page {
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await this.call("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
   }
 
+  // A browser tells the page of a new caret a moment after the click. What comes next, such as a
+  // menu for the cell or the picture, is about the old place if it does not wait for that.
   async clickOn(selector) {
-    await this.press_at(await until(selector, () => this.run(`(() => { const box = document.querySelector(${JSON.stringify(selector)})?.getClientRects()[0]; return box && { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`)));
+    const point = await until(selector, () => this.run(`(() => { const box = document.querySelector(${JSON.stringify(selector)})?.getClientRects()[0]; return box && { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`));
+    const inText = await this.run(`(() => { globalThis.carets = 0; globalThis.countCaret ??= addEventListener("select-text", () => { globalThis.carets++; }, true) ?? true; return !!document.querySelector(${JSON.stringify(selector)})?.closest(".text"); })()`);
+    await this.press_at(point);
+    if (!inText) return;
+    // There is no news if the caret was there already.
+    await until("the caret", () => this.run(`globalThis.carets > 0`), 400).catch(() => {});
+    await this.run(`new Promise((done) => setTimeout(done, 30))`);
   }
 
   // The menu "Table" offers rows and columns only if it knows, when it opens, that the caret is in a table.
