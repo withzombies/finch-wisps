@@ -51,7 +51,8 @@ pub struct Text {
     pub let version: Version
     let clock: Int
     let blocks: Pages
-    let pending: [Operation]
+    // What arrived early, by site and number. Of each site only the next number can be ready.
+    let pending: [String: [Int: Operation]]
     let marks: [Mark]
     let records: [String: Record]
     // The highest counter each site has used, so none can be used twice.
@@ -61,7 +62,7 @@ pub struct Text {
 impl Text {
     /// Each replica that edits needs a `site` no other replica uses.
     pub static func empty(site: String) -> Text {
-        Text(site: site, version: Version.empty(), clock: 0, blocks: Pages(), pending: [], marks: [], records: [:], issued: [:])
+        Text(site: site, version: Version.empty(), clock: 0, blocks: Pages(), pending: [:], marks: [], records: [:], issued: [:])
     }
 
     pub func toString() -> String {
@@ -73,13 +74,10 @@ impl Text {
     }
 
     /// Number of visible Unicode scalars.
-    pub func count() -> Int {
-        self.blocks.all()
-            .reduce(0) { total, block in if block.deleted { total } else { total + block.chars.count } }
-    }
+    pub func count() -> Int { self.blocks.visible() }
 
     /// Operations held back because something they build on has not arrived.
-    pub func pendingCount() -> Int { self.pending.count }
+    pub func pendingCount() -> Int { self.pending.values().reduce(0) { total, early in total + early.count } }
 
     /// Type `text` before the character at `position`, clamped to the document.
     /// Send the returned operation to every other replica.
@@ -98,26 +96,56 @@ impl Text {
 
     pub func apply(all ops: [Operation]) -> Text {
         var doc = self
-        var waiting = self.pending.appending(contentsOf: ops)
-        var progressed = true
-        while progressed {
-            progressed = false
-            var later: [Operation] = []
-            for op in waiting {
-                if doc.version.includes(op) { continue }
-                if doc.isReady(op) {
-                    doc = doc.integrate(op)
-                    progressed = true
-                } else if !later.contains(op) {
-                    later = later.appending(op)
-                }
+        for op in ops {
+            if doc.version.includes(op) { continue }
+            doc = if doc.isReady(op) {
+                doc.integrate(op).noLongerWaiting(op).withWhatIsReady()
+            } else {
+                doc.waiting(op)
             }
-            waiting = later
         }
-        return doc.copy(pending: waiting)
+        return doc
     }
 
     // Private helpers
+
+    // The first with a number stays. An honest site never sends another one.
+    func waiting(_ op: Operation) -> Text {
+        let early = self.pending[op.site] ?? [:]
+        if early[op.seq].isSome { return self }
+        return self.copy(pending: self.pending.inserting(early.inserting(op, forKey: op.seq), forKey: op.site))
+    }
+
+    func noLongerWaiting(_ op: Operation) -> Text {
+        guard let early = self.pending[op.site], early[op.seq].isSome else { return self }
+        let rest = early.removing(op.seq)
+        return self.copy(pending: if rest.isEmpty {
+            self.pending.removing(op.site)
+        } else {
+            self.pending.inserting(rest, forKey: op.site)
+        })
+    }
+
+    func nextWaiting(of site: String) -> Operation? {
+        guard let early = self.pending[site] else { return nil }
+        return early[self.version.seq(of: site) + 1]
+    }
+
+    // One that is applied can make another one ready, also of another site.
+    func withWhatIsReady() -> Text {
+        var doc = self
+        var progressed = !doc.pending.isEmpty
+        while progressed {
+            progressed = false
+            for site in doc.pending.keys() {
+                while let op = doc.nextWaiting(of: site), doc.isReady(op) {
+                    doc = doc.integrate(op).noLongerWaiting(op)
+                    progressed = true
+                }
+            }
+        }
+        return doc
+    }
 
     func perform(_ change: Change) -> (Text, Operation) {
         let op = Operation(site: self.site, seq: self.version.seq(of: self.site) + 1, change: change)
@@ -173,32 +201,13 @@ impl Text {
     }
 
     func charBefore(_ position: Int) -> CharId? {
-        if position <= 0 { return nil }
-        var left = position
-        var last: CharId? = nil
-        for block in self.blocks.all() {
-            if block.deleted { continue }
-            if left <= block.chars.count { return .some(block.start.advanced(by: left - 1)) }
-            left -= block.chars.count
-            last = .some(block.start.advanced(by: block.chars.count - 1))
-        }
-        return last
+        let at = position.min(self.count())
+        return self.blocks.spans(from: at - 1, to: at).first.map { span in span.start }
     }
 
     func spans(from position: Int, count: Int) -> [Span] {
-        var result: [Span] = []
-        var at = 0
-        let from = position.max(0)
-        for block in self.blocks.all() {
-            if block.deleted { continue }
-            let low = from.max(at)
-            let high = (from + count).min(at + block.chars.count)
-            if high > low {
-                result = result.appending(Span(start: block.start.advanced(by: low - at), length: high - low))
-            }
-            at += block.chars.count
-        }
-        return result
+        let low = position.max(0).min(self.count())
+        return self.blocks.spans(from: low, to: low + count.min(self.count() - low))
     }
 }
 

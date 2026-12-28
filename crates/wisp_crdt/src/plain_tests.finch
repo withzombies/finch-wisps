@@ -1,6 +1,10 @@
 // The rules for blocks in their plainest form, one list that is searched from its beginning. This
 // is how `Text` kept them once. `Pages` is faster and has to give the same blocks.
 
+import tasks
+import testing
+import time
+
 func plainlyPlaced(_ all: [Block], _ id: CharId, _ after: CharId?, _ chars: [UnicodeScalar], _ void: Bool) -> [Block] {
     var blocks = all
     var index = 0
@@ -61,6 +65,19 @@ func isSound(_ pages: Pages) -> Bool {
     }
 }
 
+func plainlySpanned(_ blocks: [Block], _ low: Int, _ high: Int) -> [Span] {
+    var result: [Span] = []
+    var at = 0
+    for block in blocks {
+        if block.deleted { continue }
+        let first = low.max(at)
+        let end = high.min(at + block.chars.count)
+        if end > first { result = result.appending(Span(start: block.start.advanced(by: first - at), length: end - first)) }
+        at += block.chars.count
+    }
+    return result
+}
+
 // Several sites whose clocks are close, so that concurrent text often meets, and enough blocks to
 // cut pages many times.
 @Test(arguments: [0, 1, 2, 3, 4, 5, 6, 7])
@@ -111,10 +128,86 @@ func pagesGiveTheSameBlocks(_ seed: Int) {
         if step % 50 == 0 || step == 1499 {
             #expect(blockTexts(pages.all()) == blockTexts(plain))
             #expect(isSound(pages))
+            let size = pages.visible()
+            let low = roll(size + 1)
+            let high = low + roll(size + 3 - low)
+            #expect(pages.spans(from: low, to: high) == plainlySpanned(plain, low, high))
+            #expect(size == plainlySpanned(plain, 0, size + 9).reduce(0) { sum, span in sum + span.length })
         }
     }
     #expect(pages.list.count > 8)
     let again = Pages.of(plain)
     #expect(isSound(again) && blockTexts(again.all()) == blockTexts(plain))
     #expect(pages.find(CharId(counter: 1, site: "nobody")).isNone && !pages.holds(Span(start: CharId(counter: 1, site: "nobody"), length: 1)))
+}
+
+// What arrives early waits in one list, and all of it is tried again after each step.
+func plainlyApplied(_ doc: Text, _ ops: [Operation], _ early: [Operation]) -> (Text, [Operation]) {
+    var doc = doc
+    var waiting = early.appending(contentsOf: ops)
+    var progressed = true
+    while progressed {
+        progressed = false
+        var later: [Operation] = []
+        for op in waiting {
+            if doc.version.includes(op) { continue }
+            if doc.isReady(op) {
+                doc = doc.integrate(op)
+                progressed = true
+            } else if !later.contains(op) {
+                later = later.appending(op)
+            }
+        }
+        waiting = later
+    }
+    return (doc, waiting)
+}
+
+// Edits of four people who hear from each other now and then arrive in any order, some twice and
+// some never.
+@Test
+func whatArrivesEarlyWaitsForItsTurn(_ draw: testing.Draw) {
+    var people = ["ada", "bo", "cy", "dee"].map { name in Text.empty(site: name) }
+    var log: [Operation] = []
+    for _ in draw.steps(upTo: 40) {
+        let who = draw.int(in: 0...3)
+        if draw.bool() { people[who] = people[who].apply(all: log) }
+        let at = draw.int(in: 0...people[who].count())
+        let (after, op) = match draw.int(in: 0...3) {
+            case 0 => people[who].delete(at: at, count: draw.int(in: 1...4))
+            case 1 => people[who].format(at: at, count: draw.int(in: 0...4), "bold", .some("on"), grows: draw.bool())
+            case _ => people[who].insert("word", at: at)
+        }
+        people[who] = after
+        log = log.appending(op)
+    }
+    var doc = Text.empty(site: "eve")
+    var plain = doc
+    var early: [Operation] = []
+    for _ in draw.steps(upTo: 60) {
+        if log.isEmpty { break }
+        let some = draw.list(upTo: 3) { log[draw.int(in: 0...(log.count - 1))] }
+        doc = doc.apply(all: some)
+        (plain, early) = plainlyApplied(plain, some, early)
+        #expect(doc.version == plain.version && doc.pendingCount() == early.count)
+    }
+    #expect(characters(doc) == characters(plain) && doc.rendered() == plain.rendered())
+    // In the end all have the same.
+    #expect(characters(doc.apply(all: log)) == characters(Text.empty(site: "eve").apply(all: log)) && doc.apply(all: log).pendingCount() == 0)
+}
+
+@Test
+func aLongLogMayArriveBackwards() {
+    var log: [Operation] = []
+    for n in 1...4000 {
+        let after: CharId? = if n == 1 { nil } else { .some(CharId(counter: n - 1, site: "ada")) }
+        log = log.appending(Operation(site: "ada", seq: n, change: .insert(id: CharId(counter: n, site: "ada"), after: after, text: "x")))
+    }
+    let backwards = log.reversed()
+    let result = tasks.withTimeout(time.Duration.seconds(20)) { () -> Result<Int, String> in
+        var doc = Text.empty(site: "eve")
+        for op in backwards { doc = doc.apply(op) }
+        return .ok(doc.count())
+    }
+    #expect(result.ok() == .some(4000))
 }

@@ -94,6 +94,14 @@ impl Docket {
     }
 }
 
+/// Each once, in the order of the first time.
 pub func distinct(_ names: [String]) -> [String] {
-    names.reduce([]) { found, name in if found.contains(name) { found } else { found.appending(name) } }
+    var seen: Set<String> = Set.from([])
+    var found: [String] = []
+    for name in names {
+        if seen.contains(name) { continue }
+        seen = seen.inserting(name)
+        found = found.appending(name)
+    }
+    return found
 }

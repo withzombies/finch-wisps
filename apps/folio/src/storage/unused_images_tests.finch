@@ -1,0 +1,19 @@
+import testing
+
+// However the names stand in a text, searching for each of them finds the same.
+@Test
+func namesOfPicturesAreFoundInOneReading(_ draw: testing.Draw) {
+    let names = ["a", "0", "ab", "f1"].map { part in part.repeating(64 / part.utf8.count) }
+    var text = ""
+    for _ in draw.steps(upTo: 12) {
+        text = text + (match draw.int(in: 0...4) {
+            case 0 => "a"
+            case 1 => "\"image é "
+            case 2 => "b1"
+            case _ => names[draw.int(in: 0...3)]
+        })
+    }
+    let known = names.filter { _ in draw.bool() }
+    let found = Set.from(knownHashes(Set.from(known), in: text))
+    for name in names { #expect(found.contains(name) == (known.contains(name) && text.contains(name))) }
+}

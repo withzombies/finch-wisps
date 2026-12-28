@@ -11,6 +11,14 @@ struct Page {
     let blocks: [Block]
     /// The page that follows in the document, or -1.
     let next: Int
+    /// How many characters are visible, so that a position is found without looking into each page.
+    let visible: Int
+}
+
+impl Page {
+    static func of(_ blocks: [Block], next: Int) -> Page {
+        Page(blocks: blocks, next: next, visible: blocks.reduce(0) { sum, block in if block.deleted { sum } else { sum + block.chars.count } })
+    }
 }
 
 /// Where the blocks of one site are, by the counter each of them starts at.
@@ -40,7 +48,7 @@ struct Place {
 let fullPage = 64
 
 struct Pages {
-    let list: [Page] = [Page(blocks: [], next: -1)]
+    let list: [Page] = [Page(blocks: [], next: -1, visible: 0)]
     let shelves: [String: Shelf] = [:]
 }
 
@@ -53,7 +61,7 @@ impl Pages {
         var sites: [String: [(Int, Int)]] = [:]
         for n in 0..<count {
             let part = blocks.slice((n * size)..<((n + 1) * size).min(blocks.count))
-            list = list.appending(Page(blocks: part, next: if n + 1 < count { n + 1 } else { -1 }))
+            list = list.appending(Page.of(part, next: if n + 1 < count { n + 1 } else { -1 }))
             for block in part { sites[block.start.site] = (sites[block.start.site] ?? []).appending((block.start.counter, n)) }
         }
         let shelves = sites.mapValues { own in
@@ -72,6 +80,31 @@ impl Pages {
             page = self.list[page].next
         }
         return blocks
+    }
+
+    func visible() -> Int { self.list.reduce(0) { sum, page in sum + page.visible } }
+
+    /// What is visible from `low` up to `high`, as runs of characters.
+    func spans(from low: Int, to high: Int) -> [Span] {
+        var result: [Span] = []
+        var at = 0
+        var page = 0
+        while page >= 0 && at < high {
+            let current = self.list[page]
+            page = current.next
+            if at + current.visible <= low {
+                at += current.visible
+                continue
+            }
+            for block in current.blocks {
+                if block.deleted { continue }
+                let first = low.max(at)
+                let end = high.min(at + block.chars.count)
+                if end > first { result = result.appending(Span(start: block.start.advanced(by: first - at), length: end - first)) }
+                at += block.chars.count
+            }
+        }
+        return result
     }
 
     func find(_ id: CharId) -> Place? {
@@ -163,7 +196,7 @@ impl Pages {
     }
 
     func writing(_ blocks: [Block], to page: Int) -> Pages {
-        self.copy(list: self.list.replacing(at: page, with: self.list[page].copy(blocks: blocks)))
+        self.copy(list: self.list.replacing(at: page, with: Page.of(blocks, next: self.list[page].next)))
     }
 
     func shelving(_ blocks: [Block], on page: Int) -> Pages {
@@ -182,8 +215,8 @@ impl Pages {
         let half = full.blocks.count / 2
         let added = self.list.count
         let rest = full.blocks.dropFirst(half)
-        let list = self.list.replacing(at: page, with: Page(blocks: full.blocks.prefix(half), next: added))
-            .appending(Page(blocks: rest, next: full.next))
+        let list = self.list.replacing(at: page, with: Page.of(full.blocks.prefix(half), next: added))
+            .appending(Page.of(rest, next: full.next))
         return self.copy(list: list).shelving(rest, on: added)
     }
 }

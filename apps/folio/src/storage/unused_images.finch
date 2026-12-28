@@ -88,14 +88,33 @@ impl Store {
 
     // Pictures that an edit names, in a document they belong to.
     func namedImages(_ facts: [Fact]) -> Result<Set<String>, StoreError> {
-        var named = Set.from([""])
-        for document in model.distinct(facts.flatMap { fact in fact.key.split(separator: "/").prefix(1) }) {
-            let hashes = facts.filter { fact in fact.key.hasPrefix(document + "/") }.compactMap { fact in hashIn(fact.key) }
+        var belonging: [String: [String]] = [:]
+        for fact in facts {
+            guard let (document, hash) = strings.splitLast(fact.key, separator: "/") else { continue }
+            belonging[document] = (belonging[document] ?? []).appending(hash)
+        }
+        var named: Set<String> = Set.from([])
+        for (document, hashes) in belonging {
+            let own = Set.from(hashes)
             let bodies = sql.queryAll(
                 self.pool, "SELECT body FROM operations WHERE document = ? AND body LIKE '%image%'", params: [.text(document)]
             ) { row in row.text("body") }.mapError { e in StoreError.database(e) }?
-            for hash in hashes { if bodies.contains(where: { body in body.contains(hash) }) { named = named.inserting(hash) } }
+            for body in bodies { for hash in knownHashes(own, in: body) { named = named.inserting(hash) } }
         }
         return .ok(named)
     }
+}
+
+/// Which of `known` stand in a text. It is read once, however many there are.
+func knownHashes(_ known: Set<String>, in text: String) -> [String] {
+    var found: [String] = []
+    var digits = 0
+    for (at, byte) in text.utf8.toArray().enumerated() {
+        let isDigit = (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102)
+        digits = if isDigit { digits + 1 } else { 0 }
+        if digits < 64 { continue }
+        guard let hash = text.slice(utf8: (at - 63)..<(at + 1)) else { continue }
+        if known.contains(hash) { found = found.appending(hash) }
+    }
+    return found
 }

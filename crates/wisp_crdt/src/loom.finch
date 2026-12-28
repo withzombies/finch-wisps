@@ -216,7 +216,7 @@ impl Loom {
             version: Version(seen: self.version),
             clock: self.clock,
             blocks: Pages.of(blocks),
-            pending: [],
+            pending: [:],
             marks: self.marks,
             records: self.records,
             issued: self.issued
