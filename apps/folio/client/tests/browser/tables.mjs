@@ -128,7 +128,7 @@ export const twoPeopleInATable = async (world) => {
   await lin.run(`document.querySelector(".text").focus()`);
   const row = await lin.run(`[...document.querySelectorAll(".grid tr")].findIndex((each) => each.textContent.includes("lin")) + 1`);
   await ada.clickOn(cell(row, 2));
-  await ada.click("Table");
+  await ada.openTableMenu();
   await Promise.all([lin.type(" on".repeat(40)), ada.click("Delete row")]);
   await sleep(200);
   await same(ada, lin);

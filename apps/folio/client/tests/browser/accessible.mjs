@@ -90,7 +90,7 @@ const everywhere = async (world, dark) => {
   await until("the picture", () => ada.run(`!!document.querySelector(".text img")`));
   await audit(ada, "a table and a picture");
   await ada.clickOn(cell(1, 1));
-  await ada.click("Table");
+  await ada.openTableMenu();
   await audit(ada, "the table menu");
   await ada.press("Escape");
   await ada.click("Share");

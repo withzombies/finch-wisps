@@ -33,7 +33,7 @@ export const versionsWithTables = async (world) => {
   await sleep(200);
   const before = await versionNow(ada);
   await ada.clickOn(cell(1, 1));
-  await ada.click("Table");
+  await ada.openTableMenu();
   await ada.click("Delete row");
   await looks(ada, "top;c|d;end");
   await sleep(200);
