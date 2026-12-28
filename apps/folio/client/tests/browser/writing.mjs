@@ -175,6 +175,8 @@ export const pastingKeepsOnlyWhatFolioKnows = async (world) => {
   await becomes(ada, "");
   await ada.press("Mod+Shift+Z");
   await until("paste redone", async () => (await ada.html()).includes(`data-indent="1" aria-level="2">deep</p>`));
+  // WebKit says that the pasted <style> had no effect, as it should not.
+  world.problems = world.problems.filter((each) => !each.startsWith("Refused to apply a stylesheet"));
 };
 
 export const typingInALongDocument = async (world) => {

@@ -2,7 +2,7 @@
 // BiDi cannot drive an input method, so composing is done from inside the
 // browser over Marionette, the older protocol Firefox also speaks.
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Unsupported, World } from "./harness.mjs";
 import { Marionette } from "./marionette.mjs";
@@ -111,6 +111,8 @@ export class FirefoxWorld extends World {
     mkdirSync(profile, { recursive: true });
     const wanted = { ...prefs, "marionette.port": 0 };
     writeFileSync(join(profile, "user.js"), Object.entries(wanted).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
+    // After a crash it still names the port of the browser before.
+    rmSync(join(profile, "MarionetteActivePort"), { force: true });
     this.chrome = spawn(firefoxPath, ["--headless", "--marionette", "--remote-allow-system-access", "--remote-debugging-port=0", "--profile", profile, "--no-remote"], { stdio: ["ignore", "ignore", "pipe"] });
     await new Promise((done, fail) => {
       let log = "";
