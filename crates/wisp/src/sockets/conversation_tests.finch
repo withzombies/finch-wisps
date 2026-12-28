@@ -1,5 +1,6 @@
 // What a page and its handler tell each other, without a network.
 
+import log
 import random
 import tasks
 import time
@@ -209,4 +210,27 @@ func whatFollowsTheLoopRunsOnce() {
         let wasRefused = closing.code == 4401 && closing.heard == 0 && kinds.contains(6)
         #expect((after.read() == 1 || (after.read() == 0 && wasRefused)) && codes.contains(closing.code))
     }
+}
+
+// Otherwise the connection could be cut before the last words are there.
+@Test
+func thePageMayFinishAfterTheHandler() {
+    var left = 3
+    let wire = Wire(hear: {
+        left -= 1
+        return if left > 0 { .text("{}") } else { .gone }
+    }, say: { _ in .sent }, end: { _, _ in })
+    let closing = hold(wire, terms(), { .ok(()) }) { (_: Talk<FromPage, ToPage>) -> Result<Void, wisp.Abort> in .ok(()) }
+    #expect(closing.code == 1000 && left == 0)
+}
+
+@Test
+func aPageThatNeverAnswersIsLetGo() {
+    let silent = { () -> Heard in
+        tasks.sleep(time.Duration.seconds(40))
+        return .gone
+    }
+    let began = log.Instant.now()
+    let closing = hold(Wire(hear: silent, say: { _ in .sent }, end: { _, _ in }), terms(), { .ok(()) }) { (_: Talk<FromPage, ToPage>) -> Result<Void, wisp.Abort> in .ok(()) }
+    #expect(closing.code == 1000 && log.Instant.now().elapsedMicros(since: began) < 30_000_000)
 }

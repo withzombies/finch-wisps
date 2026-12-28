@@ -139,3 +139,19 @@ func settingSendsOnlyWhatChanges() {
     let calls = db.asked().filter { call in !isControl(call.sql) }
     #expect(calls.count == 3 && calls[1].params == [.int(1), .int(few + 1)] && calls[2].params == [.int(1), .int(few)])
 }
+
+// The second statement fails, so the first must not stay.
+@Test
+func manyPairsAreAllOrNothing() {
+    club { db, _, walks in
+        let many = (1...600).stream().map { n in Person(id: n, name: "x") }.toArray()
+        let count = { () -> Int? in db.query("SELECT * FROM guests", params: []).ok()?.rows?.count }
+        _ = db.execBatch("CREATE TRIGGER late BEFORE INSERT ON guests WHEN NEW.person_id = 600 BEGIN SELECT RAISE(ABORT, 'no'); END")?
+        #expect(guests().attach(db, walks[0], many).isErr && count() == .some(0))
+        _ = db.execBatch("DROP TRIGGER late")?
+        guests().attach(db, walks[0], many)?
+        _ = db.execBatch("CREATE TRIGGER late BEFORE DELETE ON guests WHEN OLD.person_id = 600 BEGIN SELECT RAISE(ABORT, 'no'); END")?
+        #expect(guests().detach(db, walks[0], many).isErr && count() == .some(600))
+        return .ok(())
+    }
+}

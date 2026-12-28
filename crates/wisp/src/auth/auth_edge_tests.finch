@@ -3,6 +3,7 @@
 
 import crypto
 import datetime
+import encoding
 import http
 import json
 import strings
@@ -312,4 +313,28 @@ func anUnreadableNameAndPasswordIsRefused() {
     let ask = { (text: String) -> Int? in basic.authenticate(wisp.Request.from(http.Request.get("/").withHeader("Authorization", text))).err()?.status }
     #expect(ask("Basic").isNone)
     for bad in ["Basic %%%", "Basic /w==", "Basic d3Jlbg==", "Basic " + "QUFB".repeating(2000)] { #expect(ask(bad) == .some(401)) }
+}
+
+// The browser has one session, and the handler has just begun another.
+@Test
+func signingOutEndsBothSessions() {
+    let store = MemorySessionStore.new()
+    let sessions = nestSessions(store)
+    let signedIn = following(sessions.signIn(freshRequest(), wrenLogin(), on: wisp.noContent()))
+    let another = sessions.signIn(freshRequest(), owlLogin(), on: wisp.noContent())
+    #expect(store.count() == 2)
+    _ = sessions.signOut(signedIn, on: another)
+    #expect(store.count() == 0)
+}
+
+@Test
+func everyClaimComesBack() {
+    let key = jwtShared(1).named("k1")
+    let claims = JwtClaims(issuer: .some("nest"), subject: .some("7"), expiresAt: .some(2000), notBefore: .some(1000), issuedAt: .some(900), id: .some("t1"), name: .some("Wren"), roles: ["editor"])
+    let token = JwtIssuer.new(key).sign(claims).ok()!
+    let read = { (now: Int) -> Result<JwtClaims, JwtError> in JwtVerifier.new(key).withIssuer("nest").withClock(sessionClock(now)).verify(token) }
+    #expect(read(1500) == .ok(claims) && read(500) == .err(.notYetValid) && read(3000) == .err(.expired))
+    // Whoever has several keys finds the right one by its name.
+    let head = String.fromUtf8(encoding.decodeBase64UrlNoPad(token.split(separator: ".")[0]).unwrapOr([])) ?? ""
+    #expect(head.contains("\"kid\":\"k1\""))
 }

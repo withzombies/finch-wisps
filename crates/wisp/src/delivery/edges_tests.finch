@@ -87,3 +87,22 @@ func aFolderThatIsNotThereIsNamed() {
     let error = Assets.open("/nowhere/at/all", at: wisp.Base.root()).err()
     #expect(error.map { e in f"{e}".hasPrefix("cannot read the public files: ") } == .some(true))
 }
+
+@Test
+func anUnchangedAnswerStillNamesItsVersion() {
+    let ask = { (held: String) -> http.Answer in
+        versioned(wisp.Request.from(http.Request.get("/").withHeader("If-None-Match", held)), "v1") { wisp.text("x") }.ok()!
+    }
+    #expect(ask("\"v1\"").status == 304 && ask("\"v1\"").headers.get("ETag") == .some("\"v1\"") && ask("\"v0\"").status == 200)
+}
+
+@Test
+func aFileIsWhatItsNameSays() {
+    let files = fs.MemFs.empty()
+    #expect(files.createDirAll("/site").isOk && files.writeBytes("/site/a.txt", "<script>".utf8.toArray()).isOk)
+    let assets = Assets.from(files.openRoot("/site").ok()!, at: wisp.Base.root()).ok()!
+    let answer = wisp.Kernel.new(assets.attached(to: wisp.Routes.new()))
+        .ok()!
+        .handle(http.Request.get("/a.txt"))
+    #expect(answer.status == 200 && answer.headers.get("X-Content-Type-Options") == .some("nosniff") && answer.headers.get("ETag").isSome)
+}

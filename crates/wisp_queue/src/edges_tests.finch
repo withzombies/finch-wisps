@@ -174,3 +174,47 @@ func aTimetableRunsUntilItIsStopped() {
         return .ok(())
     }
 }
+
+// If the job is not saved, its moment has not been used up.
+@Test
+func aMomentAndItsJobAreSavedTogether() {
+    office { db in
+        let timetable = Timetable<Work>.new(jobs(), in: datetime.TimeZone.utc())
+            .add("often", .minutes(1), .add(1))
+        _ = timetable.tick(db)?
+        _ = db.execute("UPDATE wisp_beats SET queued_for = 1")?
+        _ = db.execute("CREATE TRIGGER late BEFORE INSERT ON wisp_jobs BEGIN SELECT RAISE(ABORT, 'no'); END")?
+        #expect(timetable.tick(db).isErr)
+        _ = db.execute("DROP TRIGGER late")?
+        #expect((timetable.tick(db)?).count == 1 && (jobs().tally(db)?).waiting == 1)
+        return .ok(())
+    }
+}
+
+class Troubles { let count: Atomic<Int> }
+impl JobLog for Troubles {
+    func note(_ event: JobEvent) {}
+    func stuck(_ event: Stuck) {}
+    func trouble(_ queue: String, _ error: sql.SqlError) { _ = self.count.add(1) }
+}
+
+// It is told at once, and then there is a pause, or the log would be full.
+@Test
+func aDatabaseThatFailsIsTold() {
+    office { db in
+        let timetable = Timetable<Work>.new(jobs(), in: datetime.TimeZone.utc())
+            .add("often", .minutes(1), .add(1))
+        for table in ["wisp_beats", "wisp_jobs"] { _ = db.execute("DROP TABLE " + table)? }
+        let (beats, work) = (Troubles(count: Atomic(0)), Troubles(count: Atomic(0)))
+        let stop = tasks.Cancellation()
+        withScope { scope in
+            scope.spawn { timetable.run(db, Shift.new(log: beats), until: stop) }
+            scope.spawn { jobs().run(db, crew(), Shift.new(log: work).workers(1), until: stop) }
+            while beats.count.read() == 0 || work.count.read() == 0 { tasks.sleep(time.Duration.milliseconds(5)) }
+            tasks.sleep(time.Duration.milliseconds(200))
+            stop.cancel()
+        }
+        #expect(beats.count.read() == 1 && work.count.read() == 1)
+        return .ok(())
+    }
+}

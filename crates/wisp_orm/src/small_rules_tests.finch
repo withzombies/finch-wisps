@@ -147,3 +147,40 @@ func anUpsertOnMySqlHasItsOwnWords() {
     Clash<Bird>.on(Bird.byName(), nil).write(statement, ["common_name", "is_wild"])
     #expect(statement.text().contains(" ON DUPLICATE KEY UPDATE ") && statement.text().contains("`is_wild`"))
 }
+
+// A typo in a column is told by the library, before anything is sent.
+@Test
+func aColumnThatIsNotThereIsNamed() {
+    let db = sql.MockSqlDb.create()
+    let missing: Result<Void, sql.SqlError> = .err(.columnNotFound("birds.nmae"))
+    let bird = Bird(id: 1, commonName: "Emu")
+    let wrong = Key<Bird, Int>.of(Bird.nmae)
+    let lost = HasMany<Person, Walk>.by(OptionalColumn<Walk, Int>(name: "nobody"))
+    let nobody: Result<Void, sql.SqlError> = .err(.columnNotFound("walks.nobody"))
+    #expect(Person.query().filter(lost.having(Walk.query())).count(db).map { _ in () } == nobody && lost.count(db, for: [Person(id: 1, name: "Ada")]).map { _ in () } == nobody)
+    #expect(Bird.query().sorted(by: Bird.nmae.ascending()).part(db, after: nil).map { _ in () } == missing)
+    #expect(bird.insertUnlessTaken(db, conflict: wrong).map { _ in () } == missing && upsertAll(db, [bird], conflict: wrong) == missing)
+    #expect(upsertAll(db, [bird], conflict: Bird.key(), keep: Winner.greatest(Bird.nmae)) == missing)
+}
+
+@Test
+func migrationsOfOneNameAreRefusedEverywhere() {
+    let step: [Step] = [.create(Table.new("a").id(.counted))]
+    let twice = Migrator.new([Migration.new("1", step), Migration.new("1", step)])
+    let done = sqlite.inMemory().map { db in
+        #expect(twice.run(db).isErr && twice.rollBack(db).isErr && twice.status(db).isErr)
+        #expect(Migrator.new([Migration.new("1", step)]).rollBack(db) == .ok([]))
+    }
+    #expect(done.isOk)
+}
+
+@Test
+func eachDatabaseDropsAnIndexInItsWay() {
+    let text = { (step: Step, dialect: sql.SqlDialect) -> String in step.statements(dialect, isOnline: false).map { each in each.text() }.join("; ") }
+    let index = Index.on(["name"])
+    #expect(text(.dropIndex("birds", index), .mysql).hasSuffix(" ON `birds`") && !text(.dropIndex("birds", index), .sqlite).contains(" ON "))
+    let table = Table.new("nests")
+        .id(.counted)
+        .column(NewColumn.of("bird_id", .integer).optional().references("birds", onDelete: .clear))
+    for dialect in [sql.SqlDialect.sqlite, .postgres, .mysql] { #expect(text(.create(table), dialect).contains("ON DELETE SET NULL")) }
+}

@@ -126,3 +126,39 @@ func whyAProgramDidNotStart() {
     #expect(Step.failed("letters", why: "no disk", .goOnWithout).description().hasSuffix("and the program goes on without it"))
     #expect(Step.overdue(["a", "b"]).description() == "cancelled before they ended: a, b")
 }
+
+// A client chooses the names of fields, and a proxy the id.
+@Test
+func anErrorPageShowsWordsAndNoTags() {
+    let bad = "<script>alert('1 & \"2\"')</script>"
+    let page = { (abort: Abort) -> String in renderAbort(abort, requestId: "<i>r1", asHtml: true, exposeFaults: false).text().unwrapOr("") }
+    let shown = "&lt;script&gt;alert(&#39;1 &amp; &quot;2&quot;&#39;)&lt;/script&gt;"
+    #expect(page(Abort.badRequest(bad)).contains(f"<p>{shown}</p>") && page(Abort.badRequest(bad)).contains("Request &lt;i&gt;r1"))
+    let fields = page(Abort.unprocessable([FieldError(field: bad, code: "x", message: "is wrong"), FieldError(field: "b", code: "x", message: bad)]))
+    #expect(!fields.contains("<script") && fields.contains(shown + " is wrong") && fields.contains("b " + shown))
+}
+
+@Test
+func whoOpenedTheConnectionIsAFact() {
+    let req = Request.from(http.Request.get("/")).tracked()
+    _ = req.withPeer("192.0.2.7:4711")
+    #expect(req.facts().clientIp == .some("192.0.2.7"))
+}
+
+@Test
+func everyFailureOfTheWorkIsTold() {
+    let steps = Steps()
+    let program = Program.new(Kernel.new(Routes.new()).ok()!)
+        .once("warm up", onFailure: .goOnWithout) { _ in .err("no disk") }
+        .beside("writer", onFailure: .stopTheProgram) { _ in .err("no ink") }
+        .telling { step in steps.add(step) }
+    let ended = program.serve(http.Server.bind("127.0.0.1:0", maxInFlight: 4).ok()!, until: tasks.Cancellation())
+    guard case .err(.work("writer", "no ink")) = ended else { #expect(false) return }
+    #expect(steps.all().contains(.failed("warm up", why: "no disk", .goOnWithout)) && steps.all().contains(.failed("writer", why: "no ink", .stopTheProgram)))
+}
+
+class Steps { let kept: Mutex<[Step]> = Mutex([]) }
+impl Steps {
+    func add(_ step: Step) { _ = self.kept.update { all in all.appending(step) } }
+    func all() -> [Step] { self.kept.read() }
+}

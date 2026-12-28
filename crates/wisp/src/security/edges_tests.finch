@@ -136,3 +136,11 @@ func whereAPageSaysItCameFrom() {
     #expect(policy(SecurityHeaders.new().referrer(.noReferrer)) == "no-referrer" && policy(SecurityHeaders.new().referrer(.sameOrigin)) == "same-origin")
     #expect(policy(SecurityHeaders.new().referrer(.strictOrigin)) == "strict-origin")
 }
+
+@Test
+func aPolicyThatMeansNothingIsRefused() {
+    for policy in [ContentSecurityPolicy.new().allow("script src", ["'self'"]), ContentSecurityPolicy.new().allow("script-src", ["'self'; img-src *"]), ContentSecurityPolicy.new().allow("script-src", ["'none'", "'self'"])] {
+        #expect(SecurityHeaders.new().withPolicy(policy).isErr)
+    }
+    #expect(SecurityHeaders.new().withPolicy(ContentSecurityPolicy.strict()).isOk)
+}

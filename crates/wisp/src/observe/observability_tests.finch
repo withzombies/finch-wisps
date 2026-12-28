@@ -148,3 +148,25 @@ func aReplyInPiecesHasALineIfItBreaksOff() {
     #expect(lines.count == 3 && lines[0].hasPrefix("ERROR [http] reply broke off") && lines[0].contains("no disk"))
     #expect(lines[1].hasPrefix("INFO [http] client left") && lines[2].hasPrefix("INFO [http] refused status=431"))
 }
+
+// An old "ready" from a cache would send visitors to a server that is not.
+@Test
+func nobodyKeepsWhatHealthSays() {
+    let health = Health.new()
+    for reply in [health.live(), health.ready(), health.ready(isStopping: true)] { #expect(reply.ok()?.headers?.get("Cache-Control") == .some("no-store")) }
+}
+
+@Test
+func aRefusedSocketHasItsIdToo() {
+    let routes = wisp.Routes.new().socket("/talk") { _ in .err(wisp.Abort.forbidden()) }
+    let kernel = wisp.Kernel.new(routes)
+        .ok()!
+        .tracing(tasks.Scoped<trace.SpanContext?>(default: nil))
+    let opening = http.Request.get("/talk")
+        .withHeader("Connection", "Upgrade")
+        .withHeader("Upgrade", "websocket")
+        .withHeader("Sec-WebSocket-Version", "13")
+        .withHeader("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+    guard case let .some(.refused(answer)) = kernel.upgrade(opening) else { #expect(false) return }
+    #expect(answer.status == 403 && (answer.headers.get("X-Request-Id") ?? "").count == 32)
+}
