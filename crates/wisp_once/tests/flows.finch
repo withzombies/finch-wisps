@@ -149,7 +149,9 @@ func aButtonPressedTwiceOrdersOnce() {
     for _ in 0..<2 { #expect(page.submit(["bird": "Wren"]).status() == 303) }
     #expect(shop.birds() == ["Wren"])
     // Somebody goes back, and wants another one too.
-    #expect(page.submit(["bird": "Robin"]).status() == 303 && shop.birds() == ["Wren", "Robin"])
+    #expect(page.submit(["bird": "Robin"]).status() == 303)
+    // Two orders of the same millisecond have no order of their own.
+    #expect(shop.birds().sorted() == ["Robin", "Wren"])
     #expect(page.browser.get("/").submit(["bird": "Wren"]).status() == 303 && shop.birds().count == 3)
 }
 

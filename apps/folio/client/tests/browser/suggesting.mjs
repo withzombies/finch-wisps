@@ -247,7 +247,7 @@ export const suggestingTablesAndPictures = async (world) => {
   await shaped(lin, "a|b/c|d");
   // A row from the menu, with words in it, and another by Tab at the end.
   await lin.clickOn(cell(1, 1));
-  await lin.click("Table");
+  await lin.openTableMenu();
   await lin.click("Insert row below");
   await sleep(60);
   await lin.type("new");
@@ -257,7 +257,7 @@ export const suggestingTablesAndPictures = async (world) => {
   assert.deepEqual(await cards(ada), ["Lin Clark: Add a table row with new"]);
   assert.equal(await ada.run(`document.querySelector(".proposed-insert p").title`), "Lin Clark suggested to add this cell");
   await lin.clickOn(cell(3, 1));
-  await lin.click("Table");
+  await lin.openTableMenu();
   await lin.click("Delete row");
   await sleep(60);
   for (const page of [ada, lin]) await shaped(page, "a|b/+new|+/-c|-d");

@@ -12,7 +12,7 @@ const makeTable = async (page, rows, columns) => {
   await until("a table", () => page.run(`!!document.querySelector(".grid")`));
   await sleep(60);
 };
-const choose = async (page, name) => { await page.click("Table"); await page.click(name); await sleep(60); };
+const choose = async (page, name) => { await page.openTableMenu(); await page.click(name); await sleep(60); };
 
 export const tablesByKeyboard = async (world) => {
   const ada = await writer(world);

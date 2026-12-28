@@ -157,6 +157,12 @@ export class Page {
     await this.press_at(await until(selector, () => this.run(`(() => { const box = document.querySelector(${JSON.stringify(selector)})?.getClientRects()[0]; return box && { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`)));
   }
 
+  // The menu "Table" offers rows and columns only if it knows, when it opens, that the caret is in a table.
+  async openTableMenu() {
+    await until("the caret in a table", () => this.run(`[...document.querySelectorAll(".toolbar button")].some((each) => each.getAttribute("aria-label") === "Table" && each.getAttribute("aria-pressed") === "true")`));
+    await this.click("Table");
+  }
+
   async fill(selector, text) {
     await until(selector, () => this.run(`(() => { const field = document.querySelector(${JSON.stringify(selector)}); if (!field) return false; field.focus(); field.select?.(); return document.activeElement === field; })()`));
     await this.insert(text);
