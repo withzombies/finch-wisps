@@ -1,0 +1,141 @@
+// What no other test here would notice if somebody turned it around.
+
+import log
+import sqlite
+import wisp_metrics
+
+@Test
+func theNextTimeIsAhead() {
+    let zone = datetime.TimeZone.utc()
+    #expect(Every.minutes(10).next(0, zone) == 600_000 && Every.minutes(10).next(599_999, zone) == 600_000 && Every.minutes(10).next(600_000, zone) == 1_200_000)
+    #expect(Every.hourly(minute: 5).next(3_600_000, zone) == 3_900_000 && Every.hourly(minute: 5).next(3_900_000, zone) == 7_500_000)
+    for every in [Every.daily(hour: -1, minute: 0), .daily(hour: 24, minute: 0), .weekly(day: 1, hour: 24, minute: 0), .weekly(day: 1, hour: 0, minute: 60)] { #expect(!every.isPossible()) }
+}
+
+@Test
+func aKindIsTheNameOfACase() {
+    #expect(kindOf("{\"case\":\"add\",\"_0\":1}") == "add" && kindOf("\"a\"") == "" && kindOf("[1,\"a\",\"b\"]") == "")
+    // What does not fit in a label or a line is left out.
+    #expect(kindOf("{\"case\":\"" + "x".repeating(191) + "\"}") == "")
+}
+
+@Test
+func theNumbersAreSecondsAndJobs() {
+    office { db in
+        for n in 0..<3 { _ = jobs().push(db, .add(n))? }
+        // One is being done since a minute, and all are due since two.
+        let now = jobs().now()
+        _ = db.execute(f"UPDATE wisp_jobs SET due_at = {now - 120_000}")?
+        _ = db.execute(f"UPDATE wisp_jobs SET leased_until = {now + 60_000}, begun_at = {now - 60_000}, token = 'x' WHERE id = (SELECT min(id) FROM wisp_jobs)")?
+        let page = wisp_metrics.Page.new(jobs().families(db, prefix: "test"))
+            .ok()!
+            .render()
+        let value = { (name: String) -> Float64 in
+            let line = page.split(separator: "\n")
+                .first(where: { line in line.hasPrefix(name + " ") }) ?? ""
+            return Float64.parse(line.dropFirst(name.count + 1)).unwrapOr(-1.0)
+        }
+        #expect(value("test_jobs{state=\"waiting\"}") == 2.0 && value("test_jobs{state=\"running\"}") == 1.0)
+        #expect((120.0..<130.0).contains(value("test_jobs_behind_seconds")) && (60.0..<70.0).contains(value("test_jobs_longest_seconds")))
+        return .ok(())
+    }
+}
+
+// Its table is away while it works, as a database is that starts again.
+class Interrupting {
+    let db: sqlite.SqlitePool
+    let comesBack: Bool
+    let ended: Atomic<Int>
+}
+
+impl Performer for Interrupting {
+    func limit(_ work: Work) -> Limit { .unlimited }
+
+    func perform(_ work: Work, _ turn: Turn) -> Result<Void, Setback> {
+        #expect(self.db.execute("ALTER TABLE wisp_jobs RENAME TO away").isOk)
+        tasks.sleep(time.Duration.milliseconds(if self.comesBack { 700 } else { 6_000 }))
+        #expect(self.db.execute("ALTER TABLE away RENAME TO wisp_jobs").isOk)
+        tasks.sleep(time.Duration.milliseconds(700))
+        _ = self.ended.add(1)
+        return .ok(())
+    }
+}
+
+@Test
+func aShortFailureOfTheDatabaseEndsNoJob() {
+    office { db in
+        // It looks four times in this time, and only gives up before somebody else may begin.
+        let queue = jobs().takingOver(afterMs: 2000)
+        _ = queue.push(db, .add(1))?
+        let performer = Interrupting(db: db, comesBack: true, ended: Atomic(0))
+        _ = queue.drain(db, performer, Shift.new(log: Silent()).polling(everyMs: 5))?
+        #expect(performer.ended.read() == 1 && (queue.tally(db)?) == Tally(waiting: 0, failed: 0))
+        return .ok(())
+    }
+}
+
+struct Silent {}
+
+impl JobLog for Silent {
+    func note(_ event: JobEvent) {}
+    func stuck(_ event: Stuck) {}
+    func trouble(_ queue: String, _ error: sql.SqlError) {}
+}
+
+// Another server may begin once the lease is over, so this one has to be gone by then.
+@Test
+func aServerThatIsCutOffLetsGoInTime() {
+    office { db in
+        let queue = jobs().takingOver(afterMs: 2000)
+        _ = queue.push(db, .add(1))?
+        let performer = Interrupting(db: db, comesBack: false, ended: Atomic(0))
+        let began = log.Instant.now()
+        _ = queue.drain(db, performer, Shift.new(log: Silent()).polling(everyMs: 5))
+        #expect(performer.ended.read() == 0 && log.Instant.now().elapsedMicros(since: began) < 2_000_000)
+        return .ok(())
+    }
+}
+
+class Diary {
+    let stuck: Atomic<Int>
+    let outcomes: Mutex<[Outcome]>
+}
+
+impl JobLog for Diary {
+    func note(_ event: JobEvent) { _ = self.outcomes.update { all in all.appending(event.outcome) } }
+    func stuck(_ event: Stuck) { _ = self.stuck.add(1) }
+    func trouble(_ queue: String, _ error: sql.SqlError) {}
+}
+
+// While it works, somebody else takes the job, or takes it away.
+class Robbed {
+    let db: sqlite.SqlitePool
+    let sent: String
+}
+
+impl Performer for Robbed {
+    func limit(_ work: Work) -> Limit { .within(time.Duration.seconds(10)) }
+
+    func perform(_ work: Work, _ turn: Turn) -> Result<Void, Setback> {
+        #expect(self.db.execute(self.sent).isOk)
+        tasks.sleep(time.Duration.milliseconds(1_000))
+        return .ok(())
+    }
+}
+
+@Test(arguments: [("SELECT 1", Outcome.done), ("DELETE FROM wisp_jobs", .cancelled), ("UPDATE wisp_jobs SET token = 'other'", .lost)])
+func whatBecameOfAJobIsTold(_ sent: String, _ outcome: Outcome) {
+    office { db in
+        let queue = jobs().takingOver(afterMs: 400)
+        _ = queue.push(db, .add(1))?
+        let diary = Diary(stuck: Atomic(0), outcomes: Mutex([]))
+        let stop = tasks.Cancellation()
+        withScope { scope in
+            scope.spawn { queue.run(db, Robbed(db: db, sent: sent), Shift.new(log: diary).polling(everyMs: 5), until: stop) }
+            while diary.outcomes.read().isEmpty { tasks.sleep(time.Duration.milliseconds(5)) }
+            stop.cancel()
+        }
+        #expect(diary.outcomes.read().first == .some(outcome) && diary.stuck.read() == 0)
+        return .ok(())
+    }
+}

@@ -1,0 +1,22 @@
+// What no other test here would notice if somebody turned it around.
+
+import http
+import sql
+import wisp
+
+@Test
+func onlyWhatMayHaveWorkedIsTriedAgain() {
+    for error in [sql.SqlError.tryAgain("x"), .mayBeStored("x"), .stored("x")] { #expect(mayRepeat(error)) }
+    for error in [sql.SqlError.syntax("x"), .lockTimeout("x"), .unexpectedRowCount(0)] { #expect(!mayRepeat(error)) }
+}
+
+@Test
+func oneKeyOfAUsefulLength() {
+    let key = { (values: [String]) -> Int? in
+        let req = values.reduce(http.Request.post("/")) { req, value in req.copy(headers: req.headers.append("Idempotency-Key", value)) }
+        return Key.sent(wisp.Request.from(req), by: "7").err()?.status
+    }
+    #expect(key(["a"]).isNone && key(["x".repeating(255)]).isNone)
+    let none: [String] = []
+    for wrong in [none, [""], [" "], ["a", "a"], ["x".repeating(256)]] { #expect(key(wrong) == .some(400)) }
+}
