@@ -71,14 +71,15 @@ impl Settings {
     /// be given several times. Empty unless set.
     pub func list(_ name: String, help: String = "") -> [String] { self.list(name, { text in .ok(text) }, help: help) }
 
-    /// The same, with a rule for each entry.
+    /// The same, keeping the value the rule returns for each entry.
     pub func list(_ name: String, _ rule: wisp_input.Rule<String>, help: String = "") -> [String] {
         self.read(Known(name: name, kind: .many, help: help, expected: "a list of texts"), .always([]), standIn: [], { given in given.many() }, { texts in
+            var values: [String] = []
             for text in texts {
                 if text.isEmpty { return .err(wisp_input.Problem.of("empty", "has an empty entry")) }
-                _ = rule(text)?
+                values = values.appending(rule(text)?)
             }
-            return .ok(texts)
+            return .ok(values)
         }) { texts in texts.join(", ") }
     }
 

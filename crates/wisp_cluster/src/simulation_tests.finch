@@ -1,6 +1,8 @@
 // Ledgers on a network that loses, delays, repeats and reorders messages and
 // splits in two. One seed decides everything, so any failure can be replayed.
 
+import testing
+
 class Dice { var state: Int }
 
 impl Dice {
@@ -84,4 +86,42 @@ func batchesStopShortAndSaySo() {
     #expect(cut.entries.count == 2 && cut.version == Version(newest: ["a": 7, "b": 6, "c": 6]))
     // One entry over the limit is sent alone.
     #expect(Batch.cut(entries, complete: true, holding: holding, maxBytes: 1).entries.count == 1)
+}
+
+@Test
+func aLongAbsenceTakesMoreThanOneBatch() {
+    let entries = (1..<502).stream().map { stamp in Entry(node: "a", stamp: stamp, body: "x") }.toArray()
+    let batch = Batch.cut(entries, complete: true, holding: Version(newest: ["a": 501]))
+    #expect(batch.entries == entries.prefix(500) && batch.version == Version(newest: ["a": 500]))
+}
+
+// Two nodes can write at the same instant. Asking again with the version on
+// the last batch must find exactly the remaining entries, even at such a tie.
+@Test
+func aBatchNeverPromisesTheNextEntry(_ draw: testing.Draw) {
+    let budget = draw.int(in: 1...15)
+    let bodies = draw.list(upTo: 18) { draw.pick(["", "a", "é", "🦉", "a longer entry"]) }
+    var entries: [Entry] = []
+    var newest: [String: Int] = [:]
+    for (index, body) in bodies.enumerated() {
+        let node = if index % 2 == 0 { "east" } else { "west" }
+        let stamp = 1 + index / 2
+        entries = entries.appending(Entry(node: node, stamp: stamp, body: body))
+        newest[node] = stamp
+    }
+    let holding = Version(newest: newest)
+    var seen = Version.empty()
+    var received: [Entry] = []
+    while received.count < entries.count {
+        let missing = entries.filter { entry in !seen.includes(entry) }
+        let batch = Batch.cut(missing, complete: true, holding: holding, maxBytes: budget)
+        _ = #require(batch.entries.first)
+        let size = batch.entries.map { entry in entry.body }.join("").utf8.count
+        #expect(size <= budget || batch.entries.count == 1)
+        if let next = missing.get(batch.entries.count) { #expect(size + next.body.utf8.count > budget) }
+        received = received.appending(contentsOf: batch.entries)
+        seen = seen.joined(with: batch.version)
+        #expect(entries.filter { entry in seen.includes(entry) } == received)
+    }
+    #expect(received == entries && seen == holding)
 }

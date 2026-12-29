@@ -54,6 +54,9 @@ func migrationsAreMadeAndUndone() {
     // It takes a second word to delete anything.
     #expect(console.run(["migrate:undo"]).isOk && migrator.status(db) == .ok(states))
     #expect(console.run(["migrate:undo", "--yes"]).isOk && latest(migrator.status(db).unwrapOr([])) == [])
+    // Repeating either command on the empty database leaves the migration waiting.
+    #expect(console.run(["migrate:undo"]).isOk && console.run(["migrate:undo", "--yes"]).isOk)
+    #expect(migrationTable(migrator.status(db).unwrapOr([])) == "1_birds  waiting")
     let broken = plain()
         .database(migrator, { (_) -> Result<sqlite.SqlitePool, sql.SqlError> in .err(.closed) })
     #expect(broken.run(["migrate"]).isErr)

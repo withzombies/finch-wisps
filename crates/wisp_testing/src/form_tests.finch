@@ -1,5 +1,8 @@
 // What a person cannot do in a form, and pages that browsers read all the same.
 
+import html
+import testing
+
 func only(_ markup: String) -> Form { forms(pieces(markup))[0] }
 
 func why(_ given: [String: [String]], _ files: [String: [ChosenFile]] = [:]) -> String {
@@ -31,8 +34,53 @@ func whatNobodyCanFillInIsRefused() {
     ("a<br>b", "a b"), ("a<b>b</b>c", "abc"), ("&lt;&#233;&#xE9;&nope;&amp", "<éé&nope;&amp"), ("<style>x</style>a<title>t</title>", "a"),
     ("1 < 2 <3", "1 < 2 <3"), ("<p title='>'>x", "x"), ("a<!-- <b> -->b", "ab"), ("<a", ""), ("<!--", ""), ("<script>", ""), ("<", "<"), ("&nbsp;a\n\n b", "a b"),
     ("<TEXTAREA>a</textarea>", "a"), ("</p>x", "x"), ("<p =x>y", "y"), ("<textarea></textareas>b", "</textareas>b"), ("<textarea>a</b></TextArea >b", "a</b> b"),
+    ("a\tb\rc<br/>d", "a b c d"), ("<?xml version='1.0'?>a&#X41;&b &amp;c", "aA&b &c"), ("<template><b>not</b> shown</template>here", "here"),
+    ("<title>one </label> two</TITLE>three", "three"), ("<textarea>one</textarea/>two", "one two"), ("a<β> <_> b", "a<β> <_> b"),
 ])
 func pagesAreReadAsAPersonReadsThem(_ markup: String, _ text: String) { #expect(visible(pieces(markup)) == text) }
+
+@Test
+func aTypedFormKeepsWhatWasEntered(_ draw: testing.Draw) {
+    let words = draw.text(upTo: 12, of: ["\n", " ", "é", "👩‍💻", "\"", "'", "&amp;", "&#39;", "<b>", "</textarea>", "a"])
+    let form = html.Form.new("visit").filling("note", words)
+    let markup = form.post("/save", [html.hidden("copy", words), form.field("note", label: "Note", as: html.textarea(""))])
+        .render()
+    let values = plainly(#require(only(markup).filled([:], [:])))
+    #expect(values == [("copy", words), ("note", words)])
+}
+
+@Test
+func defaultsAreTakenFromTheRightFormInPageOrder() {
+    let form = only(
+        "<input name=first form=f value=one><FORM ID = 'f' ENCTYPE = 'Multipart/Form-Data'>" +
+            "<INPUT\tTYPE = 'FILE' NAME = 'photo'/><input value=unnamed><input disabled/><textarea name=note>hello</textarea>" +
+            "<button> Save   <b>it</b> </button></FORM ><input name=outside><input form=f name=last value=two>"
+    )
+    #expect(form.encoding == "multipart/form-data" && form.buttons.first?.words == .some("Save it"))
+    let sent = plainly(#require(form.filled([:], [:])))
+    #expect(sent == [("first", "one"), ("photo", ""), ("note", "hello"), ("last", "two")])
+    let chosen = plainly(#require(form.filled([:], ["photo": [ChosenFile.new("wren.jpg", [1])]])))
+    #expect(chosen == [("first", "one"), ("photo", "wren.jpg"), ("note", "hello"), ("last", "two")])
+}
+
+@Test
+func changingABoxKeepsTheHiddenValueOfTheSameName() {
+    let form = only("<form><input type=hidden name=watch value=no><input type=checkbox name=watch value=yes checked></form>")
+    #expect(plainly(#require(form.filled(["watch": [""]], [:]))) == [("watch", "no")])
+    #expect(plainly(#require(form.filled(["watch": ["yes"]], [:]))) == [("watch", "no"), ("watch", "yes")])
+}
+
+@Test
+func theLastRadioAndAllSelectedOptionsAreSent() {
+    let form = only(
+        "<form><input type=radio name=day value=mon checked><input type=radio name=day value=tue checked>" +
+            "<select multiple name=stops><option selected>New  York<optgroup label=More><option selected>Rome</optgroup></select>" +
+            "<select name=seat><option disabled>Unavailable<option>Aisle</select>Later<select name=empty></select></form>"
+    )
+    let values = plainly(#require(form.filled([:], [:])))
+    #expect(values == [("day", "tue"), ("stops", "New York"), ("stops", "Rome"), ("seat", "Aisle")])
+    #expect(form.filled(["empty": ["x"]], [:]).err() == .some("'empty' offers nothing"))
+}
 
 // Whatever comes, the reader gets to the end.
 @Test

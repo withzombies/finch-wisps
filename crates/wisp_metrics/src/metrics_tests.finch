@@ -1,5 +1,5 @@
-import random
 import strings
+import testing
 
 enum Outcome: Hashable, Equatable, Debug { case sent; case refused }
 
@@ -52,7 +52,7 @@ func theWholePage() {
 @Test
 func nobodyIsForgottenWhenManyCount() {
     let letters = CounterBy<Outcome>.new("letters_total", "", of: [.sent])
-    let took = TimingBy<Outcome>.new("letter_seconds", "", of: [.sent, .refused], upToMs: [1, 2])
+    let took = TimingBy<Outcome>.new("letter_seconds", "", of: [.sent, .sent, .refused], upToMs: [1, 2])
     let every: [Outcome] = [.refused, .sent, .sent, .sent]
     withScope { scope in
         for _ in 0..<8 {
@@ -72,9 +72,33 @@ func nobodyIsForgottenWhenManyCount() {
 }
 
 @Test
+func eachBucketIncludesAllTheShorterCalls(_ draw: testing.Draw) {
+    let times = draw.list(upTo: 14) {
+        draw.int(in: 0...9) * 1000 + draw.int(in: -1...1)
+    }
+    // An unlisted outcome gets its own series only after the first call.
+    let timing = TimingBy<Outcome>.new("send_seconds", "", of: [], upToMs: [5, 2, 0, 8, 1, 2, 4, 7, 3, 6])
+    for t in times { timing.took(.sent, micros: t) }
+    let rows = timing.family().read()
+    if times.isEmpty {
+        #expect(rows.isEmpty)
+        return
+    }
+    #expect(rows.allSatisfy { row in row.labels == ["other"] })
+    let buckets = rows.filter { row in row.suffix == "_bucket" }
+    #expect(buckets.compactMap { row in row.upTo } == ["0.001", "0.002", "0.003", "0.004", "0.005", "0.006", "0.007", "0.008", "+Inf"])
+    for (index, row) in buckets.dropLast(1).enumerated() {
+        let count = times.filter { t in t <= (index + 1) * 1000 }.count
+        #expect(row.value == Float64(count))
+    }
+    #expect(buckets.last?.value == .some(Float64(times.count)))
+}
+
+@Test
 func namesAreCheckedAtTheStart() {
     let named = { (name: String) in Page.new([gauge(name, "") { nil }]).err() }
     #expect(named("a_b9").isNone && named("9a") == .some(.name("9a")) && named("") == .some(.name("")) && named("a-b") == .some(.name("a-b")))
+    #expect(named("Z9").isNone && named("/a") == .some(.name("/a")))
     #expect(named("a_total") == .some(.name("a_total")) && Page.new([Counter.new("lost", "").family()]).err() == .some(.name("lost")))
     let took = Timing.new("a_seconds", "").family()
     #expect(Page.new([took, took]).err() == .some(.twice("a_seconds")))
@@ -103,31 +127,30 @@ func numbersAreWrittenOut() {
 func unescaped(_ text: String) -> String {
     var plain = ""
     var isEscaped = false
-    for c in text {
+    for scalar in text.scalars.toArray() {
+        let c = String.fromScalars([scalar])
         if isEscaped {
-            plain += if c == "n" { "\n" } else { f"{c}" }
+            plain += if c == "n" { "\n" } else { c }
             isEscaped = false
         } else if c == "\\" {
             isEscaped = true
         } else {
-            plain += f"{c}"
+            plain += c
         }
     }
     return plain
 }
 
 @Test
-func anyTextSurvivesALabel() {
-    let parts = ["\\", "\"", "\n", "n", "é", "}", "=", " ", ","]
-    for _ in 0..<300 {
-        var given = ""
-        for _ in 0..<8 { given += parts[random.int(in: 0..<parts.count).unwrapOr(0)] }
-        let line = shown([gauges("x", "") { [(Peer(address: given), 1.0)] }])
-            .split(separator: "\n")
-            .get(2) ?? ""
-        let inner = strings.splitOnce(line, separator: "peer=\"")?.1 ?? ""
-        #expect(inner.hasSuffix("\",zone=\"eu\"} 1") && unescaped(inner.replacing("\",zone=\"eu\"} 1", with: "")) == given)
-    }
+func anyTextSurvivesALabel(_ draw: testing.Draw) {
+    let parts = ["\\", "\"", "\n", "n", "é", "}", "=", " ", ",", "\u{301}"]
+    let given = if draw.bool() { draw.text(upTo: 24) } else { draw.text(upTo: 24, of: parts) }
+    let family = gauges("x", "") { [(Peer(address: given), 1.0)] }
+    let line = text(family, family.read())
+        .split(separator: "\n")
+        .get(2) ?? ""
+    let inner = strings.splitOnce(line, separator: "peer=\"")?.1 ?? ""
+    #expect(inner.hasSuffix("\",zone=\"eu\"} 1") && unescaped(inner.replacing("\",zone=\"eu\"} 1", with: "")) == given)
 }
 
 // `le` is what a histogram puts beside the labels, and Prometheus keeps `__` for itself.

@@ -1,0 +1,49 @@
+import testing
+
+@Test
+func fillingAsksForOneStepAndLeavesRoomForTheRest() {
+    let usual = Rates.usual()
+    let great = Rates.new(small: 500_000, middle: 2_500_000, large: 4_500_000)
+    // For two places allow three voices, one large and two small pictures,
+    // keeping a fifth of the line free. The next step takes precedence.
+    #expect(fillingRates(usual, for: [0, 1], showing: ["q"], awaiting: false, hoping: nil) == (562_500, 3_687_500))
+    #expect(fillingRates(usual, for: [0, 1], showing: ["q", "q"], awaiting: false, hoping: .some(great)) == (1_000_000, 3_937_500))
+    // At the largest size, filling lasts until the picture arrives unless
+    // the host has asked to try higher rates.
+    #expect(fillingRates(usual, for: [0, 1], showing: ["f", "q"], awaiting: true, hoping: nil) == (3_500_000, 3_687_500))
+    #expect(fillingRates(usual, for: [0, 1], showing: ["f", "q"], awaiting: false, hoping: .some(usual)) == (0, 3_687_500))
+    #expect(fillingRates(usual, for: [0, 1], showing: ["f", "q"], awaiting: true, hoping: .some(great)) == (3_937_500, 3_937_500))
+    // When place zero is empty, the others stay small.
+    #expect(fillingRates(usual, for: [1, 2], showing: ["", "q", "q"], awaiting: false, hoping: nil) == (0, 3_687_500))
+    #expect(fillingRates(usual, for: [], showing: [], awaiting: false, hoping: .some(great)) == (0, 3_312_500))
+}
+
+// Start without a picture. Pay for each small one in turn, then improve the
+// first if it has the large place. Each price must buy exactly that change.
+@Test
+func theNextPictureFitsAtTheAdvertisedRate(_ draw: testing.Draw) {
+    let small = draw.int(in: 1...500_000)
+    let middle = small + draw.int(in: 1...2_000_000)
+    let rates = Rates.new(small: small, middle: middle, large: middle + draw.int(in: 1...3_000_000))
+    let places = draw.int(in: 0...9)
+    let large = draw.bool()
+    let shown = { (rate: Int) in divided(rate, places, rates, keepsLast: false, hasLarge: large) }
+    var sizes = (0..<places).stream().map { _ in "" }.toArray()
+    var price = VOICES * 50_000
+    #expect(shown(price) == sizes)
+    for place in 0..<places {
+        price += small
+        #expect(oneBetter(sizes, rates, hasLarge: large) == price && shown(price - 1) == sizes)
+        sizes[place] = "q"
+        #expect(shown(price) == sizes)
+    }
+    if large && places > 0 {
+        for (name, cost) in [("h", middle), ("f", rates.large)] {
+            let next = price - small + cost
+            #expect(oneBetter(sizes, rates) == next && shown(next - 1) == sizes)
+            sizes[0] = name
+            #expect(shown(next) == sizes)
+        }
+    }
+    #expect(oneBetter(sizes, rates, hasLarge: large) == 0)
+}

@@ -1,8 +1,11 @@
+import folio.mail
 import folio.storage
 import fs
 import http
+import tasks
 import tempfile
 import wisp_cli
+import wisp_mail
 import wisp_metrics
 
 let ENOUGH = "a secret of more than thirty-two characters"
@@ -52,6 +55,45 @@ func aServerIsNotReadyBeforeItHasHeardFromTheOthers() {
     #expect(ready.status == 503 && ready.text().unwrapOr("").contains("not caught up"))
     #expect(get("/metrics").text().unwrapOr("").contains("folio_") && get("/peers").status == 200 && get("/api/me").status == 404)
     #expect(!folio.store.journal.log.isEmpty && folio.store.journal.log != folio.store.journal.node)
+}
+
+// Run the same program as serve, including the jobs that have to stop before
+// the node listener closes. A cluster of one has nobody to catch up with.
+@Test(arguments: [false, true])
+func theProgramServesPagesAndStopsItsWorkers(_ clustered: Bool) {
+    let address = "127.0.0.1:0"
+    let options = if clustered {
+        ClusterOptions(address: .some(address), secret: .some(ENOUGH))
+    } else {
+        ClusterOptions()
+    }
+    let app = #require(Folio.open(":memory:", options, renamed: false))
+    let server = #require(http.Server.bind(address, maxInFlight: 8))
+    let nodes: http.Server? = if clustered {
+        .some(#require(http.Server.bind(address, maxInFlight: 8)))
+    } else {
+        nil
+    }
+    let origin = f"http://127.0.0.1:{server.localPort()}"
+    let from = #require(wisp_mail.Address.new("folio@example.com"))
+    let caretaker = mail.Caretaker.new(app.store, mail.Post.new(wisp_mail.MemoryMailer.new(), from: from, origin: origin))
+    let assets = Assets(page: "The editor", script: "", editor: "", style: "")
+    let (kernel, requests) = #require(counted(app.library, store: app.store, assets: assets, at: wisp_cli.Site.here(), caretaker: caretaker))
+    let program = #require(app.program(kernel, requests, caretaker, nodes: nodes))
+    let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+    let stop = tasks.Cancellation()
+    par let ended = program.serve(server, until: stop)
+    #expect(client.get(origin + "/").andThen { reply in reply.text() }.unwrapOr("") == "The editor")
+    if let nodes {
+        let inside = f"http://127.0.0.1:{nodes.localPort()}"
+        #expect(client.get(inside + "/readyz").ok()?.status == .some(200))
+        #expect(client.get(inside + "/").ok()?.status == .some(404))
+        let numbers = client.get(inside + "/metrics").andThen { reply in reply.text() }.unwrapOr("")
+        #expect(numbers.contains("folio_") && numbers.contains("http_requests_total"))
+    }
+    stop.cancel()
+    #expect(ended.isOk)
+    app.store.pool.close()
 }
 
 @Test

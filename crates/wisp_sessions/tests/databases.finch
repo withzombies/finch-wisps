@@ -118,6 +118,26 @@ func port(_ name: String) -> Int? {
 @Test
 func inMemory() { #expect(contract(auth.MemorySessionStore.new()) == .ok(())) }
 
+// A page writes one preference at a time. Another page reads the whole
+// dictionary through a fresh store after each change.
+@Test
+func preferencesSurviveOpeningTheStoreAgain(_ draw: testing.Draw) {
+    let db = #require(sqlite.inMemory())
+    _ = #require(wisp_orm.Migrator.new(wisp_sessions.migrations()).run(db))
+    let store = wisp_sessions.DatabaseSessions.new(db)
+    _ = #require(store.create("guest", session(nil, until: 100), now: 10))
+    var expected: [String: String] = [:]
+    for _ in draw.steps(upTo: 6) {
+        let name = draw.pick(["fontSize", "font_size", "case", "colour"])
+        let value = draw.text(upTo: 16)
+        #expect(store.change("guest", setting(name, value)) == .ok(true))
+        expected[name] = value
+        let found = #require(wisp_sessions.DatabaseSessions.new(db).load("guest", now: 10))
+        #expect(found?.data == .some(expected))
+    }
+    db.close()
+}
+
 @Test
 func onSqlite() {
     let used = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in

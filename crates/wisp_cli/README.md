@@ -59,6 +59,7 @@ func birds(_ s: wisp_cli.Settings) -> Birds {
 - The option wins, then the variable. The file is read only if `--settings` or `BIRDS_SETTINGS` names it.
 - **The closure may only build the value.** It runs to its end with stand-ins for what is wrong, so that every mistake is reported at once. Read every setting each time, never under an `if`.
 - `.always(x)` holds everywhere, `.here(x)` only while there is no `public-address`, and `.required` means that there is no default.
+- `s.list("peer", rule)` applies the rule to each entry in order. Both the program and the `settings` command get the values the rule returns, including any trimming.
 - `secret` gives a `mem.Secret`, and `key` a `security.KeyRing`, which reads only what `birds keys:new` printed. Both come from the variable or from the file that `<name>-file` names, never from an option or the settings file, so that one can be committed.
 - `listen`, `public-address` and `trusted-proxies` are there in every program, as `s.site`.
 

@@ -1,5 +1,6 @@
 // What is accepted, and what is said about the rest.
 import random
+import testing
 
 struct Entry: Equatable, Debug {
     let bird: String
@@ -120,6 +121,40 @@ func aFormHasListsAndObjectsToo() {
     #expect(said(form("to.city=Bath&to.zip=1&from.zip=1", read)) == "from.city required, from.zip unknown, to.zip unknown")
 }
 
+// A blank row of a form is left out. The remaining entries keep their order,
+// including duplicates, and only those count towards the limit.
+@Test
+func anOptionalObjectCanHoldARepeatedField(_ draw: testing.Draw) {
+    let sent = draw.list(upTo: 8) { draw.pick(["", " ", "\t", "Bath", " Rome ", "東京"]) }
+    let stops = sent.filter { name in !name.trimmed().isEmpty }
+    let form = SentForm.new(sent.map { name in ("trip.stops", name) })
+    let found = form.read { f in
+        f.optional("trip") { f.object("trip") { trip in trip.list("stops", atMost: 3) { stop in stop.text() } } }
+    }
+    if stops.count > 3 {
+        let refused = #require(found.err())
+        #expect(refused.fields == [Problem.entries(atMost: 3).at("trip.stops")])
+        #expect(refused.values["trip.stops"] == .some(sent))
+    } else {
+        #expect(found == .ok(if stops.isEmpty { nil } else { .some(stops) }))
+    }
+}
+
+@Test
+func aCheckWaitsForTheFieldsItUsesOnly() {
+    let read = { (f: Fields) in
+        _ = f.optional("day") { f.int("day") }
+        let start = f.object("start") { place in place.int("km") }
+        let stop = f.int("stop")
+        f.check("stop", stop > start, Problem.of("short", "must be further on"), with: ["start"])
+        return stop
+    }
+    #expect(said(form("start.km=x&stop=-1", read)) == "start.km type.whole")
+    #expect(said(form("start.km=1&stop=x", read)) == "stop type.whole")
+    #expect(said(form("start.km=1&stop=1", read)) == "stop short")
+    #expect(said(form("day=x&start.km=1&stop=1", read)) == "day type.whole, stop short")
+}
+
 func stay(_ f: Fields) -> (datetime.CivilDate, datetime.CivilDate) {
     let (from, to) = (f.date("from"), f.date("to"))
     f.check("from", from < to, Problem.of("late", "must be before the last day"), with: ["to"])
@@ -141,6 +176,10 @@ func one(_ text: String, _ rule: Rule<String>) -> Bool { SentForm.new([("a", tex
 func rulesTakeWhatTheyShould() {
     for good in ["a@b.example", " ada+x@example.org ", "ü@example.org"] { #expect(one(good, email())) }
     for bad in ["", "a", "@b", "a@", "a@b@c", "a b@c.d", "a@b\n.c", "a@b\u{0}"] { #expect(!one(bad, email())) }
+    let longest = "ü".repeating(126) + "@b"
+    #expect(email()(longest) == .ok(longest) && !one(longest + "c", email()) && !one("a\u{7f}@b", email()))
+    #expect(email()(" ") == .err(Problem.required()) && webAddress()(" ") == .err(Problem.required()))
+    #expect(webAddress()(" https://example.org/ ") == .ok("https://example.org/"))
     for good in ["https://example.org/a?b#c", "HTTP://example.org"] { #expect(one(good, webAddress())) }
     for bad in ["", "example.org", "javascript:alert(1)", "https://", "ftp://a.b", "//a.b", "https:a"] { #expect(!one(bad, webAddress())) }
     let code = matching(regex.Regex.compile("a|ab").ok()!, Problem.of("code", "must be a code"))
@@ -159,6 +198,21 @@ func numbersHaveBounds() {
     #expect(readJson(#"{"n": 0}"#) { f in f.int("n", from: 5) }.mapError { e in f"{e}" } == .err("n must be at least 5"))
     #expect(readJson(#"{"n": 0}"#) { f in f.int("n", to: -5) }.mapError { e in f"{e}" } == .err("n must be at most -5"))
     #expect(said(readJson(#"{"n": 9223372036854775808}"#) { f in f.int("n") }) == "n type.whole")
+}
+
+// Even while building a value that will be refused, an index or a divisor
+// must be within the bounds the builder asked for.
+@Test
+func aStandInRespectsTheBounds() {
+    let result = readJson("{}") { f in
+        #expect(f.int("step", from: 1, to: 10) == 1)
+        #expect(f.int("offset", to: -1) == -1)
+        #expect(f.number("rise", from: 0.5) == 0.5)
+        #expect(f.number("fall", to: -0.5) == -0.5)
+        #expect(f.number("level", from: -1.0, to: 1.0) == 0.0)
+        #expect(!f.flag("enabled"))
+    }
+    #expect(said(result) == "step required, offset required, rise required, fall required, level required, enabled required")
 }
 
 // The promise that everything else rests on. Every value sent is `right` or
@@ -230,6 +284,7 @@ func eachSentenceHasItsCodeAndATranslation() {
     for problem in all { #expect(problem.at("a").message(in: German()) != problem.message) }
     // Its bounds go along as numbers.
     #expect(Problem.length(atMost: 3).at("a").message(in: German()) == "braucht 0 bis 3 Zeichen")
+    #expect(Problem.entries(atMost: 7).at("a").message(in: German()) == "darf höchstens 7 Einträge haben")
     #expect(json.encode(Problem.range(from: .whole(1), to: .real(2.5)).at("a")).ok() == .some(#"{"field":"a","code":"range","message":"must be from 1 to 2.5","least":1,"most":2.5}"#))
     let back: Result<FieldError, JsonError> = json.decode(#"{"field":"a","code":"range","message":"m","least":1,"most":2.5}"#)
     #expect(back.map { error in (error.least == .some(.whole(1))) && error.most == .some(.real(2.5)) } == .ok(true))

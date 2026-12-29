@@ -322,6 +322,60 @@ func onlyWatchedSizesAreAskedFor() {
 }
 
 @Test
+func aLineWithoutPicturesTriesAgainThenRecovers() {
+    // Drive the estimates ourselves, so the outcome is independent of the
+    // speed of this machine's network. Move the start of each wait back.
+    let host = Notebook()
+    let calls = #require(Calls.open("127.0.0.1:0", for: host))
+    let peer = #require(rtc.Peer.open(calls.port.address))
+    let viewer = Line(id: 1, box: Inbox<Work>.new())
+    let source = Line(id: 2, box: Inbox<Work>.new())
+    let connection = Connection<Notebook>(line: viewer, peer: peer, box: viewer.box, socket: calls.port.socket, host: host, gate: calls.gate)
+    connection.estimate = 1_500_000
+    connection.expect(Rates.usual(), .some(Rates.new(small: 200_000, middle: 800_000, large: 3_000_000)))
+    connection.arrange([.some(source)], [])
+    #expect(host.isFitting(viewer.id) && connection.sizes == ["h"] && connection.isAwaited)
+    connection.changedAt = millis() - TO_ARRIVE
+    connection.setRates()
+    #expect(!connection.isAwaited)
+
+    connection.estimate = LAST_PICTURE - 1
+    connection.fit()
+    connection.fill()
+    #expect(!host.isFitting(viewer.id) && connection.sizes == [""] && !connection.isFilled)
+    // While only voices fit, the filling lasts for the end of each round.
+    connection.bareSince = millis() - (ROUND - TRYING)
+    connection.fill()
+    #expect(connection.isFilled)
+    connection.bareSince = millis() - ROUND
+    connection.fill()
+    #expect(!connection.isFilled)
+
+    // Having just enough for a picture does not bring it back. With room to
+    // spare it returns, but the better rates must still wait their turn.
+    connection.estimate = 300_000
+    connection.fit()
+    #expect(connection.sizes == [""])
+    connection.estimate = 1_500_000
+    connection.fit()
+    #expect(connection.sizes == ["h"] && connection.isFilled && !host.isFitting(viewer.id))
+    connection.weakAt = millis() - WEAK_FOR
+    connection.estimate = 950_000
+    connection.fit()
+    #expect(!host.isFitting(viewer.id))
+    connection.estimate = 1_500_000
+    connection.fit()
+    #expect(host.isFitting(viewer.id))
+    // A second loss in quick succession makes the next wait longer.
+    connection.estimate = 900_000
+    connection.fit()
+    #expect(!host.isFitting(viewer.id) && connection.weakFor == 2 * WEAK_FOR)
+    connection.arrange([], [])
+    #expect(!connection.isAwaited)
+    calls.port.close()
+}
+
+@Test
 func fillingStandsInForWhatIsAwaited() {
     withCall(2) { pages, lines, _ in
         // The size that is wanted does not come yet.

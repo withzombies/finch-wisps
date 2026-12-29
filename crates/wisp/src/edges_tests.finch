@@ -2,6 +2,7 @@
 
 import http
 import json
+import sql
 
 struct Shut {}
 impl Middleware for Shut {
@@ -46,6 +47,26 @@ func whatAPageAsksFor() {
 }
 
 @Test
+func aQueryDefaultIsOnlyForAnAbsentValue() {
+    let req = Request.from(http.Request.get("/birds?q=robin&q=red+kite&note="))
+    #expect(req.query("q", default: "all") == "red kite")
+    #expect(req.query("note", default: "none") == "")
+    #expect(req.query("order", default: "name") == "name")
+    let target = "/birds?next=/find?q=wren"
+    let absolute = Request.from(http.Request.get("https://example.org" + target))
+    #expect(absolute.target() == target && absolute.query("next") == .some("/find?q=wren"))
+}
+
+@Test
+func allTextReadersRefuseABrokenCharacter() {
+    let req = Request.from(http.Request.post("/").copy(body: [0xC3]))
+    let body: Result<String, Abort> = req.json()
+    #expect(body.err()?.status == .some(400))
+    #expect(req.read { fields in fields.text("bird") }.err()?.status == .some(400))
+    #expect(req.sentForm().err()?.status == .some(400) && req.form().err()?.status == .some(400))
+}
+
+@Test
 func anEmptyBodyIsSaidToBeEmpty() {
     let req = Request.from(http.Request.post("/").copy(body: " ".utf8.toArray()))
     let read: Result<Int, Abort> = req.json()
@@ -53,12 +74,15 @@ func anEmptyBodyIsSaidToBeEmpty() {
     #expect(req.read { fields in 1 }.err()?.reason == .some("request body is empty"))
     // A form without a type, as `curl` or a small client may send it.
     #expect(Request.from(http.Request.post("/").copy(body: "a=1".utf8.toArray())).sentForm().isOk)
+    #expect(Request.from(http.Request.post("/").withHeader("Content-Type", "Application/X-WWW-Form-Urlencoded")).sentForm().isOk)
     #expect(Request.from(http.Request.post("/").withHeader("Content-Type", "application/json").copy(body: "a=1".utf8.toArray())).sentForm().err()?.status == .some(415))
 }
 
 @Test
 func aCookieSaysOnlyWhatItIs() {
     #expect(Cookie(name: "a", value: "b").headerValue().contains("HttpOnly") && !Cookie(name: "a", value: "b", httpOnly: false).headerValue().contains("HttpOnly"))
+    let req = Request.from(http.Request.get("/").withHeader("Cookie", "ignored; colour=cmVk==; size=2"))
+    #expect(req.cookie("colour") == .some("cmVk==") && req.cookie("size") == .some("2"))
 }
 
 @Test
@@ -68,6 +92,20 @@ func placesThatFit() {
     // Its own prefix, below it, and beside it.
     #expect(Kernel.new(Routes.new().group("/a") { a in a.mount(inner(a.base())) }).isOk && Kernel.new(Routes.new().group("/a") { a in a.mount(inner(Base.at("/a/b"))) }).isOk)
     #expect(Kernel.new(Routes.new().group("/a") { a in a.mount(inner(Base.at("/ab"))) }).isErr)
+}
+
+struct Sightings {}
+impl ResourceController for Sightings {
+    func store(_ req: Request) -> Reply { text("saved") }
+}
+
+@Test
+func aCollectionMayTakeSightingsWithoutListingThem() {
+    let kernel = #require(Kernel.new(Routes.new().resource("/seen", Sightings(), name: "seen")))
+    #expect(kernel.handle(http.Request.post("/seen")).status == 200)
+    #expect(kernel.handle(http.Request.get("/seen")).status == 405)
+    #expect(kernel.handle(http.Request.get("/seen/1")).status == 405)
+    #expect(kernel.handle(http.Request.get("/seen/1").copy(method: .put)).status == 405)
 }
 
 struct Birds {}
@@ -175,6 +213,13 @@ func aMistakeOfTheClientIsNoFault() {
     #expect(http.HttpError.protocolError("no length").abort().status == 400)
     #expect(Upload(size: 9, sha256: "", givenName: "a", givenType: nil, path: "/nowhere").bytes(atMost: 8).err()?.status == .some(413))
     #expect(Upload(size: 8, sha256: "", givenName: "a", givenType: nil, path: "/nowhere").bytes(atMost: 8).err()?.status == .some(500))
+}
+
+@Test
+func aServerErrorKeepsItsStatus() {
+    let unavailable = Abort.unavailable("the database is closed")
+    #expect(sql.SqlError.closed.abort() == unavailable && unavailable.abort() == unavailable)
+    #expect(JsonError.ambiguousNull.abort().status == 500)
 }
 
 @Test

@@ -1,6 +1,8 @@
 import datetime
+import json
 import random
 import tempfile
+import testing
 
 struct Mail: Equatable, Debug {
     let host: String
@@ -138,10 +140,35 @@ func secretsComeFromAVariableOrAFile() {
 }
 
 @Test
+func aListUsesTheValuesReturnedByItsRule(_ draw: testing.Draw) {
+    let names = draw.list(upTo: 6) { draw.pick([" Ada ", "Lin", " Jo", "Zoë ", "李"]) }
+    let file = "guests = " + #require(json.encode(names))
+    let fromFile = #require(Sources.environment([:]).file("party.toml", holding: file))
+    let settings = { (s: Settings) in s.list("guests", wisp_input.length(from: 1, to: 8)) }
+    let expected = names.map { name in name.trimmed() }
+    let found = #require(read("party", fromFile, settings))
+    #expect(found.value == expected)
+    #expect(found.origins.first(where: { each in each.setting == "guests" })?.shown == .some(expected.join(", ")))
+    if !names.isEmpty {
+        let variable = Sources.environment(["PARTY_GUESTS": names.join(",")])
+        #expect(#require(read("party", variable, settings)).value == expected)
+    }
+}
+
+@Test
+func anEmptyVariableIsDifferentFromAnEmptyList() {
+    #expect(said(told(["BIRDS_PEER": ""])) == ["BIRDS_PEER: is empty. Leave it out instead"])
+    #expect(said(told(["BIRDS_PEER": "here, ,there"])) == ["BIRDS_PEER: has an empty entry"])
+}
+
+@Test
 func variablesOfOthersAreOnlyMentioned() {
     // Kubernetes makes these for services called birds and birds-mail.
-    let found = told(["BIRDS_SERVICE_HOST": "10.0.0.1", "BIRDS_MAIL_SERVICE_HOST": "10.0.0.2", "BIRDSONG": "x", "BIRDS_SETTINGS": "y"]).ok()!
-    #expect(found.value.mail.isNone && found.unread == ["BIRDS_MAIL_SERVICE_HOST", "BIRDS_SERVICE_HOST"])
+    let found = told([
+        "BIRDS_SERVICE_HOST": "10.0.0.1", "BIRDS_MAIL_SERVICE_HOST": "10.0.0.2", "BIRDS_SERVICE_PORT": "80", "BIRDS_MAIL_SERVICE_PORT": "25",
+        "BIRDSONG": "x", "BIRDS_SETTINGS": "y",
+    ]).ok()!
+    #expect(found.value.mail.isNone && found.unread == ["BIRDS_MAIL_SERVICE_HOST", "BIRDS_MAIL_SERVICE_PORT", "BIRDS_SERVICE_HOST", "BIRDS_SERVICE_PORT"])
 }
 
 @Test

@@ -200,6 +200,34 @@ func onMySql(_ port: Int) -> mysql.MySqlPool { mysql.MySqlPool.create(mysql.MySq
 @Test
 func inMemory() { #expect(sqlite.inMemory().andThen { db in contract(db) } == .ok(())) }
 
+// A retry can arrive after other orders, even on another server. Keep the
+// first successful answer per order in memory and compare the rows with it.
+@Test
+func onlyTheFirstSuccessfulOrderCounts(_ draw: testing.Draw) {
+    let db = #require(sqlite.inMemory())
+    _ = #require(prepare(db))
+    var saved: [String: Order] = [:]
+    for turn in draw.steps(upTo: 8) {
+        let name = draw.pick(["red", "green", "blue"])
+        let refused = draw.bool()
+        let answer: Result<Order, wisp.Abort> = Once.new("orders").run(db, Key.of([name])) { tx in
+            let made = order(tx, turn)?
+            return if refused { .err(wisp.Abort.conflict("sold out")) } else { .ok(made) }
+        }
+        if let first = saved[name] {
+            #expect(answer == .ok(first))
+        } else if refused {
+            #expect(answer == .err(wisp.Abort.conflict("sold out")))
+        } else {
+            let made = #require(answer)
+            #expect(made.bird == turn)
+            saved[name] = made
+        }
+        #expect(count(db) == saved.count)
+    }
+    db.close()
+}
+
 @Test
 func onFile() {
     let used = tempfile.withTempDir { folder in .ok(sqlite.openPool(folder.path() + "/db.sqlite", maxConnections: 8).andThen { pool in contract(pool).andThen { _ in storm(pool, pool, operations: 300) } }) }

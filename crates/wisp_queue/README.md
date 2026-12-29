@@ -92,7 +92,7 @@ timetable.run(db, shift, until: stop)      // on every server
 - **The zone has to be named**, also when it is `datetime.TimeZone.utc()`. A small container may have no others.
 - **A daily entry runs once on every date.** On the day when 2:30 is left out it runs at 3:30, and on the day when 2:30 comes twice, at the first. `.minutes` and `.hourly` go by elapsed time in UTC.
 - An entry can get another time under the same name. A new one waits for its first moment. If no server runs when a moment comes, its job is queued once at the next start.
-- A time that does not exist, such as hour 25, and a name that is used twice stop the program when it starts.
+- `.minutes(n)` needs a positive interval that fits in an `Int` when counted in milliseconds. An invalid interval, an hour such as 25 or a name used twice stops the program when it starts.
 - `timetable.plan(db)` says when each was queued last and will be next.
 
 ## Watching it

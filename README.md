@@ -40,3 +40,18 @@ finch run -p wisp_cli --bin wisp -- new ../birds
 `wisp_orm`, `wisp_mail`, `wisp_crdt`, `wisp_cluster`, `wisp_metrics` and `html` can be used without `wisp`.
 
 `apps/folio` is the word processor: accounts, sharing, comments, suggested edits, tables, pictures and history, on one server or several. [`CLAUDE.md`](CLAUDE.md) says how to run it and how it works.
+
+## Checking a change
+
+From the workspace root, run the whole suite or check one rule more closely, for example how the queue finds the next time a job is due.
+
+```sh
+finch test --workspace --coverage --lcov target/coverage.info
+finch test -p wisp_queue anElapsedScheduleBracketsTheClock --seed 7 --tries 30000
+finch fuzz -p wisp_queue --lib anElapsedScheduleBracketsTheClock --for 1m
+finch mutate crates/wisp_queue/src/timetable.finch
+```
+
+`finch fuzz` saves a small failing example in the package's `tests/failures/`. Keep it with the fix and `finch test` will replay it. `finch mutate` reports changes the tests missed. Some changes give the same answer for every input.
+
+For a run with no skips, set up [PostgreSQL and MySQL](crates/wisp_orm/tests/databases.finch) and [S3](crates/wisp_files/src/s3_tests.finch), then add `--deny-skips` to the workspace test command.

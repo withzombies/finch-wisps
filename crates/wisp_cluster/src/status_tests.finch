@@ -61,6 +61,8 @@ func versionsCanBeCompared() {
     #expect(mine.behind(theirs) == ["b", "c"] && theirs.behind(mine).isEmpty && mine.behind(mine).isEmpty)
     #expect(!mine.covers(theirs) && theirs.covers(mine) && mine.covers(mine) && mine.covers(Version.empty()) && !Version.empty().covers(mine))
     #expect(mine.joined(with: theirs) == Version(newest: ["a": 5, "b": 4, "c": 1]) && mine.joined(with: theirs).covers(theirs))
+    let more = Version(newest: ["e": 7, "a": 5, "c": 1, "f": 9, "b": 4, "d": 1])
+    #expect(mine.behind(more) == ["b", "c", "d", "e", "f"])
 }
 
 // Nobody may take it for "you have all there is".

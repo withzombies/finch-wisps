@@ -48,6 +48,31 @@ func set<DB: sql.SqlExecutor>(_ db: DB, _ id: Int, _ to: String) -> Result<Void,
 
 func gone<T>(_ r: Result<T, wisp.Abort>) -> Bool { r.err()?.status == .some(410) }
 
+// Keep a count per document as invitations are added and withdrawn.
+@Test
+func withdrawingInvitationsOnlyCountsThatDocument(_ draw: testing.Draw) {
+    let db = #require(sqlite.inMemory())
+    _ = #require(wisp_orm.Migrator.new(wisp_tickets.migrations()).run(db))
+    let invites = wisp_tickets.Tickets<Invite>.new()
+    let documents = ["Notes", "notes", "手紙"]
+    var counts: [String: Int] = [:]
+    for _ in draw.steps(upTo: 8) {
+        let document = draw.pick(documents)
+        if draw.bool() {
+            let invite = Invite(document: document, role: draw.pick(["reader", "editor"]))
+            #expect(#require(invites.issue(db, invite)).isSome)
+            counts[document] = (counts[document] ?? 0) + 1
+        } else {
+            #expect(invites.withdraw(db, owner: document) == .ok(counts[document] ?? 0))
+            counts[document] = 0
+        }
+    }
+    for document in documents {
+        #expect(invites.withdraw(db, owner: document) == .ok(counts[document] ?? 0))
+    }
+    db.close()
+}
+
 func contract<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, sql.SqlError> {
     for table in ["wisp_tickets", "link_accounts", "wisp_migrations"] { _ = db.execute("DROP TABLE IF EXISTS " + table)? }
     _ = wisp_orm.Migrator.new(wisp_tickets.migrations()).run(db)?

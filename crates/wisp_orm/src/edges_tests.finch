@@ -37,7 +37,11 @@ func onlyAStructIsARow() {
     #expect(cells(Nested(id: 1, note: .some(nil)), Labels()).isErr && cells(Nested(id: 1, note: .some(.some(2))), Labels()).isOk)
     let number: Result<Int, sql.SqlError> = read(sql.SqlRow(columns: ["id"], values: [.int(1)]))
     let text: Result<String, sql.SqlError> = read(sql.SqlRow(columns: ["id"], values: [.text("a")]))
-    #expect(number.isErr && text.isErr)
+    let flag: Result<Bool, sql.SqlError> = read(sql.SqlRow(columns: ["open"], values: [.bool(true)]))
+    let real: Result<Float64, sql.SqlError> = read(sql.SqlRow(columns: ["size"], values: [.float(1.5)]))
+    let missing: Result<Int?, sql.SqlError> = read(sql.SqlRow(columns: ["id"], values: [.nullValue]))
+    #expect(number.isErr && text.isErr && flag.isErr && real.isErr && missing.isErr)
+    #expect(Picker(column: "id").pick(from: [7]).isErr)
 }
 
 @Test

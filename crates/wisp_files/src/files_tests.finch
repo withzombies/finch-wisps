@@ -1,6 +1,7 @@
 import fs
 import http
 import tempfile
+import testing
 import wisp
 
 let pngBytes: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]
@@ -18,13 +19,33 @@ func theFirstBytesSayWhatAFileIs() {
         ("OggS".utf8.toArray(), "ogg"), ("fLaC".utf8.toArray(), "flac"), ("ID3\u{4}".utf8.toArray(), "mp3"), ([0xFF, 0xFB, 0x90, 0], "mp3"),
         (ftyp("avif"), "avif"), (ftyp("isom"), "mp4"), (ftyp("qt  "), "mov"), (ftyp("M4A "), "m4a"), (ftyp("heic"), "bin"),
         (binary([0x1A, 0x45, 0xDF, 0xA3, 1, 0x42, 0x82, 0x84], "webm"), "webm"),
-        ("<svg xmlns=".utf8.toArray(), "bin"), ("<html>".utf8.toArray(), "bin"), ([0xFF, 0xFE, 65, 0], "bin"), ([], "bin"), ([0xFF], "bin")
+        ("<svg xmlns=".utf8.toArray(), "bin"), ("<html>".utf8.toArray(), "bin"), ("a webm video".utf8.toArray(), "bin"),
+        ([0xFF, 0xFE, 65, 0], "bin"), ([0x00, 0xFB, 0x90, 0], "bin"), ([], "bin"), ([0xFF], "bin")
     ]
     for (head, ending) in known {
         #expect(typeOf(head).ending == ending)
         // Every ending has a type of its own.
         #expect(typeNamed("0123456789abcdef0123456789abcdef." + ending).map { type in type.ending } == .some(ending))
     }
+}
+
+// A container needs its brand as well as its first four bytes. The length
+// and whatever comes after the brand are different for every file.
+@Test
+func aContainerNeedsItsWholeBrand(_ draw: testing.Draw) {
+    let brands = [("WEBP", "webp"), ("WAVE", "wav"), ("avif", "avif"), ("avis", "avif"), ("M4B ", "m4a"), ("qt  ", "mov"), ("iso6", "mp4"), ("mp42", "mp4")]
+    let (brand, ending) = draw.pick(brands)
+    let riff = ending == "webp" || ending == "wav"
+    let size: [UInt8] = [0, 0, 0, UInt8(draw.int(in: 12...255))]
+    let start = if riff {
+        "RIFF".utf8.toArray().appending(contentsOf: size.reversed())
+    } else {
+        binary(size, "ftyp")
+    }
+    let header = binary(start, brand)
+    let head = header.appending(contentsOf: draw.bytes(upTo: 32))
+    #expect(typeOf(header.prefix(draw.int(in: 0...11))) == unknown)
+    #expect(typeOf(header).ending == ending && typeOf(head) == typeOf(header))
 }
 
 @Test(arguments: [

@@ -18,6 +18,33 @@ func plainRowsAgreeWithTheStandardReader(_ draw: testing.Draw) {
     #expect(standard == .ok(record) && ours == standard)
 }
 
+// A hand-written encoder can leave out a field, or write it in another
+// place. Bulk writes and key lookups must follow each row's own order.
+struct SightingCounts { let fields: [(String, Int)] }
+
+impl Encode for SightingCounts {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("SightingCounts")?
+        for (name, value) in self.fields { encoder.field(name, value: value)? }
+        return encoder.endRecord()
+    }
+}
+
+@Test
+func theSameColumnCanMoveBetweenRows() {
+    let labels = Labels()
+    let key = Picker(column: "bird_id")
+    let records = [
+        SightingCounts(fields: [("birdId", 1), ("seen", 2)]), SightingCounts(fields: [("seen", 3)]),
+        SightingCounts(fields: [("seen", 4), ("birdId", 5)]), SightingCounts(fields: [("birdId", 6)]),
+    ]
+    for record in records {
+        let fresh = #require(writtenCells(record, Labels()))
+        #expect(writtenCells(record, labels) == .ok(fresh))
+        #expect(key.pick(from: record) == .ok(fresh.first(where: { cell in cell.column == "bird_id" })?.value))
+    }
+}
+
 struct Clutch: Encode, Decode, Equatable, Debug {
     let notes: [String: String]
     let counts: [Int?]

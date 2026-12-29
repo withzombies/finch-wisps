@@ -2,6 +2,7 @@
 
 import log
 import sqlite
+import testing
 import wisp_metrics
 
 @Test
@@ -10,6 +11,48 @@ func theNextTimeIsAhead() {
     #expect(Every.minutes(10).next(0, zone) == 600_000 && Every.minutes(10).next(599_999, zone) == 600_000 && Every.minutes(10).next(600_000, zone) == 1_200_000)
     #expect(Every.hourly(minute: 5).next(3_600_000, zone) == 3_900_000 && Every.hourly(minute: 5).next(3_900_000, zone) == 7_500_000)
     for every in [Every.daily(hour: -1, minute: 0), .daily(hour: 24, minute: 0), .weekly(day: 1, hour: 24, minute: 0), .weekly(day: 1, hour: 0, minute: 60)] { #expect(!every.isPossible()) }
+}
+
+// Pick an occurrence and a point before the next one. The two ends of
+// that interval must bracket the clock, also before the first hour of 1970.
+@Test
+func anElapsedScheduleBracketsTheClock(_ draw: testing.Draw) {
+    let zone = datetime.TimeZone.utc()
+    let hourly = draw.bool()
+    let minute = draw.int(in: 0...59)
+    let minutes = if hourly { 60 } else { draw.int(in: 1...1440) }
+    let every = if hourly { Every.hourly(minute: minute) } else { Every.minutes(minutes) }
+    let period = minutes * 60_000
+    let start = draw.int(in: -100...100) * period + (if hourly { minute * 60_000 } else { 0 })
+    let now = start + draw.int(in: 0...(period - 1))
+    #expect(every.latest(now, zone) == start)
+    #expect(every.next(now, zone) == start + period)
+}
+
+@Test
+func aPeriodFitsInMilliseconds() {
+    let zone = datetime.TimeZone.utc()
+    let longest = Every.minutes(Int.max / 60_000)
+    #expect(!Every.minutes(-1).isPossible() && !Every.minutes(0).isPossible() && Every.minutes(1).isPossible())
+    #expect(longest.isPossible() && !Every.minutes(Int.max / 60_000 + 1).isPossible())
+    #expect(longest.latest(Int.min, zone) == Int.min && longest.next(Int.max, zone) == Int.max)
+    #expect(Every.hourly(minute: 59).latest(Int.min, zone) == Int.min)
+}
+
+@Test
+func theFirstHourDoesNotSkipItsFirstJob() {
+    office { db in
+        let table = Timetable<Work>.new(jobs(), in: datetime.TimeZone.utc())
+            .add("later", .hourly(minute: 30), .add(1))
+            .add("early", .hourly(minute: 5), .add(2))
+        #expect((table.tick(db, at: 0)?) == [])
+        #expect((table.tick(db, at: 300_000)?) == ["test/early"])
+        #expect((table.tick(db, at: 299_999)?) == [])
+        #expect((table.tick(db, at: 300_000)?) == [])
+        #expect((table.tick(db, at: 1_800_000)?) == ["test/later"])
+        #expect((jobs().tally(db)?).waiting == 2)
+        return .ok(())
+    }
 }
 
 @Test

@@ -60,7 +60,23 @@ func removedPartsStayHiddenUnlessWrittenIn() {
     // Empty cells before the one with words do not hide them.
     #expect(sketch(shown([cell("", "r1", "c1"), cell("", "r1", "c2"), cell("a", "r2", "c2")], gone: ["c2", "r2"])) == "|/|a;")
     let blank = [cell("", "r1", "c1")]
+    #expect(sketch(shown(blank)) == ";")
+    #expect(sketch(shown(blank, gone: ["c1"])) == "")
     #expect(sketch(shown(blank, gone: ["t"])) == "" && sketch(shown(blank, gone: ["r1"])) == "")
+}
+
+@Test
+func extraColumnsShareTheLastVisibleName() {
+    var cells: [[wisp_crdt.Run]] = []
+    for n in 100..<(100 + model.maxColumns) { cells = cells.appending(cell("", "r", f"c{n}")) }
+    cells = cells.appending(cell("extra", "r", "z"))
+    // The first column can still be hidden. The last holds the overflow.
+    guard case let .some(.table(table)) = shown(cells, gone: ["c100"]).first else {
+        #expect(false)
+        return
+    }
+    #expect(table.rows[0].count == model.maxColumns - 1)
+    #expect(sketchRow(table.rows[0]) == "|".repeating(model.maxColumns - 2) + "+extra")
 }
 
 @Test

@@ -12,6 +12,25 @@ let TRYING = 5_000
 /// the picture no longer fits.
 let TO_ARRIVE = 5_000
 
+// The least and the desired rates to ask of the estimator. A fifth of
+// the estimate stays free when choosing a better size, so ask for 5/4.
+func fillingRates(_ rates: Rates, for taken: [Int], showing all: [String], awaiting: Bool, hoping better: Rates?) -> (Int, Int) {
+    let sizes = taken.map { place in if place < all.count { all[place] } else { "" } }
+    let step = oneBetter(sizes, rates, hasLarge: taken.first == .some(0))
+    let awaited = if awaiting {
+        sizes.reduce(VOICES * 50_000) { sum, each in sum + rates.of(each) }
+    } else {
+        0
+    }
+    let hoped = if let better, better != rates, !sizes.isEmpty {
+        better.needs(sizes.count)
+    } else {
+        0
+    }
+    let most = VOICES * 50_000 + rates.large + sizes.count * rates.small
+    return ((if step == 0 { hoped.max(awaited) } else { step }) * 5 / 4, most.max(hoped) * 5 / 4)
+}
+
 impl<H: Host & Send> Connection<H> {
     /// The places in which somebody is or will be.
     func taken() -> [Int] { (0..<self.pictures.count).stream().toArray().filter { n in self.pictures[n].now.isSome || self.pictures[n].next.isSome } }
@@ -27,25 +46,11 @@ impl<H: Host & Send> Connection<H> {
     }
 
     func setRates() {
-        // A fifth more, since a better size is only taken with that to spare.
         if self.isFilled {
             let taken = self.taken()
-            let places = taken.count
-            let sizes = taken.map { place in if place < self.sizes.count { self.sizes[place] } else { "" } }
-            let step = oneBetter(sizes, self.rates, hasLarge: taken.first == .some(0))
-            self.isAwaited = places > 0 && millis() - self.changedAt < TO_ARRIVE
-            let awaited = if self.isAwaited {
-                sizes.reduce(VOICES * 50_000) { sum, each in sum + self.rates.of(each) }
-            } else {
-                0
-            }
-            let hoped = if let better = self.better, better != self.rates, places > 0 {
-                better.needs(places)
-            } else {
-                0
-            }
-            let most = VOICES * 50_000 + self.rates.large + places * self.rates.small
-            self.peer.setRates((if step == 0 { hoped.max(awaited) } else { step }) * 5 / 4, most.max(hoped) * 5 / 4)
+            self.isAwaited = !taken.isEmpty && millis() - self.changedAt < TO_ARRIVE
+            let (least, desired) = fillingRates(self.rates, for: taken, showing: self.sizes, awaiting: self.isAwaited, hoping: self.better)
+            self.peer.setRates(least, desired)
         } else {
             self.peer.setRates(0, 0)
         }

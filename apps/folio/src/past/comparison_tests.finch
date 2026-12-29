@@ -14,6 +14,44 @@ func passages(_ log: [model.Saved], _ version: [String: Int], with base: [String
 func same(_ text: String, _ attributes: [String: String] = [:]) -> Passage { Passage(text: text, attributes: attributes, fate: .same, by: nil) }
 
 @Test
+func twoPagesOfOneAuthorShareAPassageAndAName() {
+    let log = [
+        saved("a", 1, typed("a", 1, "A")), saved("a", 2, typed("a", 2, "B", after: .some(idOf("a", 1)))),
+        saved("b", 1, typed("b", 3, "C", after: .some(idOf("a", 2)))),
+        saved("a2", 1, typed("a2", 4, "D", after: .some(idOf("b", 3)))), saved("a", 3, typed("a", 5, "E", after: .some(idOf("a2", 4)))),
+    ]
+    let shown = Chronicle.of(log)
+        .compare(seen(["a": 3, "b": 1, "a2": 1]), with: .some(seen([:])), ["a": ada, "a2": ada, "b": lin])
+    let added = { (text: String, by: Int) -> Passage in Passage(text: text, attributes: [:], fate: .added, by: .some(by)) }
+    #expect(shown.people == [ada, lin])
+    #expect(shown.passages == [added("AB", 0), added("C", 1), added("DE", 0)])
+}
+
+@Test
+func removedTextKeepsItsFormerStyle() {
+    let log = [
+        saved("a", 1, typed("a", 1, "abcd")), saved("a", 2, marked("a", 1, 2, "bold", .some("on"), id: 5)),
+        saved("a", 3, marked("a", 1, 2, "bold", nil, id: 6)), saved("b", 1, removed("a", 1, 4)),
+    ]
+    #expect(passages(log, ["a": 3, "b": 1], with: .some(["a": 2])) == [
+        Passage(text: "ab", attributes: ["bold": "on"], fate: .removed, by: .some(0)),
+        Passage(text: "cd", attributes: [:], fate: .removed, by: .some(0)),
+    ])
+}
+
+@Test
+func aComparisonNamesBothTitlesAndOnlyThePartsStillGone() {
+    let records: [(String, String?)] = [
+        ("title", .some("First")), ("table/t/gone/r3", .some("yes")), ("table/t/gone/r1", .some("yes")),
+        ("title", .some("Last")), ("table/t/gone/r2", .some("yes")), ("table/t/gone/r1", nil),
+    ]
+    let log = records.enumerated().map { pair in saved("a", pair.0 + 1, .put(id: idOf("a", pair.0 + 1), key: pair.1.0, value: pair.1.1)) }
+    let shown = Chronicle.of(log).compare(seen(["a": 6]), with: .some(seen(["a": 3])), ["a": ada])
+    #expect(shown.formerTitle == .some("First") && shown.title == .some("Last"))
+    #expect(shown.gone == ["table/t/gone/r2", "table/t/gone/r3"])
+}
+
+@Test
 func commentsAndBrokenMarksAreNoPartOfAVersion() {
     let log = [
         saved("a", 1, typed("a", 1, "one")), saved("a", 2, marked("a", 1, 3, "comment:t", .some("on"), id: 4)), saved("a", 3, marked("a", 1, 3, "suggest-insert:a", .some("1"), id: 5)),
@@ -47,7 +85,17 @@ func acceptedTextIsNotProposedAgainBeforeItWas() {
     #expect(passages(log.prefix(3), ["a": 2]) == [same("new", bold.inserting("1", forKey: "suggest-insert:a-1"))])
     // Once accepted it stays so until it is proposed again.
     #expect(passages(log, ["a": 3, "b": 1]) == [same("new", bold)])
-    #expect(passages(log, ["a": 4, "b": 1]) == [same("new", bold.inserting("2", forKey: "suggest-insert:a-1"))])
+    let renewed = bold.inserting("2", forKey: "suggest-insert:a-1")
+    #expect(passages(log, ["a": 4, "b": 1]) == [same("new", renewed)])
+    // Between these versions the proposal changed, but it is still a proposal.
+    #expect(passages(log, ["a": 4, "b": 1], with: .some(["a": 3])) == [Passage(text: "new", attributes: renewed, fate: .restyled, by: .some(0))])
+}
+
+@Test
+func aProposedRemovalStartsOnlyWhenProposed() {
+    let log = [saved("a", 1, typed("a", 1, "old")), saved("a", 2, marked("a", 1, 3, "suggest-delete:a-2", .some("1"), id: 4))]
+    #expect(passages(log, ["a": 1]) == [same("old")])
+    #expect(passages(log, ["a": 2]) == [same("old", ["suggest-delete:a-2": "1"])])
 }
 
 @Test

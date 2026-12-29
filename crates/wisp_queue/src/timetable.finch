@@ -10,6 +10,7 @@
 // ```
 
 import datetime
+import math
 import sql
 import tasks
 import wisp_orm
@@ -32,7 +33,7 @@ impl Every {
     func isPossible() -> Bool {
         let isTime = { (hour: Int, minute: Int) -> Bool in hour >= 0 && hour < 24 && minute >= 0 && minute < 60 }
         return match self {
-            case let .minutes(count) => count > 0
+            case let .minutes(count) => count > 0 && count <= Int.max / 60_000
             case let .hourly(minute) => isTime(0, minute)
             case let .daily(hour, minute) => isTime(hour, minute)
             case let .weekly(day, hour, minute) => day >= 1 && day <= 7 && isTime(hour, minute)
@@ -41,24 +42,27 @@ impl Every {
 
     // The last moment that has come, in milliseconds since 1970. Whatever an entry is changed
     // to, a later moment is a greater number.
-    func latest(_ ms: Int, _ zone: datetime.TimeZone) -> Int {
-        match self {
-            case let .minutes(count) => ms - ms % (count * 60_000)
-            case let .hourly(minute) => ms - (ms - minute * 60_000) % 3_600_000
-            case let .daily(hour, minute) => around(ms, zone, hour, minute, nil, isNext: false)
-            case let .weekly(day, hour, minute) => around(ms, zone, hour, minute, .some(day), isNext: false)
-        }
-    }
+    func latest(_ ms: Int, _ zone: datetime.TimeZone) -> Int { self.occurrence(ms, zone, isNext: false) }
 
     // The first one after that.
-    func next(_ ms: Int, _ zone: datetime.TimeZone) -> Int {
+    func next(_ ms: Int, _ zone: datetime.TimeZone) -> Int { self.occurrence(ms, zone, isNext: true) }
+
+    func occurrence(_ ms: Int, _ zone: datetime.TimeZone, isNext: Bool) -> Int {
         match self {
-            case let .minutes(count) => self.latest(ms, zone) + count * 60_000
-            case .hourly(_) => self.latest(ms, zone) + 3_600_000
-            case let .daily(hour, minute) => around(ms, zone, hour, minute, nil, isNext: true)
-            case let .weekly(day, hour, minute) => around(ms, zone, hour, minute, .some(day), isNext: true)
+            case let .minutes(count) => periodic(ms, count * 60_000, offset: 0, isNext: isNext)
+            case let .hourly(minute) => periodic(ms, 3_600_000, offset: minute * 60_000, isNext: isNext)
+            case let .daily(hour, minute) => around(ms, zone, hour, minute, nil, isNext: isNext)
+            case let .weekly(day, hour, minute) => around(ms, zone, hour, minute, .some(day), isNext: isNext)
         }
     }
+}
+
+// Time since the last occurrence is nonnegative even before the epoch. Find the
+// position within the period first, since subtracting the offset can underflow.
+func periodic(_ ms: Int, _ period: Int, offset: Int, isNext: Bool) -> Int {
+    let position = math.remEuclid(ms, by: period).ok()!
+    let elapsed = if position < offset { period - offset + position } else { position - offset }
+    return if isNext { ms.saturatingAdd(period - elapsed) } else { ms.saturatingSubtract(elapsed) }
 }
 
 // Looks at the days around this one, nearest first, and asks the calendar which moment each
