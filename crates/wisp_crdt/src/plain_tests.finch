@@ -162,10 +162,8 @@ func plainlyApplied(_ doc: Text, _ ops: [Operation], _ early: [Operation]) -> (T
     return (doc, waiting)
 }
 
-// Edits of four people who hear from each other now and then arrive in any order, some twice and
-// some never.
-@Test
-func whatArrivesEarlyWaitsForItsTurn(_ draw: testing.Draw) {
+// Edits of four people who hear from each other now and then.
+func sharedHistory(_ draw: testing.Draw) -> [Operation] {
     var people = ["ada", "bo", "cy", "dee"].map { name in Text.empty(site: name) }
     var log: [Operation] = []
     for _ in draw.steps(upTo: 40) {
@@ -180,6 +178,29 @@ func whatArrivesEarlyWaitsForItsTurn(_ draw: testing.Draw) {
         people[who] = after
         log = log.appending(op)
     }
+    return log
+}
+
+// Two batches cross on the way. A retry of the later one changes nothing.
+@Test
+func packedBatchesMergeInEitherOrder(_ draw: testing.Draw) {
+    let log = sharedHistory(draw)
+    let cut = draw.int(in: 0...log.count)
+    let first = #require(unpacked(packed(log.prefix(cut))))
+    let last = #require(unpacked(packed(log.dropFirst(cut))))
+    let actual = Text.empty(site: "eve")
+        .apply(all: last)
+        .apply(all: first)
+        .apply(all: last)
+    let expected = Text.replay(log, site: "eve").0
+    #expect(actual.pendingCount() == 0 && actual.version == expected.version)
+    #expect(characters(actual) == characters(expected) && actual.rendered() == expected.rendered())
+}
+
+// Edits arrive in any order, some twice and some never.
+@Test
+func whatArrivesEarlyWaitsForItsTurn(_ draw: testing.Draw) {
+    let log = sharedHistory(draw)
     var doc = Text.empty(site: "eve")
     var plain = doc
     var early: [Operation] = []

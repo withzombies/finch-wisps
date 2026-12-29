@@ -6,6 +6,7 @@ import http
 import io
 import tasks
 import tempfile
+import testing
 import time
 import wisp
 import wisp_input
@@ -232,4 +233,17 @@ func aLayerThatWantsTheBodySaysWhyItCannot() {
         .exposingFaults()
     let reply = kernel.handle(sent("/p", photo("wren")))
     #expect(reply.status == 500 && reply.text().unwrapOr("").contains("no layer before it can read the body"))
+}
+
+// A near match for the delimiter still belongs to the file.
+@Test
+func aMultipartFileKeepsItsBytes(_ draw: testing.Draw) {
+    let data = draw.text(upTo: 12, of: ["a", "é", "\0", "\r", "\n", "-", "\r\n--Y", "\r\n-X", "--", "🙂"])
+    inFolder { folder in
+        let kernel = site(in: folder, wisp.UploadLimits.new())
+        let reply = kernel.handle(sent("/p", photo(data)))
+        let digest = hash.sha256Hex(data.utf8.toArray()).dropLast(56)
+        #expect(reply.text() == .ok(f"A wren|../w.png|{data.utf8.count}|{data}|1|{digest}"))
+        #expect(leftIn(folder) == 0)
+    }
 }

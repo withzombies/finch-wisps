@@ -1,4 +1,5 @@
 import sqlite
+import testing
 
 enum Plumage: Encode, Decode, Equatable, Debug {
     case plain
@@ -405,6 +406,30 @@ func aFieldThatIsNoColumnSendsNothing() {
         #expect(Bird.query().only<Misspelt>().limit(1).fetch(meter).err() == .some(.columnNotFound("birds.common_nmae")))
         #expect(f"{Bird.query().only<Silent>().limit(1).fetch(meter).err()!r}".contains("has to write visitFields"))
         #expect(Bird.query().only<Int>().fetchAll(meter).isErr && meter.count() == 0)
+        return .ok(())
+    }
+}
+
+// Check the grouping of AND and OR, duplicate values in IN, and NULL weights
+// against the same choices made on the records in memory.
+@Test
+func queryResultsMatchFilteringInMemory(_ draw: testing.Draw) {
+    let ids = draw.list(upTo: 6) { draw.int(in: 0...4) }
+    let threshold = draw.int(in: 8...16)
+    let missing = draw.bool()
+    aviary { db in
+        let all = Bird.query().sorted(by: Bird.id.descending())
+        let expected = (all.fetchAll(db)?).filter { bird in
+            ids.contains(bird.id) && (bird.weight.map { weight in weight >= Float64(threshold) } ?? missing)
+        }
+        let heavy = Bird.weight.atLeast(Float64(threshold))
+        let query = all.filter(Bird.id.among(ids)).filter(if missing {
+            .either([heavy, Bird.weight.isMissing()])
+        } else {
+            heavy
+        })
+        #expect((query.fetchAll(db)?) == expected)
+        #expect((query.count(db)?) == expected.count)
         return .ok(())
     }
 }
