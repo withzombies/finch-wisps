@@ -85,6 +85,19 @@ func plainHeadersStayReadable() {
 }
 
 @Test
+func aFoldKeepsEverySpaceInTheSubject() {
+    let full = "a".repeating(30) + " " + "b".repeating(30)
+    #expect(headerText(full + "  c") == full + "\r\n  c")
+    // Even if the first space fits, keep both with the next word.
+    let almost = full.dropLast(1)
+    #expect(headerText(almost + "  c") == almost + "\r\n  c")
+    #expect(headerOf(letter(full + "\r\nc", "x")).contains("Subject: " + full + "  c\r\n"))
+    // A continuation line cannot consist entirely of spaces.
+    let wide = "a" + " ".repeating(80) + "b"
+    #expect(read(headerText(wide)) == wide && isMail(headerText(wide), atMost: 76))
+}
+
+@Test
 func bodiesAreEncodedOnlyWhenNeeded() {
     let link = "https://folio.example.com/reset#" + "a".repeating(90)
     let plain = letter("Hi", "Open\n" + link + "\rbye")

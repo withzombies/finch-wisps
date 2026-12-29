@@ -27,21 +27,28 @@ func isPlainAscii(_ text: String) -> Bool { text.utf8.toArray().allSatisfy { byt
 // The value of a header that holds text for people, such as the subject.
 func headerText(_ text: String) -> String {
     // A word that looks encoded has to be encoded, or it would be decoded once
-    // too often. A long word could not be folded.
-    let words = text.split(separator: " ")
-    let plain = isPlainAscii(text) && !text.contains("=?") && words.allSatisfy { word in word.utf8.count <= 60 }
-    if !plain { return encodedWords(text) }
+    // too often.
+    if !isPlainAscii(text) || text.contains("=?") { return encodedWords(text) }
     var lines: [String] = []
     var line = ""
-    for word in words {
-        if !line.isEmpty && line.utf8.count + word.utf8.count > 60 {
-            lines = lines.appending(line)
-            line = word
-        } else {
-            line = if line.isEmpty { word } else { line + " " + word }
+    // Keep the spaces with the word that follows. A fold adds only the line
+    // break, and no continuation line can consist of spaces alone.
+    var spaces = ""
+    for word in text.split(separator: " ") {
+        if word.isEmpty {
+            spaces += " "
+            continue
         }
+        let next = spaces + word
+        if next.utf8.count > 61 { return encodedWords(text) }
+        if line.utf8.count + next.utf8.count > 61 {
+            lines = lines.appending(line)
+            line = ""
+        }
+        line += next
+        spaces = " "
     }
-    return lines.appending(line).join("\r\n ")
+    return lines.appending(line).join("\r\n")
 }
 
 // The name in front of an address, which has a grammar of its own.
