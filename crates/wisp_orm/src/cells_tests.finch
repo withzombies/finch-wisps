@@ -1,0 +1,74 @@
+import json
+import sql
+import testing
+
+// The two readers have the same rules for these fields, even when a database
+// gives us the columns in another order and uses integers for Booleans.
+@Test
+func plainRowsAgreeWithTheStandardReader(_ draw: testing.Draw) {
+    let record = Drawer(id: draw.int(in: Int.min...Int.max), label: draw.text(upTo: 20), isOpen: draw.bool(), size: draw.float(in: -1.0e300...1.0e300))
+    let flag: sql.SqlValue = if draw.bool() {
+        .bool(record.isOpen)
+    } else {
+        .int(if record.isOpen { 1 } else { 0 })
+    }
+    let row = sql.SqlRow(columns: ["size", "is_open", "id", "label"], values: [.float(record.size), flag, .int(record.id), .text(record.label)])
+    let standard: Result<Drawer, sql.SqlError> = sql.decodeRow(row)
+    let ours: Result<Drawer, sql.SqlError> = read(row)
+    #expect(standard == .ok(record) && ours == standard)
+}
+
+struct Clutch: Encode, Decode, Equatable, Debug {
+    let notes: [String: String]
+    let counts: [Int?]
+    let rings: Set<Int>
+}
+
+// A dictionary has the same form as a record. Its keys belong to the value,
+// even if one of them looks like the name of an enum case or a column.
+@Test
+func collectionsComeBackFromOneCellEach(_ draw: testing.Draw) {
+    var notes: [String: String] = [:]
+    for _ in draw.steps(upTo: 4) {
+        let key = if draw.bool() {
+            draw.pick(["case", "data", "commonName", "common_name"])
+        } else {
+            draw.text(upTo: 6)
+        }
+        notes[key] = draw.text(upTo: 12)
+    }
+    let counts: [Int?] = draw.list(upTo: 5) { if draw.bool() { .some(draw.int(in: Int.min...Int.max)) } else { nil } }
+    let record = Clutch(notes: notes, counts: counts, rings: Set.from(counts.compactMap { n in n }))
+    let written = #require(cells(record))
+    #expect(written.map { one in one.column } == ["notes", "counts", "rings"])
+    #expect(written[0].value == .text(#require(json.encode(notes))))
+    #expect(written[1].value == .text(#require(json.encode(counts))))
+    #expect(Picker(column: "notes").pick(from: record) == .ok(.some(written[0].value)))
+    let row = sql.SqlRow(columns: ["notes", "counts", "rings"], values: written.map { one in one.value })
+    let back: Result<Clutch, sql.SqlError> = read(row)
+    #expect(back == .ok(record))
+}
+
+@Test
+func aDictionaryIsNeitherAnEnumNorARow() {
+    let map = ["case": "small"]
+    #expect(cellOf(map) == .ok(.text(#"{"case":"small"}"#)))
+    #expect(cellOf(Size.small) == .ok(.text("small")))
+    let wrong: Result<[String: String], DecodeError> = valueFrom(.text("small"))
+    #expect(wrong.isErr)
+    #expect(kindOf<[String: String]>() == "" && kindOf<[Int]>() == "")
+    #expect(cells(map).isErr && cells([7]).isErr)
+    #expect(Picker(column: "case").pick(from: map).isErr)
+    let row = sql.SqlRow(columns: ["case"], values: [.text("small")])
+    let asMap: Result<[String: String], sql.SqlError> = read(row)
+    let asList: Result<[String], sql.SqlError> = read(row)
+    #expect(asMap.isErr && asList.isErr)
+}
+
+// A record with defaults could read a case name without asking for any other field.
+@Test
+func aNestedRecordKeepsItsNonDefaultValue() {
+    let slip = Slip(number: 7)
+    let back: Result<Slip, DecodeError> = valueFrom(#require(cellOf(slip)))
+    #expect(back == .ok(slip))
+}

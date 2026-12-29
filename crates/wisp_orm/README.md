@@ -44,7 +44,7 @@ func main() -> Result<Void, sql.SqlError> {
 }
 ```
 
-There is no mapping to write. The compiler makes `Encode` and `Decode`, and `wisp_orm` reads the columns from them: `commonName` is the column `common_name`. A list, a nested struct or an enum case with values is stored as JSON. An enum case without values is stored as its name.
+There is no mapping to write. The compiler makes `Encode` and `Decode`, and `wisp_orm` reads the columns from them. The field `commonName` becomes the column `common_name`. A list, set, dictionary, nested struct or enum case with values is stored as JSON in one text column. An enum case without values is stored as its name.
 
 ## Columns
 
@@ -69,7 +69,7 @@ A misspelt `Bird.wieght` gives `` type `Bird` has no static method or case `wieg
 
 The compiler cannot compare the declaration with the struct. That happens when a statement is made, and nothing is sent if they differ. A wrong name is `.columnNotFound("birds.nmae")`. A wrong type is `.syntax("the column birds.name is declared as an integer, but its field is text")`. Only text and numbers are told apart, because databases do compare numbers of two sorts. So `Column<Bird, Int>` on a Boolean field adds up to the number of rows that are true.
 
-Types that are saved alike count as the same, so a column of an enum may be declared as `Column<Bird, String>` as well, to search in its text. Two different enums are both text, so there a mix-up is not noticed. The type of a list or a dictionary is not compared at all.
+Types that are saved alike count as the same, so a column of an enum may be declared as `Column<Bird, String>` as well, to search in its text. Two different enums are both text, so there a mix-up is not noticed. The type of a list, set or dictionary is not compared at all.
 
 A struct of your own is saved as JSON, and JSON is compared as text: `{"value":9}` comes after `{"value":10}`. So `above`, `raised`, `most` and the like are errors if there are numbers in it. `equals` works, and so does `sorted`, though in the order of the text. For money and the like, write how it is saved, and then it can be compared, sorted and added up:
 

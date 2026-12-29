@@ -30,6 +30,22 @@ func everythingWrongIsNamed(_ body: String, _ expected: String) {
     #expect(said(sent(body).record()) == expected)
 }
 
+@Test
+func anUnreadableUpdateIsNeverAnEmptyChange() {
+    #expect(said(sent("[").changes()) == "unreadable")
+    #expect(said(sent(#"{"weight":1,"weight":2}"#).changes()) == "weight repeated")
+    #expect(said(sent(#"{"z":1,"c":2,"b":3,"a":4}"#).changes()) == "a unknown, b unknown, c unknown, z unknown")
+}
+
+// A rule may return a value that no JSON cell can hold.
+@Test
+func anUnwritableListNamesItsField() {
+    let input = Input<Egg>.read(#"{"marks":[1],"price":3}"#)
+        .take(Egg.marks) { _ in .ok([0.0 / 0.0]) }
+        .take(Egg.price)
+    #expect(said(input.changes()) == "marks type" && said(input.record()) == "marks type")
+}
+
 struct Letter: Encode, Decode, Equatable, Debug {
     let id: Uuid = .unset
     let to: String

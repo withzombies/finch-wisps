@@ -122,6 +122,8 @@ class Places {
     let labels: Labels = Labels()
     // For each label. Nil if the result has no such column.
     var found: [Int?] = []
+    // Input.record needs the field name when the program supplied a value that did not fit.
+    var failed: String = ""
 }
 
 impl Places {
@@ -141,8 +143,15 @@ class RowWriter {
     var single: sql.SqlValue? = nil
 }
 
+// Finch writes a dictionary as a record. Keep it as JSON even if its only
+// key is "case", which plainCell would otherwise take for an enum.
+func beginRow(_ name: String) -> Result<Void, EncodeError> {
+    if name == "Dictionary" { return .err(.failed("a dictionary is no row")) }
+    return .ok(())
+}
+
 impl Encoder for RowWriter {
-    func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { beginRow(name) }
 
     func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
         self.cells = self.cells.appending(Cell(column: self.labels.column(of: name), value: cell(value)?))
@@ -150,6 +159,9 @@ impl Encoder for RowWriter {
     }
 
     func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func beginList(count: Int) -> Result<Void, EncodeError> { .err(.failed("a list is no row")) }
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { .err(.failed("a list is no row")) }
+    func endList() -> Result<Void, EncodeError> { .err(.failed("a list is no row")) }
     func integer(_ value: Int) -> Result<Void, EncodeError> { self.write(.int(value)) }
     func string(_ value: String) -> Result<Void, EncodeError> { self.write(.text(value)) }
     func boolean(_ value: Bool) -> Result<Void, EncodeError> { self.write(.bool(value)) }
@@ -196,7 +208,7 @@ impl Picker {
 }
 
 impl Encoder for Picker {
-    func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { beginRow(name) }
 
     func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
         if self.value.isNone && self.labels.column(of: name) == self.column {
@@ -206,6 +218,9 @@ impl Encoder for Picker {
     }
 
     func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func beginList(count: Int) -> Result<Void, EncodeError> { .err(.failed("a list is no row")) }
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { .err(.failed("a list is no row")) }
+    func endList() -> Result<Void, EncodeError> { .err(.failed("a list is no row")) }
     func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
     func string(_ value: String) -> Result<Void, EncodeError> { .ok(()) }
     func boolean(_ value: Bool) -> Result<Void, EncodeError> { .ok(()) }
@@ -221,7 +236,13 @@ struct RowReader {
 }
 
 impl Decoder for RowReader {
-    func record(_ name: String) -> Result<RowReader, DecodeError> { .ok(self) }
+    func record(_ name: String) -> Result<RowReader, DecodeError> {
+        if name == "Dictionary" { return .err(.invalidValue(name)) }
+        return .ok(self)
+    }
+    func list() -> Result<Never, DecodeError> { .err(.invalidValue("a whole row as a list")) }
+    func boolean() -> Result<Bool, DecodeError> { .err(.invalidValue("a whole row as a Boolean")) }
+    func float() -> Result<Float64, DecodeError> { .err(.invalidValue("a whole row as a number")) }
     func integer() -> Result<Int, DecodeError> { .err(.invalidValue("a whole row as a number")) }
     func string() -> Result<String, DecodeError> { .err(.invalidValue("a whole row as text")) }
     func optional<T: Decode>() -> Result<T?, DecodeError> { .err(.invalidValue("a whole row as an optional")) }
@@ -236,6 +257,7 @@ impl RecordDecoder for RowReader {
         let read: Result<T, DecodeError> = valueFrom(value)
         if let found = read.ok() { return .ok(.present(found)) }
         if self.isPatient { return .ok(.missing) }
+        self.places.failed = name
         return .err(.invalidValue(f"column {columnName(name)} from {value.typeName()}"))
     }
 
@@ -262,10 +284,12 @@ impl Decoder for CellReader {
     // Only an enum case without values is a record in a plain cell.
     func record(_ name: String) -> Result<CaseReader, DecodeError> {
         match self.value {
-            case let .text(text) if !text.hasPrefix("{") => .ok(CaseReader(name: text))
+            case let .text(text) if name != "Dictionary" && !text.hasPrefix("{") => .ok(CaseReader(name: text))
             case _ => .err(.invalidValue(name))
         }
     }
+
+    func list() -> Result<Never, DecodeError> { .err(.invalidValue("a list")) }
 
     func integer() -> Result<Int, DecodeError> {
         if case let .int(number) = self.value { return .ok(number) }

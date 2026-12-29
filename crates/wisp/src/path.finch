@@ -133,7 +133,10 @@ impl PathWriter {
 }
 
 impl Encoder for PathWriter {
-    func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> {
+        if name == "Dictionary" { return .err(.failed("a dictionary has no fixed parameters")) }
+        return .ok(())
+    }
     func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
         let inner = PathWriter()
         value.encode(to: inner)?
@@ -142,6 +145,12 @@ impl Encoder for PathWriter {
         return .ok(())
     }
     func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func beginList(count: Int) -> Result<Void, EncodeError> { .err(.failed("a list")) }
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { .err(.failed("a list")) }
+    func endList() -> Result<Void, EncodeError> { .err(.failed("a list")) }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { .err(.failed("Bool")) }
+    func float(_ value: Float64) -> Result<Void, EncodeError> { .err(.failed("Float64")) }
+    func null() -> Result<Void, EncodeError> { .err(.failed("null")) }
     func integer(_ value: Int) -> Result<Void, EncodeError> { self.string(f"{value}") }
     func string(_ value: String) -> Result<Void, EncodeError> {
         self.single = .some(value)
@@ -155,7 +164,13 @@ struct PathReader {
 }
 
 impl Decoder for PathReader {
-    func record(_ name: String) -> Result<PathReader, DecodeError> { .ok(self) }
+    func record(_ name: String) -> Result<PathReader, DecodeError> {
+        if name == "Dictionary" { return .err(.invalidValue(name)) }
+        return .ok(self)
+    }
+    func list() -> Result<Never, DecodeError> { .err(.invalidValue("a list")) }
+    func boolean() -> Result<Bool, DecodeError> { .err(.invalidValue("Bool")) }
+    func float() -> Result<Float64, DecodeError> { .err(.invalidValue("Float64")) }
     func integer() -> Result<Int, DecodeError> {
         let text = self.string()?
         guard let number = Int.parse(text)

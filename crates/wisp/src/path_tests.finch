@@ -1,5 +1,6 @@
 import http
 import random
+import testing
 import uuid
 
 @Test
@@ -29,6 +30,55 @@ func whatALinkSaysIsWhatTheRouteReads() {
         }
     }
     #expect(good > 5000 && wrong > 5000)
+}
+
+struct PageAt: Encode, Decode {
+    let page: Int
+    let title: String
+}
+
+// The fields and the parameters are in opposite orders. A slash in the title
+// belongs to that one parameter, even beside an escape that looks like a slash.
+@Test
+func aTypedLinkComesBackThroughTheRouter(_ draw: testing.Draw) {
+    let path = Path<PageAt>.new("/read/{title}/{page}")
+    let kernel = #require(Routes.new().get(at: path) { _, at in text(f"{at.page} {at.title}") }.build())
+    let title = if draw.bool() {
+        draw.text(upTo: 12)
+    } else {
+        draw.text(upTo: 5, of: [".", "/", "%2F", "+", "?", "#", "\0", "é"])
+    }
+    let page = draw.int(in: Int.min...Int.max)
+    let link = path.link(PageAt(page: page, title: title))
+    let reply = kernel.handle(http.Request.get(link))
+    if title.isEmpty || title == "." || title == ".." || title.contains("\0") {
+        #expect(link == f"/read/%00/{page}" && reply.status == 404)
+    } else {
+        #expect(reply.status == 200 && reply.text() == .ok(f"{page} {title}"))
+    }
+}
+
+func noSegment<T: Encode & Decode>(_ value: T, _ text: String) {
+    let path = Path<T>.new("/p/{x}")
+    #expect(path.link(value) == "/p/%00")
+    let kernel = #require(Routes.new().get(at: path) { _, _ in noContent() }.build())
+    #expect(kernel.handle(http.Request.get("/p/" + text)).status == 404)
+}
+
+struct PartsAt: Encode, Decode {
+    let title: String
+    let parts: [Int]
+}
+
+@Test
+func aLinkNeverUsesHalfAnEncoding() {
+    noSegment(true, "true")
+    noSegment(1.5, "1.5")
+    noSegment(Optional<String>.none, "null")
+    noSegment([7], "7")
+    noSegment(["x": "bird"], "bird")
+    let path = Path<PartsAt>.new("/{title}/{parts}")
+    #expect(path.link(PartsAt(title: "birds", parts: [])) == "/%00/%00")
 }
 
 struct InviteAt: Encode, Decode {
@@ -102,6 +152,7 @@ func segmentsAndRedirects() {
             return text(f"{id}")
         }
         .get("/about") { req in text(req.linkWith(["page": "3"], without: ["cursor"])) }
+        .get("/more") { req in text(req.linkWith(["z": "+", "a": "#", "m": "&", "b": "?"])) }
         .build().ok()!.exposingFaults()
     let ask = { (target: String) -> String in
         let reply = kernel.handle(http.Request.get(target))
@@ -115,4 +166,5 @@ func segmentsAndRedirects() {
     #expect(ask("/t/x").hasPrefix("500") && ask("/t/x").contains("the route /t/{code} has no segment"))
     #expect(ask("/about?q=red%20kite&page=2&cursor=9&q=wren") == "200  /about?q=red%20kite&page=3&q=wren")
     #expect(ask("/about") == "200  /about?page=3")
+    #expect(ask("/more?m=1&q=2&m=3") == "200  /more?m=%26&q=2&a=%23&b=%3F&z=%2B")
 }

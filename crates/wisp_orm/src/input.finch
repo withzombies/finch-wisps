@@ -29,7 +29,7 @@ impl<M: Model> Input<M> {
     /// A field that is sent and not taken is an error, as in `json.decode`, so that
     /// a client hears of a misspelt name. `ignoringUnknownKeys` passes over them.
     pub static func read(_ body: String, ignoringUnknownKeys: Bool = false) -> Input<M> {
-        let fields: Result < [String: Given<Bool>], JsonError > = json.decode(body)
+        let fields: Result<[String: Given<Bool>], JsonError> = json.decode(body)
         let input: Input<M> = Input(body: body, left: [], isLenient: ignoringUnknownKeys)
         return match fields {
             case let .ok(fields) => input.copy(left: fields.keys().sorted())
@@ -48,7 +48,7 @@ impl<M: Model> Input<M> {
         let ref = column.base().ref()
         guard let name = self.left.first(where: { name in columnName(name) == ref.name }) else { return self }
         // Read again as what this column holds, so that nothing is lost on the way.
-        let fields: Result < [String: Given<C.Base>], JsonError > = json.decode(self.body)
+        let fields: Result<[String: Given<C.Base>], JsonError> = json.decode(self.body)
         let sent = fields.unwrapOr([:])[name] ?? .wrong
         let rest = self.copy(left: self.left.filter { other in other != name })
         match sent {
@@ -81,7 +81,7 @@ impl<M: Model> Input<M> {
 
     /// For `Query.update`. A field that was not sent changes nothing, and null
     /// clears one that may be null.
-    pub func changes() -> Result < [Change<M>], wisp_input.Refused > {
+    pub func changes() -> Result<[Change<M>], wisp_input.Refused> {
         if let refused = self.refused { return .err(refused) }
         let problems = self.allProblems()
         return if problems.isEmpty { .ok(self.changes) } else { .err(.fields(problems)) }
@@ -109,14 +109,14 @@ impl<M: Model> Input<M> {
         if !problems.isEmpty { return .err(.fields(problems)) }
         let names = cells.keys()
         let row = sql.SqlRow(columns: names, values: names.map { name in cells[name] ?? .nullValue })
-        let reader = NotingReader(row: RowReader(row: row, places: Places(columns: names)), noted: Noted())
+        let reader = RowReader(row: row, places: Places(columns: names))
         return M.decode(from: reader).mapError { e in
             .fields([match e {
                 // Only from a `decode` that does not tell its fields.
                 case let .missingKey(name) => problem(name, "required", "is required")
                 case let .unknownKey(name) => problem(name, "unknown", "is not a known field")
                 case let .duplicateKey(name) => problem(name, "repeated", "was sent twice")
-                case .invalidValue(_) => problem(reader.noted.failed, "type", "has the wrong type")
+                case .invalidValue(_) => problem(reader.places.failed, "type", "has the wrong type")
             }])
         }
     }
@@ -124,34 +124,6 @@ impl<M: Model> Input<M> {
 
 func problem(_ field: String, _ code: String, _ message: String) -> wisp_input.FieldError {
     wisp_input.FieldError(field: field, code: code, message: message)
-}
-
-class Noted {
-    // The last field whose value did not fit. Only one from the program can be such,
-    // since those of the client were read as what their columns hold.
-    var failed: String = ""
-}
-
-struct NotingReader {
-    let row: RowReader
-    let noted: Noted
-}
-
-impl Decoder for NotingReader {
-    func record(_ name: String) -> Result<NotingReader, DecodeError> { .ok(self) }
-    func integer() -> Result<Int, DecodeError> { self.row.integer() }
-    func string() -> Result<String, DecodeError> { self.row.string() }
-    func optional<T: Decode>() -> Result<T?, DecodeError> { self.row.optional() }
-}
-
-impl RecordDecoder for NotingReader {
-    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
-        let read: Result<Field<T>, DecodeError> = self.row.field(name)
-        if read.isErr { self.noted.failed = name }
-        return read
-    }
-
-    func keys() -> [String] { self.row.keys() }
 }
 
 // One field, if it can be read as a `V`.
