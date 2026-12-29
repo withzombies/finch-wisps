@@ -4,6 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-str0m = "=0.26.0"
+str0m = { git = "https://github.com/algesten/str0m", rev = "e4fbfe7175b8d81fca8c69cdbaa623b1e96ca5c2" }
 
 [workspace]

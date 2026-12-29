@@ -428,8 +428,7 @@ dependencies = [
 [[package]]
 name = "is"
 version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04258fe9dc0a6452010c36db2fd2bb63ab98554aaaac46bd9daa3696ccbfbc00"
+source = "git+https://github.com/algesten/str0m?rev=e4fbfe7175b8d81fca8c69cdbaa623b1e96ca5c2#e4fbfe7175b8d81fca8c69cdbaa623b1e96ca5c2"
 dependencies = [
  "crc",
  "serde",
@@ -707,9 +706,9 @@ dependencies = [
 
 [[package]]
 name = "sctp-proto"
-version = "0.10.9"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f052184dccaad4d50eaf4f748a9c732da07a9adbdce584128747fe588009622"
+checksum = "3a1c9e22bf34eb861a63efbfedc352ec067e388658681750c458818797feee30"
 dependencies = [
  "bytes",
  "crc",
@@ -793,15 +792,14 @@ dependencies = [
 [[package]]
 name = "str0m"
 version = "0.26.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83d8ae460e1e5b327b60abc80ac8ef9c97f0ed8148d92df4c6e1294d9b8a58e0"
+source = "git+https://github.com/algesten/str0m?rev=e4fbfe7175b8d81fca8c69cdbaa623b1e96ca5c2#e4fbfe7175b8d81fca8c69cdbaa623b1e96ca5c2"
 dependencies = [
  "arrayvec",
  "base64ct",
  "combine",
  "dimpl",
- "fastrand",
  "is",
+ "memchr",
  "sctp-proto",
  "serde",
  "str0m-aws-lc-rs",
@@ -814,8 +812,7 @@ dependencies = [
 [[package]]
 name = "str0m-aws-lc-rs"
 version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ec90dfd6ceb4b82131b494e21ee555ad35d565bdf9ab4077fd67924a0e8a5fe"
+source = "git+https://github.com/algesten/str0m?rev=e4fbfe7175b8d81fca8c69cdbaa623b1e96ca5c2#e4fbfe7175b8d81fca8c69cdbaa623b1e96ca5c2"
 dependencies = [
  "aws-lc-rs",
  "dimpl",
@@ -826,8 +823,7 @@ dependencies = [
 [[package]]
 name = "str0m-proto"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6a9a46a0f013add7a1d0d53d9bc92c85c1ac95243140fe0d073fb6e57c99b63"
+source = "git+https://github.com/algesten/str0m?rev=e4fbfe7175b8d81fca8c69cdbaa623b1e96ca5c2#e4fbfe7175b8d81fca8c69cdbaa623b1e96ca5c2"
 dependencies = [
  "base64ct",
  "dimpl",
